@@ -68,7 +68,8 @@ impl Proofread {
     /// they cannot be stated yet.
     fn handoff_revisions(&self, cx: &App) -> Result<HandoffRevisions, String> {
         if let Some(branch) = &self.review.branch {
-            let Some(ready) = branch.ready_comparison() else {
+            // The review's own comparison, whatever scope is shown.
+            let Some(ready) = branch.own_comparison() else {
                 return Err("The comparison is still being read.".to_owned());
             };
             let comparison = match ready.mode() {

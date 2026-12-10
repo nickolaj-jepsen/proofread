@@ -17,6 +17,7 @@ use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_extensions::{ForgeUpdate, RevisionCheck};
 use proofread_git::{BranchRequest, TipMove};
 use proofread_review::ComparisonContext;
+use proofread_workspace_store::SavedSince;
 
 use super::*;
 use crate::local_git::LocalGitEvent;
@@ -45,6 +46,9 @@ pub(crate) enum PendingUpdate {
     Branch {
         request: BranchRequest,
         from: (String, String),
+        /// What is new since the head this update leaves, when the feature
+        /// moved: the scope the updated review offers.
+        since: Option<Box<SavedSince>>,
     },
     /// A pull request at the revisions the forge now has.
     Forge,
@@ -171,7 +175,24 @@ impl Proofread {
                 moves,
             }));
         }
+        if self.review.new_since {
+            // *New since your last review* is Update review, then the scope.
+            if self.review.revisions.behind().is_some() {
+                self.update_review(cx);
+            } else {
+                self.set_review_scope(true, cx);
+            }
+            self.review.new_since = false;
+        }
         cx.notify();
+    }
+
+    /// Go on with *New since your last review* once the review is read: look
+    /// where its branches are, so it is updated to them.
+    pub(super) fn continue_new_since(&mut self, cx: &mut Context<Self>) {
+        if self.review.new_since && self.reviewing_a_moving_source(cx) {
+            self.check_for_revisions(false, cx);
+        }
     }
 
     /// Clear what the last check or update said that is not the gap itself: the
@@ -271,12 +292,30 @@ impl Proofread {
         )
         .with_on(current.on().map(str::to_owned))
         .with_shape(current.shape().cloned());
+        // "Your last read" is the head this update leaves. The scope is on
+        // when *New since* asked for it, or stays as it was.
+        let shown = self.review.new_since || branch.scoped();
+        let since = behind
+            .moves
+            .iter()
+            .find(|moved| moved.role == "feature branch" && moved.to.is_some())
+            .map(|moved| SavedSince {
+                from: moved.from.clone(),
+                commits: match moved.kind {
+                    MoveKind::Commits(count) => count,
+                    _ => 0,
+                },
+                rewritten: matches!(moved.kind, MoveKind::Rewritten),
+                shown,
+            })
+            .map(Box::new);
         self.review.pending_update = Some(PendingUpdate::Branch {
             request: request.clone(),
             from: (
                 current.base().id().to_owned(),
                 current.head().id().to_owned(),
             ),
+            since,
         });
         self.review.revisions.update = Progress::Working;
         let started = self
@@ -307,11 +346,12 @@ impl Proofread {
         let Some(PendingUpdate::Branch {
             request: pending,
             from,
+            since,
         }) = &self.review.pending_update
         else {
             return false;
         };
-        let (pending, from) = (pending.clone(), from.clone());
+        let (pending, from, since) = (pending.clone(), from.clone(), since.as_deref().cloned());
         match event {
             LocalGitEvent::BranchPrepared {
                 request,
@@ -321,6 +361,7 @@ impl Proofread {
                 self.apply_branch_update(
                     pending,
                     from,
+                    since,
                     (**review).clone(),
                     (**presentation).clone(),
                     cx,
@@ -343,14 +384,23 @@ impl Proofread {
         &mut self,
         request: BranchRequest,
         from: (String, String),
+        since: Option<SavedSince>,
         review: BranchComparison,
         presentation: ComparisonPresentation,
         cx: &mut Context<Self>,
     ) {
         let comparison = review.comparison().clone();
+        // The update compares the review's own comparison, whatever scope is
+        // shown.
         let (old, place) = {
             let detail = self.detail.read(cx);
-            (detail.comparison().cloned(), detail.position())
+            let own = self
+                .review
+                .branch
+                .as_ref()
+                .and_then(|branch| branch.own_comparison())
+                .map(|own| own.comparison().clone());
+            (own, detail.position())
         };
         let plan = {
             let place = place
@@ -368,10 +418,16 @@ impl Proofread {
             self.review.findings.released_by_update(),
         ));
 
-        let mut next = BranchReview::preparing(request.clone());
-        next.ready(review);
+        let mut next = BranchReview::preparing(request.clone(), since);
+        let scoped = next.scoped();
+        if scoped {
+            next.keep_own(review);
+        } else {
+            next.ready(review);
+        }
+        let shown_id = next.shown_request().comparison_id();
         self.review.branch = Some(next);
-        self.selected = Some(request.comparison_id());
+        self.selected = Some(shown_id.clone());
         self.review.pending_update = None;
         self.review.revisions.updated(Applied {
             roles: ("target", "feature"),
@@ -390,13 +446,21 @@ impl Proofread {
             .map(|(file, path, change)| DetailPosition::restored(Some(file), Some(path), change));
         let changed = plan.changed;
         self.detail.update(cx, |detail, cx| {
-            if let Some(landing) = landing {
-                detail.land_next_on(landing);
+            if scoped {
+                // The scope's comparison is read next and shown when it lands.
+                detail.begin_comparison(&shown_id, cx);
+            } else {
+                if let Some(landing) = landing {
+                    detail.land_next_on(landing);
+                }
+                detail.carry_visit_into(&comparison);
+                detail.show_prepared(&comparison, presentation, cx);
             }
-            detail.carry_visit_into(&comparison);
-            detail.show_prepared(&comparison, presentation, cx);
             detail.set_updated_paths(changed, cx);
         });
+        if scoped {
+            self.read_branch(cx);
+        }
         self.push_findings(cx);
         self.note_review(cx);
         cx.notify();

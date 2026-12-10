@@ -122,6 +122,13 @@ pub(super) enum Action {
     Branch(String),
     /// Open this pull request as the review picker's waiting row does.
     Pull(String),
+    /// Open the branch's own review at its tip, narrowed to what is new since
+    /// the head the reviewer last read.
+    NewSince {
+        /// The full name of the branch.
+        branch: String,
+        since: proofread_workspace_store::SavedSince,
+    },
 }
 
 /// One item of the menu: what it does, or why it cannot.
@@ -340,18 +347,27 @@ fn section_of(several: bool, branch: &Branch) -> Option<String> {
     several.then(|| branch.display.clone())
 }
 
-/// *New since your last review*: from the head of the last review with work to
-/// the branch's tip. A branch that was rewritten has no "on top of" to read, so
-/// its old head and its tip are compared as they are, tip to tip.
+/// *New since your last review*: the branch's own review, at its tip, with
+/// the scope on from the head of the last review with work. A branch that was
+/// rewritten has no "on top of" to read, so the scope compares its old head
+/// and its tip as they are, tip to tip.
 fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuItem {
+    let new_since = || Action::NewSince {
+        branch: branch.name.clone(),
+        since: proofread_workspace_store::SavedSince {
+            from: since.head.clone(),
+            commits: since.count,
+            rewritten: since.rewritten,
+            shown: true,
+        },
+    };
     let (label, action) = if since.rewritten {
-        let request = since_request(since, branch, BranchComparisonMode::TipToTip);
         (
             format!(
                 "Changes since your last review ({} was rewritten)",
                 branch.display
             ),
-            Ok(Action::Start(request)),
+            Ok(new_since()),
         )
     } else if since.count == 0 {
         (
@@ -369,11 +385,7 @@ fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuIt
         };
         (
             format!("New since your last review ({} {commits})", since.count),
-            Ok(Action::Start(since_request(
-                since,
-                branch,
-                BranchComparisonMode::MergeBase,
-            ))),
+            Ok(new_since()),
         )
     };
     MenuItem {
@@ -382,20 +394,6 @@ fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuIt
         label,
         action,
     }
-}
-
-fn since_request(since: &Since, branch: &Branch, mode: BranchComparisonMode) -> BranchRequest {
-    BranchRequest::new(
-        PinnedRevision::new(since.head.clone(), since.head.clone()),
-        PinnedRevision::new(branch.display.clone(), since.tip.clone()),
-        mode,
-    )
-    .with_on(Some(branch.display.clone()))
-    .with_shape(Some(ReviewShape {
-        preset: ReviewPreset::Since,
-        oldest: None,
-        reviewed_on: Some(since.reviewed_on.clone()),
-    }))
 }
 
 /// Whether `url` is the address of pull request `number` of `repository`
@@ -1037,6 +1035,7 @@ impl Proofread {
         match action {
             Action::Start(request) => self.show_branch(request, cx),
             Action::Pull(address) => self.submit_pull_request(address, window, cx),
+            Action::NewSince { branch, since } => self.review_new_since(&branch, since, window, cx),
             Action::Branch(name) => {
                 let tip = self
                     .local

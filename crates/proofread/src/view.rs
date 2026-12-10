@@ -1767,16 +1767,26 @@ impl Proofread {
                 let Some(branch) = self.review.branch.as_mut() else {
                     return;
                 };
-                if branch.request() != &request {
+                // With the scope on, the review's own comparison is read
+                // first and kept; the narrower one is shown.
+                if branch.awaits_own(&request) {
+                    branch.keep_own(*review);
+                    self.read_branch(cx);
                     return;
                 }
+                if branch.shown_request() != request {
+                    return;
+                }
+                let own = branch.request().clone();
                 let review = *review;
                 let shown = review.comparison().clone();
                 branch.ready(review);
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
-                self.finish_branch_resume(&request, cx);
+                self.finish_branch_resume(&own, cx);
+                self.reveal_after_read(cx);
+                self.continue_new_since(cx);
                 self.note_review(cx);
                 cx.notify();
             }
@@ -1784,11 +1794,12 @@ impl Proofread {
                 let Some(branch) = self.review.branch.as_mut() else {
                     return;
                 };
-                if branch.request() != &request {
+                if branch.shown_request() != request && !branch.awaits_own(&request) {
                     return;
                 }
+                let own = branch.request().clone();
                 branch.failed();
-                self.fail_branch_resume(&request, &message, cx);
+                self.fail_branch_resume(&own, &message, cx);
                 self.detail
                     .update(cx, |detail, cx| detail.show_problem(message, cx));
                 cx.notify();
@@ -1835,16 +1846,16 @@ impl Proofread {
                 // re-enter the source (and drop the reviewer's own scope).
                 self.observed_repository = identity;
                 self.pending_ref_tip = None;
-                if let Some(request) = self
+                if let Some((request, since)) = self
                     .review
                     .branch
                     .as_ref()
-                    .map(|branch| branch.request().clone())
+                    .map(|branch| (branch.request().clone(), branch.since().cloned()))
                 {
                     // A branch comparison is pinned to commits, so a checkout
                     // cannot change what it shows; its read was dropped with the
                     // old context and is simply asked for again.
-                    self.start_branch(request, cx);
+                    self.start_branch(request, since, cx);
                 } else if let Some(selected) = self.selected.clone() {
                     if still_listed {
                         // The selection is still a commit of the rows shown. The
@@ -2128,15 +2139,23 @@ impl Proofread {
     /// shown: asking again for the comparison on screen, or on its way, changes
     /// nothing, and a failed one is read again.
     fn show_branch(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
+        self.show_branch_since(request, None, cx);
+    }
+
+    /// Show one branch review, offering, or narrowed to, what is new since the
+    /// reviewer last read it.
+    pub(crate) fn show_branch_since(
+        &mut self,
+        request: BranchRequest,
+        since: Option<proofread_workspace_store::SavedSince>,
+        cx: &mut Context<Self>,
+    ) {
         if self.active != Some(ActiveSource::Local) {
             return;
         }
-        if self
-            .review
-            .branch
-            .as_ref()
-            .is_some_and(|branch| branch.request() == &request && branch.is_current())
-        {
+        if self.review.branch.as_ref().is_some_and(|branch| {
+            branch.request() == &request && branch.since() == since.as_ref() && branch.is_current()
+        }) {
             return;
         }
         if self.review.branch.is_none() {
@@ -2148,20 +2167,47 @@ impl Proofread {
         self.local_description = None;
         self.local_outcome = None;
         self.local.update(cx, |local, _| local.cancel_commit());
-        self.start_branch(request, cx);
+        self.start_branch(request, since, cx);
     }
 
     /// Read the branch comparison again, whatever was on screen.
-    fn start_branch(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
+    fn start_branch(
+        &mut self,
+        request: BranchRequest,
+        since: Option<proofread_workspace_store::SavedSince>,
+        cx: &mut Context<Self>,
+    ) {
         // A read of the review itself supersedes an update still being read.
         self.cancel_update();
-        let id = request.comparison_id();
+        let mut review = BranchReview::preparing(request, since);
+        // The review's own comparison, already read, stays when only the scope
+        // changes.
+        if let Some(own) = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|branch| branch.request() == review.request())
+            .and_then(|branch| branch.own_comparison())
+        {
+            review.keep_own(own.clone());
+        }
+        let id = review.shown_request().comparison_id();
         self.selected = Some(id.clone());
         self.review.leave_group();
-        let review = BranchReview::preparing(request.clone());
         self.review.branch = Some(review);
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
+        self.read_branch(cx);
+        self.note_review(cx);
+        cx.notify();
+    }
+
+    /// Ask for the branch review's next read: its own comparison, or, once
+    /// that is kept, the scope's.
+    pub(crate) fn read_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.review.branch.as_ref().map(BranchReview::next_read) else {
+            return;
+        };
         let started = self
             .local
             .update(cx, |local, cx| local.request_branch(request, cx));
@@ -2174,8 +2220,6 @@ impl Proofread {
             self.detail
                 .update(cx, |detail, cx| detail.show_problem(problem, cx));
         }
-        self.note_review(cx);
-        cx.notify();
     }
 
     /// Compare the same two pinned revisions in another mode.
@@ -2184,7 +2228,34 @@ impl Proofread {
             return;
         };
         let request = branch.request().in_mode(mode);
-        self.show_branch(request, cx);
+        // A mode is a way to read the whole review: the scope stays offered.
+        let since = branch
+            .since()
+            .cloned()
+            .map(|since| proofread_workspace_store::SavedSince {
+                shown: false,
+                ..since
+            });
+        self.show_branch_since(request, since, cx);
+    }
+
+    /// Show the whole review, or only what is new since the last read.
+    pub(crate) fn set_review_scope(&mut self, new_only: bool, cx: &mut Context<Self>) {
+        let Some(branch) = self.review.branch.as_ref() else {
+            return;
+        };
+        let Some(since) = branch.since() else {
+            return;
+        };
+        if since.shown == new_only {
+            return;
+        }
+        let since = proofread_workspace_store::SavedSince {
+            shown: new_only,
+            ..since.clone()
+        };
+        let request = branch.request().clone();
+        self.show_branch_since(request, Some(since), cx);
     }
 
     /// Switch between the merge-base and the tip-to-tip comparison.

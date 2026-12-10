@@ -2929,6 +2929,113 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
         .expect("the resumed review");
 }
 
+/// Rewrite the saved review of the workspace file with `edit`, as a run of
+/// another build would have left it.
+fn edit_saved_review(root: &Root, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = root.state_file();
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("the state file"))
+            .expect("the state file is JSON");
+    edit(document.get_mut("review").expect("a saved review"));
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).expect("JSON"))
+        .expect("write the state file");
+}
+
+/// A branch review narrowed to what is new since the last read reopens narrowed
+/// after a restart: the scope is part of the review's window state.
+#[gpui_kit::test]
+fn a_scoped_branch_review_reopens_scoped_after_a_restart(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    cx.run_until_parked();
+    // What *New since your last review* does: Update review, then the scope.
+    let later = reading.commit_on("topic", "Add a later file", &[("later.md", "later\n")]);
+    support::run_command_via(cx, handle, "Check for a newer revision");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-notice").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx)
+    })
+    .expect("update the review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-scope/new").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-scope/new", cx)
+    })
+    .expect("only what is new");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+    });
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window
+            .try_find("proofread-review-scope/new")
+            .is_some_and(|new| new.checked() == Some(true))
+            && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-scope/new").as_deref(),
+                Some("New since your last read (1 commit)")
+            );
+            assert_eq!(
+                label_of(window, "proofread-branch-feature").as_deref(),
+                Some(format!("Feature topic · {}", short(&later)).as_str()),
+                "the review itself is the whole branch at its tip"
+            );
+            assert!(sees_part(window, "later.md"));
+            assert!(!sees_part(window, "src/extra.rs"), "nothing read before");
+        })
+        .expect("the scoped review");
+}
+
+/// A separate since-review saved by the earlier build, pinned from the old
+/// head's id, still opens: no new ones are made, and old ones are not lost.
+#[gpui_kit::test]
+fn a_since_review_saved_by_the_earlier_build_still_opens(cx: &mut TestAppContext) {
+    let reading = reading();
+    let first = reading.topic_tip;
+    reading.commit_on("topic", "Add a later file", &[("later.md", "later\n")]);
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    cx.run_until_parked();
+    edit_saved_review(&root, |review| {
+        let branch = &mut review["branch"];
+        branch["target"] = serde_json::json!({
+            "name": first.to_string(),
+            "id": first.to_string(),
+        });
+        branch["on"] = serde_json::json!("topic");
+        branch["shape"] = serde_json::json!({ "kind": "since", "reviewed_on": "9 Dec" });
+        review["place"] = serde_json::Value::Null;
+    });
+
+    let (mut restarted, handle) = restart(cx, &root);
+    let title = format!("since {} on topic", short(&first));
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
+            && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees_part(window, "later.md"));
+            assert!(
+                window.try_find("proofread-review-scope/new").is_none(),
+                "a review pinned from an id has no scope to offer"
+            );
+        })
+        .expect("the earlier since-review");
+}
+
 #[gpui_kit::test]
 fn a_clean_close_resumes_the_same_place_in_a_smaller_window(cx: &mut TestAppContext) {
     let reading = reading();

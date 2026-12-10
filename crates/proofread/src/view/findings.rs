@@ -31,13 +31,15 @@ impl Proofread {
     /// The draft of the review that is on screen, and only that one.
     pub(super) fn shown_scope(&self, cx: &App) -> Option<ReviewScope> {
         if let Some(branch) = &self.review.branch {
-            let ready = branch.ready_comparison()?;
+            // The review's own request names it, whatever scope is shown.
+            branch.ready_comparison()?;
+            let request = branch.request();
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
-            let key = branch_draft_key(&repository, ready.base().name(), ready.head().name());
+            let key = branch_draft_key(&repository, request.base().name(), request.head().name());
             return Some(ReviewScope {
                 key,
-                base_revision: ready.base().id().to_owned(),
-                head_revision: ready.head().id().to_owned(),
+                base_revision: request.base().id().to_owned(),
+                head_revision: request.head().id().to_owned(),
             });
         }
         if !matches!(self.active, Some(ActiveSource::Forge { .. })) || !self.files_navigator(cx) {

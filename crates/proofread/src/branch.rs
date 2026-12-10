@@ -20,7 +20,9 @@ use gpui_kit::{
 };
 use proofread_comparison::BranchComparison;
 use proofread_comparison::BranchComparisonMode;
+use proofread_comparison::PinnedRevision;
 use proofread_git::BranchRequest;
+use proofread_workspace_store::SavedSince;
 
 use crate::review_name::{self, ReviewKind};
 use crate::view::Proofread;
@@ -49,21 +51,90 @@ pub(crate) enum BranchState {
 /// where that request stands.
 pub(crate) struct BranchReview {
     request: BranchRequest,
+    /// What is new since the reviewer last read the branch, when the review
+    /// offers it, and whether only that is shown.
+    since: Option<SavedSince>,
+    /// The review's own comparison, once read: what the handoff, the facts and
+    /// an update compare against while the scope shows less.
+    own: Option<Box<BranchComparison>>,
     state: BranchState,
 }
 
 impl BranchReview {
     /// A review whose comparison has been requested and not yet answered.
-    pub(crate) fn preparing(request: BranchRequest) -> Self {
+    pub(crate) fn preparing(request: BranchRequest, since: Option<SavedSince>) -> Self {
         Self {
             request,
+            since,
+            own: None,
             state: BranchState::Preparing,
         }
     }
 
-    /// The pinned request: both revisions and the mode.
+    /// Whether only what is new is shown.
+    pub(crate) fn scoped(&self) -> bool {
+        self.since.as_ref().is_some_and(|since| since.shown)
+    }
+
+    /// The review's own comparison, read with the scope on: kept beside the
+    /// narrower one on screen.
+    pub(crate) fn keep_own(&mut self, own: BranchComparison) {
+        self.own = Some(Box::new(own));
+    }
+
+    /// The review's own comparison, whatever scope is shown, once read.
+    pub(crate) fn own_comparison(&self) -> Option<&BranchComparison> {
+        if self.scoped() {
+            self.own.as_deref()
+        } else {
+            self.ready_comparison()
+        }
+    }
+
+    /// The comparison to read next: with the scope on, the review's own comes
+    /// first, then the narrower one that is shown.
+    pub(crate) fn next_read(&self) -> BranchRequest {
+        if self.scoped() && self.own.is_none() {
+            self.request.clone()
+        } else {
+            self.shown_request()
+        }
+    }
+
+    /// Whether `request` answers the review's own read that comes before the
+    /// scope's.
+    pub(crate) fn awaits_own(&self, request: &BranchRequest) -> bool {
+        self.scoped() && self.own.is_none() && &self.request == request
+    }
+
+    /// The pinned request: both revisions and the mode. It is the review's
+    /// identity and what is saved, whatever scope is shown.
     pub(crate) fn request(&self) -> &BranchRequest {
         &self.request
+    }
+
+    /// What is new since the last read, when the review offers it.
+    pub(crate) fn since(&self) -> Option<&SavedSince> {
+        self.since.as_ref()
+    }
+
+    /// The comparison that is read and shown: the review's own, or, with the
+    /// scope on, the head that was last read to the review's head. A branch
+    /// that was rewritten has no "on top of", so the two are compared tip to
+    /// tip.
+    pub(crate) fn shown_request(&self) -> BranchRequest {
+        match self.since.as_ref().filter(|since| since.shown) {
+            Some(since) => BranchRequest::new(
+                PinnedRevision::new(since.from.clone(), since.from.clone()),
+                self.request.head().clone(),
+                if since.rewritten {
+                    BranchComparisonMode::TipToTip
+                } else {
+                    BranchComparisonMode::MergeBase
+                },
+            ),
+            None => self.request.clone(),
+        }
     }
 
     /// Whether the comparison is on screen or on its way, so asking for it
@@ -113,6 +184,47 @@ fn mode_choice(
             BranchComparisonMode::TipToTip => "The two tips exactly as they stand",
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_branch_mode(mode, cx)))
+}
+
+/// The scope control: the whole review, or only what is new since the
+/// reviewer last read the branch. Shown only when the review offers it.
+fn scope_choices(since: &SavedSince, cx: &mut Context<Proofread>) -> AnyElement {
+    let new_label = if since.rewritten {
+        "New since your last read (branch was rewritten)".to_owned()
+    } else if since.commits == 1 {
+        "New since your last read (1 commit)".to_owned()
+    } else {
+        format!("New since your last read ({} commits)", since.commits)
+    };
+    let new_tooltip = if since.rewritten {
+        "The branch was rewritten since your last read: its old head and its tip, as they stand"
+    } else {
+        "Only the commits added since the head you last read"
+    };
+    ButtonGroup::new("proofread-review-scope")
+        .compact()
+        .outline()
+        .child(
+            Button::new("proofread-review-scope/all")
+                .xsmall()
+                .label("All changes")
+                .selected(!since.shown)
+                .tooltip("The whole review")
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_review_scope(false, cx)),
+                ),
+        )
+        .child(
+            Button::new("proofread-review-scope/new")
+                .xsmall()
+                .label(new_label)
+                .selected(since.shown)
+                .tooltip(new_tooltip)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_review_scope(true, cx)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// One labelled fact of the band, readable as a single accessible line.
@@ -228,7 +340,7 @@ pub(crate) fn header_identity(
     let kind = review_kind(request);
     let title = review_name::title(&kind);
     // The line that says more than the title: what the commits are.
-    let line = review.ready_comparison().and_then(|ready| {
+    let line = review.own_comparison().and_then(|ready| {
         let facts = review_name::facts_of(ready.commits(), ready.commits_truncated());
         review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx))
     });
@@ -334,6 +446,7 @@ pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
 /// the work. The feature's commits are in the list column, under "more".
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
     let request = review.request();
+    let scope = review.since().map(|since| scope_choices(since, cx));
     let check = crate::view::check_button(None, cx);
     let theme = cx.theme();
     let mode = request.mode();
@@ -451,6 +564,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                 .items_center()
                 .gap_x_3()
                 .gap_y_1()
+                .children(scope)
                 .child(
                     div()
                         .id("proofread-comparison-target")

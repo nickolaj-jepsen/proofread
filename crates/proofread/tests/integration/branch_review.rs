@@ -277,10 +277,11 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
 
 /// Whether a row of the changed-file list names this path.
 fn list_names(window: &gpui_kit::Window, path: &str) -> bool {
-    window
-        .find_all_by_role(Role::ListItem)
-        .iter()
-        .any(|row| row.label().is_some_and(|label| label.ends_with(path)))
+    window.find_all_by_role(Role::ListItem).iter().any(|row| {
+        // A row's name may go on to say more: ", changed since your last read".
+        row.label()
+            .is_some_and(|label| label.ends_with(path) || label.contains(&format!("{path}, ")))
+    })
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -2458,6 +2459,17 @@ fn review_topic_from_menu(
     fixture: &Branched,
     with_finding: bool,
 ) {
+    review_topic_writing(cx, handle, fixture, with_finding.then_some(2));
+}
+
+/// [`review_topic_from_menu`], writing the finding from entry `finding` of the
+/// Finding menu: 0 on the selected line, 2 on the whole change.
+fn review_topic_writing(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    fixture: &Branched,
+    finding: Option<usize>,
+) {
     open_menu_listing(
         cx,
         handle,
@@ -2473,9 +2485,11 @@ fn review_topic_from_menu(
         label_of(window, "proofread-branch-title").as_deref() == Some("topic into main")
             && label_of(window, "proofread-file-indicator").is_some()
     });
-    if with_finding {
-        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-            .expect("choose the whole change from the Finding menu");
+    if let Some(entry) = finding {
+        cx.update_window(handle, |_, window, cx| {
+            support::finding_menu(window, cx, entry)
+        })
+        .expect("choose where to write from the Finding menu");
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2508,12 +2522,25 @@ fn restart_on_repository(
     (again, handle)
 }
 
+/// The scope control of the review on screen: whether *New since your last
+/// read* is on, and what it says.
+fn scope_on(window: &gpui_kit::Window) -> Option<(bool, String)> {
+    let new = window.try_find("proofread-review-scope/new")?;
+    Some((new.checked() == Some(true), new.label()?.to_owned()))
+}
+
+/// *New since your last review* updates the branch's own review to the tip and
+/// narrows it to what is new: one draft, one picker row, the finding kept, and
+/// only the new commits' files while the scope is on.
 #[gpui_kit::test]
-fn new_since_your_last_review_opens_a_review_of_exactly_the_new_commits(cx: &mut TestAppContext) {
+fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppContext) {
     let fixture = branched();
     let root = state_root();
     let handle = open_branched_with_state(cx, &fixture, root.path());
-    review_topic_from_menu(cx, handle, &fixture, true);
+    // A line finding on the review's first file, which the scope leaves out.
+    review_topic_writing(cx, handle, &fixture, Some(0));
+    let drafts = draft_files(root.path());
+    assert_eq!(drafts.len(), 1, "the branch review's draft: {drafts:?}");
     let t3 = push_commit(
         &fixture,
         "refs/heads/topic",
@@ -2543,30 +2570,126 @@ fn new_since_your_last_review_opens_a_review_of_exactly_the_new_commits(cx: &mut
         cx,
         handle,
         "proofread-review-preset/since",
-        &format!("since {} on topic", short(&fixture.t2)),
-        &format!("Target {} · {}", short(&fixture.t2), short(&fixture.t2)),
+        "topic into main",
+        &format!("Target main · {}", short(&fixture.main_tip)),
         &format!("Feature topic · {}", short(&t4)),
     );
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-review-detail")
-            .is_some_and(|detail| detail.starts_with("2 new commits since you reviewed on "))
+        scope_on(window).is_some_and(|(on, _)| on)
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
     render_settled(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-branch-mode/merge-base").checked(),
-            Some(true)
+            scope_on(window),
+            Some((true, "New since your last read (2 commits)".to_owned()))
+        );
+        assert_eq!(
+            window.find("proofread-review-scope/all").checked(),
+            Some(false)
         );
         assert!(
             list_names(window, "t3.txt") && list_names(window, "t4.txt"),
             "the two new commits' files"
         );
-        assert!(!list_names(window, "t2.txt"), "and nothing of the review");
+        assert!(!list_names(window, "t2.txt"), "and nothing reviewed before");
+        assert!(
+            visible_label(window, "Findings · 1"),
+            "the branch review's own draft, with its finding"
+        );
     })
-    .expect("the review of what is new");
+    .expect("the scoped review");
+    let rows = picker_started_rows(cx, handle);
+    assert_eq!(
+        rows.iter().filter(|row| row.contains("topic")).count(),
+        1,
+        "one review of the branch: {rows:?}"
+    );
+
+    // It ran as Update review: the same draft, the update's record and its
+    // markers, and the review itself is the whole branch.
+    assert_eq!(
+        draft_files(root.path()),
+        drafts,
+        "the same draft, and no other"
+    );
+    cx.update_window(handle, |_, window, _| {
+        let summary = label_of(window, "proofread-update-summary").unwrap_or_default();
+        assert!(
+            summary.starts_with(&format!(
+                "Updated · feature {} → {}",
+                short(&fixture.t2),
+                short(&t4)
+            )),
+            "the update's record: {summary:?}"
+        );
+    })
+    .expect("the update's record");
+    cx.run_until_parked();
+    let saved = saved_review(root.path());
+    assert!(!saved["update"].is_null(), "the update is saved: {saved}");
+
+    // D7: the finding on a file outside the scope stays listed, and choosing
+    // it shows all changes, where its file is.
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
+        .expect("open the Findings tab");
+    render_settled(cx, handle);
+    let row = cx
+        .update_window(handle, |_, window, _| {
+            let rows = support::finding_rows(window);
+            assert_eq!(rows.len(), 1, "the finding is listed: {rows:?}");
+            rows[0].0.clone()
+        })
+        .expect("the Findings tab");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-finding-row/{row}"), cx);
+    })
+    .expect("choose the finding");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-review-scope/all").checked() == Some(true)
+            && label_of(window, "proofread-file-indicator").is_some_and(|at| at.ends_with(" of 4"))
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !visible_label(window, "nothing to scroll to"),
+            "the finding is reachable"
+        );
+    })
+    .expect("the finding's place");
 }
 
+/// The files of the drafts kept under the state directory `root`.
+fn draft_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root.join("state/drafts"), &mut files);
+    files.sort();
+    files
+}
+
+/// The review the workspace file under `root` records.
+fn saved_review(root: &Path) -> serde_json::Value {
+    let bytes = std::fs::read(root.join("state/workspace.json")).expect("the workspace file");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the workspace file is JSON");
+    document["review"].take()
+}
+
+/// A branch that was rewritten since the last review has no "on top of": the
+/// scope compares the old head with the tip as they stand, and says why.
 #[gpui_kit::test]
 fn an_amended_branch_reads_as_rewritten_and_is_compared_tip_to_tip(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -2602,15 +2725,25 @@ fn an_amended_branch_reads_as_rewritten_and_is_compared_tip_to_tip(cx: &mut Test
         cx,
         handle,
         "proofread-review-preset/since",
-        &format!("since {} on topic", short(&fixture.t2)),
-        &format!("Target {} · {}", short(&fixture.t2), short(&fixture.t2)),
+        "topic into main",
+        &format!("Target main · {}", short(&fixture.main_tip)),
         &format!("Feature topic · {}", short(&amended)),
     );
+    settle_until(cx, handle, |window, _| {
+        scope_on(window).is_some_and(|(on, _)| on)
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    render_settled(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
-            Some(true)
+            scope_on(window),
+            Some((
+                true,
+                "New since your last read (branch was rewritten)".to_owned()
+            ))
         );
+        // Tip to tip: the old head's file is gone and the new one is there.
+        assert!(list_names(window, "t2.txt") && list_names(window, "t2b.txt"));
     })
     .expect("compared tip to tip");
 }

@@ -82,6 +82,11 @@ pub(super) struct OpenReview {
     pub(super) revisions: crate::revisions::Revisions,
     /// The update that was asked for and has not been applied yet.
     pub(super) pending_update: Option<super::revisions::PendingUpdate>,
+    /// *New since your last review* was chosen: once the review is read, it
+    /// is updated to the branch's tip and the scope is turned on.
+    pub(super) new_since: bool,
+    /// A finding chosen outside the scope, revealed once all changes are read.
+    pub(super) reveal_after_read: Option<proofread_review::FindingId>,
     /// The branch comparison on screen, when the reviewer is reading a branch
     /// rather than a commit. Its pinned revisions, not any branch name, say
     /// what is shown.
@@ -130,6 +135,8 @@ impl OpenReview {
             committed_review: None,
             revisions: crate::revisions::Revisions::default(),
             pending_update: None,
+            new_since: false,
+            reveal_after_read: None,
             branch: None,
             branch_target: None,
             before_branch: None,

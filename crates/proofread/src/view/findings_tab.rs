@@ -311,6 +311,20 @@ impl Proofread {
         let shown = self
             .detail
             .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
+        // A finding outside the scope is still the review's: all changes are
+        // shown, and it is revealed there once they are read (D7).
+        if !shown
+            && self
+                .review
+                .branch
+                .as_ref()
+                .is_some_and(crate::branch::BranchReview::scoped)
+        {
+            self.review.reveal_after_read = Some(id.clone());
+            self.review.findings.clear_notice();
+            self.set_review_scope(false, cx);
+            return true;
+        }
         if shown {
             self.review.findings.clear_notice();
         } else {
@@ -322,6 +336,26 @@ impl Proofread {
         }
         cx.notify();
         shown
+    }
+
+    /// Reveal the finding chosen outside the scope, now that all changes are
+    /// read.
+    pub(super) fn reveal_after_read(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.review.reveal_after_read.take() else {
+            return;
+        };
+        let Some(finding) = self
+            .review
+            .findings
+            .draft()
+            .and_then(|draft| draft.finding(&id))
+            .cloned()
+        else {
+            return;
+        };
+        self.review.column.findings.reveal(&id);
+        self.detail
+            .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
     }
 
     /// `f`: the next finding after the chosen one, in the order the tab lists

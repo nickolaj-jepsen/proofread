@@ -152,7 +152,7 @@ impl Proofread {
         request: &BranchRequest,
     ) -> Option<proofread_comparison::ReviewFacts> {
         request.shape()?;
-        if let Some(ready) = branch.ready_comparison() {
+        if let Some(ready) = branch.own_comparison() {
             return Some(crate::review_name::facts_of(
                 ready.commits(),
                 ready.commits_truncated(),
@@ -176,7 +176,7 @@ impl Proofread {
         if let Some(branch) = &self.review.branch {
             let request = branch.request();
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
-            let place = self.current_place(&request.comparison_id(), cx);
+            let place = self.current_place(&branch.shown_request().comparison_id(), cx);
             let revision = |pin: &PinnedRevision| SavedRevision::new(pin.name(), pin.id());
             return SavedReview::new(
                 SavedSubject::Branch(SavedBranch {
@@ -194,6 +194,7 @@ impl Proofread {
                 review
                     .with_update(self.saved_update())
                     .with_tab(Some(self.review.column.tab.token()))
+                    .with_since(branch.since().cloned())
             });
         }
         if matches!(self.active, Some(ActiveSource::Forge { .. })) {
@@ -351,6 +352,7 @@ impl Proofread {
             return;
         };
         let place = resume.review.place().clone();
+        let since = resume.review.since().cloned();
         enum Repository {
             Waiting,
             Gone(String),
@@ -389,7 +391,7 @@ impl Proofread {
                     resume.phase = Phase::Reading;
                 }
                 self.land_on_saved_place(&place, cx);
-                self.show_branch(request, cx);
+                self.show_branch_since(request, since, cx);
             }
         }
     }

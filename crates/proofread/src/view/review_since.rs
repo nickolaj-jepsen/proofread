@@ -13,6 +13,16 @@ use proofread_workspace_store::{SavedBranch, SavedSubject};
 
 use super::*;
 
+/// Which review *New since your last review* updates.
+enum Found {
+    /// The branch's review on screen.
+    Open,
+    /// Its newest saved review.
+    Saved(Box<KnownReview>),
+    /// None: a new review, into the default branch.
+    New(BranchRequest),
+}
+
 /// What a branch gained since the reviewer's last review of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Since {
@@ -255,6 +265,89 @@ impl Proofread {
                 }
             }
         }
+    }
+
+    /// *New since your last review*: Update review on the branch's own review
+    /// (`branch` is a full name), then the scope on. The review on screen, or
+    /// else the newest saved one of the branch, is that review, with its own
+    /// target and mode; it is opened first when it is not on screen. Only a
+    /// branch with no review of its own gets a new one, into the default
+    /// branch at both tips. No separate review is made.
+    pub(super) fn review_new_since(
+        &mut self,
+        branch: &str,
+        since: proofread_workspace_store::SavedSince,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = {
+            let local = self.local.read(cx);
+            let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
+                return;
+            };
+            let find = |name: &str| catalog.refs().iter().find(|tip| tip.name() == name);
+            let Some(feature) = find(branch) else {
+                return;
+            };
+            let display = feature.display();
+            let pin = |tip: &RefTip| PinnedRevision::new(tip.display(), tip.oid());
+            let own = |request: &BranchRequest| {
+                request.head().name() == display
+                    && request.shape().is_none_or(|shape| {
+                        shape.preset != proofread_comparison::ReviewPreset::Since
+                    })
+            };
+            if self
+                .review
+                .branch
+                .as_ref()
+                .is_some_and(|open| own(open.request()))
+            {
+                Found::Open
+            } else if let Some(known) = self.newest_review_of(summary.id().as_str(), &display) {
+                Found::Saved(Box::new(known))
+            } else if let Some(target) = catalog.default_branch().and_then(find) {
+                Found::New(BranchRequest::new(
+                    pin(target),
+                    pin(feature),
+                    BranchComparisonMode::MergeBase,
+                ))
+            } else {
+                return;
+            }
+        };
+        match found {
+            Found::Open => {
+                self.review.new_since = true;
+                self.continue_new_since(cx);
+            }
+            Found::Saved(known) => {
+                self.replace_review(*known, window, cx);
+                self.review.new_since = true;
+            }
+            Found::New(request) => self.show_branch_since(request, Some(since), cx),
+        }
+    }
+
+    /// The newest saved review of the branch `display` in `repository` that
+    /// can be reopened, other than an earlier build's since-review.
+    fn newest_review_of(&self, repository: &str, display: &str) -> Option<KnownReview> {
+        self.reviews
+            .known()
+            .iter()
+            .filter(|known| known.unopenable.is_none() && known.worktree.is_some())
+            .filter(|known| match known.review.subject() {
+                SavedSubject::Branch(saved) => {
+                    saved.repository == repository
+                        && saved.feature.name() == display
+                        && saved.shape.as_ref().is_none_or(|shape| {
+                            shape.preset != proofread_comparison::ReviewPreset::Since
+                        })
+                }
+                SavedSubject::PullRequest(_) => false,
+            })
+            .max_by_key(|known| known.touched)
+            .cloned()
     }
 
     /// The read of `branch` in the open repository.
