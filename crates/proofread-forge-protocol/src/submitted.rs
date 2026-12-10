@@ -37,7 +37,10 @@ impl CreatedReview {
 
 /// Reads a provider's description of the review the forge created; the answer
 /// must echo `request`'s generation and provider.
-pub fn translate_submitted(value: &Value, request: &Request) -> Result<CreatedReview, String> {
+pub(crate) fn translate_submitted(
+    value: &Value,
+    request: &Request,
+) -> Result<CreatedReview, String> {
     let at = "the created review";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "submitted"], at)?;

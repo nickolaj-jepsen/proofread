@@ -116,7 +116,7 @@ pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 /// host fetched for this request. A value that does not match the contract is
 /// refused with a message naming where it was wrong; nothing is truncated or
 /// guessed.
-pub fn translate_reviews(
+pub(crate) fn translate_reviews(
     value: &Value,
     request: &Request,
     title: &str,

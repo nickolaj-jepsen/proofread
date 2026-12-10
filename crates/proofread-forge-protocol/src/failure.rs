@@ -9,7 +9,7 @@ use crate::fields::text;
 use crate::value::{Request, Value, as_object, as_string, echo, field, only};
 
 /// The schema of an answer that says why the provider cannot supply a review.
-pub const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
+pub(crate) const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
 
 /// The longest failure message a provider may supply.
 const MAX_FAILURE_MESSAGE: usize = 600;
@@ -87,7 +87,7 @@ impl ForgeFailure {
 
 /// Reads a provider's failure; the answer must echo `request`'s generation and
 /// provider.
-pub fn translate_failure(value: &Value, request: &Request) -> Result<ForgeFailure, String> {
+pub(crate) fn translate_failure(value: &Value, request: &Request) -> Result<ForgeFailure, String> {
     let fields = as_object(value, "the failure")?;
     only(
         fields,

@@ -4,13 +4,13 @@
 use crate::value::{Value, as_string, describe, field};
 
 /// The longest name of a revision (a branch, a tag) an answer may carry.
-pub const MAX_REVISION_NAME: usize = 120;
+pub(crate) const MAX_REVISION_NAME: usize = 120;
 
 /// The longest id of a revision or a commit an answer may carry.
 pub const MAX_REVISION_ID: usize = 64;
 
 /// The longest path of a file an answer may name.
-pub const MAX_PATH: usize = 200;
+pub(crate) const MAX_PATH: usize = 200;
 
 /// The longest origin-relative path a request may go to.
 const MAX_REQUEST_PATH: usize = 2048;
@@ -24,7 +24,7 @@ const MAX_BODY: usize = 8_000;
 
 /// A bounded identity: letters, digits and a few separators, starting with a
 /// letter or digit.
-pub fn identity(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
+pub(crate) fn identity(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.chars().count() > max || !is_identity(value) {
         return Err(format!(
@@ -36,7 +36,7 @@ pub fn identity(value: &Value, name: &str, at: &str, max: usize) -> Result<Strin
 }
 
 /// Printable text of at most `max` characters, trimmed, that is not empty.
-pub fn text(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
+pub(crate) fn text(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     let trimmed = value.trim();
     if trimmed.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
@@ -61,7 +61,7 @@ pub fn is_identity(value: &str) -> bool {
 }
 
 /// The field `name` when it is present and not null.
-pub fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+pub(crate) fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     fields
         .iter()
         .find(|(key, _)| key == name)
@@ -71,7 +71,7 @@ pub fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Val
 
 /// The field `name`: a non-empty, untrimmed single line of at most `max`
 /// characters with no control characters.
-pub fn short_text(
+pub(crate) fn short_text(
     fields: &[(String, Value)],
     name: &str,
     at: &str,
@@ -87,7 +87,7 @@ pub fn short_text(
 }
 
 /// A boolean.
-pub fn flag(value: &Value, name: &str) -> Result<bool, String> {
+pub(crate) fn flag(value: &Value, name: &str) -> Result<bool, String> {
     match value {
         Value::Boolean(flag) => Ok(*flag),
         other => Err(format!(
@@ -98,7 +98,7 @@ pub fn flag(value: &Value, name: &str) -> Result<bool, String> {
 }
 
 /// A non-empty single line of printable text.
-pub fn one_line(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
+pub(crate) fn one_line(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(format!(
@@ -109,7 +109,7 @@ pub fn one_line(value: &Value, name: &str, at: &str, max: usize) -> Result<Strin
 }
 
 /// Printable text that may span lines, as a comment body does.
-pub fn body_text(value: &Value, at: &str) -> Result<String, String> {
+pub(crate) fn body_text(value: &Value, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} body"))?;
     if value.chars().count() > MAX_BODY
         || value
@@ -124,7 +124,7 @@ pub fn body_text(value: &Value, at: &str) -> Result<String, String> {
 }
 
 /// Whether `accept` is a plain media type a provider may ask for.
-pub fn is_media_type(accept: &str) -> bool {
+pub(crate) fn is_media_type(accept: &str) -> bool {
     !accept.is_empty()
         && accept.len() <= MAX_ACCEPT
         && accept.chars().all(|ch| {
@@ -137,7 +137,7 @@ pub fn is_media_type(accept: &str) -> bool {
 }
 
 /// Whether `path` stays on the provider's own API origin.
-pub fn validate_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_path(path: &str) -> Result<(), String> {
     if path.len() > MAX_REQUEST_PATH {
         return Err("the path is too long".to_owned());
     }

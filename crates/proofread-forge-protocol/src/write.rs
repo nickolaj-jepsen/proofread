@@ -117,7 +117,7 @@ fn carries(value: &serde_json::Value, text: &str) -> bool {
 /// The answer must echo `request`'s generation and provider. When the request
 /// is a submission, the body is read back against what the reviewer selected
 /// (see [`ReviewWrite`]), and a body that is refused there is refused.
-pub fn translate_write(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
+pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
     let at = "the prepared request";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "write"], at)?;

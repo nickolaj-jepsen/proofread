@@ -16,7 +16,7 @@ use crate::fields::{body_text, optional, short_text};
 use crate::value::{Request, Value, as_object, as_string, echo, field, only};
 
 /// The schema of a provider's answer that describes a created comment.
-pub const COMMENT_SCHEMA: &str = "proofread.forge-comment/1";
+pub(crate) const COMMENT_SCHEMA: &str = "proofread.forge-comment/1";
 
 /// The longest author (or account) name a comment may carry.
 pub(crate) const MAX_AUTHOR: usize = 100;
@@ -52,7 +52,7 @@ pub(crate) fn comment_from(fields: &[(String, Value)], at: &str) -> Result<Threa
 /// Reads the description of the comment a forge created.
 ///
 /// The answer must echo `request`'s generation and provider.
-pub fn translate_comment(value: &Value, request: &Request) -> Result<ThreadComment, String> {
+pub(crate) fn translate_comment(value: &Value, request: &Request) -> Result<ThreadComment, String> {
     let at = "the created comment";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "comment"], at)?;

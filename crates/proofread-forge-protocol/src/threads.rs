@@ -33,7 +33,7 @@ use crate::value::{
 };
 
 /// The schema of a provider's answer with the discussion of a review.
-pub const THREADS_SCHEMA: &str = "proofread.forge-threads/1";
+pub(crate) const THREADS_SCHEMA: &str = "proofread.forge-threads/1";
 
 const MAX_LINE: f64 = 10_000_000.;
 
@@ -101,7 +101,7 @@ fn location(value: &Value, at: &str) -> Result<ThreadLocation, String> {
 ///
 /// The answer must echo `request`'s generation and provider and answer a
 /// request for the discussion of a review, which it then belongs to.
-pub fn translate_threads(value: &Value, request: &Request) -> Result<ThreadSet, String> {
+pub(crate) fn translate_threads(value: &Value, request: &Request) -> Result<ThreadSet, String> {
     let at = "the discussion";
     let fields = as_object(value, at)?;
     only(

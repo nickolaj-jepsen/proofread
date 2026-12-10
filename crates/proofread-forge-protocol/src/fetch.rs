@@ -16,10 +16,10 @@ use crate::fields::{is_media_type, validate_path};
 use crate::value::{Request, Value, as_object, echo, field, only};
 
 /// The schema of an answer that asks the host to make requests first.
-pub const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
+pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
 
 /// The most requests one fetch may carry.
-pub const MAX_REQUESTS_PER_ROUND: usize = 128;
+pub(crate) const MAX_REQUESTS_PER_ROUND: usize = 128;
 
 const MAX_ID: usize = 64;
 

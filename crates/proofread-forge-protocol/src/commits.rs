@@ -32,7 +32,7 @@ use crate::value::{
 };
 
 /// The schema of a provider's answer with the commits of a review.
-pub const COMMITS_SCHEMA: &str = "proofread.forge-commits/1";
+pub(crate) const COMMITS_SCHEMA: &str = "proofread.forge-commits/1";
 
 /// The most commits one answer may carry.
 pub const MAX_COMMITS: usize = 300;
