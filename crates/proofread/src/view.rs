@@ -93,6 +93,7 @@ mod reading;
 mod remote_sides;
 mod resume;
 mod review_header;
+mod review_menu;
 mod revisions;
 mod runs;
 mod sidebar;
@@ -5190,7 +5191,21 @@ impl Proofread {
                 let totals = self.detail.read(cx).change_totals();
                 let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
                 let continues = self.continuing_review(cx).is_some();
-                render_commit_metadata(description, &state, totals, copied, continues, cx)
+                let review = review_menu::review_menu_button(
+                    review_menu::commit_presets(description),
+                    cx.entity(),
+                );
+                render_commit_metadata(
+                    description,
+                    &state,
+                    totals,
+                    CommitCommands {
+                        copied,
+                        continues,
+                        review,
+                    },
+                    cx,
+                )
             }
             SelectedEntry::Branch => match &self.review.branch {
                 Some(branch) => branch::render_branch_band(branch, cx),
@@ -6055,6 +6070,16 @@ fn render_empty_body_with(
         .into_any_element()
 }
 
+/// What the commit band's first row offers besides the commit's identity.
+struct CommitCommands {
+    /// Whether this commit's id was just copied.
+    copied: bool,
+    /// Whether "Continue review" leads into a review in progress.
+    continues: bool,
+    /// The Review menu's button.
+    review: AnyElement,
+}
+
 /// The metadata band for a commit read from a repository.
 ///
 /// It is the same band the sample review uses — identity, attribution, subject,
@@ -6070,10 +6095,14 @@ fn render_commit_metadata(
     description: &CommitDescription,
     state: &LocalBandState,
     totals: Option<ChangeTotals>,
-    copied: bool,
-    continues: bool,
+    commands: CommitCommands,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let CommitCommands {
+        copied,
+        continues,
+        review,
+    } = commands;
     let metadata = description.metadata();
     let theme = cx.theme();
     let target = match state {
@@ -6211,10 +6240,13 @@ fn render_commit_metadata(
                             .child("Copied"),
                     )
                 })
-                // The commit's own command: a commit on a branch that has a
-                // review in progress leads back into that review.
+                // The commit's own commands, at the row's end: the reviews it
+                // can start and, on a branch with a review in progress, the
+                // way back into that review.
+                .child(div().flex_1())
+                .child(review)
                 .when(continues, |this| {
-                    this.child(div().flex_1()).child(
+                    this.child(
                         Button::new("proofread-continue-review")
                             .small()
                             .primary()

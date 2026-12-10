@@ -1506,3 +1506,186 @@ fn a_newer_revision_is_a_chip_in_the_header_and_nothing_else_on_screen_moves(
     })
     .expect("announced");
 }
+
+// ---------------------------------------------------------------------------
+// Reviews started from a commit
+// ---------------------------------------------------------------------------
+
+/// A state directory of the test's own, so the workspace and its drafts outlive
+/// the window and the next run reads them back.
+fn state_root() -> TempDir {
+    TempDir::new().expect("a temporary state directory")
+}
+
+fn open_with_state(cx: &mut TestAppContext, root: &Path) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let (handle, _view) = support::open_app(
+        cx,
+        support::Entry::State(
+            proofread::ExtensionSources::at(root.join("plugins"), root.join("data")),
+            Some(proofread::StateStore::at(root.join("state/workspace.json"))),
+        ),
+    );
+    handle
+}
+
+fn commit_row(oid: &git2::Oid) -> String {
+    format!(
+        "proofread-commit-row/{}",
+        proofread_git::commit_comparison_id(&oid.to_string())
+    )
+}
+
+/// Show one commit of the history by clicking its row, as a reviewer browses.
+fn click_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, oid: &git2::Oid, subject: &str) {
+    let row = commit_row(oid);
+    settle_until(cx, handle, |window, _| {
+        window.try_find(row.clone()).is_some()
+    });
+    cx.update_window(handle, |_, window, cx| window.click(row.clone(), cx))
+        .expect("click the commit");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-commit-subject").as_deref() == Some(subject)
+    });
+}
+
+/// Open the commit header's Review menu.
+fn open_review_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-menu", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .expect("open the Review menu");
+}
+
+/// Whether the review picker lists any review that was started.
+fn picker_lists_a_started_review(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
+    let listed = cx
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-review-switch", cx);
+            window.render_frame(cx);
+            window.elements().iter().any(|element| {
+                element.path().last().is_some_and(|id| {
+                    matches!(id, gpui_kit::ElementId::Name(name)
+                        if name.starts_with("proofread-review-choice/"))
+                })
+            })
+        })
+        .expect("open the review picker");
+    press_key(cx, handle, "escape");
+    listed
+}
+
+#[gpui_kit::test]
+fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let root = state_root();
+    let handle = open_with_state(cx, root.path());
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+
+    // The first commit has no parent: the menu says why it cannot review it
+    // alone, and choosing the item starts nothing.
+    click_commit(cx, handle, &fixture.root, "Open the workspace");
+    open_review_menu(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let item = window.find("proofread-review-preset/commit");
+        assert_eq!(
+            item.label(),
+            Some("This commit alone: it has no parent to compare with")
+        );
+        assert_eq!(
+            window.within("popup-menu").find(0usize).disabled(),
+            Some(true),
+            "unavailable"
+        );
+        window.click("proofread-review-preset/commit", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-branch-review").is_none());
+    })
+    .expect("the root commit's menu");
+    press_key(cx, handle, "escape");
+
+    // Browsing is only looking: a plain click starts no review (D1).
+    click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
+    assert!(
+        !picker_lists_a_started_review(cx, handle),
+        "clicking commits leaves no review in the picker"
+    );
+
+    // Review ▾ → This commit alone: its first parent to it, both pinned by id.
+    open_review_menu(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, "proofread-review-preset/commit").as_deref(),
+            Some("This commit alone")
+        );
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("choose This commit alone");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(
+                format!(
+                    "Feature {} · {}",
+                    fixture.topic_tip,
+                    short(&fixture.topic_tip)
+                )
+                .as_str()
+            ),
+            "the head is the commit, pinned by its full id"
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-target").as_deref(),
+            Some(format!("Target {} · {}", fixture.root, short(&fixture.root)).as_str()),
+            "the base is its first parent, pinned by its full id"
+        );
+    })
+    .expect("the commit's review");
+
+    // A finding on the whole change.
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Say why the feature is needed", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("write a finding");
+    settle_until(cx, handle, |window, _| {
+        visible_label(window, "Findings · 1")
+    });
+    cx.run_until_parked();
+    assert!(
+        picker_lists_a_started_review(cx, handle),
+        "the review is listed with the reviews that were started"
+    );
+
+    // The next run reopens the same review with its finding.
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, root.path());
+    settle_until(&mut restarted, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature").is_some_and(|label| {
+                label
+                    == format!(
+                        "Feature {} · {}",
+                        fixture.topic_tip,
+                        short(&fixture.topic_tip)
+                    )
+            })
+            && visible_label(window, "Findings · 1")
+    });
+}
