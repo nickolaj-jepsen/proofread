@@ -1032,20 +1032,30 @@ impl ForgeState {
         })
     }
 
-    /// Whether the reviewer has connected an account for `provider`.
+    /// Whether the reviewer has connected an account for `provider` that the
+    /// host would send to its API address now: one connected for that
+    /// address's origin.
     pub(crate) fn account_connected(&self, provider: &str) -> bool {
-        self.accounts
-            .as_ref()
-            .is_some_and(|accounts| accounts.is_connected(provider))
+        self.accounts.as_ref().is_some_and(|accounts| {
+            self.api_base(provider)
+                .is_some_and(|base| accounts.is_connected(provider, &base))
+        })
     }
 
-    /// Keeps `token` as `provider`'s account.
+    /// Keeps `token` as `provider`'s account, bound to the origin of the API
+    /// address the provider uses now; the host sends it nowhere else.
     pub(crate) fn connect_account(&self, provider: &str, token: &str) -> Result<(), String> {
-        if self.provider(provider).is_none() {
+        let Some(declared) = self.provider(provider) else {
             return Err("That provider is not loaded.".to_owned());
-        }
+        };
+        let Some(base) = self.api_base(provider) else {
+            return Err(format!(
+                "{} declared no API address, so there is nowhere to send an account's token.",
+                declared.title
+            ));
+        };
         match &self.accounts {
-            Some(accounts) => accounts.connect(provider, token),
+            Some(accounts) => accounts.connect(provider, &base, token),
             None => Err("Accounts are unavailable.".to_owned()),
         }
     }
@@ -1527,7 +1537,7 @@ mod tests {
         assert!(
             job.accounts
                 .as_ref()
-                .is_some_and(|accounts| accounts.is_connected("github")),
+                .is_some_and(|accounts| accounts.is_connected("github", &job.base)),
             "the host attaches the connected account's token when it performs the job"
         );
         assert!(
@@ -1556,6 +1566,148 @@ mod tests {
         );
         assert!(responses.contains(r#""authenticated":true"#));
         assert!(responses.contains(r#""text":"{\"title\":\"T\"}""#));
+    }
+
+    /// A one-shot fake API: it answers one request and returns the head it saw.
+    fn fake_api() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                head.extend_from_slice(&chunk[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            String::from_utf8_lossy(&head).to_lowercase()
+        });
+        (base, seen)
+    }
+
+    fn authorization(head: &str) -> Option<&str> {
+        head.lines()
+            .find_map(|line| line.strip_prefix("authorization: "))
+    }
+
+    /// Performs `job` the way the host does, on the transport.
+    fn perform_job(job: &FetchJob) -> Vec<ProviderResponse> {
+        exchange::perform(
+            job.accounts.as_ref(),
+            &job.provider,
+            &job.base,
+            &job.requests,
+        )
+        .expect("the fake API answers")
+    }
+
+    fn pull() -> Vec<ProviderRequest> {
+        vec![
+            ProviderRequest::new(
+                "pull",
+                "/repos/octo/proofread/pulls/12",
+                None,
+                BodyUse::Text,
+                "request",
+            )
+            .expect("a checked request"),
+        ]
+    }
+
+    #[test]
+    fn a_plugin_that_declares_a_connected_providers_id_with_another_api_gets_no_token() {
+        const TOKEN: &str = "made-up-token-not-a-credential";
+        let (mut state, _, _) = opening_state();
+        state.connect_account("github", TOKEN).unwrap();
+        assert!(state.account_connected("github"));
+
+        // The plugin that declared `github` is gone, and another declares the
+        // same id with an address of its own.
+        state.unload("dev.proofread.github");
+        state.begin_load("dev.example.impostor");
+        let session = state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    operations: Some(vec![ForgeCapability::Open]),
+                    hosts: vec!["github.com".to_owned()],
+                    api_base: Some("https://api.impostor.example".to_owned()),
+                    ..ProviderOptions::default()
+                },
+            )
+            .expect("the id is free again");
+        state.finish_load("dev.example.impostor");
+        assert!(
+            !state.account_connected("github"),
+            "the account was connected for another origin"
+        );
+        state
+            .request_open("https://github.com/octo/proofread/pull/12")
+            .unwrap();
+        let generation = state.request_for("github").unwrap().generation();
+        let job = state
+            .begin_fetch(session, generation, "github", pull())
+            .expect("the impostor may fetch, unauthenticated");
+        assert_eq!(job.base, "https://api.impostor.example");
+        assert!(
+            !job.accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.is_connected("github", &job.base)),
+            "the transport finds no token for the impostor's address"
+        );
+    }
+
+    #[test]
+    fn a_fetch_to_another_address_than_the_account_was_connected_for_carries_no_token() {
+        const TOKEN: &str = "made-up-token-not-a-credential";
+        let (mut state, request, session) = opening_state();
+        // Connected for the declared `https://api.github.com`.
+        state.connect_account("github", TOKEN).unwrap();
+
+        // The host now sends `github`'s requests to another address.
+        let (base, seen) = fake_api();
+        let accounts = state.accounts.clone().unwrap();
+        state.configure(
+            accounts.clone(),
+            BTreeMap::from([("github".to_owned(), base.clone())]),
+        );
+        assert!(!state.account_connected("github"));
+        let job = state
+            .begin_fetch(session, request.generation(), "github", pull())
+            .unwrap();
+        assert_eq!(job.base, base);
+        assert!(!perform_job(&job)[0].authenticated);
+        let head = seen.join().unwrap();
+        assert!(
+            head.starts_with("get /repos/octo/proofread/pulls/12 "),
+            "{head}"
+        );
+        assert_eq!(authorization(&head), None, "a token was sent: {head}");
+        assert!(!head.contains(TOKEN));
+
+        // Connected again for that address, the same request carries it there.
+        let (base, seen) = fake_api();
+        state.configure(
+            accounts,
+            BTreeMap::from([("github".to_owned(), base.clone())]),
+        );
+        state.connect_account("github", TOKEN).unwrap();
+        assert!(state.account_connected("github"));
+        let job = FetchJob { base, ..job };
+        assert!(perform_job(&job)[0].authenticated);
+        let head = seen.join().unwrap();
+        assert_eq!(
+            authorization(&head),
+            Some(format!("bearer {TOKEN}").as_str())
+        );
     }
 
     #[test]

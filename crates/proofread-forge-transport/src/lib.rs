@@ -7,7 +7,8 @@
 //! A token never leaves it: [`accounts::AccountStore`] keeps, checks and
 //! forgets one but hands none out, and [`exchange::perform`] and
 //! [`exchange::perform_write`] read it from the store and attach it
-//! themselves. Requests and responses are `proofread-forge-protocol`'s.
+//! themselves, only to the origin it was connected for. Requests and responses
+//! are `proofread-forge-protocol`'s.
 
 pub mod accounts;
 pub mod exchange;

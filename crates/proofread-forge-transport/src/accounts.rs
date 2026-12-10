@@ -6,16 +6,29 @@
 //! asks for data and receives only the response, so the token is never an
 //! argument, return value, or global a plugin's script can read.
 //!
+//! # Where the token is sent
+//!
+//! A token is bound to the origin (scheme, host and port) of the API address
+//! the provider used when the reviewer connected it, and is attached only to a
+//! request to that same origin. A provider id is not enough: a plugin that
+//! declares the id of a connected provider with an address of its own gets no
+//! token, and neither does a provider whose address changed since. The address
+//! must also be `https`, except on this computer's own loopback host
+//! (`127.0.0.1`, `::1`, `localhost`), where a test or local instance answers.
+//!
 //! # Where the token lives
 //!
-//! One file per provider under `<data home>/accounts/`, created readable and
-//! writable by the current user only (mode `0600` on Unix; Windows keeps it in
-//! the user's own profile directory, protected by that directory's access
-//! rules). It is plain text on disk: this is a deliberate, documented stand-in
-//! for the operating system's credential store, which a later change can
-//! replace behind this one type without touching a provider. The token is never
-//! written to the workspace state file or to a log, and `Secret` prints as
-//! redacted.
+//! One file per provider under `<data home>/accounts/`, named after the
+//! provider id (`<id>.token`). The file is two lines: the origin the token is
+//! bound to, then the token. A file from before the origin was recorded holds
+//! only the token; it is not sent anywhere, and the reviewer connects again.
+//! The file is created readable and writable by the current user only (mode
+//! `0600` on Unix; Windows keeps it in the user's own profile directory,
+//! protected by that directory's access rules). It is plain text on disk: this
+//! is a deliberate, documented stand-in for the operating system's credential
+//! store, which a later change can replace behind this one type without
+//! touching a provider. The token is never written to the workspace state file
+//! or to a log, and `Secret` prints as redacted.
 
 use std::fmt;
 use std::fs;
@@ -50,7 +63,26 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// The accounts the reviewer connected, keyed by provider id.
+/// The origin of `base` (`scheme://host[:port]`, the port only when it is not
+/// the scheme's default) when a token may be sent there: an `https` address,
+/// or an `http` one on the loopback host.
+fn token_origin(base: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base.trim()).ok()?;
+    let secure = match url.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let loopback = matches!(url.host_str()?, "127.0.0.1" | "[::1]" | "localhost");
+    if !(secure || loopback) || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let origin = url.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// The accounts the reviewer connected, keyed by provider id and bound to the
+/// origin each was connected for.
 #[derive(Clone, Debug)]
 pub struct AccountStore {
     directory: Option<PathBuf>,
@@ -85,20 +117,29 @@ impl AccountStore {
         Some(self.directory.as_ref()?.join(format!("{name}.token")))
     }
 
-    /// The connected account's token, when there is one.
-    pub(crate) fn token(&self, provider: &str) -> Option<Secret> {
+    /// The connected account's token, when there is one and it was connected
+    /// for the origin of `base`, and `base` is an address a token may be sent
+    /// to.
+    pub(crate) fn token(&self, provider: &str, base: &str) -> Option<Secret> {
+        let origin = token_origin(base)?;
         let text = fs::read_to_string(self.file(provider)?).ok()?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| Secret::new(text))
+        // A file without a recorded origin is one line: it is not sent.
+        let (bound, token) = text.trim().split_once('\n')?;
+        let token = token.trim();
+        (bound.trim() == origin && !token.is_empty() && !token.contains(char::is_whitespace))
+            .then(|| Secret::new(token))
     }
 
-    /// Whether an account is connected for `provider`.
-    pub fn is_connected(&self, provider: &str) -> bool {
-        self.token(provider).is_some()
+    /// Whether an account is connected for `provider` that would be sent to
+    /// `base`: one connected for the same origin, which is one a token may be
+    /// sent to.
+    pub fn is_connected(&self, provider: &str, base: &str) -> bool {
+        self.token(provider, base).is_some()
     }
 
-    /// Keeps `token` as the account for `provider`.
-    pub fn connect(&self, provider: &str, token: &str) -> Result<(), String> {
+    /// Keeps `token` as the account for `provider`, bound to the origin of
+    /// `base`, the API address the provider uses now.
+    pub fn connect(&self, provider: &str, base: &str, token: &str) -> Result<(), String> {
         let token = token.trim();
         if token.is_empty() {
             return Err("Enter an access token to connect an account.".to_owned());
@@ -110,11 +151,18 @@ impl AccountStore {
         {
             return Err("That does not look like an access token.".to_owned());
         }
+        let Some(origin) = token_origin(base) else {
+            return Err(
+                "The account cannot be kept: Proofread sends an access token only to an \
+                 https:// address, and this provider's API address is not one."
+                    .to_owned(),
+            );
+        };
         let (Some(directory), Some(file)) = (&self.directory, self.file(provider)) else {
             return Err(NO_DIRECTORY.to_owned());
         };
         fs::create_dir_all(directory)
-            .and_then(|()| write_private(&file, token))
+            .and_then(|()| write_private(&file, &format!("{origin}\n{token}\n")))
             .map_err(|error| format!("The account could not be kept: {error}"))
     }
 
@@ -165,20 +213,27 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    const BASE: &str = "https://api.github.com";
+
+    fn directory(line: u32) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("proofread-accounts-{}-{line}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        directory
+    }
+
     #[test]
     fn a_connected_token_is_kept_privately_and_can_be_forgotten() {
-        let directory = std::env::temp_dir().join(format!(
-            "proofread-accounts-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let _ = fs::remove_dir_all(&directory);
+        let directory = directory(line!());
         let store = AccountStore::at(&directory);
-        assert!(!store.is_connected("github"));
+        assert!(!store.is_connected("github", BASE));
 
-        store.connect("github", "  ghp_example  ").unwrap();
-        assert_eq!(store.token("github").unwrap().expose(), "ghp_example");
-        assert!(store.token("other").is_none(), "accounts are per provider");
+        store.connect("github", BASE, "  ghp_example  ").unwrap();
+        assert_eq!(store.token("github", BASE).unwrap().expose(), "ghp_example");
+        assert!(
+            store.token("other", BASE).is_none(),
+            "accounts are per provider"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -190,30 +245,26 @@ mod tests {
         }
 
         store.forget("github").unwrap();
-        assert!(!store.is_connected("github"));
+        assert!(!store.is_connected("github", BASE));
         store.forget("github").unwrap();
         let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn a_token_that_cannot_be_one_is_refused_before_anything_is_kept() {
-        let directory = std::env::temp_dir().join(format!(
-            "proofread-accounts-{}-{}",
-            std::process::id(),
-            line!()
-        ));
+        let directory = directory(line!());
         let store = AccountStore::at(&directory);
-        assert!(store.connect("github", "   ").is_err());
-        assert!(store.connect("github", "two words").is_err());
+        assert!(store.connect("github", BASE, "   ").is_err());
+        assert!(store.connect("github", BASE, "two words").is_err());
         assert!(!directory.exists(), "a refused token leaves no file behind");
     }
 
     #[test]
     fn without_a_data_directory_no_token_is_kept_anywhere() {
         let store = AccountStore::in_data_home(None);
-        let error = store.connect("github", "ghp_example").unwrap_err();
+        let error = store.connect("github", BASE, "ghp_example").unwrap_err();
         assert!(error.contains("per-user data folder"), "{error}");
-        assert!(!store.is_connected("github"));
+        assert!(!store.is_connected("github", BASE));
         assert!(store.forget("github").is_ok());
     }
 
@@ -221,5 +272,97 @@ mod tests {
     fn a_secret_never_prints() {
         let secret = Secret::new("ghp_hidden");
         assert!(!format!("{secret:?}").contains("hidden"));
+    }
+
+    #[test]
+    fn a_token_is_bound_to_the_origin_it_was_connected_for() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        store
+            .connect("github", "https://API.GitHub.com:443/v3/", "ghp_example")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(store.file("github").unwrap()).unwrap(),
+            "https://api.github.com\nghp_example\n",
+            "the origin is recorded beside the token, in its plain form"
+        );
+        for same in [
+            "https://api.github.com",
+            "https://api.github.com/",
+            "https://api.github.com/api/v3",
+        ] {
+            assert!(store.is_connected("github", same), "{same}");
+        }
+        for other in [
+            "https://api.attacker.example",
+            "https://api.github.com:8443",
+            "http://api.github.com",
+            "https://github.com",
+            "https://user@api.github.com",
+            "not an address",
+            "",
+        ] {
+            assert!(store.token("github", other).is_none(), "{other}");
+            assert!(!store.is_connected("github", other), "{other}");
+        }
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_address_a_token_may_not_be_sent_to_cannot_be_connected() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        for base in [
+            "http://api.example.test",
+            "http://127.0.0.2:8080",
+            "ftp://api.example.test",
+            "file:///tmp/api",
+            "https://user:password@api.example.test",
+            "",
+        ] {
+            let error = store.connect("github", base, "ghp_example").unwrap_err();
+            assert!(error.contains("https://"), "{base}: {error}");
+        }
+        assert!(
+            !directory.exists(),
+            "a refused address leaves no file behind"
+        );
+        for loopback in ["http://127.0.0.1:9", "http://[::1]:9", "http://localhost:9"] {
+            store.connect("github", loopback, "ghp_example").unwrap();
+            assert!(store.is_connected("github", loopback), "{loopback}");
+        }
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_token_kept_before_origins_were_recorded_is_not_sent() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        fs::create_dir_all(directory.join("accounts")).unwrap();
+        fs::write(store.file("github").unwrap(), "ghp_example\n").unwrap();
+        assert!(store.token("github", BASE).is_none());
+        assert!(!store.is_connected("github", BASE));
+
+        store.connect("github", BASE, "ghp_example").unwrap();
+        assert!(
+            store.is_connected("github", BASE),
+            "connecting again binds it"
+        );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_http_address_off_this_computer_never_reads_a_token() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        fs::create_dir_all(directory.join("accounts")).unwrap();
+        // Written by hand: connecting refuses such an address.
+        fs::write(
+            store.file("github").unwrap(),
+            "http://api.example.test\nghp_example\n",
+        )
+        .unwrap();
+        assert!(store.token("github", "http://api.example.test").is_none());
+        let _ = fs::remove_dir_all(&directory);
     }
 }

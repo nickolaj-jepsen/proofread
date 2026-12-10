@@ -42,9 +42,10 @@ impl ExtensionSources {
     ///
     /// This is a host decision, like the plugin directories: the provider
     /// never names where its requests go, and the connected account's token is
-    /// sent only to the address chosen here or the one the provider declared.
-    /// It lets a test, or a reviewer using a self-hosted instance, point the
-    /// real provider at another endpoint.
+    /// sent only to the origin it was connected for, the address chosen here
+    /// or the one the provider declared at that moment. It lets a test, or a
+    /// reviewer using a self-hosted instance, point the real provider at
+    /// another endpoint; an account connected before is not sent there.
     pub fn with_forge_api_base(
         mut self,
         provider: impl Into<String>,

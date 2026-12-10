@@ -1182,7 +1182,7 @@ mod tests {
         assert!(
             send.accounts
                 .as_ref()
-                .is_some_and(|accounts| accounts.is_connected("github")),
+                .is_some_and(|accounts| accounts.is_connected("github", &send.base)),
             "the host attaches the credential"
         );
         assert!(state.take_pending_send().is_none(), "once");

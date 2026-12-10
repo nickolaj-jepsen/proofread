@@ -26,7 +26,7 @@ new ForgeReviews("my-forge", this.token, this.provide);
 | `source` | boolean | Default `true`: the provider's `list` is also a source the reviewer browses ("Source: <provider>"). `false` for a provider that lists only the reviews waiting in a repository, so it is not offered as a source |
 | `verdicts` | array of `comment`, `approve`, `request-changes` | Required for a provider that declares `submit` (registration fails without it): the verdicts it takes. A verdict not listed is shown as not offered |
 | `hosts` | array of strings | At most 4 plain host names (at most 100 characters of letters, digits, `.`, `-`) the provider opens links from (lower-cased) |
-| `api` | string | The `https://` address (at most 200 characters, no whitespace) its reads and writes go to. A host decision can override it; a provider that only answers with data of its own, like the example, needs none |
+| `api` | string | The `https://` address (at most 200 characters, no whitespace) its reads and writes go to. A host decision can override it; a provider that only answers with data of its own, like the example, needs none. An account is connected for the origin (scheme, host and port) of this address, or of the override, as it is when the reviewer connects; the host sends the account's token only to that origin, so a provider whose address is another (or a plugin that declares a connected provider's id with an address of its own) gets no token until the reviewer connects again. A provider that has no address cannot have an account |
 
 The element is `ForgeReviews(provider, token, provide)`. `provide` is called with `(generation, provider, operationJson, responsesJson, cx)`: the request's generation, the provider id, the operation as JSON text, and the responses to the reads the provider asked for so far, as JSON text. It returns one answer object, or `null` while it is not ready (the host asks again when the plugin's view renders).
 
@@ -206,7 +206,7 @@ A request belongs to one provider and one generation. An answer is accepted only
 
 ## What the host owns
 
-The account and its token (the provider never sees it; reads carry it, written by the host only), the network, selecting findings, the preview, the confirmation and the single send of a reply or a submission, recording what was sent, rechecking the head before sending, and pausing on a change.
+The account and its token (the provider never sees it; reads carry it, written by the host only, and only to the origin the account was connected for, over `https` or to this computer's loopback host), the network, selecting findings, the preview, the confirmation and the single send of a reply or a submission, recording what was sent, rechecking the head before sending, and pausing on a change.
 
 ## Examples
 

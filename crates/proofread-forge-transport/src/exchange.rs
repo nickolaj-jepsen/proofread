@@ -23,6 +23,9 @@
 //!   authority, backslash, whitespace, control character, fragment or `..`
 //!   segment, so a provider cannot steer a request, or the credential, to
 //!   another host.
+//! - The credential goes only to the origin its account was connected for,
+//!   and only over `https` or to the loopback host, whatever the provider id
+//!   (see [`AccountStore`]).
 //! - A provider chooses only the `Accept` header, from plain media-type
 //!   characters; it cannot set `Authorization` or any other header.
 //! - Requests per round and bytes per response are bounded (rounds per
@@ -49,7 +52,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Unreachable(pub String);
 
 /// Performs one round of requests against `base`, attaching the token of
-/// `provider`'s connected account in `accounts`, when there is one, to each.
+/// `provider`'s connected account in `accounts` to each when there is one and
+/// it was connected for the origin of `base` (see [`AccountStore`]).
 ///
 /// This runs on a background thread. The one place the credential becomes a
 /// header is here; the response carries only whether it was attached.
@@ -64,7 +68,7 @@ pub fn perform(
     base: &str,
     requests: &[ProviderRequest],
 ) -> Result<Vec<ProviderResponse>, Unreachable> {
-    let token = accounts.and_then(|accounts| accounts.token(provider));
+    let token = accounts.and_then(|accounts| accounts.token(provider, base));
     let token = token.as_ref();
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
@@ -166,7 +170,8 @@ pub struct WriteResponse {
 pub struct NoAnswer(pub String);
 
 /// Sends one write with the token of `provider`'s connected account in
-/// `accounts`, when there is one, once.
+/// `accounts`, when there is one and it was connected for the origin of
+/// `base`, once.
 ///
 /// There are no retries and no redirects: a redirected `POST` could be turned
 /// into a different request, and a retry could post twice. This runs on a
@@ -184,7 +189,7 @@ pub fn perform_write(
 ) -> Result<WriteResponse, NoAnswer> {
     use std::io::Read as _;
 
-    let token = accounts.and_then(|accounts| accounts.token(provider));
+    let token = accounts.and_then(|accounts| accounts.token(provider, base));
     let token = token.as_ref();
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
@@ -247,21 +252,34 @@ mod tests {
     const PROVIDER: &str = "fake";
 
     /// An account store in a throwaway directory with `TOKEN` connected for
-    /// `PROVIDER`, the way the host keeps a reviewer's account. The directory
-    /// is removed when the store is dropped.
+    /// `PROVIDER` at `base`, the way the host keeps a reviewer's account. The
+    /// directory is removed when the store is dropped.
     struct Connected {
         store: AccountStore,
         directory: PathBuf,
     }
 
     impl Connected {
-        fn new(line: u32) -> Self {
+        fn new(line: u32, base: &str) -> Self {
+            let account = Self::empty(line);
+            account.store.connect(PROVIDER, base, TOKEN).unwrap();
+            account
+        }
+
+        fn empty(line: u32) -> Self {
             let directory = std::env::temp_dir()
                 .join(format!("proofread-exchange-{}-{line}", std::process::id()));
             let _ = std::fs::remove_dir_all(&directory);
             let store = AccountStore::at(&directory);
-            store.connect(PROVIDER, TOKEN).unwrap();
             Self { store, directory }
+        }
+
+        /// Writes `PROVIDER`'s account file as `text`, the way an older
+        /// Proofread, or someone by hand, may have left it.
+        fn write_file(&self, text: &str) {
+            let accounts = self.directory.join("accounts");
+            std::fs::create_dir_all(&accounts).unwrap();
+            std::fs::write(accounts.join(format!("{PROVIDER}.token")), text).unwrap();
         }
     }
 
@@ -274,7 +292,10 @@ mod tests {
     /// A one-shot fake server: it answers each connection with the next
     /// scripted response and returns the raw request heads it saw.
     fn fake(responses: Vec<String>) -> (u16, JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        fake_at(TcpListener::bind("127.0.0.1:0").unwrap(), responses)
+    }
+
+    fn fake_at(listener: TcpListener, responses: Vec<String>) -> (u16, JoinHandle<Vec<String>>) {
         let port = listener.local_addr().unwrap().port();
         let seen = std::thread::spawn(move || {
             let mut heads = Vec::new();
@@ -325,10 +346,14 @@ mod tests {
         }
     }
 
-    /// Two providers with different tokens in one store.
-    fn two_accounts(line: u32) -> Connected {
-        let account = Connected::new(line);
-        account.store.connect(OTHER_PROVIDER, OTHER_TOKEN).unwrap();
+    /// Two providers with different tokens in one store, both connected for
+    /// `base`.
+    fn two_accounts(line: u32, base: &str) -> Connected {
+        let account = Connected::new(line, base);
+        account
+            .store
+            .connect(OTHER_PROVIDER, base, OTHER_TOKEN)
+            .unwrap();
         account
     }
 
@@ -343,8 +368,8 @@ mod tests {
     #[test]
     fn a_redirect_within_the_host_keeps_the_token() {
         let (port, seen) = fake(vec![redirect("/elsewhere"), ok()]);
-        let account = Connected::new(line!());
         let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::new(line!(), &base);
         let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
         assert_eq!(answers[0].status, 200);
         let heads = seen.join().unwrap();
@@ -361,8 +386,8 @@ mod tests {
         let (port, seen) = fake(vec![redirect(&format!(
             "http://localhost:{other_port}/stolen"
         ))]);
-        let account = Connected::new(line!());
         let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::new(line!(), &base);
         let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
         assert_eq!(answers[0].status, 200, "the redirect was followed");
         assert!(carries_token(&seen.join().unwrap()[0]));
@@ -378,75 +403,64 @@ mod tests {
     #[test]
     fn a_write_is_not_redirected() {
         let (port, seen) = fake(vec![redirect("/elsewhere")]);
-        let account = Connected::new(line!());
+        let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::new(line!(), &base);
         let write = WriteRequest {
             path: "/reply".to_owned(),
             body: "{}".to_owned(),
             accept: None,
         };
-        let answer = perform_write(
-            Some(&account.store),
-            PROVIDER,
-            &format!("http://127.0.0.1:{port}"),
-            &write,
-        )
-        .unwrap();
+        let answer = perform_write(Some(&account.store), PROVIDER, &base, &write).unwrap();
         assert_eq!(answer.status, 302);
         assert_eq!(seen.join().unwrap().len(), 1, "no second request was made");
     }
 
     #[test]
     fn each_provider_sends_its_own_token_and_never_anothers() {
-        let account = two_accounts(line!());
-        for (provider, own, other) in [
+        let (port, seen) = fake(vec![ok(), ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let account = two_accounts(line!(), &base);
+        let cases = [
             (PROVIDER, TOKEN, OTHER_TOKEN),
             (OTHER_PROVIDER, OTHER_TOKEN, TOKEN),
-        ] {
-            let (port, seen) = fake(vec![ok()]);
-            let base = format!("http://127.0.0.1:{port}");
+        ];
+        for (provider, _, _) in cases {
             let answers = perform(Some(&account.store), provider, &base, &[request()]).unwrap();
             assert!(answers[0].authenticated);
-            let heads = seen.join().unwrap();
-            assert_eq!(
-                authorization(&heads[0]),
-                Some(format!("bearer {own}").as_str())
-            );
-            assert!(
-                !heads[0].contains(other),
-                "another provider's token was sent"
-            );
+        }
+        let heads = seen.join().unwrap();
+        for ((_, own, other), head) in cases.into_iter().zip(&heads) {
+            assert_eq!(authorization(head), Some(format!("bearer {own}").as_str()));
+            assert!(!head.contains(other), "another provider's token was sent");
         }
     }
 
     #[test]
     fn a_write_carries_its_providers_token() {
-        let account = two_accounts(line!());
-        for (provider, own, other) in [
+        let (port, seen) = fake(vec![ok(), ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let account = two_accounts(line!(), &base);
+        let cases = [
             (PROVIDER, TOKEN, OTHER_TOKEN),
             (OTHER_PROVIDER, OTHER_TOKEN, TOKEN),
-        ] {
-            let (port, seen) = fake(vec![ok()]);
-            let base = format!("http://127.0.0.1:{port}");
+        ];
+        for (provider, _, _) in cases {
             let answer = perform_write(Some(&account.store), provider, &base, &a_write()).unwrap();
             assert_eq!(answer.status, 200);
-            let heads = seen.join().unwrap();
-            assert!(heads[0].starts_with("post /reply "));
-            assert_eq!(
-                authorization(&heads[0]),
-                Some(format!("bearer {own}").as_str())
-            );
-            assert!(
-                !heads[0].contains(other),
-                "another provider's token was sent"
-            );
+        }
+        let heads = seen.join().unwrap();
+        for ((_, own, other), head) in cases.into_iter().zip(&heads) {
+            assert!(head.starts_with("post /reply "));
+            assert_eq!(authorization(head), Some(format!("bearer {own}").as_str()));
+            assert!(!head.contains(other), "another provider's token was sent");
         }
     }
 
     #[test]
     fn a_provider_with_no_account_sends_no_token() {
-        let account = two_accounts(line!());
         let (port, seen) = fake(vec![ok(), ok()]);
         let base = format!("http://127.0.0.1:{port}");
+        let account = two_accounts(line!(), &base);
         let answers = perform(Some(&account.store), UNCONNECTED, &base, &[request()]).unwrap();
         assert!(!answers[0].authenticated);
         perform_write(Some(&account.store), UNCONNECTED, &base, &a_write()).unwrap();
@@ -456,5 +470,84 @@ mod tests {
             assert_eq!(authorization(head), None, "a token was sent: {head}");
             assert!(!head.contains(TOKEN) && !head.contains(OTHER_TOKEN));
         }
+    }
+
+    /// Asserts that every head carried no credential at all.
+    fn no_token_in(heads: &[String]) {
+        for head in heads {
+            assert_eq!(authorization(head), None, "a token was sent: {head}");
+            assert!(!head.contains(TOKEN), "the token was sent: {head}");
+        }
+    }
+
+    #[test]
+    fn a_token_is_not_sent_to_another_origin_of_the_same_provider() {
+        let (connected_port, connected_seen) = fake(vec![ok(), ok()]);
+        let (other_port, other_seen) = fake(vec![ok(), ok()]);
+        let connected = format!("http://127.0.0.1:{connected_port}");
+        let account = Connected::new(line!(), &connected);
+        for base in [
+            format!("http://127.0.0.1:{other_port}"),
+            format!("http://localhost:{other_port}"),
+        ] {
+            assert!(!account.store.is_connected(PROVIDER, &base), "{base}");
+            if base.contains("127.0.0.1") {
+                let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
+                assert!(!answers[0].authenticated);
+                perform_write(Some(&account.store), PROVIDER, &base, &a_write()).unwrap();
+            }
+        }
+        no_token_in(&other_seen.join().unwrap());
+
+        // The origin it was connected for, under any path, still carries it.
+        let under = format!("{connected}/api/v3");
+        assert!(account.store.is_connected(PROVIDER, &under));
+        let answers = perform(Some(&account.store), PROVIDER, &under, &[request()]).unwrap();
+        assert!(answers[0].authenticated);
+        perform_write(Some(&account.store), PROVIDER, &under, &a_write()).unwrap();
+        let heads = connected_seen.join().unwrap();
+        assert!(heads[0].starts_with("get /api/v3/start "));
+        assert!(heads[1].starts_with("post /api/v3/reply "));
+        for head in &heads {
+            assert_eq!(
+                authorization(head),
+                Some(format!("bearer {TOKEN}").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_kept_without_a_recorded_origin_is_not_sent() {
+        let (port, seen) = fake(vec![ok(), ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::empty(line!());
+        // What an account file held before origins were recorded.
+        account.write_file(&format!("{TOKEN}\n"));
+        assert!(!account.store.is_connected(PROVIDER, &base));
+        let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
+        assert!(!answers[0].authenticated);
+        perform_write(Some(&account.store), PROVIDER, &base, &a_write()).unwrap();
+        no_token_in(&seen.join().unwrap());
+    }
+
+    /// `127.0.0.2` is this computer, but it is not one of the loopback names a
+    /// token may be sent to over `http`, so it stands for any `http` address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_http_address_off_the_loopback_host_gets_no_token() {
+        let (port, seen) = fake_at(TcpListener::bind("127.0.0.2:0").unwrap(), vec![ok(), ok()]);
+        let base = format!("http://127.0.0.2:{port}");
+        let account = Connected::empty(line!());
+        assert!(
+            account.store.connect(PROVIDER, &base, TOKEN).is_err(),
+            "such an address cannot be connected"
+        );
+        // Even when the file says that is where it belongs.
+        account.write_file(&format!("{base}\n{TOKEN}\n"));
+        assert!(!account.store.is_connected(PROVIDER, &base));
+        let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
+        assert!(!answers[0].authenticated);
+        perform_write(Some(&account.store), PROVIDER, &base, &a_write()).unwrap();
+        no_token_in(&seen.join().unwrap());
     }
 }

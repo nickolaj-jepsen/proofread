@@ -3566,7 +3566,11 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     cx.run_until_parked();
 
     // The account is rejected later (the token was revoked): resuming says so.
-    let revoked = GitHub::serving([pull_request()])
+    // The service answers at the same address, since an account is kept for
+    // the origin it was connected for and is sent nowhere else.
+    let address = github.url().trim_start_matches("http://").to_owned();
+    github.stop();
+    let revoked = GitHub::serving_at(&address, [pull_request()])
         .require_token("another", support::github::Hidden::AsUnauthorized);
     let (mut restarted, handle) = restart_pull_request(cx, &root, &revoked.url());
     settle_until(&mut restarted, handle, |window| {

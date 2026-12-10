@@ -28,7 +28,7 @@ Private work (drafts, coverage, replies, publication records, the workspace file
 
 An absolute `XDG_STATE_HOME` or `XDG_DATA_HOME` is honoured on every platform. Relative or empty values are ignored. If no directory can be determined, the title band says "Your drafts, coverage and account will not be kept", nothing is written, and connecting an account is refused with the reason.
 
-The access token is one file per provider under `accounts/` in the data directory, written to a sibling file and renamed into place. On Linux, macOS and other Unix it is created with mode `0600` (owner only). On Windows there are no mode bits: the file relies on the default access list of the `%LOCALAPPDATA%` tree, which admits only you, the system and administrators. The Windows and macOS rules are table-tested on any host but have not been run on those systems.
+The access token is one file per provider under `accounts/` in the data directory, `<provider id>.token`, holding two lines: the origin (scheme, host and port) of the provider's API address when the account was connected, then the token. Proofread sends the token only to that origin, and only over `https` or to this computer's loopback host; a file written before origins were recorded holds only the token, is never sent, and the account must be connected again. The file is written to a sibling file and renamed into place. On Linux, macOS and other Unix it is created with mode `0600` (owner only). On Windows there are no mode bits: the file relies on the default access list of the `%LOCALAPPDATA%` tree, which admits only you, the system and administrators. The Windows and macOS rules are table-tested on any host but have not been run on those systems.
 
 
 ## Write a plugin
