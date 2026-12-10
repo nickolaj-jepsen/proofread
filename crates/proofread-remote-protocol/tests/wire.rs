@@ -1,0 +1,448 @@
+//! Every read result crosses the wire unchanged, and a hostile helper's values
+//! are refused when they are read: an error for that frame, never a panic.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::PathBuf;
+
+use proofread_comparison::{
+    BranchCommit, BranchComparison, BranchComparisonMode, ChangedFile, Comparison, ComparisonId,
+    Content, FileId, FileSide, MAX_ARTIFACT_SIDE_BYTES, MAX_TEXT_SIDE_BYTES, PinnedRevision,
+    ReadLater, SideFacts, Snapshot, SnapshotId,
+};
+use proofread_git::{
+    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, ComparisonParent,
+    FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem,
+    RemoteAddress,
+};
+use proofread_remote_protocol::{
+    Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, encode_frame,
+    read_frame,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+const PARENT: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+fn value<T: DeserializeOwned>(json: Value) -> T {
+    serde_json::from_value(json).expect("a well-formed value reads")
+}
+
+/// The answer survives a frame written and read back.
+fn answer_trips(answer: Answer) {
+    let frame = AnswerFrame { id: 3, answer };
+    let line = encode_frame(&frame).expect("within the frame bound");
+    let read: AnswerFrame = read_frame(&mut line.as_slice())
+        .expect("the frame reads")
+        .expect("one frame");
+    assert_eq!(read, frame);
+}
+
+fn request_trips(request: Request) {
+    let frame = RequestFrame { id: 4, request };
+    let line = encode_frame(&frame).expect("within the frame bound");
+    let read: RequestFrame = read_frame(&mut line.as_slice())
+        .expect("the frame reads")
+        .expect("one frame");
+    assert_eq!(read, frame);
+}
+
+/// `answer`, serialized, changed by `spoil`, is refused as a frame, while its
+/// id still reads so the one request it answers can be told why.
+fn answer_is_refused(answer: Answer, spoil: impl FnOnce(&mut Value)) -> String {
+    let mut frame = serde_json::to_value(AnswerFrame { id: 11, answer }).expect("serializes");
+    spoil(&mut frame);
+    let line = serde_json::to_vec(&frame).expect("serializes");
+    refused_line(line)
+}
+
+fn refused_line(mut line: Vec<u8>) -> String {
+    line.push(b'\n');
+    let error = match read_frame::<AnswerFrame>(&mut line.as_slice()) {
+        Err(FrameError::Malformed(error)) => error.to_string(),
+        other => panic!("expected a malformed frame, got {other:?}"),
+    };
+    let FrameId { id } = serde_json::from_slice(&line).expect("the id still reads");
+    assert_eq!(id, 11);
+    error
+}
+
+/// A comparison with every kind of side: text, artifact bytes, unloaded with a
+/// later read, declared facts, a rename and a deletion.
+fn comparison() -> Comparison {
+    let bytes: Vec<u8> = (0..=255).collect();
+    Comparison::new(
+        ComparisonId::new(format!("git/{OID}")),
+        Snapshot::new(SnapshotId::new(PARENT), "8abcdef"),
+        Snapshot::new(SnapshotId::new(OID), "0123456"),
+        [
+            ChangedFile::new(
+                FileId::new("src/lib.rs"),
+                FileSide::present_with(
+                    "src/lib.rs",
+                    Content::text("fn a() {}\n\"quoted\" \u{e9}\n"),
+                    SideFacts::new().with_identity("aaaa").with_mode("100644"),
+                ),
+                FileSide::present_with(
+                    "src/lib.rs",
+                    Content::text("fn b() {}\n"),
+                    SideFacts::new().with_identity("bbbb").with_mode("100755"),
+                ),
+            ),
+            ChangedFile::new(
+                FileId::new("model.bin"),
+                FileSide::Missing,
+                FileSide::present(
+                    "model.bin",
+                    Content::artifact("application/octet-stream", "bytes/v1", bytes),
+                ),
+            ),
+            ChangedFile::new(
+                FileId::new("big.txt"),
+                FileSide::present("old/big.txt", Content::unloaded("text/plain", "text", 9)),
+                FileSide::present(
+                    "big.txt",
+                    Content::unloaded_to_read_later(ReadLater::new(
+                        "big.txt",
+                        Some("text/plain".into()),
+                    )),
+                ),
+            ),
+            ChangedFile::new(
+                FileId::new("gone.txt"),
+                FileSide::present(
+                    "gone.txt",
+                    Content::unloaded_unknown_size("text/plain", "text"),
+                ),
+                FileSide::Missing,
+            ),
+        ],
+    )
+    .with_files_note("The list may be cut off.")
+}
+
+fn branch(mode: BranchComparisonMode) -> BranchComparison {
+    BranchComparison::new(
+        PinnedRevision::new("main", PARENT),
+        PinnedRevision::new("topic", OID),
+        Some(PARENT.to_owned()),
+        mode,
+        comparison(),
+    )
+    .expect("a merge base is named")
+    .with_commits(vec![BranchCommit::new(OID, "Add b", "Ada")], true)
+}
+
+fn parent_json() -> Value {
+    json!({"oid": PARENT, "short_oid": "spoofed", "position": 2, "count": 2})
+}
+
+fn description_json() -> Value {
+    json!({
+        "commit": format!("git/{OID}"),
+        "metadata": {
+            "id": OID, "short_id": "0123456", "author": "Ada",
+            "authored_at": "2026-12-10 23:00 +0100", "subject": "Add b", "body": "Body.\n"
+        },
+        "parents": [parent_json()],
+    })
+}
+
+fn file_history_json(changes: Value) -> Value {
+    json!({
+        "entries": [{
+            "oid": OID, "short_oid": "spoofed", "subject": "Move it", "author": "Ada",
+            "authored_at": "2026-12-10 23:00 +0100", "changes": changes,
+        }],
+        "truncated": true,
+        "limit": 50,
+    })
+}
+
+fn renamed_change() -> Value {
+    json!([{"kind": "Renamed", "previous": "old \\\"name\\\".rs", "path": "new.rs", "file": "new.rs"}])
+}
+
+#[test]
+fn a_comparison_and_every_read_result_cross_unchanged() {
+    answer_trips(Answer::Branch(Ok(branch(BranchComparisonMode::MergeBase))));
+    answer_trips(Answer::Branch(Ok(branch(BranchComparisonMode::TipToTip))));
+    answer_trips(Answer::Branch(Err(value::<Problem>(json!(
+        "no such branch"
+    )))));
+
+    let parent: ComparisonParent = value(parent_json());
+    assert_eq!(
+        parent.short_oid(),
+        "89abcde",
+        "the short id is derived again"
+    );
+    let description: CommitDescription = value(description_json());
+    answer_trips(Answer::Commit(Ok(description.clone())));
+    let review: CommitReview = value(json!({
+        "description": description_json(),
+        "baseline": parent_json(),
+        "comparison": serde_json::to_value(comparison()).expect("serializes"),
+    }));
+    assert_eq!(review.comparison(), &comparison());
+    answer_trips(Answer::CommitReview(Ok(review)));
+
+    let catalog: NavigationCatalog = value(json!({
+        "worktrees": [{
+            "path": "/srv/repo", "name": "repo", "head": {"Branch": {"name": "main"}},
+            "problem": null, "is_main": true
+        }, {
+            "path": [47, 116, 255], "name": "t", "head": null,
+            "problem": "It is locked.", "is_main": false
+        }],
+        "refs": [{"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID}],
+        "default_branch": "main",
+        "branch_activity": [{
+            "tip": {"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID},
+            "committed_seconds": 1_765_400_000, "ahead": 3
+        }],
+        "problem": null,
+    }));
+    assert_eq!(catalog.worktrees().len(), 2);
+    answer_trips(Answer::Navigation(Ok(catalog)));
+
+    let tips: BranchTips =
+        value(json!({"base": "Same", "head": {"Moved": {"to": OID, "new_commits": 2}}}));
+    answer_trips(Answer::Tips(Ok(tips)));
+    answer_trips(Answer::Tips(Ok(value(
+        json!({"base": "Gone", "head": {"Moved": {"to": OID, "new_commits": null}}}),
+    ))));
+
+    let history: FileHistoryPage = value(file_history_json(renamed_change()));
+    let entry = &history.entries()[0];
+    assert_eq!(
+        entry.short_oid(),
+        "0123456",
+        "the short id is derived again"
+    );
+    assert_eq!(
+        entry.previous_path().map(FileHistoryPath::raw),
+        Some(&b"old \"name\".rs"[..])
+    );
+    answer_trips(Answer::FileHistory(Ok(history)));
+
+    let elsewhere = PathBuf::from(OsString::from_vec(b"/srv/\xff".to_vec()));
+    let nearby: Nearby = value(json!({"Holds": [
+        {"name": "a", "path": "/srv/a"},
+        {"name": "b", "path": serde_json::to_value(b"/srv/\xff").expect("bytes")},
+    ]}));
+    let Nearby::Holds(repositories) = &nearby else {
+        panic!("expected the repositories a folder holds");
+    };
+    assert_eq!(repositories[1].path(), elsewhere);
+    answer_trips(Answer::Nearby(Some(nearby)));
+    answer_trips(Answer::Nearby(Some(value(
+        json!({"Inside": {"name": "a", "path": "/srv/a"}}),
+    ))));
+    answer_trips(Answer::Nearby(None));
+
+    answer_trips(Answer::Remotes(vec![value::<RemoteAddress>(
+        json!({"name": "origin", "url": "https://github.com/o/r.git"}),
+    )]));
+    answer_trips(Answer::Pinned(Ok(PinnedRevision::new("main", OID))));
+}
+
+#[test]
+fn every_request_crosses_unchanged() {
+    let path = PathBuf::from(OsString::from_vec(
+        b"/srv/repo; $(touch x) '\"\\\xff".to_vec(),
+    ));
+    request_trips(Request::Nearby { path: path.clone() });
+    request_trips(Request::ReadNavigation { path: path.clone() });
+    request_trips(Request::DescribeCommit {
+        path: path.clone(),
+        oid: OID.to_owned(),
+    });
+    for base in [
+        ComparisonBase::FirstParent,
+        ComparisonBase::Parent(value(parent_json())),
+    ] {
+        request_trips(Request::ReadCommitBased {
+            path: path.clone(),
+            oid: OID.to_owned(),
+            base,
+        });
+    }
+    request_trips(Request::ReadFileHistory {
+        path: path.clone(),
+        file: FileHistoryPath::from_raw(b"dir/\xff\\ \"x\".rs".to_vec()),
+        after: Some(OID.to_owned()),
+        limit: 50,
+    });
+    request_trips(Request::PinRevision {
+        path: path.clone(),
+        revision: "origin/main".to_owned(),
+    });
+    request_trips(Request::CheckBranchTips {
+        path: path.clone(),
+        base: PinnedRevision::new("main", PARENT),
+        head: PinnedRevision::new("topic", OID),
+    });
+    request_trips(Request::ReadBranchComparison {
+        path: path.clone(),
+        request: BranchRequest::new(
+            PinnedRevision::new("main", PARENT),
+            PinnedRevision::new("topic", OID),
+            BranchComparisonMode::TipToTip,
+        ),
+    });
+    request_trips(Request::ReadRemotes { path });
+}
+
+#[test]
+fn a_history_entry_derives_its_short_id_again() {
+    let page: HistoryPage = value(json!({
+        "entries": [{
+            "oid": OID, "short_oid": "spoofed", "subject": "Add b", "author": "Ada",
+            "authored_at": "2026-12-10 23:00 +0100", "authored_seconds": 1_765_400_000,
+            "parents": [PARENT], "refs": []
+        }],
+        "has_more": false, "total": 1, "ref_tips": [],
+    }));
+    assert_eq!(page.entries()[0].short_oid(), "0123456");
+}
+
+#[test]
+fn a_text_side_at_the_bound_fits_one_frame() {
+    let text = "a".repeat(MAX_TEXT_SIDE_BYTES);
+    let file = ChangedFile::new(
+        FileId::new("a"),
+        FileSide::Missing,
+        FileSide::present("a", Content::text(text)),
+    );
+    let comparison = Comparison::new(
+        ComparisonId::new("c"),
+        Snapshot::new(SnapshotId::new("o"), "o"),
+        Snapshot::new(SnapshotId::new("m"), "m"),
+        [file],
+    );
+    let branch = BranchComparison::new(
+        PinnedRevision::new("main", PARENT),
+        PinnedRevision::new("topic", OID),
+        None,
+        BranchComparisonMode::TipToTip,
+        comparison,
+    )
+    .expect("tip to tip needs no merge base");
+    answer_trips(Answer::Branch(Ok(branch)));
+}
+
+/// The first file's modified side, inside a branch answer.
+fn modified_side(frame: &mut Value) -> &mut Value {
+    &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"][0]["modified"]
+}
+
+#[test]
+fn a_text_side_over_the_bound_is_refused() {
+    let error = answer_is_refused(
+        Answer::Branch(Ok(branch(BranchComparisonMode::MergeBase))),
+        |frame| {
+            modified_side(frame)["Present"]["content"]["Text"] =
+                Value::String("a".repeat(MAX_TEXT_SIDE_BYTES + 1));
+        },
+    );
+    assert!(error.contains("text side"), "{error}");
+}
+
+/// The artifact's bytes, inside a branch answer.
+fn artifact(frame: &mut Value) -> &mut Value {
+    &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"][1]["modified"]["Present"]["content"]
+        ["Artifact"]["bytes"]
+}
+
+#[test]
+fn an_artifact_over_the_bound_or_not_canonical_base64_is_refused() {
+    let over = proofread_comparison::base64::encode(&vec![0; MAX_ARTIFACT_SIDE_BYTES + 1]);
+    let answer = || Answer::Branch(Ok(branch(BranchComparisonMode::MergeBase)));
+    let error = answer_is_refused(answer(), |frame| *artifact(frame) = Value::String(over));
+    assert!(error.contains("at most"), "{error}");
+    let error = answer_is_refused(answer(), |frame| *artifact(frame) = json!("QR=="));
+    assert!(error.contains("canonical base64"), "{error}");
+    let error = answer_is_refused(answer(), |frame| *artifact(frame) = json!([1, 2, 3]));
+    assert!(error.contains("base64"), "{error}");
+}
+
+#[test]
+fn a_changed_file_with_no_present_side_is_refused() {
+    let error = answer_is_refused(
+        Answer::Branch(Ok(branch(BranchComparisonMode::TipToTip))),
+        |frame| {
+            let file = &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"][0];
+            file["original"] = json!("Missing");
+            file["modified"] = json!("Missing");
+        },
+    );
+    assert!(error.contains("missing from both sides"), "{error}");
+}
+
+#[test]
+fn a_file_history_entry_with_no_change_is_refused() {
+    let page: FileHistoryPage = value(file_history_json(renamed_change()));
+    let error = answer_is_refused(Answer::FileHistory(Ok(page)), |frame| {
+        frame["answer"]["FileHistory"]["Ok"]["entries"][0]["changes"] = json!([]);
+    });
+    assert!(error.contains("no change"), "{error}");
+}
+
+#[test]
+fn a_file_path_that_is_not_a_display_path_is_refused() {
+    let page: FileHistoryPage = value(file_history_json(renamed_change()));
+    let error = answer_is_refused(Answer::FileHistory(Ok(page)), |frame| {
+        frame["answer"]["FileHistory"]["Ok"]["entries"][0]["changes"][0]["path"] = json!("a\\9");
+    });
+    assert!(error.contains("not a file path"), "{error}");
+}
+
+#[test]
+fn a_merge_base_comparison_with_no_merge_base_is_refused() {
+    let error = answer_is_refused(
+        Answer::Branch(Ok(branch(BranchComparisonMode::MergeBase))),
+        |frame| {
+            frame["answer"]["Branch"]["Ok"]["merge_base"] = Value::Null;
+        },
+    );
+    assert!(error.contains("no merge base"), "{error}");
+}
+
+#[test]
+fn a_frame_over_the_cap_is_refused_before_it_is_read_or_sent() {
+    let mut long = b"{\"id\":11,\"answer\":{\"Refused\":\"".to_vec();
+    long.resize(MAX_FRAME_BYTES + 1, b'x');
+    long.extend_from_slice(b"\"}}\n");
+    assert!(matches!(
+        read_frame::<AnswerFrame>(&mut long.as_slice()),
+        Err(FrameError::TooLarge)
+    ));
+    let answer = AnswerFrame {
+        id: 11,
+        answer: Answer::Refused("x".repeat(MAX_FRAME_BYTES)),
+    };
+    assert!(matches!(encode_frame(&answer), Err(FrameError::TooLarge)));
+}
+
+#[test]
+fn a_malformed_or_truncated_frame_is_an_error() {
+    let error = refused_line(br#"{"id":11,"answer":{"NoSuchAnswer":1}}"#.to_vec());
+    assert!(error.contains("NoSuchAnswer"), "{error}");
+    refused_line(br#"{"id":11,"answer":{"History":{"Ok":{"entries":[]}}}}"#.to_vec());
+    assert!(matches!(
+        read_frame::<AnswerFrame>(&mut &b"not json\n"[..]),
+        Err(FrameError::Malformed(_))
+    ));
+    let line = encode_frame(&AnswerFrame {
+        id: 11,
+        answer: Answer::Branch(Ok(branch(BranchComparisonMode::MergeBase))),
+    })
+    .expect("within the bound");
+    let cut = &line[..line.len() / 2];
+    assert!(matches!(
+        read_frame::<AnswerFrame>(&mut &cut[..]),
+        Err(FrameError::Truncated)
+    ));
+}

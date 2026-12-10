@@ -18,7 +18,12 @@
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::PathBuf;
 
-use proofread_git::{HistoryPage, Problem, RepositoryOpen};
+use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_git::{
+    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
+    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
+    RepositoryOpen,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +96,81 @@ pub enum Request {
         /// How many commits to read.
         limit: usize,
     },
+    /// `proofread_git::nearby`.
+    Nearby {
+        /// The folder that is not a repository.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+    },
+    /// `proofread_git::read_navigation`.
+    ReadNavigation {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+    },
+    /// `proofread_git::describe_commit`.
+    DescribeCommit {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The full commit id.
+        oid: String,
+    },
+    /// `proofread_git::read_commit_based`.
+    ReadCommitBased {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The full commit id.
+        oid: String,
+        /// The baseline the commit is compared with.
+        base: ComparisonBase,
+    },
+    /// `proofread_git::read_file_history_after` (`after: None` is
+    /// `read_file_history`).
+    ReadFileHistory {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The file followed.
+        file: FileHistoryPath,
+        /// The last commit of the previous page.
+        after: Option<String>,
+        /// How many commits to read.
+        limit: usize,
+    },
+    /// `proofread_git::pin_revision`.
+    PinRevision {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The revision to resolve.
+        revision: String,
+    },
+    /// `proofread_git::check_branch_tips`.
+    CheckBranchTips {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The target as it was pinned.
+        base: PinnedRevision,
+        /// The feature as it was pinned.
+        head: PinnedRevision,
+    },
+    /// `proofread_git::read_branch_comparison`.
+    ReadBranchComparison {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The two revisions and the mode.
+        request: BranchRequest,
+    },
+    /// `proofread_git::read_remotes`.
+    ReadRemotes {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+    },
 }
 
 /// The helper's answer to one [`Request`].
@@ -101,6 +181,24 @@ pub enum Answer {
     Open(RepositoryOpen),
     /// The answer to [`Request::ReadHistoryAt`].
     History(Result<HistoryPage, Problem>),
+    /// The answer to [`Request::Nearby`].
+    Nearby(Option<Nearby>),
+    /// The answer to [`Request::ReadNavigation`].
+    Navigation(Result<NavigationCatalog, Problem>),
+    /// The answer to [`Request::DescribeCommit`].
+    Commit(Result<CommitDescription, Problem>),
+    /// The answer to [`Request::ReadCommitBased`].
+    CommitReview(Result<CommitReview, Problem>),
+    /// The answer to [`Request::ReadFileHistory`].
+    FileHistory(Result<FileHistoryPage, Problem>),
+    /// The answer to [`Request::PinRevision`].
+    Pinned(Result<PinnedRevision, Problem>),
+    /// The answer to [`Request::CheckBranchTips`].
+    Tips(Result<BranchTips, Problem>),
+    /// The answer to [`Request::ReadBranchComparison`].
+    Branch(Result<BranchComparison, Problem>),
+    /// The answer to [`Request::ReadRemotes`].
+    Remotes(Vec<RemoteAddress>),
     /// The helper could not read the request, and says why.
     Refused(String),
 }
@@ -157,6 +255,17 @@ impl std::fmt::Display for FrameError {
             Self::Malformed(error) => write!(formatter, "a message could not be read: {error}"),
         }
     }
+}
+
+/// One message as a line, newline included, or [`FrameError::TooLarge`] when
+/// the peer would refuse to read it.
+pub fn encode_frame(message: &impl Serialize) -> Result<Vec<u8>, FrameError> {
+    let mut line = serde_json::to_vec(message).map_err(FrameError::Malformed)?;
+    if line.len() > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge);
+    }
+    line.push(b'\n');
+    Ok(line)
 }
 
 /// Write one message as a line, and flush it.

@@ -6817,6 +6817,7 @@ dependencies = [
 name = "proofread-remote-protocol"
 version = "0.1.0"
 dependencies = [
+ "proofread-comparison",
  "proofread-git",
  "serde",
  "serde_json",
