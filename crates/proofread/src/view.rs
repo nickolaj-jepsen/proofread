@@ -96,6 +96,7 @@ mod remote_sides;
 mod resume;
 mod review_header;
 mod review_menu;
+mod review_since;
 mod revisions;
 mod runs;
 mod sidebar;
@@ -489,6 +490,8 @@ pub struct Proofread {
     /// Where a range of commits selected in the history starts; it ends at
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
+    /// What each branch with a reviewed history gained since that review.
+    since: Vec<review_since::SinceRead>,
     /// What the selected history row holds, so the keyboard can be put inside
     /// it to open its menu.
     row_menu_focus: FocusHandle,
@@ -840,6 +843,7 @@ impl Proofread {
             inspected_ref: None,
             holding: Vec::new(),
             range_anchor: None,
+            since: Vec::new(),
             row_menu_focus: cx.focus_handle(),
             pill_focus: HashMap::new(),
             pending_ref_tip: None,

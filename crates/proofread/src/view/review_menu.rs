@@ -32,6 +32,7 @@ use proofread_comparison::{ReviewPreset, ReviewShape};
 use proofread_git::{CommitHolding, RefKind, RefTip};
 use proofread_ui_repositories::history::RowMenus;
 
+use super::review_since::Since;
 use super::*;
 
 /// One branch that holds the commit.
@@ -78,6 +79,9 @@ pub(super) struct MenuState {
     /// The item that reviews the range of commits selected in the history,
     /// when the range holds this commit.
     pub(super) range: Option<MenuItem>,
+    /// What the branches gained since their last review with work, for the
+    /// branches that have one and whose read is in.
+    pub(super) since: Vec<Since>,
 }
 
 /// What an item does when it is chosen.
@@ -211,7 +215,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         if only.is_none() || position > 0 {
             entries.push(Entry::Separator);
         }
-        let section = several.then(|| branch.display.clone());
+        let section = section_of(several, branch);
         let on = shown_on(Some(&branch.display));
         let tip = PinnedRevision::new(branch.display.clone(), branch.tip.clone());
         let to_tip = first_parent
@@ -265,8 +269,78 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             label: format!("All of {} into {}", branch.display, default.display),
             action: Ok(Action::Branch(branch.name.clone())),
         }));
+        let since = state.since.iter().find(|since| since.branch == branch.name);
+        if let Some(since) = since {
+            entries.push(Entry::Item(since_item(
+                since,
+                branch,
+                section_of(several, branch),
+            )));
+        }
     }
     entries
+}
+
+fn section_of(several: bool, branch: &Branch) -> Option<String> {
+    several.then(|| branch.display.clone())
+}
+
+/// *New since your last review*: from the head of the last review with work to
+/// the branch's tip. A branch that was rewritten has no "on top of" to read, so
+/// its old head and its tip are compared as they are, tip to tip.
+fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuItem {
+    let (label, action) = if since.rewritten {
+        let request = since_request(since, branch, BranchComparisonMode::TipToTip);
+        (
+            format!(
+                "Changes since your last review ({} was rewritten)",
+                branch.display
+            ),
+            Ok(Action::Start(request)),
+        )
+    } else if since.count == 0 {
+        (
+            "New since your last review".to_owned(),
+            Err(format!(
+                "Nothing new since your review on {}",
+                since.reviewed_on
+            )),
+        )
+    } else {
+        let commits = if since.count == 1 {
+            "commit"
+        } else {
+            "commits"
+        };
+        (
+            format!("New since your last review ({} {commits})", since.count),
+            Ok(Action::Start(since_request(
+                since,
+                branch,
+                BranchComparisonMode::MergeBase,
+            ))),
+        )
+    };
+    MenuItem {
+        kind: ReviewPreset::Since,
+        section,
+        label,
+        action,
+    }
+}
+
+fn since_request(since: &Since, branch: &Branch, mode: BranchComparisonMode) -> BranchRequest {
+    BranchRequest::new(
+        PinnedRevision::new(since.head.clone(), since.head.clone()),
+        PinnedRevision::new(branch.display.clone(), since.tip.clone()),
+        mode,
+    )
+    .with_on(Some(branch.display.clone()))
+    .with_shape(Some(ReviewShape {
+        preset: ReviewPreset::Since,
+        oldest: None,
+        reviewed_on: Some(since.reviewed_on.clone()),
+    }))
 }
 
 /// *This commit alone*: its first parent to it, in merge-base mode.
@@ -524,6 +598,7 @@ impl Proofread {
             checked_out: local
                 .summary()
                 .and_then(|summary| crate::local_git::checked_out_ref(summary.head())),
+            since: self.all_since(),
             default: local.catalog().and_then(|catalog| {
                 let name = catalog.default_branch()?;
                 let tip = catalog.refs().iter().find(|tip| tip.name() == name)?;
@@ -571,6 +646,7 @@ impl Proofread {
     /// or under way. The graph is read on the background executor; the menu
     /// shows the commit's own item meanwhile.
     pub(super) fn prepare_review_menu(&mut self, commit: &str, cx: &mut Context<Self>) {
+        self.prepare_since(cx);
         let local = self.local.read(cx);
         let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
             return;

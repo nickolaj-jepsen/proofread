@@ -438,3 +438,44 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
     assert_eq!(history.fixture.index_bytes(), before.1);
     assert_eq!(history.fixture.worktree_bytes(), before.2);
 }
+
+#[test]
+fn what_a_branch_gained_since_a_head_counts_new_commits_and_notices_a_rewrite() {
+    use proofread_git::read_new_since;
+
+    let history = diverged();
+    let path = history.fixture.path();
+    let was = history.topic_tip.to_string();
+    let found = read_new_since(path, &was, &was).unwrap();
+    assert_eq!(
+        (found.count(), found.rewritten()),
+        (0, false),
+        "nothing new"
+    );
+
+    let one = history.fixture.commit_tree(
+        "One more",
+        history.fixture.tree(&[("feature.txt", "v2\n")]),
+        &[history.topic_tip],
+        None,
+    );
+    let two = history.fixture.commit_tree(
+        "And another",
+        history.fixture.tree(&[("feature.txt", "v3\n")]),
+        &[one],
+        None,
+    );
+    let found = read_new_since(path, &was, &two.to_string()).unwrap();
+    assert_eq!((found.count(), found.rewritten()), (2, false));
+
+    // A tip that does not hold the old head was rewritten, and says how much
+    // of it is not in the old head.
+    let amended = history.fixture.commit_tree(
+        "Amended",
+        history.fixture.tree(&[("feature.txt", "amended\n")]),
+        &[history.root],
+        None,
+    );
+    let found = read_new_since(path, &was, &amended.to_string()).unwrap();
+    assert_eq!((found.count(), found.rewritten()), (1, true));
+}

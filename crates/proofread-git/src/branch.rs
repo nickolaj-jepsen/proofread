@@ -325,10 +325,62 @@ fn new_commits_since(
     if !repository.graph_descendant_of(now, was).unwrap_or(false) {
         return None;
     }
+    commits_only_in(repository, now, was)
+}
+
+/// How many commits `now` reaches that `was` does not.
+fn commits_only_in(repository: &git2::Repository, now: git2::Oid, was: git2::Oid) -> Option<usize> {
     let mut walk = repository.revwalk().ok()?;
     walk.push(now).ok()?;
     walk.hide(was).ok()?;
     Some(walk.count())
+}
+
+/// What a branch gained since a commit the reviewer last saw it at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSince {
+    count: usize,
+    rewritten: bool,
+}
+
+impl NewSince {
+    /// How many commits the tip has that the old head does not.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Whether the old head is no longer part of the branch (rebased, amended
+    /// or reset), so the branch cannot be read as "more commits on top".
+    #[must_use]
+    pub fn rewritten(&self) -> bool {
+        self.rewritten
+    }
+}
+
+/// Compare the head of an earlier review (`was`) with the branch's tip now.
+///
+/// It reads the commit graph only, and walks it: call it off the interface's
+/// thread. An old head that is not an ancestor of the tip, or is gone, reads
+/// as rewritten.
+pub fn read_new_since(path: impl AsRef<Path>, was: &str, tip: &str) -> Result<NewSince, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    let parse = |id: &str| {
+        git2::Oid::from_str(id)
+            .map_err(|error| Problem::new(format!("`{id}` is not a commit id: {error}")))
+    };
+    let (was, tip) = (parse(was)?, parse(tip)?);
+    if was == tip {
+        return Ok(NewSince {
+            count: 0,
+            rewritten: false,
+        });
+    }
+    let rewritten = !repository.graph_descendant_of(tip, was).unwrap_or(false);
+    Ok(NewSince {
+        count: commits_only_in(&repository, tip, was).unwrap_or(0),
+        rewritten,
+    })
 }
 
 /// Read one branch comparison.

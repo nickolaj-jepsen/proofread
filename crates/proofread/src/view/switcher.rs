@@ -64,6 +64,11 @@ impl ReviewsState {
         }
     }
 
+    /// Every review with a record.
+    pub(super) fn known(&self) -> &[KnownReview] {
+        &self.items
+    }
+
     pub(super) fn fail(&mut self, key: ReviewKey, reason: String) {
         self.failures.insert(key, reason);
     }

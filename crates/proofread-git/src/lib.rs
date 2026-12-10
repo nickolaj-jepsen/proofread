@@ -105,8 +105,8 @@ mod time;
 pub mod wire_path;
 
 pub use branch::{
-    BranchHolding, BranchRequest, BranchTips, CommitHolding, TipMove, check_branch_tips,
-    pin_revision, read_branch_comparison, read_commit_holding,
+    BranchHolding, BranchRequest, BranchTips, CommitHolding, NewSince, TipMove, check_branch_tips,
+    pin_revision, read_branch_comparison, read_commit_holding, read_new_since,
 };
 pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{

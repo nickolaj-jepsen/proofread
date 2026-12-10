@@ -2317,3 +2317,305 @@ fn open_branched_diverged(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWin
     });
     handle
 }
+
+// ---------------------------------------------------------------------------
+// Review ▾ → New since your last review
+// ---------------------------------------------------------------------------
+
+/// Add a commit to `reference` on top of `parent`, with a file of its own.
+fn push_commit(
+    fixture: &Branched,
+    reference: &str,
+    parent: git2::Oid,
+    file: &str,
+    subject: &str,
+) -> git2::Oid {
+    let repository = &fixture.repository;
+    let signature = git2::Signature::new(
+        "Grace",
+        "grace@example.com",
+        &git2::Time::new(1_709_570_000, 0),
+    )
+    .expect("a signature");
+    let parent = repository.find_commit(parent).expect("a parent");
+    let mut builder = repository
+        .treebuilder(Some(&parent.tree().expect("its tree")))
+        .expect("a tree builder");
+    let blob = repository.blob(subject.as_bytes()).expect("a blob");
+    builder.insert(file, blob, 0o100644).expect("an entry");
+    let tree = repository
+        .find_tree(builder.write().expect("a tree"))
+        .expect("the tree");
+    let id = repository
+        .commit(None, &signature, &signature, subject, &tree, &[&parent])
+        .expect("a commit");
+    repository
+        .reference(reference, id, true, "pushed")
+        .expect("move the ref");
+    id
+}
+
+fn open_branched_with_state(
+    cx: &mut TestAppContext,
+    fixture: &Branched,
+    root: &Path,
+) -> AnyWindowHandle {
+    let handle = open_with_state(cx, root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.dir.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 5
+    });
+    handle
+}
+
+/// Review `topic` as a whole, from the menu on its tip, and leave it with a
+/// finding when `with_finding`; then go back to the repository.
+fn review_topic_from_menu(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    fixture: &Branched,
+    with_finding: bool,
+) {
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/branch",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/branch", cx);
+    })
+    .expect("choose the whole branch");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some("topic into main")
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    if with_finding {
+        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+            .expect("choose the whole change from the Finding menu");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("Say why the feature is needed", cx);
+            window.press("ctrl-enter", cx);
+        })
+        .expect("write a finding");
+        settle_until(cx, handle, |window, _| {
+            visible_label(window, "Findings · 1")
+        });
+        cx.run_until_parked();
+    }
+    back_to_repository(cx, handle);
+}
+
+/// Start the application again on the saved state, which reopens the
+/// repository: the history is read afresh, with whatever was committed
+/// meanwhile.
+fn restart_on_repository(
+    cx: &mut TestAppContext,
+    root: &Path,
+    oid: &git2::Oid,
+) -> (TestAppContext, AnyWindowHandle) {
+    let mut again = cx.new_app();
+    let handle = open_with_state(&mut again, root);
+    let row = commit_row(oid);
+    settle_until(&mut again, handle, |window, _| {
+        window.try_find(row.clone()).is_some()
+    });
+    (again, handle)
+}
+
+#[gpui_kit::test]
+fn new_since_your_last_review_opens_a_review_of_exactly_the_new_commits(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t4);
+    let cx = &mut restarted;
+
+    open_menu_listing(
+        cx,
+        handle,
+        &t4,
+        "Topic four",
+        "proofread-review-preset/since",
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-preset/since").as_deref(),
+            Some("New since your last review (2 commits)")
+        );
+    })
+    .expect("the item");
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/since",
+        &format!("since {} on topic", short(&fixture.t2)),
+        &format!("Target {} · {}", short(&fixture.t2), short(&fixture.t2)),
+        &format!("Feature topic · {}", short(&t4)),
+    );
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-review-detail")
+            .is_some_and(|detail| detail.starts_with("2 new commits since you reviewed on "))
+            && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-branch-mode/merge-base").checked(),
+            Some(true)
+        );
+        assert!(
+            list_names(window, "t3.txt") && list_names(window, "t4.txt"),
+            "the two new commits' files"
+        );
+        assert!(!list_names(window, "t2.txt"), "and nothing of the review");
+    })
+    .expect("the review of what is new");
+}
+
+#[gpui_kit::test]
+fn an_amended_branch_reads_as_rewritten_and_is_compared_tip_to_tip(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+    // The tip is replaced by another commit on `t1`.
+    let amended = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t1,
+        "t2b.txt",
+        "Topic two, again",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &amended);
+    let cx = &mut restarted;
+
+    open_menu_listing(
+        cx,
+        handle,
+        &amended,
+        "Topic two, again",
+        "proofread-review-preset/since",
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-preset/since").as_deref(),
+            Some("Changes since your last review (topic was rewritten)")
+        );
+    })
+    .expect("the item");
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/since",
+        &format!("since {} on topic", short(&fixture.t2)),
+        &format!("Target {} · {}", short(&fixture.t2), short(&fixture.t2)),
+        &format!("Feature topic · {}", short(&amended)),
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(true)
+        );
+    })
+    .expect("compared tip to tip");
+}
+
+#[gpui_kit::test]
+fn nothing_new_leaves_the_item_unavailable_and_says_why(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/since",
+    );
+    cx.update_window(handle, |_, window, _| {
+        let label = label_of(window, "proofread-review-preset/since").expect("the item");
+        assert!(
+            label.starts_with("New since your last review: Nothing new since your review on "),
+            "{label}"
+        );
+        let disabled = (0..8usize).any(|index| {
+            let item = window.within("popup-menu").find(index);
+            item.label()
+                .is_some_and(|label| label.starts_with("New since"))
+                && item.disabled() == Some(true)
+        });
+        assert!(disabled, "the item is unavailable");
+    })
+    .expect("the item");
+}
+
+#[gpui_kit::test]
+fn a_review_without_work_does_not_count_as_your_last_review(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+    // A newer review on `topic` that holds no finding and no mark.
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t3);
+    let cx = &mut restarted;
+    open_menu_listing(
+        cx,
+        handle,
+        &t3,
+        "Topic three",
+        "proofread-review-preset/to-tip",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("review the commit alone");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref()
+            == Some(format!("{} on topic", short(&t3)).as_str())
+    });
+    back_to_repository(cx, handle);
+    let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t4);
+    let cx = &mut restarted;
+
+    open_menu_listing(
+        cx,
+        handle,
+        &t4,
+        "Topic four",
+        "proofread-review-preset/since",
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-preset/since").as_deref(),
+            Some("New since your last review (2 commits)"),
+            "counted from the review with work, not from the one that holds none"
+        );
+    })
+    .expect("the item");
+}
