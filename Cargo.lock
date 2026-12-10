@@ -3400,6 +3400,7 @@ name = "gpui-kit"
 version = "0.13.0"
 source = "git+https://github.com/longbridge/gpui-kit?rev=c0616ddda0ce07414ba0d41bf7721f206c4513e6#c0616ddda0ce07414ba0d41bf7721f206c4513e6"
 dependencies = [
+ "anyhow",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
@@ -3410,6 +3411,11 @@ dependencies = [
  "gpui-pre-macros",
  "gpui-pre-platform",
  "gpui-pre-web",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "serde_json",
+ "smol",
 ]
 
 [[package]]

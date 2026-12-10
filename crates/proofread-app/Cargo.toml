@@ -11,6 +11,11 @@ license.workspace = true
 name = "proofread"
 path = "src/main.rs"
 
+[features]
+# The Kit's driver for development sessions (`just ui-start`): it also needs a debug build
+# and `GPUI_KIT_DRIVER` at launch. The package never enables it.
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 gpui-kit.workspace = true
 proofread = { path = "../proofread" }
