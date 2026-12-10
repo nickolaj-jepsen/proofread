@@ -15,7 +15,7 @@ use proofread_comparison::{ChangedLines, Comparison, ComparisonTools, FileId, Si
 
 /// One file of a comparison, as navigation sees it.
 #[derive(Clone, Debug)]
-pub struct ShownFile {
+pub(crate) struct ShownFile {
     pub file: FileId,
     pub path: String,
     pub changes: Vec<ChangedLines>,
@@ -84,7 +84,7 @@ impl ComparisonPresentation {
     }
 
     /// The navigation rows, in comparison order.
-    pub fn shown(&self) -> Vec<ShownFile> {
+    pub(crate) fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
     }
 }

@@ -13,14 +13,14 @@ use std::sync::Arc;
 /// both sides, a removed one on the original side only, an added one on the
 /// modified side only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PatchLine {
+pub(crate) struct PatchLine {
     original: Option<usize>,
     modified: Option<usize>,
 }
 
 impl PatchLine {
     /// The line's number on `side`, when it has one there.
-    pub fn on(self, side: Side) -> Option<usize> {
+    pub(crate) fn on(self, side: Side) -> Option<usize> {
         match side {
             Side::Original => self.original,
             Side::Modified => self.modified,
@@ -46,7 +46,7 @@ impl PatchLine {
 
 /// One line the selection can be on: a side and a one-based number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Spot {
+pub(crate) struct Spot {
     pub side: Side,
     pub line: usize,
 }
@@ -121,18 +121,18 @@ fn index_of(lines: &[PatchLine], from: Spot) -> Option<usize> {
 
 /// The line `delta` lines after (or before) `from`, or `None` where the patch
 /// ends or `from` is not in it.
-pub fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
+pub(crate) fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
     let index = index_of(lines, from)?.checked_add_signed(delta)?;
     lines.get(index)?.spot()
 }
 
 /// The first line of the patch, if it has any.
-pub fn first(lines: &[PatchLine]) -> Option<Spot> {
+pub(crate) fn first(lines: &[PatchLine]) -> Option<Spot> {
     lines.first().and_then(|line| line.spot())
 }
 
 /// The last line of the patch, if it has any.
-pub fn last(lines: &[PatchLine]) -> Option<Spot> {
+pub(crate) fn last(lines: &[PatchLine]) -> Option<Spot> {
     lines.last().and_then(|line| line.spot())
 }
 

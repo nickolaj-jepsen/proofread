@@ -56,7 +56,7 @@ impl FileMark {
     }
 
     /// Whether the mark covers the change.
-    pub fn is_reviewed(&self) -> bool {
+    pub(crate) fn is_reviewed(&self) -> bool {
         matches!(self, Self::Reviewed { .. })
     }
 }

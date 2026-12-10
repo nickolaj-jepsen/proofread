@@ -62,7 +62,7 @@ impl GraphRow {
     ///
     /// Includes the node's own lane when the commit continues a line that
     /// entered the row, so a straight run of commits is drawn as one line.
-    pub fn joins(&self) -> &[usize] {
+    pub(crate) fn joins(&self) -> &[usize] {
         &self.joins
     }
 

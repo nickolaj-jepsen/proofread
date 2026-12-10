@@ -91,7 +91,7 @@ fn opaque_side(side: &FileSide) -> Option<Opaque> {
 
 /// What one file's change is, said once for every place that names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileChange {
+pub(crate) struct FileChange {
     glyph: &'static str,
     /// Whether the diff's own file header says all there is to say: a text
     /// file added, deleted or modified. Anything else — a rename, a mode change,
@@ -353,7 +353,7 @@ impl FileEntry {
         self.old_path.as_deref()
     }
 
-    pub fn change(&self) -> &FileChange {
+    pub(crate) fn change(&self) -> &FileChange {
         &self.change
     }
 

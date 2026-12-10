@@ -219,7 +219,7 @@ impl ReadingScroll {
     }
 
     /// How many changes file `index` has.
-    pub fn changes_in(&self, index: usize) -> usize {
+    pub(crate) fn changes_in(&self, index: usize) -> usize {
         self.files.get(index).map_or(0, |file| file.changes.len())
     }
 
@@ -253,13 +253,18 @@ impl ReadingScroll {
     }
 
     /// Whether file `path` is shown as its header alone.
-    pub fn is_collapsed(&self, path: &str) -> bool {
+    pub(crate) fn is_collapsed(&self, path: &str) -> bool {
         self.collapsed.contains(path)
     }
 
     /// Show file `path` as its header alone, or open it. The diff is not handed
     /// its files again, and what is on screen stays where it is.
-    pub fn collapse<T: 'static>(&mut self, path: &str, collapsed: bool, cx: &mut Context<T>) {
+    pub(crate) fn collapse<T: 'static>(
+        &mut self,
+        path: &str,
+        collapsed: bool,
+        cx: &mut Context<T>,
+    ) {
         if !self.by_path.contains_key(path) {
             return;
         }
