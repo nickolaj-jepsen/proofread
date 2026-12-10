@@ -103,60 +103,67 @@ pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList
     let mut reviews: Vec<WaitingReview> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let at = format!("waiting review {index}");
-        let Value::Array(cells) = item else {
-            return Err(format!(
-                "{at} must be a row of four values, got {}",
-                describe(item)
-            ));
-        };
-        let [url, number, title, author] = cells.as_slice() else {
-            return Err(format!(
-                "{at} must be a row of four values (url, number, title, author); got {}",
-                cells.len()
-            ));
-        };
-        let url = as_string(url, &format!("{at} url"))?;
-        let parsed = url::Url::parse(url).ok().filter(|parsed| {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().is_some()
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-        });
-        if parsed.is_none()
-            || url.chars().count() > MAX_WAITING_URL
-            || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-        {
-            return Err(format!(
-                "{at} url must be a plain web address with no credential in it"
-            ));
+        let review = translate_row(item, &at)?;
+        if reviews.iter().any(|seen| seen.url == review.url) {
+            return Err(format!("{at} repeats the address `{}`", review.url));
         }
-        if reviews.iter().any(|review| review.url == url) {
-            return Err(format!("{at} repeats the address `{url}`"));
-        }
-        let number = match number {
-            Value::Number(number)
-                if number.is_finite()
-                    && number.fract() == 0.
-                    && *number >= 1.
-                    && *number <= MAX_NUMBER =>
-            {
-                *number as u64
-            }
-            other => {
-                return Err(format!(
-                    "{at} number must be a whole number of at least 1, got {}",
-                    describe(other)
-                ));
-            }
-        };
-        reviews.push(WaitingReview {
-            url: url.to_owned(),
-            number,
-            title: one_line(title, "title", &at, MAX_WAITING_TITLE)?,
-            author: one_line(author, "author", &at, MAX_WAITING_AUTHOR)?,
-        });
+        reviews.push(review);
     }
     Ok(WaitingList { reviews })
+}
+
+/// Reads one row, `[url, number, title, author]`, of a pull request. `at` names
+/// where it is in the answer.
+pub(crate) fn translate_row(item: &Value, at: &str) -> Result<WaitingReview, String> {
+    let Value::Array(cells) = item else {
+        return Err(format!(
+            "{at} must be a row of four values, got {}",
+            describe(item)
+        ));
+    };
+    let [url, number, title, author] = cells.as_slice() else {
+        return Err(format!(
+            "{at} must be a row of four values (url, number, title, author); got {}",
+            cells.len()
+        ));
+    };
+    let url = as_string(url, &format!("{at} url"))?;
+    let parsed = url::Url::parse(url).ok().filter(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+    });
+    if parsed.is_none()
+        || url.chars().count() > MAX_WAITING_URL
+        || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(format!(
+            "{at} url must be a plain web address with no credential in it"
+        ));
+    }
+    let number = match number {
+        Value::Number(number)
+            if number.is_finite()
+                && number.fract() == 0.
+                && *number >= 1.
+                && *number <= MAX_NUMBER =>
+        {
+            *number as u64
+        }
+        other => {
+            return Err(format!(
+                "{at} number must be a whole number of at least 1, got {}",
+                describe(other)
+            ));
+        }
+    };
+    Ok(WaitingReview {
+        url: url.to_owned(),
+        number,
+        title: one_line(title, "title", at, MAX_WAITING_TITLE)?,
+        author: one_line(author, "author", at, MAX_WAITING_AUTHOR)?,
+    })
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ use crate::bridge::{
 use crate::catalog::PluginCatalog;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
-    DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
+    BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
     ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite,
     PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
     SendJob, SubmitRefusal, WaitingRead,
@@ -1245,6 +1245,45 @@ impl ExtensionHost {
     pub fn forget_forge_waiting(&mut self, cx: &mut Context<Self>) {
         if self.forge.borrow().waiting().is_some() {
             self.forge.borrow_mut().forget_waiting();
+            cx.notify();
+        }
+    }
+
+    /// The look for a branch's open pull request: which provider, repository
+    /// and branch it was for, and where it stands. `None` until one is
+    /// requested.
+    pub fn forge_branch_pull(&self) -> Option<BranchPullRead> {
+        self.forge.borrow().branch_pull().cloned()
+    }
+
+    /// Looks for the open pull request whose head is `branch` of `repository`
+    /// (a web address with no credential in it) with `provider`, through the
+    /// host and with the account's credential. `branch` is untrusted text: the
+    /// provider is told it only as a value to encode. A look in progress is
+    /// abandoned. Returns whether a look was started: a provider that did not
+    /// declare `pull` is never asked.
+    pub fn request_forge_branch_pull(
+        &mut self,
+        provider: &str,
+        repository: &str,
+        branch: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let started = self
+            .forge
+            .borrow_mut()
+            .request_branch_pull(provider, repository, branch);
+        if started {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+        started
+    }
+
+    /// Lets go of the look for a branch's pull request.
+    pub fn forget_forge_branch_pull(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow().branch_pull().is_some() {
+            self.forge.borrow_mut().forget_branch_pull();
             cx.notify();
         }
     }

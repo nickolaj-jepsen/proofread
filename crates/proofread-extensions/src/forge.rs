@@ -39,6 +39,7 @@ use proofread_forge_transport::accounts::AccountStore;
 use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
+mod branch_pull;
 mod commits;
 mod discussion;
 mod later;
@@ -47,11 +48,12 @@ mod revisions;
 mod submission;
 mod waiting;
 
+pub use branch_pull::{BranchPullRead, ForgeBranchPull};
 pub use commits::ForgeCommits;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use proofread_forge_protocol::{
-    CommitList, ForgeCommit, ForgeFailure, ForgeFailureKind, ForgeRevisions, MAX_COMMITS,
-    MAX_WAITING, WaitingList, WaitingReview, WrittenComment,
+    BranchPull, CommitList, ForgeCommit, ForgeFailure, ForgeFailureKind, ForgeRevisions,
+    MAX_COMMITS, MAX_WAITING, WaitingList, WaitingReview, WrittenComment,
 };
 pub use revisions::{ForgeUpdate, RevisionCheck};
 pub use submission::{
@@ -153,6 +155,8 @@ pub enum ForgeCapability {
     /// reviewer and sends it only once they confirm. A provider that declares
     /// this also declares which verdicts it supports.
     Submit,
+    /// Find the open pull request of a branch of one repository. Read-only.
+    Pull,
 }
 
 impl ForgeCapability {
@@ -165,6 +169,7 @@ impl ForgeCapability {
             "revisions" => Some(Self::Revisions),
             "commits" => Some(Self::Commits),
             "submit" => Some(Self::Submit),
+            "pull" => Some(Self::Pull),
             _ => None,
         }
     }
@@ -321,6 +326,9 @@ pub(crate) enum ForgeOperation {
     /// Supply the reviews of one repository whose review is requested from the
     /// connected account (`list`, asked for a `repository`).
     Waiting { repository: String },
+    /// Supply the open pull request whose head is `branch` of `repository`
+    /// (`pull`). The branch name is untrusted text.
+    Pull { repository: String, branch: String },
     /// Open the review the reviewer's address names.
     ///
     /// With `pinned`, the reviewer already read this review at those revisions
@@ -460,6 +468,10 @@ pub(crate) struct ForgeState {
     /// so opening or leaving a review does not end the read.
     waiting: Option<waiting::WaitingRead>,
     waiting_job: Option<discussion::Job>,
+    /// The look for one branch's pull request, and the request that makes it.
+    /// It belongs to a repository and a branch, so another look replaces it.
+    branch_pull: Option<branch_pull::BranchPullRead>,
+    branch_pull_job: Option<discussion::Job>,
     /// The reply being prepared, confirmed or sent, and the request for it.
     write: Option<ForgeWrite>,
     write_job: Option<discussion::Job>,
@@ -533,6 +545,12 @@ impl ForgeState {
                 .is_some_and(|entry| entry.plugin == plugin)
         }) {
             self.forget_waiting();
+        }
+        if self.branch_pull.as_ref().is_some_and(|read| {
+            self.provider(&read.provider)
+                .is_some_and(|entry| entry.plugin == plugin)
+        }) {
+            self.forget_branch_pull();
         }
         self.providers.retain(|entry| entry.plugin != plugin);
         self.headless.remove(plugin);
@@ -842,6 +860,9 @@ impl ForgeState {
             ForgeOperation::Waiting { repository } => {
                 json!({"kind": "list", "repository": repository})
             }
+            ForgeOperation::Pull { repository, branch } => {
+                json!({"kind": "pull", "repository": repository, "branch": branch})
+            }
             ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
             ForgeOperation::Open {
                 url,
@@ -1142,6 +1163,7 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
         provider: &request.provider,
         operation: match &request.operation {
             ForgeOperation::Waiting { .. } => Operation::Waiting,
+            ForgeOperation::Pull { .. } => Operation::Pull,
             ForgeOperation::Commits { .. } => Operation::Commits,
             ForgeOperation::Threads { review, .. } => Operation::Threads { review },
             ForgeOperation::Reply { text, .. } => Operation::Reply { text },

@@ -16,6 +16,7 @@
 //! belongs to `proofread-forge-transport`.
 
 mod answer;
+mod branch_pull;
 mod comment;
 mod commits;
 mod failure;
@@ -32,6 +33,7 @@ pub mod wire;
 mod write;
 
 pub use answer::{Answer, translate_answer};
+pub use branch_pull::{BRANCH_PULL_SCHEMA, BranchPull, translate_branch_pull};
 pub use commits::{CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
 pub use failure::{ForgeFailure, ForgeFailureKind};
 pub use fetch::{BodyUse, ProviderRequest, ProviderResponse, translate_fetch};

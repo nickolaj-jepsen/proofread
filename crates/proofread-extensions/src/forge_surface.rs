@@ -253,6 +253,7 @@ fn render_forge(
                     Answer::Threads(_)
                     | Answer::Commits(_)
                     | Answer::Waiting(_)
+                    | Answer::BranchPull(_)
                     | Answer::Prepared(_)
                     | Answer::Comment(_)
                     | Answer::Revisions(_)
@@ -337,6 +338,9 @@ fn answer_side_requests(
                 }
                 Ok(Answer::Waiting(list)) => {
                     state.store_waiting(payload.token, generation, &provider, list);
+                }
+                Ok(Answer::BranchPull(found)) => {
+                    state.store_branch_pull(payload.token, generation, &provider, found);
                 }
                 Ok(Answer::Revisions(latest)) => {
                     state.store_revisions(payload.token, generation, &provider, latest);

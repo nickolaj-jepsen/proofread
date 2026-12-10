@@ -32,6 +32,8 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub enum Operation<'a> {
     /// The reviews of one repository that wait for the reviewer.
     Waiting,
+    /// The open pull request of one branch.
+    Pull,
     /// The commits of an opened review.
     Commits,
     /// The discussion of the opened review `review`.

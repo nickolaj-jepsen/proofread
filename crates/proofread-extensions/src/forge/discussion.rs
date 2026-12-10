@@ -199,6 +199,8 @@ pub(super) enum Slot {
     Commits,
     /// The reviews waiting for the reviewer in the open repository.
     Waiting,
+    /// The open pull request of one branch.
+    BranchPull,
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +435,12 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::Waiting)
+        } else if self
+            .branch_pull_job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::BranchPull)
         } else {
             None
         }
@@ -447,6 +455,7 @@ impl ForgeState {
             Slot::Submit => self.submit.job.as_ref(),
             Slot::Commits => self.commits_job.as_ref(),
             Slot::Waiting => self.waiting_job.as_ref(),
+            Slot::BranchPull => self.branch_pull_job.as_ref(),
         }
     }
 
@@ -459,6 +468,7 @@ impl ForgeState {
             Slot::Submit => self.submit.job.as_mut(),
             Slot::Commits => self.commits_job.as_mut(),
             Slot::Waiting => self.waiting_job.as_mut(),
+            Slot::BranchPull => self.branch_pull_job.as_mut(),
         }
     }
 
@@ -490,6 +500,7 @@ impl ForgeState {
             Slot::Submit,
             Slot::Commits,
             Slot::Waiting,
+            Slot::BranchPull,
         ]
         .into_iter()
         .filter_map(|slot| self.job(slot))
@@ -644,6 +655,13 @@ impl ForgeState {
                 self.waiting_job = None;
                 if let Some(read) = self.waiting.as_mut() {
                     read.state = ForgeWaiting::Failed(failure);
+                }
+                true
+            }
+            Some(Slot::BranchPull) => {
+                self.branch_pull_job = None;
+                if let Some(read) = self.branch_pull.as_mut() {
+                    read.state = ForgeBranchPull::Failed(failure);
                 }
                 true
             }

@@ -7,6 +7,7 @@
 use proofread_review::ReviewSet;
 use proofread_review_discussion::{ThreadComment, ThreadSet};
 
+use crate::branch_pull::{BRANCH_PULL_SCHEMA, BranchPull, translate_branch_pull};
 use crate::comment::{COMMENT_SCHEMA, translate_comment};
 use crate::commits::{COMMITS_SCHEMA, CommitList, translate_commits};
 use crate::failure::{FAILURE_SCHEMA, ForgeFailure, translate_failure};
@@ -40,6 +41,8 @@ pub enum Answer {
     Commits(CommitList),
     /// The reviews waiting for the reviewer in one repository.
     Waiting(WaitingList),
+    /// The open pull request of one branch.
+    BranchPull(BranchPull),
     /// The review the forge created from an accepted submission.
     Submitted(CreatedReview),
 }
@@ -67,12 +70,13 @@ pub fn translate_answer(
         REVISIONS_SCHEMA => translate_revisions(value, request).map(Answer::Revisions),
         COMMITS_SCHEMA => translate_commits(value, request).map(Answer::Commits),
         WAITING_SCHEMA => translate_waiting(value, request).map(Answer::Waiting),
+        BRANCH_PULL_SCHEMA => translate_branch_pull(value, request).map(Answer::BranchPull),
         SUBMITTED_SCHEMA => translate_submitted(value, request).map(Answer::Submitted),
         FAILURE_SCHEMA => translate_failure(value, request).map(Answer::Failure),
         other => Err(format!(
             "the answer schema is `{other}`, expected `{REVIEWS_SCHEMA}`, `{FETCH_SCHEMA}`, \
              `{FAILURE_SCHEMA}`, `{THREADS_SCHEMA}`, `{WRITE_SCHEMA}`, `{COMMENT_SCHEMA}`, \
-             `{REVISIONS_SCHEMA}`, `{COMMITS_SCHEMA}`, `{WAITING_SCHEMA}` or \
+             `{REVISIONS_SCHEMA}`, `{COMMITS_SCHEMA}`, `{WAITING_SCHEMA}`, `{BRANCH_PULL_SCHEMA}` or \
              `{SUBMITTED_SCHEMA}`"
         )),
     }
@@ -179,7 +183,8 @@ mod tests {
              `proofread.forge-failure/1`, `proofread.forge-threads/1`, \
              `proofread.forge-write/1`, `proofread.forge-comment/1`, \
              `proofread.forge-revisions/1`, `proofread.forge-commits/1`, \
-             `proofread.forge-waiting/1` or `proofread.forge-submitted/1`"
+             `proofread.forge-waiting/1`, `proofread.forge-branch-pull/1` or \
+             `proofread.forge-submitted/1`"
         );
     }
 }
