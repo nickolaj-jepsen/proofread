@@ -29,7 +29,7 @@
 //! request generation that cancels reads, and only the operation's own
 //! completion clears it.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,8 +37,8 @@ use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_git::{
     BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
-    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, HistoryScope, NavigationCatalog,
-    RefKind, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
+    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HiddenRefs, HistoryEntry, HistoryScope,
+    NavigationCatalog, RefKind, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_repository_session::{
     CheckoutChoice, CheckoutOperation, Close, HandedOff, KnownRepository, Reopened,
@@ -302,7 +302,19 @@ pub(crate) struct LocalGit {
     remote_hosts: Arc<RemoteHosts>,
     /// Whether the host of the repository opening is being set up first.
     setting_up: bool,
+    /// The refs hidden from each repository's graph, by repository identity:
+    /// full ref names, absent when every tip is walked.
+    eyes: BTreeMap<String, HiddenRefs>,
+    /// Bumped whenever the visible tips change, so a page read for the
+    /// previous set is dropped instead of appended to the new graph.
+    eye_epoch: u64,
+    /// Hidden refs that no longer exist were forgotten since the owner last
+    /// asked: what it saved is out of date.
+    eyes_pruned: bool,
 }
+
+/// No ref is hidden.
+static NONE_HIDDEN: HiddenRefs = HiddenRefs::new();
 
 impl LocalGit {
     /// Create the capability in its closed state, reaching other hosts over
@@ -343,6 +355,9 @@ impl LocalGit {
             host: RepositoryHost::Local,
             location: None,
             remote_hosts,
+            eyes: BTreeMap::new(),
+            eye_epoch: 0,
+            eyes_pruned: false,
         }
     }
 
@@ -374,6 +389,84 @@ impl LocalGit {
     /// Where `location`'s reads would run.
     pub(crate) fn host_of(&self, location: &RepositoryLocation) -> RepositoryHost {
         RepositoryHost::of(location, &self.remote_hosts)
+    }
+
+    /// Adopt the hidden refs a previous run saved, by repository identity.
+    pub(crate) fn seed_eyes(&mut self, saved: impl IntoIterator<Item = (String, HiddenRefs)>) {
+        for (repository, hidden) in saved {
+            if !hidden.is_empty() {
+                self.eyes.insert(repository, hidden);
+            }
+        }
+    }
+
+    /// The refs hidden from `repository`'s graph, by full name.
+    pub(crate) fn hidden_in(&self, repository: &str) -> &HiddenRefs {
+        self.eyes.get(repository).unwrap_or(&NONE_HIDDEN)
+    }
+
+    /// The refs hidden from the open repository's graph, by full name.
+    pub(crate) fn hidden_refs(&self) -> &HiddenRefs {
+        self.summary().map_or(&NONE_HIDDEN, |summary| {
+            self.hidden_in(summary.id().as_str())
+        })
+    }
+
+    /// Whether hidden refs that no longer exist were forgotten since the last
+    /// time this was asked.
+    pub(crate) fn take_eyes_pruned(&mut self) -> bool {
+        std::mem::take(&mut self.eyes_pruned)
+    }
+
+    /// Hide exactly `hidden` from the open repository's graph and read the
+    /// graph again from its first page.
+    ///
+    /// Only the history is read again: the selection, the comparison being
+    /// prepared and the catalog are left alone. A page still being read for
+    /// the previous tips is dropped when it lands.
+    pub(crate) fn set_hidden_refs(&mut self, hidden: HiddenRefs, cx: &mut Context<Self>) {
+        let Some(repository) = self
+            .summary()
+            .map(|summary| summary.id().as_str().to_owned())
+        else {
+            return;
+        };
+        if self.hidden_in(&repository) == &hidden {
+            return;
+        }
+        if hidden.is_empty() {
+            self.eyes.remove(&repository);
+        } else {
+            self.eyes.insert(repository, hidden);
+        }
+        // An inspected ref's own history does not depend on the eyes.
+        if self.target.is_some() {
+            cx.notify();
+            return;
+        }
+        self.eye_epoch += 1;
+        self.history_task = None;
+        self.page_in_flight = false;
+        if let LocalRepositoryState::Open {
+            history,
+            graph,
+            lanes,
+            has_more,
+            total,
+            problem,
+            ..
+        } = &mut self.state
+        {
+            history.clear();
+            graph.clear();
+            *lanes = GraphLanes::new();
+            *has_more = true;
+            *total = 0;
+            *problem = None;
+        }
+        self.load_more(cx);
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
     }
 
     /// The current state.
@@ -585,6 +678,7 @@ impl LocalGit {
         cx.notify();
         let requested = target.clone();
         let finished = requested.clone();
+        let hidden = self.hidden_refs().clone();
         self.page_in_flight = true;
         let host = self.host.clone();
         self.history_task = Some(cx.spawn(async move |this, cx| {
@@ -593,7 +687,7 @@ impl LocalGit {
                     read_page(
                         &path,
                         requested.as_deref(),
-                        &BTreeSet::new(),
+                        &hidden,
                         None,
                         HISTORY_PAGE_SIZE,
                     )
@@ -832,6 +926,7 @@ impl LocalGit {
         // with no summary yet, or another repository entirely.
         let path = written.path().to_path_buf();
         let scope = self.target.clone();
+        let hidden = self.hidden_in(written.repository().as_str()).clone();
         // A write's truth may never cancel a request the reviewer made after
         // asking for it. Only when nobody has asked for anything newer is it
         // allowed to supersede the reads that describe the checkout before the
@@ -855,7 +950,7 @@ impl LocalGit {
                         RepositoryOpen::Ready(_) | RepositoryOpen::Unborn(_) => Some(read_page(
                             &path,
                             scope.as_deref(),
-                            &BTreeSet::new(),
+                            &hidden,
                             None,
                             HISTORY_PAGE_SIZE,
                         )),
@@ -961,7 +1056,12 @@ impl LocalGit {
             Some(Ok(page)) => {
                 let mut history = Vec::new();
                 let mut graph = Vec::new();
-                let mut lanes = first_lanes(&summary, page.ref_tips(), self.target.as_deref());
+                let mut lanes = first_lanes(
+                    &summary,
+                    page.ref_tips(),
+                    self.target.as_deref(),
+                    self.hidden_in(summary.id().as_str()),
+                );
                 for entry in page.entries() {
                     graph.push(lanes.push(entry.oid(), entry.parents()));
                     history.push(entry.clone());
@@ -1511,6 +1611,8 @@ impl LocalGit {
         if self.page_in_flight {
             return;
         }
+        let hidden = self.hidden_refs().clone();
+        let epoch = self.eye_epoch;
         let (path, after, target, limit) = match &self.state {
             LocalRepositoryState::Open {
                 summary,
@@ -1536,30 +1638,31 @@ impl LocalGit {
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    read_page(
-                        &path,
-                        target.as_deref(),
-                        &BTreeSet::new(),
-                        after.as_deref(),
-                        limit,
-                    )
+                    read_page(&path, target.as_deref(), &hidden, after.as_deref(), limit)
                 })
                 .await;
-            this.update(cx, |this, cx| this.finish_history(generation, page, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.finish_history(generation, epoch, page, cx)
+            })
+            .ok();
         }));
     }
 
     fn finish_history(
         &mut self,
         generation: u64,
+        epoch: u64,
         page: Result<proofread_git::HistoryPage, proofread_git::Problem>,
         cx: &mut Context<Self>,
     ) {
         // A stale answer must not release the guard of the page that replaced
-        // it; only the request that is still current may do that.
-        if !self.session.is_current(generation) {
+        // it; only the request that is still current may do that. A page read
+        // from the tips before an eye changed belongs to another graph.
+        if !self.session.is_current(generation) || epoch != self.eye_epoch {
             return;
+        }
+        if let Ok(page) = &page {
+            self.forget_missing_hidden_refs(page.ref_tips());
         }
         self.page_in_flight = false;
         let LocalRepositoryState::Open {
@@ -1578,7 +1681,12 @@ impl LocalGit {
         match page {
             Ok(page) => {
                 if history.is_empty() {
-                    *lanes = first_lanes(summary, page.ref_tips(), self.target.as_deref());
+                    *lanes = first_lanes(
+                        summary,
+                        page.ref_tips(),
+                        self.target.as_deref(),
+                        self.eyes.get(summary.id().as_str()).unwrap_or(&NONE_HIDDEN),
+                    );
                 }
                 // The lane model is carried across pages: each commit's row is
                 // decided by the rows above it, so the edge that enters this
@@ -1821,12 +1929,35 @@ impl LocalGit {
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}
 
+impl LocalGit {
+    /// Forget the open repository's hidden refs that no longer exist, so a
+    /// deleted branch is not hidden again if one of that name comes back.
+    fn forget_missing_hidden_refs(&mut self, tips: &[RefTip]) {
+        let Some(repository) = self
+            .summary()
+            .map(|summary| summary.id().as_str().to_owned())
+        else {
+            return;
+        };
+        let Some(hidden) = self.eyes.get_mut(&repository) else {
+            return;
+        };
+        let names = tips.iter().map(|tip| tip.name());
+        if hidden.retain_existing(names) {
+            self.eyes_pruned = true;
+            if hidden.is_empty() {
+                self.eyes.remove(&repository);
+            }
+        }
+    }
+}
+
 /// Read one page of the inspected ref's history, or of the graph the tips that
 /// are not hidden reach.
 fn read_page(
     path: &Path,
     target: Option<&str>,
-    hidden: &BTreeSet<String>,
+    hidden: &HiddenRefs,
     after: Option<&str>,
     limit: usize,
 ) -> Result<proofread_git::HistoryPage, proofread_git::Problem> {
@@ -1839,14 +1970,23 @@ fn read_page(
 
 /// The lane model for a history's first page: the default history holds its
 /// leftmost lane for the commit the checkout stands on, so that line runs down
-/// the left edge; an inspected ref's history starts at that ref's own tip.
-fn first_lanes(summary: &RepositorySummary, tips: &[RefTip], target: Option<&str>) -> GraphLanes {
+/// the left edge; an inspected ref's history starts at that ref's own tip. A
+/// hidden checked-out branch holds no lane: its commit may not be listed.
+fn first_lanes(
+    summary: &RepositorySummary,
+    tips: &[RefTip],
+    target: Option<&str>,
+    hidden: &HiddenRefs,
+) -> GraphLanes {
     if target.is_some() {
         return GraphLanes::new();
     }
     let Some(checked_out) = checked_out_ref(summary.head()) else {
         return GraphLanes::new();
     };
+    if hidden.contains(&checked_out) {
+        return GraphLanes::new();
+    }
     tips.iter()
         .find(|tip| tip.name() == checked_out)
         .map_or_else(GraphLanes::new, |tip| GraphLanes::with_trunk(tip.oid()))

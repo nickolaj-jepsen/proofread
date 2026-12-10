@@ -407,11 +407,156 @@ pub fn read_history(
     read_history_at(
         path,
         HistoryScope::Visible {
-            hidden: &BTreeSet::new(),
+            hidden: &HiddenRefs::new(),
         },
         after,
         limit,
     )
+}
+
+/// The refs the reviewer hid from the graph: full ref names, and prefixes that
+/// hide a whole group (`refs/remotes/origin/`).
+///
+/// A ref is hidden when its name is in the set or starts with a hidden prefix,
+/// so hiding a group stays small however many refs it holds, and a ref created
+/// later under a hidden prefix starts hidden.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HiddenRefs {
+    names: BTreeSet<String>,
+    prefixes: BTreeSet<String>,
+}
+
+impl HiddenRefs {
+    /// Nothing hidden.
+    pub const fn new() -> Self {
+        Self {
+            names: BTreeSet::new(),
+            prefixes: BTreeSet::new(),
+        }
+    }
+
+    /// Hide these names and prefixes. A name under a hidden prefix is dropped,
+    /// since the prefix already hides it.
+    pub fn from_parts(
+        names: impl IntoIterator<Item = String>,
+        prefixes: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let mut hidden = Self {
+            names: names.into_iter().collect(),
+            prefixes: prefixes.into_iter().collect(),
+        };
+        hidden.drop_redundant();
+        hidden
+    }
+
+    /// Whether `name` is hidden: named, or under a hidden prefix.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.contains(name) || self.prefixes.iter().any(|prefix| name.starts_with(prefix))
+    }
+
+    /// Whether nothing is hidden.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.prefixes.is_empty()
+    }
+
+    /// The refs hidden by their own full name.
+    pub fn names(&self) -> &BTreeSet<String> {
+        &self.names
+    }
+
+    /// The prefixes that hide every ref under them.
+    pub fn prefixes(&self) -> &BTreeSet<String> {
+        &self.prefixes
+    }
+
+    /// Hide one ref by its full name.
+    pub fn hide_name(&mut self, name: &str) {
+        if !self.contains(name) {
+            self.names.insert(name.to_owned());
+        }
+    }
+
+    /// Hide every ref under `prefix`, now or later, and forget the names and
+    /// narrower prefixes it makes redundant.
+    pub fn hide_prefix(&mut self, prefix: &str) {
+        if !self.prefixes.iter().any(|held| prefix.starts_with(held)) {
+            self.prefixes.insert(prefix.to_owned());
+            self.drop_redundant();
+        }
+    }
+
+    /// Show one ref. When a prefix hides it, that prefix is dropped and every
+    /// other ref in `known` it hid is kept hidden by name.
+    pub fn show_name<'a>(&mut self, name: &str, known: impl IntoIterator<Item = &'a str>) {
+        self.names.remove(name);
+        self.open_covering(name, known, |other| other == name);
+    }
+
+    /// Show every ref under `prefix`. When a wider prefix hides the group, it
+    /// is dropped and every ref in `known` outside `prefix` that it hid is kept
+    /// hidden by name.
+    pub fn show_prefix<'a>(&mut self, prefix: &str, known: impl IntoIterator<Item = &'a str>) {
+        self.names.retain(|name| !name.starts_with(prefix));
+        self.prefixes.retain(|held| !held.starts_with(prefix));
+        self.open_covering(prefix, known, |other| other.starts_with(prefix));
+    }
+
+    /// Drop the prefixes that hide `key`, keeping hidden by name the `known`
+    /// refs they covered, except those `shown` says are the ones opened.
+    fn open_covering<'a>(
+        &mut self,
+        key: &str,
+        known: impl IntoIterator<Item = &'a str>,
+        shown: impl Fn(&str) -> bool,
+    ) {
+        let covering: Vec<String> = self
+            .prefixes
+            .iter()
+            .filter(|held| key.starts_with(held.as_str()))
+            .cloned()
+            .collect();
+        if covering.is_empty() {
+            return;
+        }
+        for held in &covering {
+            self.prefixes.remove(held);
+        }
+        for other in known {
+            if !shown(other) && covering.iter().any(|held| other.starts_with(held.as_str())) {
+                self.names.insert(other.to_owned());
+            }
+        }
+    }
+
+    /// Forget what no longer exists: names not in `known`, and a prefix under
+    /// a remote with no ref in `known`. `refs/heads/`, `refs/remotes/` and
+    /// other groups stay.
+    ///
+    /// Returns whether anything was forgotten.
+    pub fn retain_existing<'a>(&mut self, known: impl IntoIterator<Item = &'a str>) -> bool {
+        let known: Vec<&str> = known.into_iter().collect();
+        let (names, prefixes) = (self.names.len(), self.prefixes.len());
+        self.names.retain(|name| known.contains(&name.as_str()));
+        self.prefixes.retain(|prefix| {
+            let remote = prefix
+                .strip_prefix("refs/remotes/")
+                .is_some_and(|rest| !rest.is_empty());
+            !remote || known.iter().any(|name| name.starts_with(prefix.as_str()))
+        });
+        (names, prefixes) != (self.names.len(), self.prefixes.len())
+    }
+
+    fn drop_redundant(&mut self) {
+        let prefixes = self.prefixes.clone();
+        self.prefixes.retain(|prefix| {
+            !prefixes
+                .iter()
+                .any(|other| other != prefix && prefix.starts_with(other.as_str()))
+        });
+        let prefixes = &self.prefixes;
+        self.names
+            .retain(|name| !prefixes.iter().any(|prefix| name.starts_with(prefix)));
+    }
 }
 
 /// Which commits a history read walks.
@@ -421,13 +566,12 @@ pub enum HistoryScope<'a> {
     /// inspection, never every other tip on disk.
     Ref(&'a str),
     /// The workspace's graph: every tip on disk except the refs the reviewer
-    /// hid, by full name. A commit that a visible tip also reaches stays; only
+    /// hid, by full name or group prefix. A commit that a visible tip also reaches stays; only
     /// what hidden refs alone reach drops out. `HEAD` is hidden only by name
     /// when it is detached.
     Visible {
-        /// Full ref names the reviewer hid. Names that no longer exist are
-        /// ignored.
-        hidden: &'a BTreeSet<String>,
+        /// What the reviewer hid. Names that no longer exist are ignored.
+        hidden: &'a HiddenRefs,
     },
 }
 

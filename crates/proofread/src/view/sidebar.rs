@@ -1,11 +1,18 @@
 //! The repository sidebar: what the commit list shows, chosen from the
 //! repository's own history, branches, remotes and worktrees.
 //!
-//! The sidebar navigates; it does not scope. Choosing a branch row reveals that
-//! ref's tip in the whole graph (the list keeps every commit it read, paging on
-//! until the tip is loaded) and marks the row as the last revealed; nothing here
-//! checks a branch out. Reviews are found and started from the title bar's
-//! review picker, not here.
+//! The sidebar navigates and filters; it does not scope. Choosing a branch row
+//! reveals that ref's tip in the whole graph (the list keeps every commit it
+//! read, paging on until the tip is loaded) and marks the row as the last
+//! revealed; nothing here checks a branch out. Each branch, remote and section
+//! has an eye: a hidden ref is not walked from, so only the commits that hidden
+//! refs alone reach leave the graph. Revealing a hidden ref shows it again.
+//! Reviews are found and started from the title bar's review picker, not here.
+//!
+//! An eye is named by its key: a full ref name, a section (`branches`,
+//! `remotes`) or a group prefix (`refs/remotes/origin/`). Only refs are hidden
+//! and saved, by full name; a group's eye is open while any ref in it is shown,
+//! and toggling it hides or shows every ref in it.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,7 +26,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
-use proofread_git::{HeadState, RefKind, RefTip};
+use proofread_git::{HeadState, HiddenRefs, RefKind, RefTip};
 
 use super::Proofread;
 use crate::local_git::{self, LocalRepositoryState};
@@ -65,6 +72,51 @@ impl SidebarState {
     }
 }
 
+/// One eye: the refs it hides or shows, and whether they are shown.
+#[derive(Clone)]
+pub(super) struct Eye {
+    /// The eye's key: a full ref name, a section, or a group prefix.
+    pub(super) key: String,
+    /// What the eye names in its label: "topic", "every branch".
+    pub(super) names: String,
+    /// The full names of the refs it hides or shows.
+    pub(super) refs: Vec<String>,
+    /// The ref prefix a group's eye hides as a whole (`refs/remotes/origin/`):
+    /// what is saved is the prefix, not every name under it, and a ref made
+    /// later under it starts hidden. None for one ref's own eye.
+    pub(super) group: Option<String>,
+    /// Whether any of them is shown.
+    pub(super) open: bool,
+}
+
+impl Eye {
+    fn new(
+        key: impl Into<String>,
+        names: impl Into<String>,
+        refs: Vec<String>,
+        hidden: &HiddenRefs,
+    ) -> Self {
+        let open = refs.iter().any(|name| !hidden.contains(name));
+        Self {
+            key: key.into(),
+            names: names.into(),
+            refs,
+            group: None,
+            open,
+        }
+    }
+
+    /// The same eye, hiding and showing everything under `prefix` as a group.
+    fn group(mut self, prefix: impl Into<String>) -> Self {
+        self.group = Some(prefix.into());
+        self
+    }
+
+    fn label(&self) -> String {
+        format!("{} {}", if self.open { "Hide" } else { "Show" }, self.names)
+    }
+}
+
 /// What choosing a row does.
 #[derive(Clone)]
 pub(super) enum RowAction {
@@ -87,10 +139,12 @@ pub(super) struct Row {
     pub(super) action: RowAction,
     /// A second line, for a row that says more than a name.
     pub(super) second_line: Option<String>,
+    /// The row's eye, for a row whose refs can be hidden.
+    pub(super) eye: Option<Eye>,
 }
 
 pub(super) enum Entry {
-    Heading(&'static str),
+    Heading(&'static str, Option<Eye>),
     Row(Row),
     Note(&'static str, String),
     /// Something being read: the words with the indicator beside them.
@@ -178,7 +232,7 @@ impl Proofread {
                 _ => Ok("Open a repository to see its history, branches and worktrees.".to_owned()),
             };
             return vec![
-                Entry::Heading("Repository"),
+                Entry::Heading("Repository", None),
                 match note {
                     Ok(note) => Entry::Note("proofread-sidebar-note", note),
                     Err(busy) => Entry::Busy("proofread-sidebar-note", busy),
@@ -193,7 +247,8 @@ impl Proofread {
             HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
             _ => None,
         };
-        let mut entries = vec![Entry::Heading("Repository")];
+        let hidden = local.hidden_refs();
+        let mut entries = vec![Entry::Heading("Repository", None)];
         let Some(catalog) = local.catalog() else {
             entries.push(match local.catalog_problem() {
                 Some(problem) => Entry::Note("proofread-sidebar-note", problem.to_owned()),
@@ -209,7 +264,18 @@ impl Proofread {
             .collect();
         branches.sort_by_key(|tip| (Some(tip.name()) != checked_out.as_deref(), tip.name()));
         if !branches.is_empty() {
-            entries.push(Entry::Heading("Branches"));
+            entries.push(Entry::Heading(
+                "Branches",
+                Some(
+                    Eye::new(
+                        "branches",
+                        "every branch",
+                        branches.iter().map(|tip| tip.name().to_owned()).collect(),
+                        hidden,
+                    )
+                    .group("refs/heads/"),
+                ),
+            ));
         }
         for tip in branches {
             entries.push(Entry::Row(Row {
@@ -221,6 +287,12 @@ impl Proofread {
                 indent: false,
                 expanded: None,
                 second_line: None,
+                eye: Some(Eye::new(
+                    tip.name(),
+                    tip.display(),
+                    vec![tip.name().to_owned()],
+                    hidden,
+                )),
                 action: RowAction::Branch(tip.clone()),
             }));
         }
@@ -244,7 +316,22 @@ impl Proofread {
             remotes.entry(remote.to_owned()).or_default().push(tip);
         }
         if !remotes.is_empty() {
-            entries.push(Entry::Heading("Remotes"));
+            entries.push(Entry::Heading(
+                "Remotes",
+                Some(
+                    Eye::new(
+                        "remotes",
+                        "every remote",
+                        remotes
+                            .values()
+                            .flatten()
+                            .map(|tip| tip.name().to_owned())
+                            .collect(),
+                        hidden,
+                    )
+                    .group("refs/remotes/"),
+                ),
+            ));
         }
         for (remote, tips) in remotes {
             // The remote holding the chosen branch is open, so the selected row
@@ -264,6 +351,15 @@ impl Proofread {
                 indent: false,
                 expanded: Some(open),
                 second_line: None,
+                eye: Some(
+                    Eye::new(
+                        format!("refs/remotes/{remote}/"),
+                        remote.clone(),
+                        tips.iter().map(|tip| tip.name().to_owned()).collect(),
+                        hidden,
+                    )
+                    .group(format!("refs/remotes/{remote}/")),
+                ),
                 action: RowAction::Remote(remote.clone()),
             }));
             if open {
@@ -280,6 +376,12 @@ impl Proofread {
                         indent: true,
                         expanded: None,
                         second_line: None,
+                        eye: Some(Eye::new(
+                            tip.name(),
+                            name.clone(),
+                            vec![tip.name().to_owned()],
+                            hidden,
+                        )),
                         action: RowAction::Branch(tip.clone()),
                     }));
                 }
@@ -287,7 +389,9 @@ impl Proofread {
         }
 
         if !catalog.worktrees().is_empty() {
-            entries.push(Entry::Heading("Worktrees"));
+            // A worktree's HEAD is its branch, whose own eye is under
+            // Branches, or a detached HEAD, which is always walked.
+            entries.push(Entry::Heading("Worktrees", None));
         }
         for entry in catalog.worktrees() {
             let current = entry.path() == summary.path();
@@ -308,6 +412,7 @@ impl Proofread {
                 indent: false,
                 expanded: None,
                 second_line: None,
+                eye: None,
                 action: RowAction::Worktree {
                     path: entry.path().to_path_buf(),
                     name: entry.name().to_owned(),
@@ -351,8 +456,9 @@ impl Proofread {
             .py_1();
         for entry in entries {
             list = match entry {
-                Entry::Heading(title) => {
+                Entry::Heading(title, eye) => {
                     let is_repository = title == "Repository";
+                    let eye = eye.map(|eye| self.render_eye(eye, cx));
                     list.child(
                         div()
                             .flex()
@@ -379,7 +485,8 @@ impl Proofread {
                                             .child(head),
                                     )
                                 })
-                            }),
+                            })
+                            .when_some(eye, |this, eye| this.child(div().flex_1()).child(eye)),
                     )
                 }
                 Entry::Note(id, text) => list.child(
@@ -442,11 +549,41 @@ impl Proofread {
             .on_action(cx.listener(|this, _: &crate::SidebarCollapse, _, cx| {
                 this.open_sidebar_remote(false, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::SidebarToggleEye, _, cx| this.toggle_cursor_eye(cx)),
+            )
             .child(list)
             .into_any_element()
     }
 
+    /// An eye: always drawn, so what is hidden can be seen and undone, and the
+    /// row's own key (H) does the same from the keyboard.
+    fn render_eye(&self, eye: Eye, cx: &mut Context<Self>) -> AnyElement {
+        let label = eye.label();
+        let target = eye.clone();
+        Button::new(format!("proofread-sidebar-eye/{}", eye.key))
+            .icon(Icon::new(if eye.open {
+                IconName::Eye
+            } else {
+                IconName::EyeOff
+            }))
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .tab_stop(false)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // The eye is not the row: it never reveals.
+                cx.stop_propagation();
+                this.toggle_eye(&target, cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_sidebar_row(&self, row: Row, is_cursor: bool, cx: &mut Context<Self>) -> AnyElement {
+        let shown = row.eye.as_ref().is_none_or(|eye| eye.open);
+        let eye = row.eye.clone().map(|eye| self.render_eye(eye, cx));
         let theme = cx.theme();
         let selected = row.selected;
         let label = match (&row.detail, &row.second_line) {
@@ -476,7 +613,11 @@ impl Proofread {
             .border_1()
             .border_color(proofread_theme::focus_outline(is_cursor, theme))
             .when(row.indent, |this| this.pl_6())
-            .text_color(theme.foreground)
+            .text_color(if shown {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
             .when(selected, |this| this.bg(theme.list_active))
             .when(!selected, |this| {
                 this.hover(|style| style.bg(theme.list_hover))
@@ -527,6 +668,7 @@ impl Proofread {
                         .child(detail),
                 )
             })
+            .children(eye)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.sidebar.cursor = Some(id.clone());
                 this.apply_sidebar_action(&action, cx);
@@ -635,6 +777,23 @@ impl Proofread {
         self.picker = None;
         self.drop_branch_review(cx);
         self.leave_follow_scope();
+        self.eye_note = None;
+        // A hidden ref is shown again before it is revealed: its tip may not
+        // be in the graph without it. The reveal waits for the re-read.
+        let mut hidden = self.local.read(cx).hidden_refs().clone();
+        let was_hidden = hidden.contains(tip.name());
+        if was_hidden {
+            let known: Vec<String> = self
+                .local
+                .read(cx)
+                .ref_tips()
+                .iter()
+                .map(|tip| tip.name().to_owned())
+                .collect();
+            hidden.show_name(tip.name(), known.iter().map(String::as_str));
+            self.set_hidden_refs(hidden, cx);
+            self.eye_note = Some(format!("Showing {} again", tip.display()));
+        }
         // The row chosen is marked even when it is the checked-out branch.
         self.sidebar_reveal = Some(tip.name().to_owned());
         // A scope chosen from the ref picker narrows the list: leave it, and
@@ -647,7 +806,83 @@ impl Proofread {
             }
             return;
         }
+        if was_hidden {
+            self.pending_head_reveal = false;
+            self.pending_ref_tip = Some(tip);
+            return;
+        }
         self.inspect_ref_tip(tip, cx);
+    }
+
+    /// Hide an eye's refs, or show them all again when all are hidden. A group
+    /// eye records its prefix; one ref's eye records its name.
+    pub(super) fn toggle_eye(&mut self, eye: &Eye, cx: &mut Context<Self>) {
+        let mut hidden = self.local.read(cx).hidden_refs().clone();
+        if eye.refs.iter().any(|name| !hidden.contains(name)) {
+            match &eye.group {
+                Some(prefix) => hidden.hide_prefix(prefix),
+                None => eye.refs.iter().for_each(|name| hidden.hide_name(name)),
+            }
+        } else {
+            let known: Vec<String> = self
+                .local
+                .read(cx)
+                .ref_tips()
+                .iter()
+                .map(|tip| tip.name().to_owned())
+                .collect();
+            let known = known.iter().map(String::as_str);
+            match &eye.group {
+                Some(prefix) => hidden.show_prefix(prefix, known),
+                None => {
+                    let known: Vec<&str> = known.collect();
+                    for name in &eye.refs {
+                        hidden.show_name(name, known.iter().copied());
+                    }
+                }
+            }
+        }
+        self.eye_note = None;
+        self.set_hidden_refs(hidden, cx);
+        cx.notify();
+    }
+
+    /// Turn every eye of the open repository back on.
+    pub(super) fn show_every_ref(&mut self, cx: &mut Context<Self>) {
+        self.eye_note = None;
+        self.set_hidden_refs(HiddenRefs::new(), cx);
+        cx.notify();
+    }
+
+    /// Hide exactly `hidden`, read the graph again and save it with the
+    /// repository. A reveal still paging carries on in the new graph unless
+    /// its own ref is now hidden.
+    fn set_hidden_refs(&mut self, hidden: HiddenRefs, cx: &mut Context<Self>) {
+        if self
+            .pending_ref_tip
+            .as_ref()
+            .is_some_and(|tip| hidden.contains(tip.name()))
+        {
+            self.pending_ref_tip = None;
+        }
+        self.local
+            .update(cx, |local, cx| local.set_hidden_refs(hidden, cx));
+        self.persist_workspace(cx);
+    }
+
+    /// The eye of the row under the keyboard cursor, toggled.
+    fn toggle_cursor_eye(&mut self, cx: &mut Context<Self>) {
+        let entries = self.sidebar_entries(cx);
+        let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
+            return;
+        };
+        let eye = entries.into_iter().find_map(|entry| match entry {
+            Entry::Row(row) if row.id == id => row.eye,
+            _ => None,
+        });
+        if let Some(eye) = eye {
+            self.toggle_eye(&eye, cx);
+        }
     }
 
     /// The tip this window's checkout stands on: its branch's own tip, or the

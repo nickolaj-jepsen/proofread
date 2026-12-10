@@ -2302,3 +2302,419 @@ fn every_command_with_a_key_in_the_table_is_in_the_palette_by_its_task_name(
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
+
+/// Commit on `reference` with `parent`'s tree, at `seconds`: a row of its own
+/// in the graph, with nothing to read.
+fn commit_on(
+    fixture: &Fixture,
+    reference: &str,
+    parent: git2::Oid,
+    subject: &str,
+    seconds: i64,
+) -> git2::Oid {
+    let repository = &fixture.repository;
+    let parent = repository.find_commit(parent).expect("the parent");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(seconds, 60),
+    )
+    .expect("a signature");
+    let oid = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            subject,
+            &parent.tree().expect("a tree"),
+            &[&parent],
+        )
+        .expect("a commit");
+    repository
+        .reference(reference, oid, true, "fixture ref")
+        .expect("the ref");
+    oid
+}
+
+/// `main` with three commits and `topic` with one commit of its own on top of
+/// the second, and a cached `origin/release` at the root: four rows.
+fn eye_fixture() -> (Fixture, git2::Oid) {
+    let (fixture, [root, second, _]) = history_fixture();
+    let own = commit_on(
+        &fixture,
+        "refs/heads/topic",
+        second,
+        "Only on topic",
+        1_709_543_400,
+    );
+    fixture.cache_remote_ref("release", root);
+    (fixture, own)
+}
+
+fn commit_listed(window: &gpui_kit::Window, oid: git2::Oid) -> bool {
+    window
+        .try_find(history_identity::commit_row(
+            &proofread_review::ComparisonId::new(format!("git/{oid}")),
+        ))
+        .is_some()
+}
+
+fn eye_label(window: &gpui_kit::Window, key: &str) -> Option<String> {
+    window
+        .try_find(format!("proofread-sidebar-eye/{key}"))
+        .and_then(|eye| eye.label().map(str::to_owned))
+}
+
+fn open_eye_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
+    cx.update_window(handle, |_, window, cx| open_repository(window, cx, path))
+        .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/topic")
+            .is_some()
+            && row_count(window) > 0
+    });
+}
+
+fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    let id = id.to_owned();
+    cx.update_window(handle, move |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id.clone(), cx);
+    })
+    .expect("click");
+}
+
+#[gpui_kit::test]
+fn an_eye_hides_the_commits_only_its_ref_reaches_and_shows_them_again(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| row_count(window) == 4);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            eye_label(window, "refs/heads/topic").as_deref(),
+            Some("Hide topic")
+        );
+        assert_eq!(
+            eye_label(window, "branches").as_deref(),
+            Some("Hide every branch")
+        );
+    })
+    .expect("every ref starts visible");
+
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !commit_listed(window, own),
+            "the commit only topic reaches is hidden"
+        );
+        assert_eq!(
+            eye_label(window, "refs/heads/topic").as_deref(),
+            Some("Show topic")
+        );
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/topic")
+                .is_some(),
+            "a hidden branch stays in the sidebar"
+        );
+    })
+    .expect("topic is hidden");
+
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 4 && commit_listed(window, own)
+    });
+
+    // H toggles the eye of the row under the sidebar's cursor: main, then topic.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("h", cx);
+    })
+    .expect("hide topic by keyboard");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 3
+            && eye_label(window, "refs/heads/topic").as_deref() == Some("Show topic")
+    });
+}
+
+#[gpui_kit::test]
+fn hiding_every_ref_says_so_and_show_all_brings_them_back(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| row_count(window) == 4);
+
+    click(cx, handle, "proofread-sidebar-eye/branches");
+    settle_until(cx, handle, |window| row_count(window) == 1);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            eye_label(window, "branches").as_deref(),
+            Some("Show every branch")
+        );
+        assert_eq!(
+            eye_label(window, "refs/heads/main").as_deref(),
+            Some("Show main")
+        );
+    })
+    .expect("only the cached remote's commit is left");
+    click(cx, handle, "proofread-sidebar-eye/remotes");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-history-all-hidden").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(row_count(window), 0);
+        assert_eq!(
+            window.find("proofread-history-all-hidden").label(),
+            Some("Every branch is hidden, so no commits are shown.")
+        );
+    })
+    .expect("the list says why it is empty");
+
+    click(cx, handle, "proofread-history-show-all");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 4 && commit_listed(window, own)
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            eye_label(window, "branches").as_deref(),
+            Some("Hide every branch")
+        );
+        assert_eq!(
+            eye_label(window, "remotes").as_deref(),
+            Some("Hide every remote")
+        );
+    })
+    .expect("every eye is on again");
+}
+
+#[gpui_kit::test]
+fn revealing_a_hidden_ref_shows_it_again_with_a_note(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+
+    click(cx, handle, "proofread-sidebar-ref/refs/heads/topic");
+    settle_until(cx, handle, |window| commit_selected(window, own));
+    cx.update_window(handle, |_, window, _| {
+        assert!(support::is_inspecting(window, "refs/heads/topic"));
+        assert_eq!(row_count(window), 4);
+        assert_eq!(
+            eye_label(window, "refs/heads/topic").as_deref(),
+            Some("Hide topic")
+        );
+        assert_eq!(
+            window.find("proofread-history-eye-note").label(),
+            Some("Showing topic again")
+        );
+    })
+    .expect("the hidden branch is shown again and revealed");
+}
+
+/// The application state of one test: the workspace file and the plugin
+/// directories, outside every repository.
+fn state_root() -> TempDir {
+    TempDir::new().expect("a temporary state directory")
+}
+
+fn open_with_state(cx: &mut TestAppContext, root: &TempDir) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(root.path().join("plugins"), root.path().join("data"));
+    let store = proofread::StateStore::at(root.path().join("state/workspace.json"));
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
+    handle
+}
+
+#[gpui_kit::test]
+fn eyes_survive_a_restart_and_a_ref_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let root = state_root();
+    let handle = open_with_state(cx, &root);
+    open_eye_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    click(cx, handle, "proofread-sidebar-eye/remotes");
+    settle_until(cx, handle, |window| {
+        eye_label(window, "remotes").as_deref() == Some("Show every remote")
+    });
+    cx.run_until_parked();
+    fixture
+        .repository
+        .find_reference("refs/remotes/origin/release")
+        .expect("the cached ref")
+        .delete()
+        .expect("the cached ref is deleted");
+
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/topic")
+            .is_some()
+            && row_count(window) == 3
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(!commit_listed(window, own), "topic is still hidden");
+            assert_eq!(
+                eye_label(window, "refs/heads/topic").as_deref(),
+                Some("Show topic")
+            );
+        })
+        .expect("the eyes came back");
+    restarted.run_until_parked();
+    let saved = std::fs::read_to_string(root.path().join("state/workspace.json"))
+        .expect("the workspace file");
+    assert!(saved.contains("refs/heads/topic"), "{saved}");
+    assert!(
+        !saved.contains("refs/remotes/origin/release"),
+        "a hidden ref that no longer exists is dropped when the repository opens: {saved}"
+    );
+}
+
+/// Hiding Remotes is saved as the group, not as each branch: every remote
+/// branch stays hidden after a restart, including one fetched while hidden.
+#[gpui_kit::test]
+fn hiding_remotes_survives_a_restart_for_every_remote_branch_even_a_later_one(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, own) = eye_fixture();
+    let root = state_root();
+    let handle = open_with_state(cx, &root);
+    open_eye_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-eye/remotes");
+    settle_until(cx, handle, |window| {
+        eye_label(window, "remotes").as_deref() == Some("Show every remote")
+    });
+    cx.run_until_parked();
+    fixture.cache_remote_ref("later", own);
+    fixture
+        .repository
+        .reference("refs/remotes/upstream/new", own, false, "fetched")
+        .expect("another remote's branch");
+
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        eye_label(window, "remotes").as_deref() == Some("Show every remote")
+            && eye_label(window, "refs/remotes/upstream/").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                eye_label(window, "refs/remotes/origin/").as_deref(),
+                Some("Show origin"),
+                "the branch fetched while hidden starts hidden"
+            );
+            assert_eq!(
+                eye_label(window, "refs/remotes/upstream/").as_deref(),
+                Some("Show upstream")
+            );
+        })
+        .expect("every remote branch is still hidden");
+    restarted.run_until_parked();
+    let saved = std::fs::read_to_string(root.path().join("state/workspace.json"))
+        .expect("the workspace file");
+    assert!(saved.contains("hidden_prefixes"), "{saved}");
+    assert!(!saved.contains("origin/later"), "{saved}");
+}
+
+#[gpui_kit::test]
+fn eyes_stay_with_their_repository_across_a_switch_and_back(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let (other, _) = history_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, other.path())
+    })
+    .expect("open the other repository");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/topic")
+            .is_none()
+            && eye_label(window, "refs/heads/main").as_deref() == Some("Hide main")
+            && row_count(window) == 3
+    });
+
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!commit_listed(window, own));
+        assert_eq!(
+            eye_label(window, "refs/heads/topic").as_deref(),
+            Some("Show topic")
+        );
+    })
+    .expect("topic is still hidden in its own repository");
+}
+
+#[gpui_kit::test]
+fn an_eye_toggled_while_a_reveal_is_paging_keeps_the_reveal_on_the_new_graph(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Root", &[("log.txt", "0\n")]);
+    fixture
+        .repository
+        .reference("refs/heads/legacy", root, true, "fixture ref")
+        .expect("legacy");
+    let mut tip = root;
+    for index in 1..60 {
+        tip = commit_on(
+            &fixture,
+            "refs/heads/main",
+            tip,
+            &format!("Commit {index}"),
+            1_709_543_520 + index * 60,
+        );
+    }
+    // Only topic reaches this commit, which sorts beside the root.
+    let own = commit_on(
+        &fixture,
+        "refs/heads/topic",
+        root,
+        "Only on topic",
+        1_709_543_530,
+    );
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path())
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/legacy")
+            .is_some()
+            && commit_listed(window, tip)
+    });
+
+    // The reveal needs a second page; the eye changes the graph before it lands.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-sidebar-ref/refs/heads/legacy", cx);
+        window.click("proofread-sidebar-eye/refs/heads/topic", cx);
+    })
+    .expect("reveal, then hide topic");
+    settle_until(cx, handle, |window| commit_selected(window, root));
+    cx.update_window(handle, |_, window, _| {
+        assert!(support::is_inspecting(window, "refs/heads/legacy"));
+        assert!(
+            !commit_listed(window, own),
+            "the re-read graph is the one shown"
+        );
+        assert!(window.try_find("proofread-navigation-problem").is_none());
+    })
+    .expect("the reveal landed on the new graph");
+}

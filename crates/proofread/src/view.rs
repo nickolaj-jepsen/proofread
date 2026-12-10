@@ -501,6 +501,8 @@ pub struct Proofread {
     pending_head_reveal: bool,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
+    /// A quiet note that revealing a hidden ref turned its eye back on.
+    eye_note: Option<String>,
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
@@ -838,6 +840,7 @@ impl Proofread {
             sidebar_reveal: None,
             pending_head_reveal: false,
             history_notice: None,
+            eye_note: None,
             local_description: None,
             copied_commit: None,
             local_outcome: None,
@@ -925,8 +928,23 @@ impl Proofread {
                 }
             })
             .collect();
-        self.local
-            .update(cx, |local, _| local.seed_repositories(recents));
+        let eyes: Vec<(String, proofread_git::HiddenRefs)> = saved
+            .recents()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.repository().to_owned(),
+                    proofread_git::HiddenRefs::from_parts(
+                        entry.hidden_refs().iter().cloned(),
+                        entry.hidden_prefixes().iter().cloned(),
+                    ),
+                )
+            })
+            .collect();
+        self.local.update(cx, |local, _| {
+            local.seed_repositories(recents);
+            local.seed_eyes(eyes);
+        });
         if let Some(width) = saved.history_width_rem() {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width;
@@ -1117,6 +1135,14 @@ impl Proofread {
                     entry.repository().to_owned(),
                     entry.name().to_owned(),
                     entry.path().to_path_buf(),
+                )
+                .with_hidden_refs(local.hidden_in(entry.repository()).names().iter().cloned())
+                .with_hidden_prefixes(
+                    local
+                        .hidden_in(entry.repository())
+                        .prefixes()
+                        .iter()
+                        .cloned(),
                 );
                 match entry.host() {
                     Some(host) => saved.on_host(host),
@@ -1463,6 +1489,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.sidebar_reveal = None;
         self.history_notice = None;
+        self.eye_note = None;
         // The followed file's history described the source being left, so its
         // rows are no longer destinations in this workspace.
         self.leave_follow_scope();
@@ -1498,6 +1525,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.pending_ref_tip = None;
         self.sidebar_reveal = None;
+        self.eye_note = None;
         self.local
             .update(cx, |local, cx| local.open_location(location, cx));
     }
@@ -1571,6 +1599,9 @@ impl Proofread {
                 self.on_tips_checked(&base, &head, result, cx);
             }
             LocalGitEvent::RepositoryChanged => {
+                if self.local.update(cx, |local, _| local.take_eyes_pruned()) {
+                    self.persist_workspace(cx);
+                }
                 self.note_repository_for_waiting(cx);
                 self.advance_pending_ref_tip(cx);
                 self.advance_pending_follow(cx);
@@ -3103,8 +3134,13 @@ impl Proofread {
             .map(|entry| entry.oid().to_owned())
             .collect();
         let mut tips: Vec<RefTip> = Vec::new();
+        let hidden = self.local.read(cx).hidden_refs();
         for tip in self.local.read(cx).ref_tips() {
             if scoped && !loaded.iter().any(|oid| oid == tip.oid()) {
+                continue;
+            }
+            // A hidden ref is not a stop: its tip may not be in the graph.
+            if !scoped && hidden.contains(tip.name()) {
                 continue;
             }
             if !tips.iter().any(|kept| kept.oid() == tip.oid()) {
@@ -4588,6 +4624,8 @@ impl Proofread {
                 problem: Option<String>,
                 notice: Option<String>,
             },
+            /// The reviewer hid every ref, so no tip is walked.
+            AllHidden,
             Closed,
         }
         let view = {
@@ -4619,7 +4657,14 @@ impl Proofread {
                     // "No commits yet" is an answer about the repository, not
                     // about `HEAD`: an orphaned checkout whose other refs still
                     // hold history must show that history instead.
-                    if history.is_empty() && !*has_more && local.is_unborn() {
+                    if history.is_empty()
+                        && !*has_more
+                        && problem.is_none()
+                        && local.target().is_none()
+                        && !local.hidden_refs().is_empty()
+                    {
+                        LocalView::AllHidden
+                    } else if history.is_empty() && !*has_more && local.is_unborn() {
                         LocalView::Unborn {
                             name: summary.display_name(),
                             head: local_git::head_label(summary.head()),
@@ -4687,6 +4732,7 @@ impl Proofread {
                 true,
                 cx,
             ),
+            LocalView::AllHidden => self.all_hidden_body(cx),
             LocalView::Ready {
                 rows,
                 problem,
@@ -4713,6 +4759,50 @@ impl Proofread {
                 self.local_graph_body(rows, notice, window, cx)
             }
         }
+    }
+
+    /// The list when every ref is hidden: why it is empty, and the way back.
+    fn all_hidden_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let text = "Every branch is hidden, so no commits are shown.";
+        div()
+            .id("proofread-history-body")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .p_3()
+                    .child(
+                        div()
+                            .id("proofread-history-all-hidden")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(text)
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    )
+                    .child(
+                        Button::new("proofread-history-show-all")
+                            .small()
+                            .outline()
+                            .label("Show all")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_every_ref(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The virtualized commit graph of the open repository.
@@ -4827,53 +4917,69 @@ impl Proofread {
                 local.checkout_notice().map(str::to_owned),
             )
         };
-        let trailing = (notice.is_some() || checkout_busy.is_some() || checkout_notice.is_some())
-            .then(|| {
-                div()
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when_some(notice, |this, notice| {
-                        this.child(
-                            div()
-                                .id("proofread-navigation-problem")
-                                .role(Role::Alert)
-                                .test_support()
-                                .aria_label(notice.clone())
-                                .text_size(proofread_theme::SMALL)
-                                .text_color(theme.danger)
-                                .child(notice),
-                        )
-                    })
-                    .when_some(checkout_busy, |this, branch| {
-                        this.child(
-                            div()
-                                .id("proofread-checkout-busy")
-                                .role(Role::Status)
-                                .test_support()
-                                .aria_label(format!("Checking out {branch}…"))
-                                .text_size(proofread_theme::SMALL)
-                                .text_color(theme.muted_foreground)
-                                .child(format!("Checking out {branch}…")),
-                        )
-                    })
-                    .when_some(checkout_notice, |this, notice| {
-                        this.child(
-                            div()
-                                .id("proofread-checkout-notice")
-                                .role(Role::Alert)
-                                .test_support()
-                                .aria_label(notice.clone())
-                                .text_size(proofread_theme::SMALL)
-                                .text_color(theme.danger)
-                                .child(notice),
-                        )
-                    })
-                    .into_any_element()
-            });
+        let eye_note = self.eye_note.clone();
+        let trailing = (notice.is_some()
+            || eye_note.is_some()
+            || checkout_busy.is_some()
+            || checkout_notice.is_some())
+        .then(|| {
+            div()
+                .flex_shrink_0()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when_some(eye_note, |this, note| {
+                    this.child(
+                        div()
+                            .id("proofread-history-eye-note")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(note.clone())
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.muted_foreground)
+                            .child(note),
+                    )
+                })
+                .when_some(notice, |this, notice| {
+                    this.child(
+                        div()
+                            .id("proofread-navigation-problem")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(notice.clone())
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.danger)
+                            .child(notice),
+                    )
+                })
+                .when_some(checkout_busy, |this, branch| {
+                    this.child(
+                        div()
+                            .id("proofread-checkout-busy")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(format!("Checking out {branch}…"))
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Checking out {branch}…")),
+                    )
+                })
+                .when_some(checkout_notice, |this, notice| {
+                    this.child(
+                        div()
+                            .id("proofread-checkout-notice")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(notice.clone())
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.danger)
+                            .child(notice),
+                    )
+                })
+                .into_any_element()
+        });
         div()
             .id("proofread-history-body")
             .flex()

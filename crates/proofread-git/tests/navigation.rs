@@ -5,9 +5,7 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-
-use proofread_git::{HistoryScope, RefKind, read_history_at, read_navigation};
+use proofread_git::{HiddenRefs, HistoryScope, RefKind, read_history_at, read_navigation};
 use support::{Change, Fixture};
 
 /// A repository with three commits on `main`.
@@ -686,7 +684,7 @@ fn hiding_a_branch_drops_only_the_commits_no_visible_tip_reaches() {
         &[Change::Text("main.txt", "main\n")],
     );
     let subjects = |hidden: &[&str]| -> Vec<String> {
-        let hidden: BTreeSet<String> = hidden.iter().map(|name| (*name).to_owned()).collect();
+        let hidden = HiddenRefs::from_parts(hidden.iter().map(|name| (*name).to_owned()), []);
         let mut subjects: Vec<String> = read_history_at(
             fixture.path(),
             HistoryScope::Visible { hidden: &hidden },
@@ -728,4 +726,109 @@ fn hiding_a_branch_drops_only_the_commits_no_visible_tip_reaches() {
         subjects(&["refs/heads/main", "refs/heads/topic"]).is_empty(),
         "with every tip hidden there is nothing to walk"
     );
+}
+
+/// A prefix hides every ref under it however many there are, and the saved
+/// form (names plus prefixes) round-trips without losing any of them.
+#[test]
+fn a_hidden_prefix_hides_more_refs_than_a_saved_list_could_name() {
+    let fixture = linear();
+    let base = fixture.head_oid().expect("main's tip");
+    let commit = fixture.repository().find_commit(base).unwrap();
+    let later = fixture.commit_on(
+        "refs/heads/main",
+        "Only the remotes",
+        &[Change::Text("remote.txt", "remote\n")],
+    );
+    let own = fixture.repository().find_commit(later).unwrap();
+    fixture
+        .repository()
+        .reference("refs/heads/main", commit.id(), true, "back")
+        .expect("main back at the base");
+    for index in 0..300 {
+        fixture
+            .repository()
+            .reference(
+                &format!("refs/remotes/origin/b{index}"),
+                own.id(),
+                true,
+                "a remote branch",
+            )
+            .expect("a remote branch");
+    }
+    let subjects = |hidden: &HiddenRefs| -> Vec<String> {
+        read_history_at(
+            fixture.path(),
+            HistoryScope::Visible { hidden },
+            None,
+            proofread_git::HISTORY_PAGE_SIZE,
+        )
+        .expect("the visible history")
+        .entries()
+        .iter()
+        .map(|entry| entry.subject().to_owned())
+        .collect()
+    };
+    assert!(subjects(&HiddenRefs::new()).contains(&"Only the remotes".to_owned()));
+
+    let mut hidden = HiddenRefs::new();
+    hidden.hide_prefix("refs/remotes/");
+    let saved = HiddenRefs::from_parts(
+        hidden.names().iter().cloned(),
+        hidden.prefixes().iter().cloned(),
+    );
+    assert!(
+        saved.names().is_empty(),
+        "the group is one prefix, not 300 names"
+    );
+    assert!(!subjects(&saved).contains(&"Only the remotes".to_owned()));
+}
+
+#[test]
+fn hidden_groups_hide_later_refs_and_showing_one_ref_keeps_the_rest_hidden() {
+    let all = [
+        "refs/remotes/origin/a",
+        "refs/remotes/origin/b",
+        "refs/remotes/up/c",
+    ];
+    let mut hidden = HiddenRefs::new();
+    hidden.hide_name("refs/remotes/origin/a");
+    hidden.hide_prefix("refs/remotes/");
+    assert!(hidden.names().is_empty(), "the prefix absorbs the names");
+    assert!(
+        hidden.contains("refs/remotes/new/later"),
+        "a later ref starts hidden"
+    );
+    assert!(!hidden.contains("refs/heads/main"));
+
+    hidden.show_name("refs/remotes/origin/b", all);
+    assert!(!hidden.contains("refs/remotes/origin/b"));
+    assert!(hidden.contains("refs/remotes/origin/a") && hidden.contains("refs/remotes/up/c"));
+    assert!(hidden.prefixes().is_empty());
+
+    let mut hidden = HiddenRefs::new();
+    hidden.hide_prefix("refs/remotes/");
+    hidden.show_prefix("refs/remotes/origin/", all);
+    assert!(!hidden.contains("refs/remotes/origin/a"));
+    assert!(hidden.contains("refs/remotes/up/c"));
+    hidden.show_prefix("refs/remotes/", all);
+    assert!(hidden.is_empty());
+
+    let mut hidden = HiddenRefs::from_parts(
+        [
+            "refs/remotes/origin/gone".to_owned(),
+            "refs/remotes/origin/a".to_owned(),
+        ],
+        [
+            "refs/remotes/dead/".to_owned(),
+            "refs/remotes/origin/x/".to_owned(),
+            "refs/heads/".to_owned(),
+        ],
+    );
+    assert!(hidden.retain_existing(["refs/remotes/origin/a", "refs/remotes/origin/x/y"]));
+    assert!(hidden.contains("refs/remotes/origin/a"));
+    assert!(!hidden.contains("refs/remotes/origin/gone"));
+    assert!(!hidden.prefixes().contains("refs/remotes/dead/"));
+    assert!(hidden.prefixes().contains("refs/heads/"));
+    assert!(hidden.prefixes().contains("refs/remotes/origin/x/"));
 }
