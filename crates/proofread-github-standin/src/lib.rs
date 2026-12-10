@@ -263,6 +263,8 @@ struct Inner {
     waiting_delays: BTreeMap<(String, String), Duration>,
     /// Told of every request as it is answered.
     report: Option<Report>,
+    /// How long the content of any file takes to answer.
+    content_delay: Duration,
 }
 
 /// What [`GitHub::reporting`] is told: each request, and the status it was
@@ -321,6 +323,7 @@ impl GitHub {
             waiting_failure: None,
             waiting_delays: BTreeMap::new(),
             report: None,
+            content_delay: Duration::ZERO,
         }));
         let listener = TcpListener::bind(address)?;
         let address = listener.local_addr()?;
@@ -423,6 +426,16 @@ impl GitHub {
             .unwrap()
             .waiting_delays
             .insert((owner.to_owned(), repo.to_owned()), delay);
+    }
+
+    /// Make every read of a file's content slow to answer (or answer at once
+    /// again with a zero delay).
+    ///
+    /// The test executor runs a read inline when the window next waits, so a
+    /// test sees a file as being read only until its next wait: in the same
+    /// closure that started the read.
+    pub fn delay_contents(&self, delay: Duration) {
+        self.inner.lock().unwrap().content_delay = delay;
     }
 
     /// Make every list of the discussion answer with `status` (or answer
@@ -1254,6 +1267,9 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
         return json_answer(status, serde_json::json!({"message": "Server Error"}));
     }
     let mut answer: Answer = read_route(inner, request).into();
+    if segments.get(3) == Some(&"contents") {
+        answer.delay = inner.content_delay;
+    }
     if segments.get(3) == Some(&"compare") {
         page_comparison(inner, request, host, &mut answer);
     } else if segments.get(3) == Some(&"pulls")

@@ -3897,6 +3897,100 @@ fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAp
     );
 }
 
+/// The path of file `n` of `many_files`.
+fn many_files_path(n: usize) -> String {
+    format!("src/d{:02}/file{n:03}.rs", n % 20)
+}
+
+/// Opens `pull`, then starts slow reads by moving on through its files, and
+/// returns the files whose header said they were being read while they were
+/// open, with the window.
+///
+/// The test executor runs a read inline when the window next waits, so a read
+/// is seen only between the closure that starts it and the next wait.
+fn headers_while_files_are_read(
+    cx: &mut TestAppContext,
+    pull: PullRequest,
+) -> (GitHub, AnyWindowHandle, Vec<(usize, String)>) {
+    let github = GitHub::serving([pull]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    github.delay_contents(std::time::Duration::from_millis(300));
+    // The reads the move starts begin when the closure that moved ends, and run
+    // when the window next waits: the closure after it sees them open.
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..8 {
+            window.press("]", cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    let said = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (0..60)
+                .filter_map(|n| {
+                    label_of(
+                        window,
+                        &format!("proofread-file-reading/{}", many_files_path(n)),
+                    )
+                    .map(|said| (n, said))
+                })
+                .filter(|(_, said)| said == "Reading this file\u{2026}")
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    (github, handle, said)
+}
+
+#[gpui_kit::test]
+fn a_file_whose_content_is_being_read_says_so_in_its_header_until_it_arrives(
+    cx: &mut TestAppContext,
+) {
+    let (_github, handle, said) = headers_while_files_are_read(cx, big_pull_request(60));
+    assert!(!said.is_empty(), "a file being read says so: {said:?}");
+    let header = format!("proofread-file-reading/{}", many_files_path(said[0].0));
+    // The read ends when the window next waits.
+    settle_until(cx, handle, |window| label_of(window, &header).is_none());
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-file-read-problem").is_none(),
+            "nothing went wrong"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_file_read_that_fails_replaces_the_reading_header_with_its_problem(cx: &mut TestAppContext) {
+    let mut pull = big_pull_request(60);
+    for file in &mut pull.files[6..] {
+        file.new = None; // GitHub has no content at the head for these paths.
+    }
+    let (_github, handle, said) = headers_while_files_are_read(cx, pull);
+    assert!(!said.is_empty(), "a file being read says so: {said:?}");
+    let path = many_files_path(said[0].0);
+    let header = format!("proofread-file-reading/{path}");
+    settle_until(cx, handle, |window| {
+        label_of(window, &header).is_some_and(|said| said != "Reading this file\u{2026}")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, &header).unwrap();
+        assert!(
+            said.contains(&path) && said.contains("HTTP 404"),
+            "the problem takes the header's place: {said}"
+        );
+    })
+    .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // A reply that got no answer is never shown as plainly unsent
 // ---------------------------------------------------------------------------
