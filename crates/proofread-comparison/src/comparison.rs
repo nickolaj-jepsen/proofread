@@ -646,13 +646,45 @@ impl ChangedFile {
 /// groupings and forge reviews can supply their own snapshot pairs later. The
 /// two snapshots are always named, and the file list carries its own stable
 /// identities.
+///
+/// A serialized comparison that names one file identity twice is refused when
+/// it is read: readers key marks, collapse and scroll by [`FileId`].
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ComparisonFields")]
 pub struct Comparison {
     id: ComparisonId,
     original: Snapshot,
     modified: Snapshot,
     files: Vec<ChangedFile>,
     files_note: Option<String>,
+}
+
+/// A [`Comparison`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct ComparisonFields {
+    id: ComparisonId,
+    original: Snapshot,
+    modified: Snapshot,
+    files: Vec<ChangedFile>,
+    files_note: Option<String>,
+}
+
+impl TryFrom<ComparisonFields> for Comparison {
+    type Error = String;
+
+    fn try_from(fields: ComparisonFields) -> Result<Self, Self::Error> {
+        let mut seen = std::collections::HashSet::with_capacity(fields.files.len());
+        if let Some(twice) = fields.files.iter().find(|file| !seen.insert(file.id())) {
+            return Err(format!("changed file {} is listed twice", twice.id()));
+        }
+        Ok(Self {
+            id: fields.id,
+            original: fields.original,
+            modified: fields.modified,
+            files: fields.files,
+            files_note: fields.files_note,
+        })
+    }
 }
 
 impl Comparison {

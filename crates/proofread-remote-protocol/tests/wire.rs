@@ -417,6 +417,19 @@ fn a_changed_file_with_no_present_side_is_refused() {
 }
 
 #[test]
+fn a_comparison_listing_one_file_twice_is_refused() {
+    // Readers key marks, collapse and scroll by file identity.
+    let error = answer_is_refused(
+        Answer::Branch(Ok(branch(BranchComparisonMode::TipToTip))),
+        |frame| {
+            let files = &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"];
+            files[1]["id"] = files[0]["id"].clone();
+        },
+    );
+    assert!(error.contains("listed twice"), "{error}");
+}
+
+#[test]
 fn a_file_history_entry_with_no_change_is_refused() {
     let page: FileHistoryPage = value(file_history_json(renamed_change()));
     let error = answer_is_refused(Answer::FileHistory(Ok(page)), |frame| {
