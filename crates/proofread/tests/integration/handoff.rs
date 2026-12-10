@@ -1888,3 +1888,131 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
         window.try_find("proofread-finish-handoff-format").is_some()
     });
 }
+
+/// Open the window as a restart does, straight into the branch review of
+/// `local` (main and topic), with the repository's sidebar beside it.
+fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> AnyWindowHandle {
+    let git_dir = std::fs::canonicalize(local.dir.path().join(".git")).unwrap();
+    let worktree = std::fs::canonicalize(local.dir.path()).unwrap();
+    let workspace = serde_json::json!({
+        "version": 2,
+        "recent_repositories": [
+            { "repository": git_dir, "name": "project", "worktree": worktree }
+        ],
+        "active": { "repository": git_dir, "worktree": worktree },
+        "review": {
+            "branch": {
+                "repository": git_dir,
+                "target": { "name": "main", "id": local.main_tip },
+                "feature": { "name": "topic", "id": local.topic_tip },
+                "mode": "merge-base"
+            },
+            "tab": "files"
+        }
+    });
+    std::fs::create_dir_all(state.join("state")).unwrap();
+    std::fs::write(
+        state.join("state/workspace.json"),
+        serde_json::to_vec(&workspace).unwrap(),
+    )
+    .unwrap();
+    cx.update(proofread::init);
+    let store = proofread::StateStore::at(state.join("state/workspace.json"));
+    let sources = ExtensionSources::at(state.join("plugins"), state.join("data"))
+        .with_bundled_dir(bundled_plugins());
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-sidebar-all-commits").is_some()
+    });
+    handle
+}
+
+/// A branch review reopened at start keeps the repository's sidebar beside
+/// the list and the diff, so the panel has the least room there. Opened with
+/// `s`, as a reviewer does, it stays inside the window and its text wraps to
+/// the panel's width: the close button and the last button of the foot are
+/// reachable.
+#[gpui_kit::test]
+fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_its_text(
+    cx: &mut TestAppContext,
+) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_restored_review(cx, state.path(), &local);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("s", cx);
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    for (width, height) in [(0., 0.), (1366., 768.), (1260., 675.), (640., 480.)] {
+        if width > 0. {
+            cx.simulate_window_resize(
+                handle,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+            );
+        }
+        cx.run_until_parked();
+        press(cx, handle, "s");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finish-handoff-format").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let panel = window.find("proofread-finish").bounds();
+            assert!(
+                panel.left() >= gpui_kit::px(0.)
+                    && panel.right() <= viewport.width
+                    && panel.bottom() <= viewport.height,
+                "the panel is inside the {width}x{height} window: {panel:?} in {viewport:?}"
+            );
+            for id in [
+                "proofread-finish-close",
+                "proofread-finish-cancel",
+                "proofread-finish-handoff-copy",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= panel.left()
+                        && bounds.right() <= panel.right()
+                        && bounds.top() >= panel.top()
+                        && bounds.bottom() <= panel.bottom(),
+                    "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
+                );
+            }
+            // Long text wraps to the panel's width instead of widening it.
+            for (what, id) in [
+                (
+                    "the reason GitHub is off",
+                    "proofread-finish-destination-reason",
+                ),
+                ("the format", "proofread-finish-handoff-format"),
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                    "{what} wraps inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
+                );
+            }
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finish").is_none()
+        });
+    }
+}

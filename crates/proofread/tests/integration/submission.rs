@@ -2688,6 +2688,79 @@ fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_siz
     }
 }
 
+/// A pull request review starts with the repository's sidebar hidden; shown
+/// again, it leaves the panel less room than the panel's starting width. The
+/// panel still opens inside the window, beside the diff, and its text wraps to
+/// the panel's width: the close button and the button that sends are
+/// reachable.
+#[gpui_kit::test]
+fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    let long = "a long line of review words, ".repeat(16);
+    write_line(cx, handle, &long);
+    press(cx, handle, "ctrl-b");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-sidebar-toggle").label() == Some("Hide the repository sidebar")
+    });
+    for (width, height) in [(1260., 675.), (1366., 768.), (640., 480.)] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
+        cx.run_until_parked();
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let panel = window.find("proofread-finish").bounds();
+            assert!(
+                panel.left() >= gpui_kit::px(0.)
+                    && panel.right() <= viewport.width
+                    && panel.bottom() <= viewport.height,
+                "the panel is inside the {width}x{height} window: {panel:?} in {viewport:?}"
+            );
+            if width > 1000. {
+                let diff = window.find("diff-body").bounds();
+                assert!(
+                    diff.right() <= panel.left() + gpui_kit::px(1.),
+                    "beside the diff at {width}x{height}, not over it: {diff:?} and {panel:?}"
+                );
+            }
+            // The long finding wraps to the panel's width instead of widening it.
+            for id in [
+                "proofread-finish-close",
+                "proofread-finish-cancel",
+                "proofread-finish-send",
+                "proofread-finish-lines",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                    "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
+                );
+            }
+            for id in ["proofread-finish-close", "proofread-finish-send"] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom(),
+                    "{id} is on screen at {width}x{height}: {bounds:?} in {panel:?}"
+                );
+            }
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+    }
+    assert!(github.writes().is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // The decisive journey, with its restart
 // ---------------------------------------------------------------------------
