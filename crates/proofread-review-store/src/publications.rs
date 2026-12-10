@@ -17,6 +17,7 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
+use crate::MAX_FIELD;
 use proofread_atomic_file::replace_atomically;
 use proofread_comparison::Side;
 use proofread_review::{FindingId, ReviewKey, Verdict};
@@ -33,9 +34,6 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// instead of dropping an old record: what was sent is never forgotten to make
 /// room.
 pub const MAX_RECORDS: usize = 100;
-
-/// The longest field kept for an identity, address or message.
-const MAX_FIELD: usize = 4096;
 
 /// Where a record stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

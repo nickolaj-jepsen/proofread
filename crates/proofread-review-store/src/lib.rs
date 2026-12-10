@@ -6,6 +6,10 @@
 //! computes the directory (beside the workspace file) and hands it down, so
 //! this crate needs neither the workspace document nor the window.
 
+/// The longest identity, path, address, revision or message kept for one field
+/// of a draft, a mark or a publication record.
+pub(crate) const MAX_FIELD: usize = 4096;
+
 mod coverage;
 mod drafts;
 mod publications;

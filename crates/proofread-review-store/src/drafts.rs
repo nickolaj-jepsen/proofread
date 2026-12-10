@@ -33,6 +33,7 @@ use proofread_review::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::MAX_FIELD;
 use proofread_atomic_file::{read_bounded, replace_atomically};
 use proofread_review_files::ReviewFiles;
 
@@ -41,9 +42,6 @@ const DRAFT_VERSION: u32 = 1;
 
 /// The most bytes one draft file may hold, read or written.
 const MAX_DRAFT_BYTES: usize = 8 * 1024 * 1024;
-
-/// The longest identity, path or revision kept for one field.
-const MAX_FIELD: usize = 4096;
 
 /// Where this device keeps its private review drafts.
 #[derive(Clone, Debug, PartialEq, Eq)]

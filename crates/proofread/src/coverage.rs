@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use proofread_atomic_file::read_bounded;
+use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_bounded};
 use proofread_coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
     ReviewCoverage, Reviewed,
@@ -31,9 +31,6 @@ use crate::state::StateStore;
 
 /// The only preferences document version this build writes and understands.
 const PREFERENCES_VERSION: u32 = 1;
-
-/// The most bytes the preferences file may hold.
-const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Where this device keeps the reviewer's marks and coverage preference: the
 /// per-review marks belong to the review store, the preference stays here.
@@ -68,7 +65,7 @@ impl CoverageStore {
 
     /// The reviewer's coverage mode: what was saved, else Manual.
     pub(crate) fn load_mode(&self) -> CoverageMode {
-        read_bounded(&self.preferences, MAX_BYTES)
+        read_bounded(&self.preferences, DOCUMENT_MAX_BYTES)
             .and_then(|text| serde_json::from_str::<Preferences>(&text).ok())
             .filter(|saved| saved.version == PREFERENCES_VERSION)
             .and_then(|saved| CoverageMode::from_token(&saved.coverage))

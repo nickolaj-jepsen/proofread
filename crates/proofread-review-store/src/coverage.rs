@@ -12,7 +12,8 @@
 
 use std::path::PathBuf;
 
-use proofread_atomic_file::{read_bounded, replace_atomically};
+use crate::MAX_FIELD;
+use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_bounded, replace_atomically};
 use proofread_coverage::{
     ChangeIdentity, CoverageSource, Hold, ReviewCoverage, Reviewed, SideIdentity,
 };
@@ -22,12 +23,6 @@ use serde::{Deserialize, Serialize};
 
 /// The only coverage document version this build writes and understands.
 const COVERAGE_VERSION: u32 = 1;
-
-/// The most bytes one coverage file may hold, read or written.
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-
-/// The longest identity, path or token kept for one field.
-const MAX_FIELD: usize = 4096;
 
 /// Where this device keeps the reviewer's marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +54,7 @@ impl CoverageStore {
     }
 
     fn read(&self, key: &ReviewKey) -> Option<ReviewCoverage> {
-        let text = read_bounded(&self.file(key), MAX_BYTES)?;
+        let text = read_bounded(&self.file(key), DOCUMENT_MAX_BYTES)?;
         let document: Document = serde_json::from_str(&text).ok()?;
         if document.version != COVERAGE_VERSION
             || document.source != key.source().as_str()
@@ -110,7 +105,7 @@ impl CoverageStore {
                 .collect(),
         };
         let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
-        if text.len() > MAX_BYTES {
+        if text.len() > DOCUMENT_MAX_BYTES {
             return Err(std::io::Error::other(
                 "the coverage exceeded its own read bound",
             ));

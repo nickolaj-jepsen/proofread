@@ -44,6 +44,10 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The most bytes a coverage document or the preferences document may hold:
+/// the bound both stores pass to [`read_bounded`] and refuse to write past.
+pub const DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// The text of `path`, or nothing when it cannot be opened, is not UTF-8, or
 /// holds more than `limit` bytes.
 ///
