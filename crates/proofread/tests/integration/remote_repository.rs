@@ -175,13 +175,24 @@ fn open_remote(
     path: &Path,
     connector: Arc<dyn Connector>,
 ) -> AnyWindowHandle {
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    open_remote_with(cx, sources, state, path, connector).0
+}
+
+/// As [`open_remote`], with the extension `sources` the window loads.
+fn open_remote_with(
+    cx: &mut TestAppContext,
+    sources: proofread::ExtensionSources,
+    state: &TempDir,
+    path: &Path,
+    connector: Arc<dyn Connector>,
+) -> (AnyWindowHandle, gpui_kit::Entity<proofread::Proofread>) {
     cx.update(proofread::init);
     let address = format!("ssh://test{}", path.display());
     let remote = RemoteLocation::parse(&address)
         .expect("a remote address")
         .expect("a usable remote address");
-    let sources =
-        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
     let store = Some(proofread::StateStore::at(
         state.path().join("state/workspace.json"),
     ));
@@ -194,7 +205,7 @@ fn open_remote(
             cx,
         )
     });
-    support::settle_opening(cx, opening).0
+    support::settle_opening(cx, opening)
 }
 
 /// Run queued work until `done` holds, rendering a frame each time. The reads
@@ -448,4 +459,80 @@ fn check_out_is_not_offered_for_a_remote_repository(cx: &mut TestAppContext) {
         );
     })
     .expect("ask for a check out");
+}
+
+#[gpui_kit::test]
+fn a_remote_repository_lists_the_pull_requests_waiting_on_its_forge_remote(
+    cx: &mut TestAppContext,
+) {
+    use proofread_github_standin::{GitHub, Waiting};
+
+    let root = remote_folder(&["Begin the notes"]);
+    git2::Repository::open(root.path().join("repo"))
+        .expect("the repository")
+        .remote("origin", "https://github.com/octo/proofread.git")
+        .expect("an origin on GitHub");
+    let github = GitHub::serving([]).with_waiting(
+        "octo",
+        "proofread",
+        vec![Waiting {
+            number: 12,
+            title: "Add the pull request reader",
+            author: "ada",
+        }],
+    );
+    let state = TempDir::new().expect("a temporary state folder");
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"))
+            .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+            .with_forge_api_base("github", github.url());
+    let (asked, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let (handle, view) = open_remote_with(cx, sources, &state, Path::new(&asked), connector);
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, _| {
+            host.connect_forge_account("github", "ghp_exampleAccessToken0123456789")
+        })
+    })
+    .expect("keep the account");
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    // The account came after the window's first read of the list.
+    support::run_command_via(cx, handle, "Refresh what is waiting");
+    let listed = settle_until_picker(cx, handle, |window| {
+        window.try_find("proofread-waiting-choice/12").is_some()
+    });
+    assert!(
+        listed,
+        "the pull requests waiting on the helper's `origin` are listed"
+    );
+}
+
+/// As [`settle_until`], with the review picker open while `done` looks.
+fn settle_until_picker(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&gpui_kit::Window) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.click("proofread-review-switch", cx);
+                window.render_frame(cx);
+                let reached = done(window);
+                window.press("escape", cx);
+                window.render_frame(cx);
+                reached
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
 }

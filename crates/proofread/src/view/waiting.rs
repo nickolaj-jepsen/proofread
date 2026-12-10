@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, WaitingReview};
 use proofread_git::{RemoteAddress, web_address};
+use proofread_remote_client::Alias;
 
 use super::*;
 
@@ -25,7 +26,24 @@ use super::*;
 /// for, so a render never reads configuration.
 #[derive(Default)]
 pub(super) struct WaitingState {
-    remotes: Option<(PathBuf, Vec<RemoteAddress>)>,
+    remotes: Option<(RepositoryKey, Vec<RemoteAddress>)>,
+    /// The read of the remotes that is under way, and whose repository it is.
+    reading: Option<(RepositoryKey, Task<()>)>,
+}
+
+/// Which repository a read of remotes is for: the host (none for this machine)
+/// and the path on it. A path alone would take one host's repository for
+/// another's.
+type RepositoryKey = (Option<Alias>, PathBuf);
+
+impl WaitingState {
+    /// The remotes last read, when they are the repository `key`'s.
+    pub(super) fn remotes_of(&self, key: &RepositoryKey) -> Option<&[RemoteAddress]> {
+        self.remotes
+            .as_ref()
+            .filter(|(known, _)| known == key)
+            .map(|(_, remotes)| remotes.as_slice())
+    }
 }
 
 /// Who is asked about the open repository, if anybody.
@@ -93,28 +111,78 @@ impl Proofread {
         })
     }
 
+    /// The open repository's host and path, which name it for a read of its
+    /// remotes.
+    pub(super) fn repository_key(&self, cx: &App) -> Option<RepositoryKey> {
+        let local = self.local.read(cx);
+        let summary = local.summary()?;
+        Some((local.host().alias().cloned(), summary.path().to_path_buf()))
+    }
+
+    /// Read the open repository's remotes in the background, and keep them
+    /// when the repository is still the one on screen. With `ask_again`, the provider is asked once they are known, whatever it
+    /// was asked before.
+    fn read_waiting_remotes(
+        &mut self,
+        key: RepositoryKey,
+        ask_again: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.local.read(cx).host().clone();
+        let path = key.1.clone();
+        let task = cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let remotes = cx
+                    .background_spawn(async move { host.read_remotes(&path) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this
+                        .waiting
+                        .reading
+                        .as_ref()
+                        .is_some_and(|(reading, _)| reading == &key)
+                    {
+                        this.waiting.reading = None;
+                    }
+                    if this.repository_key(cx).as_ref() != Some(&key) {
+                        return;
+                    }
+                    this.waiting.remotes = Some((key, remotes));
+                    if ask_again
+                        && let Some(Target::Provider { id, repository, .. }) =
+                            this.waiting_target(cx)
+                    {
+                        this.extensions.update(cx, |host, cx| {
+                            host.request_forge_waiting(&id, &repository, cx)
+                        });
+                        cx.notify();
+                    } else {
+                        this.sync_waiting(cx);
+                    }
+                })
+                .ok();
+            }
+        });
+        self.waiting.reading = Some((key, task));
+    }
+
     /// Read the open repository's remotes once per repository the window is
     /// showing, and ask the provider about it.
     pub(super) fn note_repository_for_waiting(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self
-            .local
-            .read(cx)
-            .summary()
-            .map(|summary| summary.path().to_path_buf())
-        else {
+        let Some(key) = self.repository_key(cx) else {
             return;
         };
-        if self
-            .waiting
-            .remotes
-            .as_ref()
-            .is_some_and(|(known, _)| known == &path)
+        if self.waiting.remotes_of(&key).is_some()
+            || self
+                .waiting
+                .reading
+                .as_ref()
+                .is_some_and(|(reading, _)| reading == &key)
         {
             return;
         }
-        let remotes = self.local.read(cx).host().read_remotes(&path);
-        self.waiting.remotes = Some((path, remotes));
-        self.sync_waiting(cx);
+        self.read_waiting_remotes(key, false, cx);
     }
 
     /// Ask the provider about the open repository when it has not been asked
@@ -143,24 +211,19 @@ impl Proofread {
 
     /// Read the list again: the remotes may have changed too.
     pub(super) fn refresh_waiting(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self
-            .local
-            .read(cx)
-            .summary()
-            .map(|summary| summary.path().to_path_buf())
-        else {
+        let Some(key) = self.repository_key(cx) else {
             return;
         };
-        let remotes = self.local.read(cx).host().read_remotes(&path);
-        self.waiting.remotes = Some((path, remotes));
-        if let Some(Target::Provider { id, repository, .. }) = self.waiting_target(cx) {
+        // The remotes known now name the repository the provider is asked
+        // about at once; the read below only corrects it when they changed.
+        let known = self.waiting.remotes_of(&key).is_some();
+        if known && let Some(Target::Provider { id, repository, .. }) = self.waiting_target(cx) {
             self.extensions.update(cx, |host, cx| {
                 host.request_forge_waiting(&id, &repository, cx)
             });
-        } else {
-            self.sync_waiting(cx);
+            cx.notify();
         }
-        cx.notify();
+        self.read_waiting_remotes(key, !known, cx);
     }
 
     /// Why the list cannot be read now, for the palette.

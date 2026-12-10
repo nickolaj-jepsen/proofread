@@ -73,6 +73,14 @@ impl RepositoryHost {
         }
     }
 
+    /// The host's alias, when the reads run on another host.
+    pub(crate) fn alias(&self) -> Option<&Alias> {
+        match self {
+            Self::Local => None,
+            Self::Remote { alias, .. } => Some(alias),
+        }
+    }
+
     /// Whether the reads run on another host.
     pub(crate) fn is_remote(&self) -> bool {
         matches!(self, Self::Remote { .. })
@@ -176,12 +184,12 @@ impl RepositoryHost {
         }
     }
 
-    /// The repository's remotes. A remote repository's are not read yet, and
-    /// this is called on the UI thread, so it never waits on another host.
+    /// The repository's remotes. This waits on the other host for a remote
+    /// repository, so it is made on the background executor.
     pub(crate) fn read_remotes(&self, path: &Path) -> Vec<RemoteAddress> {
         match self {
             Self::Local => proofread_git::read_remotes(path),
-            Self::Remote { .. } => Vec::new(),
+            Self::Remote { hosts, alias } => hosts.read_remotes(alias, path),
         }
     }
 }

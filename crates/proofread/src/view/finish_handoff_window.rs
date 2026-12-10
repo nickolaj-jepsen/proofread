@@ -121,12 +121,17 @@ impl Proofread {
             let Some(summary) = self.local.read(cx).summary() else {
                 return Err("The repository is not open.".to_owned());
             };
-            let remotes = self
-                .local
-                .read(cx)
-                .host()
-                .read_remotes(summary.path())
-                .into_iter()
+            // Read in the background when the repository opened, so a remote
+            // repository's are never waited for here.
+            let Some(remotes) = self
+                .repository_key(cx)
+                .and_then(|key| self.waiting.remotes_of(&key))
+            else {
+                return Err("The repository's remotes are not read yet.".to_owned());
+            };
+            let remotes = remotes
+                .iter()
+                .cloned()
                 .map(|remote| HandoffRemote {
                     name: remote.name,
                     url: remote.url,
