@@ -98,9 +98,26 @@
           # with a relative directory. Without it cargo fetches gpui-kit. The
           # crates sit one folder down, where Crane looks for the sources whose
           # paths it strips from the binaries.
+          #
+          # quickjs-jit-sys's build script copies its C sources out of the
+          # read-only store, keeping their mode, then patches the copies in
+          # place, which fails. Its copy here makes them writable first.
           pkgs.runCommand "cargo-vendor-config" { } ''
-            mkdir $out
-            ln -s ${vendored} $out/crates
+            mkdir -p $out/crates
+            cp -P ${vendored}/* $out/crates/
+            quickjs=$(basename ${vendored}/quickjs-jit-sys-*)
+            rm $out/crates/$quickjs
+            cp -rL --no-preserve=mode ${vendored}/$quickjs $out/crates/$quickjs
+            substituteInPlace $out/crates/$quickjs/build.rs --replace-fail \
+              '    quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))' \
+              '    for file in source_files.iter().chain(header_files.iter()).chain(integration_files.iter()) {
+                    let copied = out_dir.join(file);
+                    let mut permissions = fs::metadata(&copied).unwrap().permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    permissions.set_readonly(false);
+                    fs::set_permissions(&copied, permissions).unwrap();
+                }
+                quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))'
             sed "s|^directory = \"cargo-vendor-dir\"$|directory = \"$out/crates\"|" \
               ${vendored}/.cargo/config.toml > $out/config.toml
           '';
