@@ -506,6 +506,9 @@ pub struct Proofread {
     row_menu_focus: FocusHandle,
     /// The focus handle of each branch pill drawn, by commit and reference.
     pill_focus: HashMap<(String, String), FocusHandle>,
+    /// How many pill handles are kept before those of rows no longer read
+    /// are let go.
+    pill_focus_bound: usize,
     /// A ref tip the user asked for whose row has not been read yet. Further
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
@@ -857,6 +860,7 @@ impl Proofread {
             since: review_since::SinceReads::default(),
             row_menu_focus: cx.focus_handle(),
             pill_focus: HashMap::new(),
+            pill_focus_bound: review_menu::PILL_FOCUS_KEPT,
             pending_ref_tip: None,
             sidebar_reveal: None,
             pending_head_reveal: false,

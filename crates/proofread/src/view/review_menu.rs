@@ -677,6 +677,10 @@ struct HoldingKey {
 /// How many commits' reads are kept.
 const HOLDING_KEPT: usize = 16;
 
+/// How many branch pills' focus handles are kept before those of rows no
+/// longer read are let go.
+pub(super) const PILL_FOCUS_KEPT: usize = 512;
+
 /// The read of which branches hold one commit.
 pub(super) struct HoldingRead {
     key: HoldingKey,
@@ -705,6 +709,26 @@ impl Proofread {
             self.pill_focus
                 .entry(key)
                 .or_insert_with(|| cx.focus_handle());
+        }
+        // A pill whose ref moved, or of a history no longer read, keeps its
+        // handle until the map outgrows its bound; then only the pills of the
+        // rows read stay. Those are bounded by the refs, and the bound grows
+        // with them so the walk is not made again every frame.
+        if self.pill_focus.len() > self.pill_focus_bound {
+            let entries = self.local.read(cx).history_entries();
+            let read: std::collections::HashSet<(&str, &str)> = entries
+                .iter()
+                .flat_map(|entry| {
+                    entry
+                        .refs()
+                        .iter()
+                        .filter(|reference| is_branch(reference.kind()))
+                        .map(|reference| (entry.oid(), reference.name()))
+                })
+                .collect();
+            self.pill_focus
+                .retain(|(oid, name), _| read.contains(&(oid.as_str(), name.as_str())));
+            self.pill_focus_bound = PILL_FOCUS_KEPT.max(self.pill_focus.len() * 2);
         }
     }
 
