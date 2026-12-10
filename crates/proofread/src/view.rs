@@ -92,18 +92,18 @@ mod sidebar;
 mod switcher;
 mod waiting;
 use crate::{
-    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_KEY_CONTEXT,
-    DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
+    FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH,
+    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
+    SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
     SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext,
-    WORKSPACE_KEY_CONTEXT,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
 pub(crate) use commands::open_palette_in_active_window;
 use discussion::DiscussionState;
 use open_review::OpenReview;
+use proofread_ui_reader::{DETAIL_KEY_CONTEXT, WORKSPACE_KEY_CONTEXT};
 use pull_request::AccountDialog;
 pub(crate) use review_header::ref_chip;
 use sidebar::SidebarState;

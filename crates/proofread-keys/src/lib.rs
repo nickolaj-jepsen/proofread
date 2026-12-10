@@ -2,8 +2,8 @@
 //!
 //! Every key a control, tooltip or sentence shows is the one the window's
 //! `init` binds to the action, so a rebound key shows as rebound and nothing
-//! keeps a second copy of it. This crate owns only that reading: the bindings,
-//! their key contexts and the actions stay with the window. A source scan in
+//! keeps a second copy of it. This crate owns only that reading: it declares
+//! no action, key context or binding. A source scan in
 //! `proofread`'s tests fails when the interface parses a keystroke from a
 //! literal.
 

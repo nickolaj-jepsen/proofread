@@ -41,6 +41,13 @@ use proofread_ui_discussion::{BackToReply, PostReply};
 // The card's Edit action is declared beside the card that shows its key, in the
 // window's `proofread` namespace; the window binds its keys.
 use proofread_ui_findings::EditFinding;
+// The diff's file and change navigation and the key contexts its controls look
+// keys up in are declared beside the reader that names them; the window binds
+// their keys.
+use proofread_ui_reader::{
+    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
+    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
+};
 pub use state::StateStore;
 pub use view::Proofread;
 
@@ -83,10 +90,6 @@ gpui_kit::actions!(
         SelectFirstCommit,
         /// Move the history selection to the last comparison.
         SelectLastCommit,
-        /// Reveal the previous file of the displayed comparison.
-        ShowPreviousFile,
-        /// Reveal the next file of the displayed comparison.
-        ShowNextFile,
         /// Reveal the first file of the displayed comparison.
         ShowFirstFile,
         /// Reveal the last file of the displayed comparison.
@@ -95,17 +98,6 @@ gpui_kit::actions!(
         FocusDiff,
         /// Move the keyboard from the diff back to the changed-file list.
         FocusFileList,
-        /// Choose a changed file of the displayed comparison by name.
-        GoToFile,
-        /// Switch the diff between every file in one scroll and one file at a
-        /// time.
-        SwitchFilesView,
-        /// Switch the diff between unified and split.
-        SwitchDiffLayout,
-        /// Reveal the previous changed group of the displayed comparison.
-        ShowPreviousChange,
-        /// Reveal the next changed group of the displayed comparison.
-        ShowNextChange,
         /// Compare the selected commit with its previous parent.
         SelectPreviousParent,
         /// Compare the selected commit with its next parent.
@@ -237,9 +229,6 @@ const SIDEBAR_KEY_CONTEXT: &str = "ProofreadSidebar";
 /// The key context in which history navigation is bound.
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 
-/// The key context in which file and change navigation is bound.
-const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
-
 /// Where the diff's single keys stand: in the diff's pane, but not while a text
 /// field inside it has the keyboard.
 const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
@@ -294,13 +283,6 @@ pub const DIFF_USEFUL_WIDTH: Rems = rems(36.);
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
-
-/// The key context the whole workspace dispatches in.
-///
-/// Commands that are not owned by one pane — opening a repository, extending
-/// the history — are bound here, so they work from wherever focus sits inside
-/// the window.
-const WORKSPACE_KEY_CONTEXT: &str = "ProofreadWorkspace";
 
 /// The tallest the review outline grows before its own list scrolls.
 ///

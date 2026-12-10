@@ -57,8 +57,8 @@ Registered packages:
   trait and `App`.
 * `proofread-keys` - the key the interface shows for an action, read from the
   live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
-  at all. It reads only the keymap; bindings, key contexts and actions stay
-  with the window, and a key cap needs no review data.
+  at all. It reads only the keymap; it declares no action, key context or
+  binding, and a key cap needs no review data.
 * `proofread-ui-discussion` - a forge thread's card, its conversation and the
   reply field under it (the `DISCUSSION_RULE`): the UI rule, and not the forge
   protocol either. It draws threads `proofread-review-discussion` holds and

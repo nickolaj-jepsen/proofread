@@ -22,7 +22,8 @@ use proofread_git::{HeadState, RefKind, RefTip};
 
 use super::Proofread;
 use crate::local_git::{self, LocalRepositoryState};
-use crate::{SIDEBAR_KEY_CONTEXT, ToggleSidebar, WORKSPACE_KEY_CONTEXT};
+use crate::{SIDEBAR_KEY_CONTEXT, ToggleSidebar};
+use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
 
 /// The sidebar's stable element id: the region's name for later tests.
 pub const SIDEBAR_ID: &str = "proofread-sidebar";

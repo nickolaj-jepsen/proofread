@@ -41,12 +41,6 @@ pub(crate) use narrow::{NarrowAsk, NarrowBar};
 use tool_controls::ToolChoices;
 pub(crate) use tool_controls::{FollowControl, ToolChoice};
 
-use crate::DETAIL_KEY_CONTEXT;
-use crate::findings;
-use crate::{
-    GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
-    SwitchFilesView,
-};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -55,6 +49,7 @@ use proofread_ui_discussion::discussion::{self, ShownThread, ThreadHandler};
 use proofread_ui_discussion::thread_card::{ReplyView, StageKind};
 use proofread_ui_findings::finding_card::FindingHandler;
 use proofread_ui_findings::finding_card::{self, CardHandlers, Frame};
+use proofread_ui_findings::per_file;
 use proofread_ui_findings::words as finding_words;
 use proofread_ui_reader::composer::{self, ComposerView, Scope, Site};
 use proofread_ui_reader::coverage::{CoverageView, FileMark};
@@ -62,6 +57,10 @@ use proofread_ui_reader::files::FileEntry;
 use proofread_ui_reader::pick::LinePick;
 use proofread_ui_reader::presentation::{ComparisonPresentation, ShownFile};
 use proofread_ui_reader::scroll::{self, Layout, ReadFile, ReadingScroll};
+use proofread_ui_reader::{
+    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
+    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
+};
 
 /// How many comparisons' navigation positions are remembered at once.
 ///
@@ -986,7 +985,7 @@ impl ReviewDetail {
     pub(crate) fn finding_ids_in_file(&self, file: &FileId) -> Vec<proofread_review::FindingId> {
         self.findings
             .as_deref()
-            .map_or_else(Vec::new, |findings| findings::ids_in_file(findings, file))
+            .map_or_else(Vec::new, |findings| per_file::ids_in_file(findings, file))
     }
 
     /// Mark the files whose change differs from before the last update.
@@ -1010,7 +1009,7 @@ impl ReviewDetail {
     pub(crate) fn finding_count(&self, file: &FileId) -> usize {
         self.findings
             .as_deref()
-            .map_or(0, |findings| findings::count_in_file(findings, file))
+            .map_or(0, |findings| per_file::count_in_file(findings, file))
     }
 
     /// The comparison on screen.
@@ -1919,7 +1918,7 @@ impl ReviewDetail {
                         .tooltip_with_action(
                             "Go to a changed file by name",
                             &GoToFile,
-                            Some(crate::WORKSPACE_KEY_CONTEXT),
+                            Some(WORKSPACE_KEY_CONTEXT),
                         )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(GoToFile.boxed_clone(), cx);

@@ -2047,7 +2047,7 @@ fn a_file_passed_over_before_a_frame_drew_it_is_not_marked(cx: &mut TestAppConte
     // between: the second short file is selected for an instant and never drawn.
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..2 {
-            window.dispatch_action(proofread::ShowNextFile.boxed_clone(), cx);
+            window.dispatch_action(proofread_ui_reader::ShowNextFile.boxed_clone(), cx);
         }
     })
     .expect("pass over");

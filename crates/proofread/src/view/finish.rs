@@ -1403,7 +1403,7 @@ impl Proofread {
                     Verdict::RequestChanges => "Request changes",
                 },
                 action.as_ref(),
-                Some(crate::WORKSPACE_KEY_CONTEXT),
+                Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
             )
             .when_some(bound_key(action.as_ref(), cx), |button, key| {
                 button.child(
@@ -1811,7 +1811,7 @@ impl Proofread {
                         .tooltip_with_action(
                             format!("Send the review to {provider_title}"),
                             &crate::SendReview,
-                            Some(crate::WORKSPACE_KEY_CONTEXT),
+                            Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
                         )
                         .when_some(key, |button, key| button.child(div().ml_1().child(key)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_review(cx))),

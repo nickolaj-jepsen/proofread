@@ -13,8 +13,8 @@ proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
 proofread-keys = { path = "../proofread-keys" }
 proofread-review-id = { path = "../proofread-review-id" }
-proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 proofread-theme = { path = "../proofread-theme" }
+proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 
 [dev-dependencies]
 proofread-sample = { path = "../proofread-sample" }

@@ -8,9 +8,9 @@
 //! built-in text comparison cannot show says so on its row, so an unavailable
 //! text diff never looks like an unchanged or empty file.
 //!
-//! The descriptions are derived from the review model's own [`ChangedFile`], not
-//! from any Git or forge type, so one list serves a local branch and a pull
-//! request alike.
+//! The descriptions are derived from the comparison model's own
+//! [`ChangedFile`], not from any Git or forge type, so one list serves a local
+//! branch and a pull request alike.
 
 use std::rc::Rc;
 

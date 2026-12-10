@@ -682,7 +682,7 @@ impl Proofread {
             .tooltip_with_action(
                 tip,
                 &crate::UpdateReview,
-                Some(crate::WORKSPACE_KEY_CONTEXT),
+                Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_review(cx)))
             .into_any_element()

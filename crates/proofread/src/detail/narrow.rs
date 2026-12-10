@@ -94,7 +94,7 @@ impl ReviewDetail {
                     .tooltip_with_action(
                         format!("{picker_name} · go to a changed file by name"),
                         &GoToFile,
-                        Some(crate::WORKSPACE_KEY_CONTEXT),
+                        Some(WORKSPACE_KEY_CONTEXT),
                     )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(GoToFile.boxed_clone(), cx);
