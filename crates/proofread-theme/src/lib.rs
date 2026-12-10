@@ -57,6 +57,9 @@ pub struct Look {
     pub panel: Hsla,
     /// A finding card's tint.
     pub note: Hsla,
+    /// What marks the reviewer's own findings: a card's edge and name, and a
+    /// file's count of them. Neither the diff's colours nor the accent.
+    pub finding: Hsla,
     /// A warning chip's fill and its text.
     pub warning_fill: Hsla,
     pub warning_text: Hsla,
@@ -119,6 +122,7 @@ fn read_look(name: &'static str) -> Look {
     Look {
         panel: colour("panel"),
         note: colour("note"),
+        finding: colour("finding"),
         warning_fill: colour("warning_fill"),
         warning_text: colour("warning_text"),
         range_fill: colour("range_fill"),

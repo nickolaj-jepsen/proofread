@@ -1559,9 +1559,21 @@ impl ReviewDetail {
                     .collect();
             shown
                 .iter()
-                .map(|file| match changed.get(&file.file) {
-                    Some(changed) => FileEntry::of(changed, file.unsupported.is_some()),
-                    None => FileEntry::path_only(file.file.clone(), file.path.clone()),
+                .map(|file| {
+                    let entry = match changed.get(&file.file) {
+                        Some(changed) => FileEntry::of(changed, file.unsupported.is_some()),
+                        None => FileEntry::path_only(file.file.clone(), file.path.clone()),
+                    };
+                    let (added, removed) =
+                        file.changes
+                            .iter()
+                            .fold((0, 0), |(added, removed), change| {
+                                (
+                                    added + change.modified().len(),
+                                    removed + change.original().len(),
+                                )
+                            });
+                    entry.with_lines(added, removed)
                 })
                 .collect()
         };

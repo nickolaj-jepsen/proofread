@@ -1064,10 +1064,13 @@ fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestApp
         );
         // A plugin's mark says whose it is in words on the file's own row.
         let marked_by_plugin = window
-            .find_all_by_role(Role::Label)
+            .find_all_by_role(Role::ListItem)
             .into_iter()
-            .filter(|label| label.visible())
-            .filter(|label| label.label() == Some("by Example analyzer"))
+            .filter(|row| row.visible())
+            .filter(|row| {
+                row.label()
+                    .is_some_and(|label| label.ends_with("reviewed by the plugin Example analyzer"))
+            })
             .count();
         assert_eq!(marked_by_plugin, 2, "each marked file says by whom");
     })

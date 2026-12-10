@@ -485,6 +485,9 @@ pub struct Proofread {
     /// selected row whenever it differs from this, and leaves the reviewer's own
     /// scrolling alone otherwise.
     files_revealed: std::cell::Cell<Option<usize>>,
+    /// The folders of the file tree the reviewer closed, by path. A folder that
+    /// holds the file on show is listed open whatever this says.
+    closed_folders: std::collections::HashSet<String>,
     /// The reference the reviewer explicitly asked to inspect.
     ///
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -875,6 +878,7 @@ impl Proofread {
             files_scroll: VirtualListScrollHandle::new(),
             name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
+            closed_folders: std::collections::HashSet::new(),
             inspected_ref: None,
             revealed_ref: None,
             holding: Vec::new(),

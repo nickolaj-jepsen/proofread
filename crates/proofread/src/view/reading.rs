@@ -8,6 +8,7 @@
 
 use gpui_kit::{Rems, rems};
 use proofread_review::FileId;
+use proofread_ui_reader::coverage::FileMark;
 
 /// The narrowest main area that keeps both sides of a split diff readable:
 /// two columns, each holding the code of a unified diff of
@@ -19,14 +20,6 @@ use proofread_review::FileId;
 const SPLIT_MIN_WIDTH: Rems = rems(2. * crate::DIFF_USEFUL_WIDTH.0);
 
 use super::*;
-
-/// A row of the file list: a directory's heading, or one of its files. Both
-/// hold a position among the review's files: the directory's is its first
-/// file's.
-enum ListRow {
-    Directory(usize),
-    File(usize),
-}
 
 impl Proofread {
     /// Whether the repository's history is on screen: the files are a commit's,
@@ -199,51 +192,30 @@ impl Proofread {
                 .collect()
         };
         let name_hidden = listed_by_plugin - listed.len();
-        // The directory headings and the files under them, in the order the
-        // files are read: a heading begins wherever the directory changes.
-        let items: Rc<Vec<ListRow>> = Rc::new({
+        // The folders and the files under them, as a tree: the files are in
+        // tree order already, so the list reads as the scroll does.
+        let items: Rc<Vec<files::TreeRow>> = Rc::new({
             let detail = self.detail.read(cx);
             let entries = detail.file_entries();
-            let mut items = Vec::new();
-            let mut directory: Option<&str> = None;
-            for index in &listed {
-                let entry = &entries[*index];
-                if directory != Some(entry.directory()) {
-                    directory = Some(entry.directory());
-                    items.push(ListRow::Directory(*index));
-                }
-                items.push(ListRow::File(*index));
-            }
-            items
+            files::tree_rows(
+                listed.iter().map(|index| (*index, entries[*index].path())),
+                &self.closed_folders,
+                selected,
+            )
         });
         // The row to scroll to is the selected file's, among these items.
         let selected_row = selected.and_then(|index| {
-            items
-                .iter()
-                .position(|row| matches!(row, ListRow::File(at) if *at == index))
+            items.iter().position(
+                |row| matches!(row, files::TreeRow::File { index: at, .. } if *at == index),
+            )
         });
         self.reveal_selected_file(selected_row);
-        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new({
-            let keyboard = self.history_focus.contains_focused(window, cx);
-            let detail = self.detail.read(cx);
-            let entries = detail.file_entries();
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             items
                 .iter()
-                .map(|row| match row {
-                    ListRow::Directory(_) => {
-                        size(gpui_kit::Pixels::ZERO, files::group_height(window))
-                    }
-                    ListRow::File(index) => {
-                        let entry = &entries[*index];
-                        let state = self.row_state(entry, selected == Some(*index), keyboard, cx);
-                        size(
-                            gpui_kit::Pixels::ZERO,
-                            files::row_height(window, state.note(entry).is_some()),
-                        )
-                    }
-                })
-                .collect()
-        });
+                .map(|_| size(gpui_kit::Pixels::ZERO, files::row_height(window)))
+                .collect(),
+        );
         let entity = cx.entity();
         let list_items = items.clone();
         let list = v_virtual_list(
@@ -253,6 +225,17 @@ impl Proofread {
             move |this, range, window, cx| {
                 let on_select: files::SelectHandler =
                     Rc::new(cx.listener(|this, id: &FileId, _, cx| this.select_file_row(id, cx)));
+                let marker = cx.entity();
+                let on_mark: Option<files::MarkHandler> =
+                    this.review.coverage.is_active().then(|| {
+                        Rc::new(
+                            move |ids: &[FileId], reviewed: bool, _: &mut Window, cx: &mut App| {
+                                marker.update(cx, |this, cx| this.mark_files(ids, reviewed, cx));
+                            },
+                        ) as files::MarkHandler
+                    });
+                let on_toggle: files::FolderHandler =
+                    Rc::new(cx.listener(|this, path: &str, _, cx| this.toggle_folder(path, cx)));
                 let selected = this.detail.read(cx).selected_file_index();
                 let keyboard = this.history_focus.contains_focused(window, cx);
                 let mut rows = Vec::new();
@@ -262,15 +245,51 @@ impl Proofread {
                     };
                     let detail = this.detail.read(cx);
                     match row {
-                        ListRow::Directory(index) => {
-                            if let Some(entry) = detail.file_entries().get(*index) {
-                                rows.push(files::group_heading(entry.id(), entry.directory(), cx));
-                            }
+                        files::TreeRow::Folder {
+                            path,
+                            name,
+                            depth,
+                            files: held,
+                            open,
+                        } => {
+                            let ids: Vec<FileId> = held
+                                .iter()
+                                .filter_map(|index| detail.file_entries().get(*index))
+                                .map(|entry| entry.id().clone())
+                                .collect();
+                            let reviewed = this.review.coverage.is_active().then(|| {
+                                ids.iter()
+                                    .filter(|id| {
+                                        matches!(
+                                            detail.file_mark(id),
+                                            Some(FileMark::Reviewed { .. })
+                                        )
+                                    })
+                                    .count()
+                            });
+                            rows.push(files::folder_row(
+                                path,
+                                name,
+                                *depth,
+                                *open,
+                                files::FolderState {
+                                    reviewed,
+                                    holds_selection: selected
+                                        .is_some_and(|selected| held.contains(&selected)),
+                                    on_toggle: on_toggle.clone(),
+                                    on_mark: on_mark.clone(),
+                                    ids,
+                                },
+                                window,
+                                cx,
+                            ));
                         }
-                        ListRow::File(index) => {
+                        files::TreeRow::File { index, depth } => {
                             if let Some(entry) = detail.file_entries().get(*index) {
-                                let state =
+                                let mut state =
                                     this.row_state(entry, selected == Some(*index), keyboard, cx);
+                                state.depth = *depth;
+                                state.on_mark = on_mark.clone();
                                 rows.push(files::file_row(
                                     entry,
                                     state,
@@ -374,7 +393,17 @@ impl Proofread {
             updated: detail.changed_in_update(entry.path()),
             selected,
             keyboard,
+            depth: 0,
+            on_mark: None,
         }
+    }
+
+    /// Close a folder of the file tree, or open it again.
+    fn toggle_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.closed_folders.remove(path) {
+            self.closed_folders.insert(path.to_owned());
+        }
+        cx.notify();
     }
 
     /// Take the keyboard back to the changed-file list.

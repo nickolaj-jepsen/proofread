@@ -27,18 +27,12 @@ use proofread_comparison::{ChangedFile, Content, FileId, FileSide, FileStatus};
 use crate::coverage::FileMark;
 use crate::identity;
 
-/// The height one file row occupies, in rems.
+/// The height of one row of the file tree, a file's or a folder's, in rems.
 ///
 /// The virtualized list is told this height for every row, and the row is
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
-
-/// The height of a row with nothing to say beyond its name, in rems.
-pub(crate) const ROW_PLAIN_HEIGHT_REMS: f32 = 1.75;
-
-/// The height of a directory's heading, in rems.
-pub(crate) const GROUP_HEIGHT_REMS: f32 = 1.75;
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.25;
 
 /// The media type a repository source declares for a submodule pointer.
 const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
@@ -302,6 +296,9 @@ pub struct FileEntry {
     path: String,
     old_path: Option<String>,
     change: FileChange,
+    /// How many lines the diff adds and removes, once it is known.
+    added: usize,
+    removed: usize,
 }
 
 impl FileEntry {
@@ -318,7 +315,16 @@ impl FileEntry {
             path: file.path().to_owned(),
             old_path,
             change: FileChange::describe(file, no_text_diff),
+            added: 0,
+            removed: 0,
         }
+    }
+
+    /// The same row, saying how many lines its diff adds and removes.
+    pub(crate) fn with_lines(mut self, added: usize, removed: usize) -> Self {
+        self.added = added;
+        self.removed = removed;
+        self
     }
 
     /// A row for a file only the comparison tool knows: a path, and no claim
@@ -336,6 +342,8 @@ impl FileEntry {
                 header_note: None,
                 reason: None,
             },
+            added: 0,
+            removed: 0,
         }
     }
 
@@ -453,6 +461,10 @@ pub struct RowState<'a> {
     pub selected: bool,
     /// Whether the list holds the keyboard.
     pub keyboard: bool,
+    /// How many folders it sits in, as the tree shows them.
+    pub depth: usize,
+    /// What its checkbox does, while coverage is shown and can be changed.
+    pub on_mark: Option<MarkHandler>,
 }
 
 /// A request from a row to select one file.
@@ -508,15 +520,204 @@ impl RowState<'_> {
     }
 }
 
+/// One row of the file tree beside the diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeRow {
+    /// A folder. A chain of folders that each hold only the next one shows as
+    /// one row, named by the chain (`src/forge`).
+    Folder {
+        /// The folder's whole path from the repository root, which is how it is
+        /// closed and opened.
+        path: String,
+        /// What the row shows: the folder's name, or the chain's.
+        name: String,
+        /// How many folders it sits in, as the tree shows them.
+        depth: usize,
+        /// The positions of every file under it, among the review's files.
+        files: Vec<usize>,
+        /// Whether its contents are listed below it.
+        open: bool,
+    },
+    /// A file, by its position among the review's files.
+    File { index: usize, depth: usize },
+}
+
+#[derive(Default)]
+struct Folder<'a> {
+    name: &'a str,
+    folders: Vec<Folder<'a>>,
+    files: Vec<usize>,
+}
+
+impl<'a> Folder<'a> {
+    fn every_file(&self, into: &mut Vec<usize>) {
+        for folder in &self.folders {
+            folder.every_file(into);
+        }
+        into.extend(&self.files);
+    }
+}
+
+/// The rows of the file tree for files given in [`tree_order`], each with its
+/// position among the review's files.
+///
+/// A folder named in `closed` lists nothing below it, unless it holds the file
+/// in `keep_open`: the selected file is never hidden in a closed folder.
+pub fn tree_rows<'a>(
+    files: impl IntoIterator<Item = (usize, &'a str)>,
+    closed: &std::collections::HashSet<String>,
+    keep_open: Option<usize>,
+) -> Vec<TreeRow> {
+    let mut root = Folder::default();
+    for (index, path) in files {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        parts.pop();
+        let mut at = &mut root;
+        for part in parts {
+            let found = at.folders.iter().position(|folder| folder.name == part);
+            let position = match found {
+                Some(position) => position,
+                None => {
+                    at.folders.push(Folder {
+                        name: part,
+                        ..Folder::default()
+                    });
+                    at.folders.len() - 1
+                }
+            };
+            at = &mut at.folders[position];
+        }
+        at.files.push(index);
+    }
+    let mut rows = Vec::new();
+    emit(&root, 0, "", closed, keep_open, &mut rows);
+    rows
+}
+
+fn emit(
+    folder: &Folder<'_>,
+    depth: usize,
+    prefix: &str,
+    closed: &std::collections::HashSet<String>,
+    keep_open: Option<usize>,
+    rows: &mut Vec<TreeRow>,
+) {
+    for child in &folder.folders {
+        let mut name = child.name.to_owned();
+        let mut chain = child;
+        while chain.files.is_empty() && chain.folders.len() == 1 {
+            chain = &chain.folders[0];
+            name.push('/');
+            name.push_str(chain.name);
+        }
+        let path = format!("{prefix}{name}");
+        let mut files = Vec::new();
+        chain.every_file(&mut files);
+        let open = !closed.contains(&path) || keep_open.is_some_and(|kept| files.contains(&kept));
+        rows.push(TreeRow::Folder {
+            path: path.clone(),
+            name,
+            depth,
+            files,
+            open,
+        });
+        if open {
+            emit(
+                chain,
+                depth + 1,
+                &format!("{path}/"),
+                closed,
+                keep_open,
+                rows,
+            );
+        }
+    }
+    rows.extend(
+        folder
+            .files
+            .iter()
+            .map(|&index| TreeRow::File { index, depth }),
+    );
+}
+
+/// A request from a row's checkbox to mark files reviewed (`true`) or not.
+pub type MarkHandler = Rc<dyn Fn(&[FileId], bool, &mut Window, &mut App)>;
+
+/// A request from a folder's row to close it or open it again.
+pub type FolderHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// The colour the letter of a change kind is drawn in, beside the letter
+/// itself, so the kind is never colour alone: the colours the totals use for
+/// what was added and removed.
+fn glyph_colour(glyph: &str, cx: &App) -> gpui_kit::Hsla {
+    let theme = cx.theme();
+    match glyph {
+        "A" => theme.success,
+        "D" => theme.danger,
+        "M" => theme.warning,
+        "R" => theme.info,
+        _ => theme.muted_foreground,
+    }
+}
+
+/// The leading space of a row at `depth` in the tree.
+fn indent(depth: usize) -> gpui_kit::Rems {
+    rems(0.5 + depth as f32 * 1.)
+}
+
+/// The lane at the start of a row that holds its checkbox, kept while coverage
+/// is shown whether or not the row has one, so names line up.
+fn check_lane() -> gpui_kit::Div {
+    div()
+        .flex_shrink_0()
+        .w(rems(1.5))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
+/// How much a file changed, as five blocks: as many as the size of the change
+/// earns (a few lines one, hundreds all five), split between added and removed
+/// in proportion. The numbers are in the row's tooltip and accessible name.
+fn size_blocks(added: usize, removed: usize, cx: &App) -> AnyElement {
+    const BLOCKS: usize = 5;
+    let total = added + removed;
+    let theme = cx.theme();
+    let filled = if total == 0 {
+        0
+    } else {
+        // 1–3 lines one block, then one more for each fourfold.
+        (((total as f32 + 1.).log2() / 2.).round() as usize).clamp(1, BLOCKS)
+    };
+    let green = if total == 0 {
+        0
+    } else {
+        ((added as f32 / total as f32) * filled as f32).round() as usize
+    };
+    let red = filled - green.min(filled);
+    let block =
+        |colour: gpui_kit::Hsla| div().w(rems(0.375)).h(rems(0.625)).rounded_xs().bg(colour);
+    div()
+        .flex_shrink_0()
+        .flex()
+        .gap(rems(0.125))
+        .children((0..green.min(filled)).map(|_| block(theme.success)))
+        .children((0..red).map(|_| block(theme.danger)))
+        .children((filled..BLOCKS).map(|_| block(theme.border)))
+        .into_any_element()
+}
+
 /// One file row.
 ///
-/// The first line is the file's own name, and the second, when there is
-/// anything to say, says in words what kind of change it is when the letter
-/// does not, how many findings and threads the file has, and whose mark covers
-/// it. The directory is the heading above the row. The full path, and the path a
-/// rename came from, stay reachable in the tooltip and the accessible name. The
-/// trailing lane is reserved: a coverage mark belongs there, so it can appear
-/// without moving the name.
+/// One line at one height: a checkbox while coverage is shown, the change's
+/// letter in its colour, the file's own name (and, for a change the letter
+/// does not say all of, the kind in a few words), the counts of its findings
+/// and threads, and the size of its change. The folder is the row above it in
+/// the tree. The full path, the full kind of change and whose mark covers it are
+/// in the tooltip and the accessible name. A trailing lane is kept for a mark
+/// that is not the reviewer's own tick, so it can appear without moving the
+/// name.
 pub fn file_row(
     entry: &FileEntry,
     state: RowState<'_>,
@@ -527,23 +728,41 @@ pub fn file_row(
     let note = state.note(entry);
     let RowState {
         findings,
+        sent,
         threads,
         provider,
         mark,
         updated,
         selected,
         keyboard,
-        ..
+        depth,
+        on_mark,
     } = state;
     let theme = cx.theme();
-    let row_height = row_height(window, note.is_some());
     let id = entry.id.clone();
     let mut tooltip = entry.tooltip();
+    if entry.added + entry.removed > 0 {
+        tooltip.push_str(&format!("\n+{} −{}", entry.added, entry.removed));
+    }
+    if let Some(note) = &note {
+        tooltip.push('\n');
+        tooltip.push_str(note);
+    }
     let coverage = mark.map(coverage_lane);
     if let Some(lane) = &coverage {
         tooltip.push('\n');
         tooltip.push_str(&lane.name);
     }
+    let reviewed = coverage.as_ref().is_some_and(|lane| lane.reviewed);
+    let own_tick = matches!(
+        mark,
+        Some(FileMark::Reviewed {
+            plugin: None,
+            automatic: false,
+            ..
+        })
+    );
+    let unsent = findings.saturating_sub(sent);
     div()
         .id(identity::file_row(&entry.id))
         .role(Role::ListItem)
@@ -584,17 +803,21 @@ pub fn file_row(
         // for it: otherwise a long path is measured at its natural width and the
         // row grows past the list instead of shortening the path.
         .w_full()
-        .h(row_height)
+        .h(row_height(window))
         .flex()
         .items_center()
-        .gap_2()
-        .px_3()
-        .when(selected, |this| {
-            this.bg(theme.list_active).text_color(theme.foreground)
+        .gap_1p5()
+        .pl(indent(depth))
+        .pr_2()
+        .text_size(proofread_theme::SMALL)
+        .text_color(if reviewed {
+            theme.muted_foreground
+        } else {
+            theme.foreground
         })
+        .when(selected, |this| this.bg(theme.list_active))
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme.list_hover))
-                .text_color(theme.foreground)
         })
         // The selected row is the one the keys act on only while the list has
         // the keyboard, and then it says so with a one-pixel inset in the focus
@@ -608,75 +831,81 @@ pub fn file_row(
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
         })
+        .when_some(mark.filter(|_| on_mark.is_some()), |this, mark| {
+            let on_mark = on_mark.clone().expect("checked above");
+            let file = entry.id.clone();
+            let checked = matches!(mark, FileMark::Reviewed { .. });
+            this.child(
+                check_lane().child(
+                    gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
+                        "proofread-file-check/{}",
+                        entry.id.as_str()
+                    )))
+                    .checked(checked)
+                    .tab_stop(false)
+                    .accessibility_label(if checked {
+                        format!("Mark {} not reviewed", entry.path)
+                    } else {
+                        format!("Mark {} reviewed", entry.path)
+                    })
+                    .on_click(move |checked: &bool, window, cx| {
+                        cx.stop_propagation();
+                        on_mark(std::slice::from_ref(&file), *checked, window, cx);
+                    }),
+                ),
+            )
+        })
         .child(
             div()
                 .flex_shrink_0()
-                .w(rems(1.))
+                .w(rems(0.875))
                 .text_center()
-                .text_size(proofread_theme::SMALL)
+                .font_family(theme.mono_font_family.clone())
                 .font_semibold()
-                .text_color(theme.muted_foreground)
+                .text_color(glyph_colour(entry.change.glyph, cx))
                 .child(entry.change.glyph),
         )
         .child(
             div()
+                .id(SharedString::from(format!(
+                    "proofread-file-name/{}",
+                    entry.id.as_str()
+                )))
+                .test_support()
+                .aria_label(entry.name().to_owned())
                 .min_w_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "proofread-file-name/{}",
-                            entry.id.as_str()
-                        )))
-                        .test_support()
-                        .aria_label(entry.name().to_owned())
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis_middle()
-                        .text_size(proofread_theme::SMALL)
-                        .child(entry.name().to_owned()),
-                )
-                .when_some(note, |this, note| {
-                    this.child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "proofread-file-note/{}",
-                                entry.id.as_str()
-                            )))
-                            // The extra-small gap between the two lines.
-                            .mt(rems(2. / 12.))
-                            .role(Role::Label)
-                            .test_support()
-                            .aria_label(note.clone())
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_middle()
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.muted_foreground)
-                            .child(note),
-                    )
-                }),
+                .flex_shrink(1.)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis_middle()
+                .child(entry.name().to_owned()),
         )
+        .when(!entry.change.is_plain(), |this| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(theme.muted_foreground)
+                    .child(entry.change.brief().to_owned()),
+            )
+        })
+        .child(div().flex_1())
         .when(updated, |this| {
             // A file the reviewer had covered says so in the same chip, so one
             // row reads as one statement rather than two.
             let (text, name) = match mark {
                 Some(FileMark::Earlier { why, .. }) => (
-                    "Needs another look",
+                    "Look again",
                     format!(
                         "Changed since your last read; you had reviewed it and it needs another \
                          look: {}",
                         why.phrase()
                     ),
                 ),
-                _ => (
-                    "Changed in the last update",
-                    "Changed since your last read".to_owned(),
-                ),
+                _ => ("Updated", "Changed since your last read".to_owned()),
             };
             this.child(
                 div()
@@ -688,7 +917,6 @@ pub fn file_row(
                     .test_support()
                     .aria_label(name)
                     .flex_shrink_0()
-                    .text_size(proofread_theme::SMALL)
                     // Only what needs another look is drawn in the attention
                     // colour; a plain change is neutral.
                     .text_color(if matches!(mark, Some(FileMark::Earlier { .. })) {
@@ -718,54 +946,196 @@ pub fn file_row(
                             "You had reviewed it and it needs another look: {why}"
                         ))
                         .flex_shrink_0()
-                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.primary)
-                        .child("Needs another look"),
+                        .child("Look again"),
                 )
             },
         )
-        .child(coverage_cell(&entry.id, coverage, theme))
+        .when(unsent > 0, |this| {
+            this.child(count_chip(
+                format!("proofread-row-findings/{}", entry.id.as_str()),
+                IconName::MessageSquare,
+                unsent,
+                findings_words(unsent),
+                proofread_theme::look(cx).finding,
+            ))
+        })
+        .when(sent > 0, |this| {
+            this.child(count_chip(
+                format!("proofread-row-sent/{}", entry.id.as_str()),
+                IconName::CircleCheck,
+                sent,
+                format!("{sent} sent"),
+                theme.muted_foreground,
+            ))
+        })
+        .when(threads > 0, |this| {
+            this.child(count_chip(
+                format!("proofread-row-threads/{}", entry.id.as_str()),
+                IconName::MessageCircle,
+                threads,
+                threads_words(threads),
+                theme.muted_foreground,
+            ))
+        })
+        .child(size_blocks(entry.added, entry.removed, cx))
+        // The checkbox already shows the reviewer's own tick: the lane keeps
+        // its name, and draws only a mark that is not that tick.
+        .child(coverage_cell(
+            &entry.id,
+            coverage.map(|lane| {
+                if own_tick && on_mark.is_some() {
+                    Lane { icon: None, ..lane }
+                } else {
+                    lane
+                }
+            }),
+            theme,
+        ))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
         })
         .into_any_element()
 }
 
-/// The heading above the files of one directory.
-pub fn group_heading(first: &FileId, directory: &str, cx: &App) -> AnyElement {
+/// A small count with its symbol, for a row's findings or threads. It is named
+/// in words (`2 findings`), so the number is never left to be guessed.
+fn count_chip(
+    id: String,
+    icon: IconName,
+    count: usize,
+    words: String,
+    colour: gpui_kit::Hsla,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Label)
+        .test_support()
+        .aria_label(words)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .text_color(colour)
+        .child(Icon::new(icon).size_3())
+        .child(count.to_string())
+        .into_any_element()
+}
+
+/// What a folder's row needs from the window: how many of its files are
+/// reviewed while coverage is shown, and what its controls do.
+pub struct FolderState {
+    /// How many of its files are reviewed, while coverage is shown.
+    pub reviewed: Option<usize>,
+    /// Whether the folder holds the file on show while the folder is closed.
+    pub holds_selection: bool,
+    pub on_toggle: FolderHandler,
+    pub on_mark: Option<MarkHandler>,
+    pub ids: Vec<FileId>,
+}
+
+/// A folder's row: its disclosure, a checkbox for every file under it while
+/// coverage is shown, its name (a chain of folders as one), and how many of
+/// its files are reviewed.
+pub fn folder_row(
+    path: &str,
+    name: &str,
+    depth: usize,
+    open: bool,
+    state: FolderState,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
-    let name = if directory.is_empty() {
-        "Repository root".to_owned()
-    } else {
-        directory.to_owned()
+    let FolderState {
+        reviewed,
+        holds_selection,
+        on_toggle,
+        on_mark,
+        ids,
+    } = state;
+    let count = ids.len();
+    let toggled = path.to_owned();
+    let label = match reviewed {
+        Some(done) => format!("Folder {path}, {done} of {count} reviewed"),
+        None if count == 1 => format!("Folder {path}, 1 file"),
+        None => format!("Folder {path}, {count} files"),
     };
     div()
-        .id(SharedString::from(format!(
-            "proofread-file-group/{}",
-            first.as_str()
-        )))
-        .role(Role::Heading)
+        .id(SharedString::from(format!("proofread-folder/{path}")))
+        .role(Role::TreeItem)
         .test_support()
-        .aria_label(name.clone())
+        .aria_label(label)
+        .aria_expanded(open)
         .flex_shrink_0()
         .w_full()
-        .h(rems(GROUP_HEIGHT_REMS))
+        .h(row_height(window))
         .flex()
-        .items_end()
-        .px_3()
-        .pb_0p5()
-        .min_w_0()
+        .items_center()
+        .gap_1p5()
+        .pl(indent(depth))
+        .pr_2()
         .text_size(proofread_theme::SMALL)
-        .font_medium()
-        .text_color(theme.muted_foreground)
+        .text_color(theme.foreground)
+        .when(holds_selection && !open, |this| this.bg(theme.list_active))
+        .hover(|style| style.bg(theme.list_hover))
+        .when_some(reviewed.zip(on_mark), |this, (done, on_mark)| {
+            let all = done == count;
+            this.child(
+                check_lane().child(
+                    gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
+                        "proofread-folder-check/{path}"
+                    )))
+                    .checked(all)
+                    .indeterminate(done > 0 && !all)
+                    .tab_stop(false)
+                    .accessibility_label(if all {
+                        format!("Mark every file in {path} not reviewed")
+                    } else {
+                        format!("Mark every file in {path} reviewed")
+                    })
+                    .on_click(move |_: &bool, window, cx| {
+                        cx.stop_propagation();
+                        on_mark(&ids, !all, window, cx);
+                    }),
+                ),
+            )
+        })
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(rems(0.875))
+                .flex()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size_3p5(),
+                ),
+        )
         .child(
             div()
                 .min_w_0()
+                .flex_1()
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis_middle()
-                .child(name),
+                .font_medium()
+                .child(name.to_owned()),
         )
+        .children(reviewed.map(|done| {
+            div()
+                .flex_shrink_0()
+                .text_color(theme.muted_foreground)
+                .child(format!("{done}/{count}"))
+        }))
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            on_toggle(&toggled, window, cx);
+        })
         .into_any_element()
 }
 
@@ -853,20 +1223,10 @@ fn coverage_cell(
     }
 }
 
-/// The pixel height a file row occupies at the window's current zoom: one line
-/// for a row with nothing more to say, two for one with a second line.
-pub fn row_height(window: &Window, with_note: bool) -> Pixels {
-    window.rem_size()
-        * if with_note {
-            ROW_HEIGHT_REMS
-        } else {
-            ROW_PLAIN_HEIGHT_REMS
-        }
-}
-
-/// The pixel height of a directory heading.
-pub fn group_height(window: &Window) -> Pixels {
-    window.rem_size() * GROUP_HEIGHT_REMS
+/// The pixel height of a row of the tree, file or folder, at the window's
+/// current zoom.
+pub fn row_height(window: &Window) -> Pixels {
+    window.rem_size() * ROW_HEIGHT_REMS
 }
 
 #[cfg(test)]
@@ -1077,6 +1437,66 @@ mod tests {
                 "README.md",
             ]
         );
+    }
+
+    fn shape(rows: &[TreeRow]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                TreeRow::Folder {
+                    name,
+                    depth,
+                    files,
+                    open,
+                    ..
+                } => format!(
+                    "{}{}/ {files:?}{}",
+                    "  ".repeat(*depth),
+                    name,
+                    if *open { "" } else { " closed" }
+                ),
+                TreeRow::File { index, depth } => format!("{}{index}", "  ".repeat(*depth)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_tree_compacts_single_folder_chains_and_lists_root_files_last() {
+        let paths = [
+            "crates/a/src/lib.rs",
+            "crates/x/src/forge/pull.rs",
+            "crates/x/src/forge.rs",
+            "crates/x/Cargo.toml",
+            "README.md",
+        ];
+        let rows = tree_rows(
+            paths.iter().copied().enumerate(),
+            &std::collections::HashSet::new(),
+            None,
+        );
+        assert_eq!(
+            shape(&rows),
+            [
+                "crates/ [0, 1, 2, 3]",
+                "  a/src/ [0]",
+                "    0",
+                "  x/ [1, 2, 3]",
+                "    src/ [1, 2]",
+                "      forge/ [1]",
+                "        1",
+                "      2",
+                "    3",
+                "4",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_folder_hides_its_files_unless_it_holds_the_selected_one() {
+        let paths = ["a/one.rs", "a/two.rs", "b/three.rs"];
+        let closed: std::collections::HashSet<String> =
+            ["a".to_owned(), "b".to_owned()].into_iter().collect();
+        let rows = tree_rows(paths.iter().copied().enumerate(), &closed, Some(1));
+        assert_eq!(shape(&rows), ["a/ [0, 1]", "  0", "  1", "b/ [2] closed"]);
     }
 
     #[test]

@@ -188,6 +188,37 @@ impl Proofread {
         self.push_coverage(cx);
     }
 
+    /// Mark files reviewed, or remove their marks, from the file tree, without
+    /// moving the reading position: a checkbox acts on its own row, or on every
+    /// file of a folder.
+    pub(super) fn mark_files(&mut self, ids: &[FileId], reviewed: bool, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        if !self.review.coverage.is_active() {
+            return;
+        }
+        let automatic = self.review.coverage.mode() == CoverageMode::Automatic;
+        let mut unmarked_selected = false;
+        let selected = self.detail.read(cx).selected_file_id();
+        for id in ids {
+            if reviewed {
+                if let Err(CoverageError::Off) =
+                    self.review.coverage.mark(id, CoverageSource::Reviewer)
+                {
+                    return;
+                }
+            } else if matches!(self.review.coverage.unmark(id), Ok(true))
+                && selected.as_ref() == Some(id)
+            {
+                unmarked_selected = true;
+            }
+        }
+        if unmarked_selected && automatic {
+            self.detail
+                .update(cx, |detail, cx| detail.note_unmarked(cx));
+        }
+        self.push_coverage(cx);
+    }
+
     /// Let analyzers mark `file` again, after the reviewer unreviewed it.
     pub(super) fn allow_analyzers(&mut self, file: &FileId, cx: &mut Context<Self>) {
         self.sync_coverage(cx);

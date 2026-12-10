@@ -2619,21 +2619,22 @@ fn two_files_with_the_same_name_are_told_apart_by_the_directory_they_are_listed_
             })
             .collect();
         assert_eq!(rows.len(), 2, "both twins are listed");
-        let headings: Vec<_> = window
-            .find_all_by_role(Role::Heading)
+        let folders: Vec<_> = window
+            .find_all_by_role(Role::TreeItem)
             .into_iter()
-            .filter(|heading| heading.visible())
-            .filter(|heading| {
-                heading
-                    .label()
-                    .is_some_and(|label| label == "billing/retry" || label == "shipping/queue")
+            .filter(|folder| folder.visible())
+            .filter(|folder| {
+                folder.label().is_some_and(|label| {
+                    label.starts_with("Folder billing/retry,")
+                        || label.starts_with("Folder shipping/queue,")
+                })
             })
             .collect();
-        assert_eq!(headings.len(), 2, "each directory heads its files");
-        for (heading, row) in headings.iter().zip(&rows) {
+        assert_eq!(folders.len(), 2, "each folder heads its files");
+        for (folder, row) in folders.iter().zip(&rows) {
             assert!(
-                heading.bounds().bottom() <= row.bounds().top() + px(1.),
-                "a heading stands above the file it names"
+                folder.bounds().bottom() <= row.bounds().top() + px(1.),
+                "a folder stands above the file it holds"
             );
         }
         let labels: Vec<_> = rows.iter().filter_map(|row| row.label()).collect();
@@ -2669,19 +2670,21 @@ fn the_column_has_tabs_with_counts_and_the_files_are_grouped_by_directory(cx: &m
             Some(true),
             "the Files tab is the one that is open"
         );
-        let headings: Vec<String> = window
-            .find_all_by_role(Role::Heading)
+        let folders: Vec<String> = window
+            .find_all_by_role(Role::TreeItem)
             .into_iter()
-            .filter(|heading| heading.visible())
-            .filter_map(|heading| heading.label().map(str::to_owned))
+            .filter(|folder| folder.visible())
+            .filter_map(|folder| folder.label().map(str::to_owned))
             .collect();
-        for directory in ["assets", "docs", "src", "Repository root"] {
+        for directory in ["assets", "docs", "src"] {
             assert!(
-                headings.iter().any(|heading| heading == directory),
-                "the files are grouped under `{directory}`: {headings:#?}"
+                folders
+                    .iter()
+                    .any(|folder| folder.starts_with(&format!("Folder {directory},"))),
+                "the files are grouped under `{directory}`: {folders:#?}"
             );
         }
-        // A file's name is on its row; its directory is the heading above it.
+        // A file's name is on its row; its folder is the row above it.
         assert!(!window.find_all_by_label("lib.rs").is_empty());
     })
     .expect("the tab strip and the groups");
