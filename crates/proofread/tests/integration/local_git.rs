@@ -5133,6 +5133,166 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
     .expect("the range's review");
 }
 
+/// Every non-plain fill of a commit row keeps this WCAG contrast against the
+/// plain row, so a row's state shows in lightness for a reader who sees no hue.
+const ROW_FILL_MIN_CONTRAST: f32 = 1.1;
+/// The range's rows and the selected row, the two a reader must not confuse,
+/// keep this much contrast between them.
+const RANGE_SELECTED_MIN_CONTRAST: f32 = 1.15;
+/// Every pair of plain, hovered, range and selected fills differs by this much
+/// in OKLab, in hue as well as lightness: 0.05 is a step told apart at a glance.
+const ROW_FILL_MIN_DISTANCE: f32 = 0.05;
+
+#[gpui_kit::test]
+fn hover_selected_and_range_rows_are_distinct_in_both_themes(cx: &mut TestAppContext) {
+    let (fixture, commits) = range_fixture();
+    let [root, one, two, three, four] = commits;
+    let handle = open_and_settle(cx, &fixture, 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(range_row(&three), cx);
+        window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
+    })
+    .expect("select a range with the pointer");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [one, two, three]
+    });
+    for dark in [false, true] {
+        cx.update(|cx| {
+            let appearance = if dark {
+                gpui_kit::WindowAppearance::Dark
+            } else {
+                gpui_kit::WindowAppearance::Light
+            };
+            gpui_kit::component::Theme::change(appearance, None, cx);
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.hover(range_row(&four), cx);
+            window.render_frame(cx);
+            let bounds = |oid: &git2::Oid| window.find(range_row(oid)).bounds();
+            // A row that paints no fill of its own would read as the surface
+            // under it and pass for plain, so each state's row must paint one.
+            let own = |oid: &git2::Oid, what: &str| {
+                support::painted::own_fill_of(window, bounds(oid), 1.)
+                    .unwrap_or_else(|| panic!("{what} paints no fill of its own"))
+            };
+            let fills = [
+                (
+                    "a plain row",
+                    support::painted::fill_of(window, bounds(&root), 1.),
+                ),
+                ("a hovered row", own(&four, "the hovered row")),
+                ("a row in the range", own(&two, "a row in the range")),
+                ("the selected row", own(&one, "the selected row")),
+            ];
+            let theme = if dark { "dark" } else { "light" };
+            for (index, (a, first)) in fills.iter().enumerate() {
+                for (b, second) in &fills[index + 1..] {
+                    let distance = support::painted::oklab_distance(*first, *second);
+                    assert!(
+                        distance >= ROW_FILL_MIN_DISTANCE,
+                        "{theme}: {a} and {b} are {distance:.3} apart in OKLab, under \
+                         {ROW_FILL_MIN_DISTANCE} ({first:?} and {second:?})"
+                    );
+                }
+            }
+            let plain = fills[0].1;
+            for (name, fill) in &fills[1..] {
+                let contrast = support::painted::contrast(plain, *fill);
+                assert!(
+                    contrast >= ROW_FILL_MIN_CONTRAST,
+                    "{theme}: {name} is {contrast:.3}:1 against a plain row, under \
+                     {ROW_FILL_MIN_CONTRAST}:1"
+                );
+            }
+            let contrast = support::painted::contrast(fills[2].1, fills[3].1);
+            assert!(
+                contrast >= RANGE_SELECTED_MIN_CONTRAST,
+                "{theme}: the range and the selected row are {contrast:.3}:1 apart, under \
+                 {RANGE_SELECTED_MIN_CONTRAST}:1"
+            );
+        })
+        .expect("paint the row states");
+    }
+}
+
+/// The keyboard's place in the history list is a 1 px inset in `ring` on the
+/// selected row alone, and the ring reads against that row's own fill.
+#[gpui_kit::test]
+fn the_list_taking_the_keyboard_rings_the_selected_row_and_no_other(cx: &mut TestAppContext) {
+    let (fixture, commits) = range_fixture();
+    let [root, one, two, _, _] = commits;
+    let handle = open_and_settle(cx, &fixture, 1);
+    cx.update_window(handle, |_, window, cx| window.click(range_row(&two), cx))
+        .expect("select a commit");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [two]
+    });
+    for dark in [false, true] {
+        cx.update(|cx| {
+            let appearance = if dark {
+                gpui_kit::WindowAppearance::Dark
+            } else {
+                gpui_kit::WindowAppearance::Light
+            };
+            gpui_kit::component::Theme::change(appearance, None, cx);
+        });
+        cx.update_window(handle, |_, window, cx| {
+            // Down then Up keeps the selection on `two` and leaves the list
+            // holding the keys.
+            window.press("down", cx);
+            window.press("up", cx);
+        })
+        .expect("hand the keyboard to the list");
+        settle_until(cx, handle, |window, _| {
+            selected_among(window, &commits) == [two]
+        });
+        let (ring, cx_selected) = cx.update(|cx| {
+            let theme = gpui_kit::component::Theme::global(cx);
+            (theme.ring, theme.list_active)
+        });
+        cx.update_window(handle, |_, window, _| {
+            let theme = if dark { "dark" } else { "light" };
+            let ringed = |oid: &git2::Oid| {
+                let bounds = window.find(range_row(oid)).bounds();
+                support::painted::outlines_around(window, bounds, 1.5)
+                    .into_iter()
+                    .find(|outline| outline.thickness <= 1.5)
+            };
+            let outline = ringed(&two)
+                .unwrap_or_else(|| panic!("{theme}: the selected row shows no 1 px outline"));
+            assert!(
+                (outline.thickness - 1.).abs() < 0.1,
+                "{theme}: the ring is {} px, not 1",
+                outline.thickness
+            );
+            assert!(
+                support::painted::oklab_distance(outline.color, ring) < 0.01,
+                "{theme}: the outline is {:?}, not the ring role {ring:?}",
+                outline.color
+            );
+            // The surface the ring is drawn over is the selected row's fill.
+            let selected = cx_selected;
+            assert!(
+                support::painted::oklab_distance(outline.backdrop, selected) < 0.01,
+                "{theme}: the ring is drawn over {:?}, not the selected fill {selected:?}",
+                outline.backdrop
+            );
+            let contrast = support::painted::contrast(outline.color, outline.backdrop);
+            assert!(
+                contrast >= 3.,
+                "{theme}: the ring on the selected fill is {contrast:.2}:1, under 3:1"
+            );
+            for other in [&root, &one] {
+                assert!(
+                    ringed(other).is_none(),
+                    "{theme}: a row that is not selected shows the ring"
+                );
+            }
+        })
+        .expect("paint the ring");
+    }
+}
+
 #[gpui_kit::test]
 fn shift_arrows_extend_the_range_and_esc_or_a_plain_click_clears_it(cx: &mut TestAppContext) {
     let (fixture, commits) = range_fixture();

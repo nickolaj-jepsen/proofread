@@ -4938,6 +4938,7 @@ impl Proofread {
                     .summary()
                     .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
+                let list_has_keyboard = this.history_focus.contains_focused(window, cx);
                 let keyboard = this.row_menu_focus.clone();
                 let view = cx.entity();
                 let now = proofread_clock::Clock::now(cx);
@@ -4958,6 +4959,7 @@ impl Proofread {
                             in_range: chosen_range
                                 .as_ref()
                                 .is_some_and(|chosen| chosen.holds(entry.oid(), entries)),
+                            list_has_keyboard,
                             on_select: on_select.clone(),
                             on_extend: on_extend.clone(),
                         },

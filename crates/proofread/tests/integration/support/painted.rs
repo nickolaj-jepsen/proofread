@@ -193,3 +193,61 @@ pub fn outlines_around(window: &Window, target: Bounds<Pixels>, slack: f32) -> V
     }
     outlines
 }
+
+/// The colour a person sees filling exactly `target` in the last painted
+/// frame: the last fill painted over its whole box, laid over the surface
+/// beneath it, or that surface when nothing fills the box itself. A row that
+/// paints no fill therefore reads as its surface; use [`own_fill_of`] where the
+/// box must paint one.
+pub fn fill_of(window: &Window, target: Bounds<Pixels>, slack: f32) -> Hsla {
+    own_fill_of(window, target, slack).unwrap_or_else(|| {
+        let quads = window.painted_quads();
+        backdrop_before(&quads, quads.len(), edges(target), window.scale_factor())
+    })
+}
+
+/// Like [`fill_of`], but `None` when no quad fills exactly `target`.
+pub fn own_fill_of(window: &Window, target: Bounds<Pixels>, slack: f32) -> Option<Hsla> {
+    let scale = window.scale_factor();
+    let want = edges(target);
+    let quads = window.painted_quads();
+    let (index, color) = quads.iter().enumerate().rev().find_map(|(index, quad)| {
+        let outer = [
+            quad.bounds.left().0 / scale,
+            quad.bounds.top().0 / scale,
+            quad.bounds.right().0 / scale,
+            quad.bounds.bottom().0 / scale,
+        ];
+        let color = quad.background.as_solid().filter(|color| color.a > 0.01)?;
+        (0..4)
+            .all(|side| (outer[side] - want[side]).abs() <= slack)
+            .then_some((index, color))
+    })?;
+    Some(over(color, backdrop_before(&quads, index, want, scale)))
+}
+
+/// The distance between two colours in OKLab, where about 0.02 is the least a
+/// person notices and 0.05 is told apart side by side at a glance.
+pub fn oklab_distance(a: Hsla, b: Hsla) -> f32 {
+    let lab = |color: Hsla| {
+        let rgba = gpui_kit::Rgba::from(color);
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (r, g, b) = (linear(rgba.r), linear(rgba.g), linear(rgba.b));
+        let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    };
+    let (a, b) = (lab(a), lab(b));
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+}

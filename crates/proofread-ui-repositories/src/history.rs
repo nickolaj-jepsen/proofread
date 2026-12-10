@@ -100,6 +100,9 @@ pub struct RowSelection {
     pub selected: bool,
     /// The row is inside a range of commits, its end included.
     pub in_range: bool,
+    /// The history list, or a row in it, holds the keyboard: the selected row
+    /// then shows the keyboard's place.
+    pub list_has_keyboard: bool,
     /// A plain click on the row.
     pub on_select: SelectHandler,
     /// A Shift-click on the row.
@@ -728,9 +731,6 @@ fn ref_pill(
     }
 }
 
-/// How much of the selection's fill a range's other rows take.
-const RANGE_FILL: f32 = 0.5;
-
 /// The narrowest a pill that is not the checkout's shrinks to: its symbol and
 /// a few letters of its name.
 const PILL_MIN_REMS: f32 = 3.5;
@@ -801,15 +801,19 @@ pub fn commit_row(
     let RowSelection {
         selected,
         in_range,
+        list_has_keyboard,
         on_select,
         on_extend,
     } = selection;
-    let lane = proofread_theme::look(cx).lane(graph.node_lane());
+    let look = proofread_theme::look(cx);
+    let lane = look.lane(graph.node_lane());
     let here = entry
         .refs()
         .iter()
         .any(|reference| checked_out == Some(reference.name()));
-    let cell = graph_cell(entry, graph, gutter_lanes, here, cx, rem);
+    // A range's nodes are filled as the checkout's is, so the commits it
+    // holds read down the graph as well as across the rows.
+    let cell = graph_cell(entry, graph, gutter_lanes, here || in_range, cx, rem);
     let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
         .iter()
         .map(|pill| ref_pill(entry, pill, lane, theme, menus))
@@ -847,18 +851,23 @@ pub fn commit_row(
         .gap_2()
         .pl(rems(4. / 12.))
         .pr(rems(10. / 12.))
+        // Four states, each its own fill in both themes: hover is the faint
+        // grey, the selection a warm tint, and a range's other rows the same
+        // tint at about half strength, so the range's end, the commit on
+        // screen, still reads as the active row. The keyboard's place is a
+        // one-pixel inset in the focus role on the selected row while the list
+        // holds the keys, reserved on every row so taking the keys moves
+        // nothing.
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .text_color(theme.foreground)
         .when(selected, |this| {
-            this.bg(theme.list_active).text_color(theme.foreground)
+            this.bg(theme.list_active)
+                .when(list_has_keyboard, |this| this.border_color(theme.ring))
         })
-        // The range's other rows share the selection's fill, lighter, so its
-        // end, the commit on screen, still reads as the active row.
-        .when(in_range && !selected, |this| {
-            this.bg(theme.list_active.opacity(RANGE_FILL))
-                .text_color(theme.foreground)
-        })
+        .when(in_range && !selected, |this| this.bg(look.range_fill))
         .when(!selected && !in_range, |this| {
             this.hover(|style| style.bg(theme.list_hover))
-                .text_color(theme.foreground)
         })
         .child(cell)
         .child(
@@ -875,7 +884,7 @@ pub fn commit_row(
                         .aria_label(entry.subject().to_owned())
                         .min_w_0()
                         .truncate()
-                        .when(here, |this| this.font_semibold())
+                        .when(here || selected, |this| this.font_semibold())
                         .child(entry.subject().to_owned()),
                 )
                 .child(

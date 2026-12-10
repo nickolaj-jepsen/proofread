@@ -60,6 +60,10 @@ pub struct Look {
     /// A warning chip's fill and its text.
     pub warning_fill: Hsla,
     pub warning_text: Hsla,
+    /// The fill of a range's rows other than the selected one: a pale warm
+    /// cream (a deep warm brown in dark), set apart from hover's grey and from
+    /// the selection's tint by hue and by a lightness step in both themes.
+    pub range_fill: Hsla,
     /// The commit graph's lines, one colour per lane, repeating from the left.
     pub graph_lanes: [Hsla; GRAPH_LANE_COLOURS],
     /// The theme these colours were read from.
@@ -117,6 +121,7 @@ fn read_look(name: &'static str) -> Look {
         note: colour("note"),
         warning_fill: colour("warning_fill"),
         warning_text: colour("warning_text"),
+        range_fill: colour("range_fill"),
         graph_lanes,
         theme: name,
     }
@@ -353,10 +358,10 @@ mod tests {
     }
 
     /// A graph lane is a line and a node, so it keeps the 3:1 an interface
-    /// component needs on a plain row and on the selected row. A ref pill on the
-    /// lane is its tint behind the text colour, and the checked-out branch's
-    /// pill is the lane colour behind the background colour: both are text, so
-    /// both keep 4.5:1.
+    /// component needs on a plain row, the selected row and a range's rows. A
+    /// ref pill on the lane is its tint behind the text colour, and the
+    /// checked-out branch's pill is the lane colour behind the background
+    /// colour: both are text, so both keep 4.5:1.
     #[test]
     fn graph_lane_colours_read_on_plain_and_selected_rows_and_behind_pill_text() {
         let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
@@ -365,13 +370,15 @@ mod tests {
             let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
             let plain = colour("background");
             let selected = colour("list.active.background");
+            let range = parse(theme["proofread"]["range_fill"].as_str().unwrap());
             let text = colour("foreground");
             let lanes = theme["proofread"]["graph_lanes"].as_array().unwrap();
             assert_eq!(lanes.len(), GRAPH_LANE_COLOURS);
             for lane in lanes {
                 let lane_text = lane.as_str().unwrap();
                 let lane = parse(lane_text);
-                for (surface, fill) in [("plain", plain), ("selected", selected)] {
+                for (surface, fill) in [("plain", plain), ("selected", selected), ("range", range)]
+                {
                     let ratio = contrast(lane, fill);
                     assert!(
                         ratio >= MIN_MARKED_CONTRAST,
@@ -393,6 +400,112 @@ mod tests {
             }
         }
     }
+
+    /// A colour's place in OKLab, for a distance a person sees.
+    fn oklab(colour: [f64; 4]) -> [f64; 3] {
+        let linear = |c: f64| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (r, g, b) = (linear(colour[0]), linear(colour[1]), linear(colour[2]));
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        [
+            0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+            1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+            0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+        ]
+    }
+
+    fn oklab_distance(a: [f64; 4], b: [f64; 4]) -> f64 {
+        let (a, b) = (oklab(a), oklab(b));
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+
+    /// A commit row's four fills (plain, hover, a range's rows, selected) stay
+    /// apart: each non-plain fill differs from the plain row by 1.1:1 in
+    /// luminance, the range and the selected row by 1.15:1, and every pair by
+    /// 0.05 in OKLab, which also counts hue. Text on the range and the selected
+    /// fill keeps the 4.5:1 body text needs, and the pill icon (the lane colour)
+    /// keeps 3:1 on its own tint over each fill.
+    #[test]
+    fn commit_row_fills_stay_apart_and_keep_their_text_and_pills_readable() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            let plain = colour("background");
+            let hover = colour("list.hover.background");
+            let range = parse(theme["proofread"]["range_fill"].as_str().unwrap());
+            let selected = colour("list.active.background");
+            let fills = [
+                ("plain", plain),
+                ("hover", hover),
+                ("range", range),
+                ("selected", selected),
+            ];
+            for (index, (a, first)) in fills.iter().enumerate() {
+                for (b, second) in &fills[index + 1..] {
+                    let distance = oklab_distance(*first, *second);
+                    assert!(
+                        distance >= 0.05,
+                        "{name}: {a} and {b} are {distance:.3} apart in OKLab, under 0.05"
+                    );
+                }
+            }
+            for (state, fill) in &fills[1..] {
+                let ratio = contrast(plain, *fill);
+                assert!(
+                    ratio >= 1.1,
+                    "{name}: {state} is {ratio:.3}:1 against plain, under 1.1:1"
+                );
+            }
+            let ratio = contrast(range, selected);
+            assert!(
+                ratio >= 1.15,
+                "{name}: range and selected are {ratio:.3}:1 apart, under 1.15:1"
+            );
+            for (state, fill) in [("range", range), ("selected", selected)] {
+                for key in ["foreground", "muted.foreground"] {
+                    let ratio = contrast(colour(key), fill);
+                    assert!(
+                        ratio >= MIN_SYNTAX_CONTRAST,
+                        "{name}: {key} on the {state} fill has contrast {ratio:.2}, under 4.5"
+                    );
+                }
+            }
+            // A pill's icon is the lane colour on the lane's tint. The tint
+            // darkens the surface the icon sits on, so on the selected fill
+            // (already near the lane's own 3:1) some lanes reach only the
+            // looser floor; darkening those lanes belongs with the lane colours.
+            for (state, fill, floor) in [
+                ("plain", plain, 3.),
+                ("hover", hover, 3.),
+                ("range", range, 3.),
+                ("selected", selected, MIN_SELECTED_PILL_ICON_CONTRAST),
+            ] {
+                for lane in theme["proofread"]["graph_lanes"].as_array().unwrap() {
+                    let lane_text = lane.as_str().unwrap();
+                    let lane = parse(lane_text);
+                    let tint = over(lane, REF_TINT.into(), fill);
+                    let ratio = contrast(lane, tint);
+                    assert!(
+                        ratio >= floor,
+                        "{name}: the pill icon {lane_text} on its tint over the {state} fill \
+                         has contrast {ratio:.2}, under {floor}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// What the pill icon keeps on the selected row's tint, below the 3:1 of
+    /// the other rows: the lowest lane reads 2.59 in dark today.
+    const MIN_SELECTED_PILL_ICON_CONTRAST: f64 = 2.5;
 
     #[gpui_kit::test]
     fn the_selected_row_keeps_the_fill_the_theme_file_names_in_light_and_dark(

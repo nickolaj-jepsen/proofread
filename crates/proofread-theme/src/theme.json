@@ -40,7 +40,7 @@
         "link.active.foreground": "#93412a",
         "link.hover.foreground": "#9f442b",
         "list.background": "#FFFCF0",
-        "list.active.background": "#CECDC3",
+        "list.active.background": "#EBD0B5",
         "list.active.border": "#00000000",
         "list.even.background": "#FFFCF0",
         "list.head.background": "#f8f6ea",
@@ -113,6 +113,7 @@
         "base.cyan.light": "#3AA99F"
       },
       "proofread": {
+        "range_fill": "#F6EFBF",
         "panel": "#f8f6ea",
         "note": "#fbf0e3",
         "warning_fill": "#f7ecc9",
@@ -306,7 +307,7 @@
         "link.active.foreground": "#da927a",
         "link.hover.foreground": "#d47e63",
         "list.background": "#1C1B1A",
-        "list.active.background": "#403E3C",
+        "list.active.background": "#4B3C2E",
         "list.active.border": "#00000000",
         "list.even.background": "#1C1B1A",
         "list.head.background": "#222120",
@@ -379,6 +380,7 @@
         "base.cyan.light": "#5ABDAC"
       },
       "proofread": {
+        "range_fill": "#2F251A",
         "panel": "#222120",
         "note": "#332520",
         "warning_fill": "#393119",
