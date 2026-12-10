@@ -444,6 +444,15 @@ impl LocalGit {
             cx.notify();
             return;
         }
+        self.read_history_again(cx);
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+    }
+
+    /// Drop the rows read for the tips seen before and read the history again
+    /// from the visible tips: a page still being read for the old tips is
+    /// dropped when it lands.
+    fn read_history_again(&mut self, cx: &mut Context<Self>) {
         self.eye_epoch += 1;
         self.history_task = None;
         self.page_in_flight = false;
@@ -465,8 +474,6 @@ impl LocalGit {
             *problem = None;
         }
         self.load_more(cx);
-        cx.emit(LocalGitEvent::RepositoryChanged);
-        cx.notify();
     }
 
     /// The current state.
@@ -927,6 +934,7 @@ impl LocalGit {
         let path = written.path().to_path_buf();
         let scope = self.target.clone();
         let hidden = self.hidden_in(written.repository().as_str()).clone();
+        let epoch = self.eye_epoch;
         // A write's truth may never cancel a request the reviewer made after
         // asking for it. Only when nobody has asked for anything newer is it
         // allowed to supersede the reads that describe the checkout before the
@@ -962,6 +970,7 @@ impl LocalGit {
             this.update(cx, |this, cx| {
                 this.finish_refresh(
                     generation,
+                    epoch,
                     announce,
                     repository,
                     written_key,
@@ -984,6 +993,7 @@ impl LocalGit {
     fn finish_refresh(
         &mut self,
         generation: u64,
+        epoch: u64,
         announce: bool,
         repository: RepositoryId,
         checkout: CheckoutKey,
@@ -1105,6 +1115,12 @@ impl LocalGit {
             total,
             problem,
         };
+        // The eyes changed while the checkout was read: its rows were walked
+        // from the tips visible before, so they are read again from the tips
+        // visible now, and a page of the eyes' own read is not added to them.
+        if epoch != self.eye_epoch && self.target.is_none() {
+            self.read_history_again(cx);
+        }
         // The checkout list describes this checkout's own `HEAD` too, so it is
         // re-read rather than left describing the branch that was checked out
         // before.
@@ -2495,8 +2511,10 @@ mod tests {
         // The production producer entry records what the read-back found.
         cx.update(|cx| {
             local.update(cx, |local, cx| {
+                let epoch = local.eye_epoch;
                 local.finish_refresh(
                     generation,
+                    epoch,
                     false,
                     before.id().clone(),
                     key.clone(),
