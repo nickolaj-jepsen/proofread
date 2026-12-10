@@ -106,11 +106,13 @@ macro_rules! bind_action {
 /// Defines [`COMMANDS`] and [`bind_command_keys`] from one list.
 macro_rules! commands {
     ($(
+        $(#[$meta:meta])*
         $id:literal, $name:literal, [$($spec:tt)*], $unavailable:expr, $run:expr;
     )+) => {
         /// Every command the application has, in the order the palette lists
         /// them.
         pub(super) const COMMANDS: &[CommandDef] = &[$(
+            $(#[$meta])*
             CommandDef {
                 id: $id,
                 name: $name,
@@ -125,7 +127,10 @@ macro_rules! commands {
             mut element: E,
             cx: &mut Context<Proofread>,
         ) -> E {
-            $( bind_action!(element, cx, $id, $($spec)*); )+
+            $(
+                $(#[$meta])*
+                bind_action!(element, cx, $id, $($spec)*);
+            )+
             element
         }
     };
@@ -442,6 +447,11 @@ commands! {
         |this, window, cx| this.open_finish_history(window, cx);
     "handoff", "Agent handoff…", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
+    // A debugging aid: GPUI compiles the inspector into debug builds only. Its
+    // key is the Kit's, bound there.
+    #[cfg(debug_assertions)]
+    "toggle-inspector", "Toggle inspector", [ToggleInspector external], ready,
+        |_, window, cx| window.toggle_inspector(cx);
     "quit", "Quit Proofread", [QuitProofread external], ready,
         |_, _, cx| close_guard::request_close_of_every_window(cx);
 }

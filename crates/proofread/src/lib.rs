@@ -56,6 +56,10 @@ use gpui_kit::{
     QuitMode, Rems, Result, Size, Task, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
 };
 use proofread_ui_discussion::REPLY_CONFIRM_KEY_CONTEXT;
+// The Kit's inspector action. In debug builds the Kit binds it to Ctrl+Shift+I
+// (Cmd+Alt+I on macOS); the palette's "Toggle inspector" row shows that key.
+#[cfg(debug_assertions)]
+use gpui_kit::component::ToggleInspector;
 
 gpui_kit::actions!(
     proofread,

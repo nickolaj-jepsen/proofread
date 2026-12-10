@@ -645,6 +645,49 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
     });
 }
 
+#[cfg(debug_assertions)]
+#[gpui_kit::test]
+fn the_palette_lists_toggle_inspector_with_the_kits_key_and_choosing_it_toggles_the_inspector(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !window.is_inspector_picking(cx),
+            "the inspector starts closed"
+        );
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("inspector", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-command/toggle-inspector").label(),
+            Some("Toggle inspector · Ctrl+Shift+I"),
+            "listed with the key the Kit binds"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            window.is_inspector_picking(cx),
+            "choosing it opens the inspector"
+        );
+
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("inspector", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            !window.is_inspector_picking(cx),
+            "choosing it again closes it"
+        );
+    })
+    .expect("toggle the inspector from the palette");
+}
+
 #[gpui_kit::test]
 fn the_review_picker_starts_a_review_through_the_pickers_the_palette_uses(cx: &mut TestAppContext) {
     let (fixture, _keep, _linked) = sidebar_fixture();
