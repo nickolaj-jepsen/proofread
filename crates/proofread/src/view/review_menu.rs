@@ -29,6 +29,7 @@
 
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
 use proofread_comparison::{ReviewPreset, ReviewShape};
+use proofread_extensions::ForgeBranchPull;
 use proofread_git::{CommitHolding, RefKind, RefTip};
 use proofread_ui_repositories::history::RowMenus;
 
@@ -82,6 +83,32 @@ pub(super) struct MenuState {
     /// What the branches gained since their last review with work, for the
     /// branches that have one and whose read is in.
     pub(super) since: Vec<Since>,
+    /// What is known of the pull request of the branch the menu is about.
+    pub(super) pull: PullLook,
+}
+
+/// A pull request the forge found for a branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PullFound {
+    pub(super) number: u64,
+    pub(super) title: String,
+    /// The address the waiting list opens it by.
+    pub(super) url: String,
+}
+
+/// Where the look for the branch's pull request stands. Nothing is offered
+/// unless it is found: no forge, no answer and a failed look all leave only
+/// the local comparisons.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum PullLook {
+    /// No look was made: the branch is not known, or no forge can be asked.
+    #[default]
+    Unasked,
+    /// The forge is being asked.
+    Looking,
+    /// The forge has no open pull request for it, or could not say.
+    Missing,
+    Found(PullFound),
 }
 
 /// What an item does when it is chosen.
@@ -92,6 +119,8 @@ pub(super) enum Action {
     /// Review the named branch against the default, as the review picker's
     /// "Other branches" row does.
     Branch(String),
+    /// Open this pull request as the review picker's waiting row does.
+    Pull(String),
 }
 
 /// One item of the menu: what it does, or why it cannot.
@@ -112,6 +141,8 @@ pub(super) enum Entry {
     Separator,
     /// A line that is not a choice.
     Note(String),
+    /// The branch's pull request, as the waiting list offers it.
+    Pull(PullFound),
 }
 
 impl MenuItem {
@@ -183,11 +214,21 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         entries.push(Entry::Separator);
     }
 
+    // The pull request of the branch comes first (D8); the local comparison
+    // stays below as the other choice.
+    if let PullLook::Found(pull) = &state.pull {
+        entries.push(Entry::Pull(pull.clone()));
+        entries.push(Entry::Separator);
+    }
+    let looking =
+        (state.pull == PullLook::Looking).then(|| Entry::Note(LOOKING_FOR_PULL.to_owned()));
+
     let Some(holding) = &state.holding else {
         // The branches are still being read: the commit's own item is already
         // right, the rest follow when the answer is in.
         entries.push(Entry::Item(alone(commit, &first_parent, None)));
         entries.push(Entry::Note("Looking for its branches…".to_owned()));
+        entries.extend(looking);
         return entries;
     };
 
@@ -278,6 +319,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             )));
         }
     }
+    entries.extend(looking);
     entries
 }
 
@@ -343,6 +385,55 @@ fn since_request(since: &Since, branch: &Branch, mode: BranchComparisonMode) -> 
     }))
 }
 
+/// What the menu says while the forge is asked for the pull request.
+const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
+
+/// Whether the entries still wait for an answer that will change them.
+fn waiting_for_answer(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(entry, Entry::Note(words) if words == LOOKING_FOR_PULL || words == "Looking for its branches…")
+    })
+}
+
+/// The branch whose pull request the menu offers: the one the commit's items
+/// are about (or the pill's branch), unless it is the default branch, whose
+/// pull requests are not the commit's.
+pub(super) fn pull_branch<'a>(state: &'a MenuState, only: Option<&str>) -> Option<&'a Branch> {
+    let holding = state.holding.as_ref()?;
+    let branch = match only {
+        Some(only) => holding
+            .branches
+            .iter()
+            .find(|branch| branch.name == only || branch.display == only)?,
+        None => {
+            let chosen = chosen_branches(
+                &holding.branches,
+                state.inspected.as_deref(),
+                state.checked_out.as_deref(),
+            );
+            if chosen.len() != 1 {
+                return None;
+            }
+            chosen[0]
+        }
+    };
+    let default = state.default.as_ref();
+    (default.is_none_or(|default| default.name != branch.name)).then_some(branch)
+}
+
+/// The name a forge knows the branch's head by: a remote-tracking branch's is
+/// its name without the remote.
+fn head_name(branch: &Branch) -> &str {
+    if branch.local {
+        &branch.display
+    } else {
+        branch
+            .display
+            .split_once('/')
+            .map_or(&branch.display, |(_, name)| name)
+    }
+}
+
 /// *This commit alone*: its first parent to it, in merge-base mode.
 fn alone(commit: &str, first_parent: &Option<Option<String>>, on: Option<&str>) -> MenuItem {
     let pin = |id: &str| PinnedRevision::new(id, id);
@@ -370,40 +461,97 @@ pub(super) fn fill_menu(menu: PopupMenu, entries: &[Entry], view: &Entity<Proofr
     entries.iter().fold(menu, |menu, entry| match entry {
         Entry::Separator => menu.separator(),
         Entry::Note(words) => menu.item(PopupMenuItem::label(words.clone())),
-        Entry::Item(preset) => {
-            let id = preset.id();
-            let words = preset.words();
-            let item = PopupMenuItem::element({
-                let words = words.clone();
-                move |_, _| {
-                    div()
-                        .id(gpui_kit::ElementId::Name(id.clone().into()))
-                        .role(Role::MenuItem)
-                        .test_support()
-                        .aria_label(words.clone())
-                        .child(words.clone())
-                }
-            })
-            .accessibility_label(words);
-            let item = match &preset.action {
-                Ok(action) => {
-                    let action = action.clone();
-                    let view = view.clone();
-                    item.on_click(move |_, window, cx| {
-                        let action = action.clone();
-                        view.update(cx, |this, cx| this.start_menu_review(action, window, cx));
-                    })
-                }
-                Err(_) => item.disabled(true),
-            };
-            menu.item(item)
-        }
+        Entry::Item(preset) => choice(menu, preset.id(), preset.words(), &preset.action, view),
+        Entry::Pull(pull) => choice(
+            menu,
+            "proofread-review-preset/pull".to_owned(),
+            format!("PR #{} {}", pull.number, pull.title),
+            &Ok(Action::Pull(pull.url.clone())),
+            view,
+        ),
     })
 }
 
-/// A button that opens the menu for `entries`, which is built when it opens.
-pub(super) fn review_menu_button(entries: Vec<Entry>, view: Entity<Proofread>) -> AnyElement {
-    let entries = Rc::new(entries);
+/// One choosable item: it does `action`, or is disabled when it cannot.
+fn choice(
+    menu: PopupMenu,
+    id: String,
+    words: String,
+    action: &Result<Action, String>,
+    view: &Entity<Proofread>,
+) -> PopupMenu {
+    let item = PopupMenuItem::element({
+        let words = words.clone();
+        move |_, _| {
+            div()
+                .id(gpui_kit::ElementId::Name(id.clone().into()))
+                .role(Role::MenuItem)
+                .test_support()
+                .aria_label(words.clone())
+                .child(words.clone())
+        }
+    })
+    .accessibility_label(words);
+    let item = match action {
+        Ok(action) => {
+            let action = action.clone();
+            let view = view.clone();
+            item.on_click(move |_, window, cx| {
+                let action = action.clone();
+                view.update(cx, |this, cx| this.start_menu_review(action, window, cx));
+            })
+        }
+        Err(_) => item.disabled(true),
+    };
+    menu.item(item)
+}
+
+/// The entries a menu is built from, asked for when it opens and again while
+/// it waits for an answer.
+type EntriesFor = Rc<dyn Fn(&mut App) -> Vec<Entry>>;
+
+/// Fill `menu` from `entries_for`, and keep it up to date while it is open
+/// and waits for an answer (the branches that hold the commit, the pull
+/// request): the menu is rebuilt in place when the window changes, until
+/// nothing more is awaited.
+fn live_menu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    view: &Entity<Proofread>,
+    entries_for: EntriesFor,
+) -> PopupMenu {
+    // A menu opening asks again where the last look failed; the rebuilds
+    // below never do, so a failure is not asked for in a loop.
+    view.update(cx, |this, cx| this.forget_failed_pull(cx));
+    let entries = entries_for(cx);
+    if waiting_for_answer(&entries) {
+        let done = Rc::new(std::cell::Cell::new(false));
+        let target = view.clone();
+        cx.observe_in(view, window, move |menu, _, window, cx| {
+            if done.get() {
+                return;
+            }
+            let entries = entries_for(cx);
+            done.set(!waiting_for_answer(&entries));
+            let view = target.clone();
+            menu.rebuild(window, cx, move |menu, _, _| {
+                fill_menu(menu, &entries, &view)
+            });
+        })
+        .detach();
+    }
+    fill_menu(menu, &entries, view)
+}
+
+/// A button that opens the menu for `commit`, which is built when it opens.
+pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> AnyElement {
+    let entries: EntriesFor = {
+        let view = view.clone();
+        Rc::new(move |cx: &mut App| {
+            view.update(cx, |this, cx| this.menu_entries(&commit, None, cx))
+        })
+    };
     Button::new("proofread-review-menu")
         .small()
         .outline()
@@ -411,7 +559,7 @@ pub(super) fn review_menu_button(entries: Vec<Entry>, view: Entity<Proofread>) -
         .label("Review")
         .dropdown_caret(true)
         .accessibility_label("Review this commit")
-        .dropdown_menu(move |menu, _, _| fill_menu(menu, &entries, &view))
+        .dropdown_menu(move |menu, window, cx| live_menu(menu, window, cx, &view, entries.clone()))
         .into_any_element()
 }
 
@@ -439,13 +587,24 @@ pub(super) fn row_menus(
     RowMenus {
         row: {
             let (view, entries) = (view.clone(), entries.clone());
-            Rc::new(move |menu, _, cx| fill_menu(menu, &entries(None, cx), &view))
+            Rc::new(move |menu, window, cx| {
+                let entries: EntriesFor = {
+                    let entries = entries.clone();
+                    Rc::new(move |cx: &mut App| entries(None, cx))
+                };
+                live_menu(menu, window, cx, &view, entries)
+            })
         },
         pill: {
             let view = view.clone();
             let entries = entries.clone();
-            Rc::new(move |reference, menu, _, cx| {
-                fill_menu(menu, &entries(Some(reference), cx), &view)
+            Rc::new(move |reference, menu, window, cx| {
+                let reference = reference.to_owned();
+                let entries: EntriesFor = {
+                    let entries = entries.clone();
+                    Rc::new(move |cx: &mut App| entries(Some(&reference), cx))
+                };
+                live_menu(menu, window, cx, &view, entries)
             })
         },
         hover: {
@@ -593,6 +752,7 @@ impl Proofread {
             commit: commit.to_owned(),
             first_parent: described,
             range: None,
+            pull: PullLook::Unasked,
             holding,
             inspected: self.inspected_ref().map(|tip| tip.name().to_owned()),
             checked_out: local
@@ -630,7 +790,72 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> Vec<Entry> {
         self.prepare_review_menu(commit, cx);
-        review_items(&self.review_menu_state(commit, cx), only)
+        let mut state = self.review_menu_state(commit, cx);
+        if let Some(branch) = pull_branch(&state, only) {
+            let head = head_name(branch).to_owned();
+            state.pull = self.pull_look(&head, cx);
+        }
+        review_items(&state, only)
+    }
+
+    /// Let go of a look for a pull request that failed, so the next menu asks
+    /// again.
+    fn forget_failed_pull(&mut self, cx: &mut Context<Self>) {
+        let failed = self
+            .extensions
+            .read(cx)
+            .forge_branch_pull()
+            .is_some_and(|read| matches!(read.state(), ForgeBranchPull::Failed(_)));
+        if failed {
+            self.extensions
+                .update(cx, |host, cx| host.forget_forge_branch_pull(cx));
+        }
+    }
+
+    /// What is known of the open pull request whose head is `branch`, asking
+    /// the repository's forge when it is not known and not being asked. The
+    /// host keeps one look, so answers are kept here for the session, by
+    /// provider, repository and branch.
+    fn pull_look(&mut self, branch: &str, cx: &mut Context<Self>) -> PullLook {
+        let Some((provider, repository)) = self.pull_target(cx) else {
+            return PullLook::Unasked;
+        };
+        let key = (provider, repository, branch.to_owned());
+        if let Some(known) = self.pull_answers.get(&key) {
+            return known.clone();
+        }
+        let read = self.extensions.read(cx).forge_branch_pull().filter(|read| {
+            read.provider() == key.0 && read.repository() == key.1 && read.branch() == key.2
+        });
+        let Some(read) = read else {
+            let started = self.extensions.update(cx, |host, cx| {
+                host.request_forge_branch_pull(&key.0, &key.1, &key.2, cx)
+            });
+            return if started {
+                PullLook::Looking
+            } else {
+                PullLook::Unasked
+            };
+        };
+        let answer = match read.state() {
+            ForgeBranchPull::Loading => return PullLook::Looking,
+            ForgeBranchPull::Loaded(found) => found
+                .pull()
+                .map(|pull| {
+                    PullLook::Found(PullFound {
+                        number: pull.number(),
+                        title: pull.title().to_owned(),
+                        url: pull.url().to_owned(),
+                    })
+                })
+                .unwrap_or(PullLook::Missing),
+            // A look that failed offers nothing and is not kept: the next
+            // time a menu opens it asks again (see `live_menu`), so an
+            // account connected meanwhile finds the pull request.
+            ForgeBranchPull::Failed(_) => return PullLook::Missing,
+        };
+        self.pull_answers.insert(key, answer.clone());
+        answer
     }
 
     /// Open the menu of the selected commit's row, from the keyboard: the
@@ -721,6 +946,7 @@ impl Proofread {
         self.leave_resume(cx);
         match action {
             Action::Start(request) => self.show_branch(request, cx),
+            Action::Pull(address) => self.submit_pull_request(address, window, cx),
             Action::Branch(name) => {
                 let tip = self
                     .local

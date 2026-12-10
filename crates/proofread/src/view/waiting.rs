@@ -85,6 +85,12 @@ impl Proofread {
     /// The provider that owns the open repository's remote, and the repository
     /// as its web address. A remote called `origin` is the one asked first.
     fn waiting_target(&self, cx: &App) -> Option<Target> {
+        self.forge_target(ForgeCapability::List, cx)
+    }
+
+    /// The provider that owns the open repository's remote and declares
+    /// `capability`, with the repository as its web address.
+    fn forge_target(&self, capability: ForgeCapability, cx: &App) -> Option<Target> {
         let key = self.repository_key(cx);
         let remotes = match self.waiting.read_for(key.as_ref())? {
             Ok(remotes) => remotes,
@@ -115,9 +121,9 @@ impl Proofread {
                 .iter()
                 .filter(|provider| provider.hosts().contains(&host));
             let mut owners: Vec<_> = owners.collect();
-            owners.sort_by_key(|provider| !provider.supports(ForgeCapability::List));
+            owners.sort_by_key(|provider| !provider.supports(capability));
             match owners.first() {
-                Some(provider) if provider.supports(ForgeCapability::List) => {
+                Some(provider) if provider.supports(capability) => {
                     return Some(Target::Provider {
                         id: provider.id().to_owned(),
                         title: provider.title().to_owned(),
@@ -190,6 +196,15 @@ impl Proofread {
             }
         });
         self.waiting.reading = Some((key, task));
+    }
+
+    /// The provider and repository (a web address) to ask which pull request
+    /// a branch has, when the repository's forge declares `pull`.
+    pub(super) fn pull_target(&self, cx: &App) -> Option<(String, String)> {
+        match self.forge_target(ForgeCapability::Pull, cx)? {
+            Target::Provider { id, repository, .. } => Some((id, repository)),
+            _ => None,
+        }
     }
 
     /// Read the open repository's remotes once per repository the window is

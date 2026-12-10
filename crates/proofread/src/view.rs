@@ -487,6 +487,9 @@ pub struct Proofread {
     inspected_ref: Option<RefTip>,
     /// Which branches hold the commit the Review menu is for.
     holding: Vec<review_menu::HoldingRead>,
+    /// The pull request found for a branch this session, by provider,
+    /// repository and branch.
+    pull_answers: HashMap<(String, String, String), review_menu::PullLook>,
     /// Where a range of commits selected in the history starts; it ends at
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
@@ -842,6 +845,7 @@ impl Proofread {
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
             holding: Vec::new(),
+            pull_answers: HashMap::new(),
             range_anchor: None,
             since: Vec::new(),
             row_menu_focus: cx.focus_handle(),
@@ -5433,10 +5437,7 @@ impl Proofread {
                 let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
                 let continues = self.continuing_review(cx).is_some();
                 let commit = description.metadata().id();
-                let review = review_menu::review_menu_button(
-                    review_menu::review_items(&self.review_menu_state(commit, cx), None),
-                    cx.entity(),
-                );
+                let review = review_menu::review_menu_button(commit.to_owned(), cx.entity());
                 render_commit_metadata(
                     description,
                     &state,

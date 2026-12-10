@@ -5860,3 +5860,219 @@ mod by_eye {
         .unwrap();
     }
 }
+
+/// The Review menu of a commit offers the pull request of its branch.
+mod commit_menu {
+    use super::*;
+
+    const REMOTE: &str = "https://github.com/octo/proofread.git";
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        topic_tip: git2::Oid,
+    }
+
+    /// `main` with one commit, `topic` on top of it with one more (checked
+    /// out), and an `origin` on GitHub.
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("a temporary repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository =
+            git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+        let mut when = 1_709_543_520;
+        let mut commit = |reference: &str, parent: Option<git2::Oid>, file: &str, subject: &str| {
+            when += 600;
+            let signature =
+                git2::Signature::new("Ada Lovelace", "ada@example.com", &git2::Time::new(when, 0))
+                    .expect("a signature");
+            let mut builder = repository.treebuilder(None).expect("a tree builder");
+            let blob = repository.blob(subject.as_bytes()).expect("a blob");
+            builder.insert(file, blob, 0o100644).expect("an entry");
+            let tree = repository
+                .find_tree(builder.write().expect("a tree"))
+                .expect("the tree");
+            let parent = parent.map(|oid| repository.find_commit(oid).expect("a parent"));
+            repository
+                .commit(
+                    Some(reference),
+                    &signature,
+                    &signature,
+                    subject,
+                    &tree,
+                    &parent.iter().collect::<Vec<_>>(),
+                )
+                .expect("a commit")
+        };
+        let root = commit("refs/heads/main", None, "base.txt", "Open the workspace");
+        let topic_tip = commit("refs/heads/topic", Some(root), "t1.txt", "Topic one");
+        repository.set_head("refs/heads/topic").expect("check out");
+        repository.remote("origin", REMOTE).expect("a remote");
+        drop(repository);
+        Fixture { dir, topic_tip }
+    }
+
+    fn on_topic() -> PullRequest {
+        PullRequest {
+            head_ref: "topic",
+            ..pull_request()
+        }
+    }
+
+    fn open_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) -> String {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            support::run_command(window, cx, "switch repository");
+            window.render_frame(cx);
+            support::click_picker_input(window, cx);
+            window.input(fixture.dir.path().to_string_lossy().as_ref(), cx);
+            window.click("proofread-repository-open", cx);
+        })
+        .expect("open the repository");
+        let row = format!(
+            "proofread-commit-row/{}",
+            proofread_git::commit_comparison_id(&fixture.topic_tip.to_string())
+        );
+        settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
+        cx.update_window(handle, |_, window, cx| window.click(row.clone(), cx))
+            .expect("click the commit");
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-commit-subject").as_deref() == Some("Topic one")
+        });
+        row
+    }
+
+    fn menu_ids(window: &gpui_kit::Window) -> Vec<String> {
+        window
+            .elements()
+            .iter()
+            .filter_map(|element| match element.path().last() {
+                Some(gpui_kit::ElementId::Name(name))
+                    if name.starts_with("proofread-review-preset/") =>
+                {
+                    Some(name.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn asked_for_pulls(github: &GitHub) -> bool {
+        github
+            .received()
+            .iter()
+            .any(|request| request.target.contains("pulls?"))
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_on_a_branch_with_a_pull_request_offers_it_first_in_the_open_menu(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([on_topic()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        let fixture = fixture();
+        open_commit(cx, handle, &fixture);
+
+        // Open the menu once. It lists the local comparisons, and the pull
+        // request joins it without the menu being opened again.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-menu", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the Review menu");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-review-preset/pull").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                menu_ids(window).first().map(String::as_str),
+                Some("proofread-review-preset/pull"),
+                "the pull request comes first: {:?}",
+                menu_ids(window)
+            );
+            assert!(
+                label_of(window, "proofread-review-preset/pull")
+                    .is_some_and(|label| label.contains("PR #12")),
+            );
+            assert!(menu_ids(window).contains(&"proofread-review-preset/commit".to_owned()));
+            assert!(!visible_label(window, "Looking for a pull request…"));
+        })
+        .unwrap();
+
+        // Choosing it opens the pull request the way the waiting list does.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-preset/pull", cx)
+        })
+        .expect("choose the pull request");
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-review-title").as_deref()
+                == Some("Add the pull request reader")
+        });
+    }
+
+    fn only_local_items(cx: &mut TestAppContext, github: &GitHub) -> (AnyWindowHandle, Fixture) {
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        let fixture = fixture();
+        open_commit(cx, handle, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-menu", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the Review menu");
+        // The provider is asked, and its answer is in, before the menu is
+        // judged.
+        settle_until(cx, handle, |window| {
+            asked_for_pulls(github) && !visible_label(window, "Looking for a pull request…")
+        });
+        cx.update_window(handle, |_, window, _| {
+            let ids = menu_ids(window);
+            assert!(ids.contains(&"proofread-review-preset/commit".to_owned()));
+            assert!(
+                !ids.contains(&"proofread-review-preset/pull".to_owned()),
+                "no pull request is offered: {ids:?}"
+            );
+        })
+        .unwrap();
+        (handle, fixture)
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_without_a_pull_request_shows_only_the_local_items(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        only_local_items(cx, &github);
+    }
+
+    fn pulls_asked(github: &GitHub) -> usize {
+        github
+            .received()
+            .iter()
+            .filter(|request| request.target.contains("pulls?"))
+            .count()
+    }
+
+    #[gpui_kit::test]
+    fn a_lookup_that_fails_shows_only_the_local_items_and_is_asked_again_next_time(
+        cx: &mut TestAppContext,
+    ) {
+        // No pull request of this repository at all: the forge answers 404.
+        let github = GitHub::serving([]);
+        let (handle, _fixture) = only_local_items(cx, &github);
+        // The menu that stays open does not ask again.
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(pulls_asked(&github), 1, "asked once while the menu is open");
+        // Opening the menu again asks again: an account connected meanwhile
+        // would find the pull request.
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-menu", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the Review menu again");
+        settle_until(cx, handle, |_| pulls_asked(&github) == 2);
+    }
+}
