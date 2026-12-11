@@ -417,7 +417,7 @@ impl GraphPaint {
             }
         };
         for &lane in graph.incoming() {
-            let colour = self.look.lane(lane);
+            let colour = self.look.lane(graph.colour_in(lane));
             if !graph.joins().contains(&lane) {
                 self.stroke(
                     point(x(lane), top),
@@ -439,7 +439,7 @@ impl GraphPaint {
                     point(x(lane), top),
                     Some(point(x(lane), center)),
                     point(at_ring(lane), center),
-                    self.look.lane(lane.max(node)),
+                    self.look.lane(graph.colour_in(lane)),
                     window,
                 );
             }
@@ -455,7 +455,7 @@ impl GraphPaint {
                     point(node_x, center + radius),
                     None,
                     point(node_x, bottom),
-                    self.look.lane(lane),
+                    self.look.lane(graph.node_colour()),
                     window,
                 );
             } else {
@@ -463,12 +463,12 @@ impl GraphPaint {
                     point(at_ring(lane), center),
                     Some(point(x(lane), center)),
                     point(x(lane), bottom),
-                    self.look.lane(lane.max(node)),
+                    self.look.lane(graph.colour_out(lane.max(node))),
                     window,
                 );
             }
         }
-        let colour = self.look.lane(node);
+        let colour = self.look.lane(graph.node_colour());
         let ring = Bounds::centered_at(point(node_x, center), size(self.dot, self.dot));
         window.paint_quad(quad(
             ring,
@@ -860,7 +860,7 @@ pub fn commit_row(
         on_extend,
     } = selection;
     let look = proofread_theme::look(cx);
-    let lane = look.lane(graph.node_lane());
+    let lane = look.lane(graph.node_colour());
     let here = entry
         .refs()
         .iter()

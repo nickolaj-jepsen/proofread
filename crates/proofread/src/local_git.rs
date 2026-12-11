@@ -1078,7 +1078,7 @@ impl LocalGit {
                     self.hidden_in(summary.id().as_str()),
                 );
                 for entry in page.entries() {
-                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    graph.push(push_entry(&mut lanes, entry));
                     history.push(entry.clone());
                 }
                 (
@@ -1713,7 +1713,7 @@ impl LocalGit {
                 // decided by the rows above it, so the edge that enters this
                 // page was already decided when the previous page was read.
                 for entry in page.entries() {
-                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    graph.push(push_entry(lanes, entry));
                     history.push(entry.clone());
                 }
                 *ref_tips = page.ref_tips().to_vec();
@@ -1766,7 +1766,7 @@ impl LocalGit {
                 *lanes = proofread_ui_repositories::graph::GraphLanes::new();
                 ref_tips.clear();
                 for entry in page.entries() {
-                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    graph.push(push_entry(lanes, entry));
                     history.push(entry.clone());
                 }
                 *ref_tips = page.ref_tips().to_vec();
@@ -1989,6 +1989,23 @@ fn read_page(
     proofread_git::read_history_at(path, scope, after, limit)
 }
 
+/// The next row of the graph for `entry`: a line that starts at it is coloured
+/// by the branches it carries, so a branch keeps its colour across reads.
+fn push_entry(lanes: &mut GraphLanes, entry: &HistoryEntry) -> GraphRow {
+    let branches: Vec<&str> = entry
+        .refs()
+        .iter()
+        .filter(|reference| {
+            matches!(
+                reference.kind(),
+                RefKind::LocalBranch | RefKind::RemoteTracking
+            )
+        })
+        .map(|reference| reference.name())
+        .collect();
+    lanes.push_refs(entry.oid(), entry.parents(), &branches)
+}
+
 /// The lane model for a history's first page: the default history holds its
 /// leftmost lane for the commit the checkout stands on, so that line runs down
 /// the left edge; an inspected ref's history starts at that ref's own tip. A
@@ -2010,7 +2027,9 @@ fn first_lanes(
     }
     tips.iter()
         .find(|tip| tip.name() == checked_out)
-        .map_or_else(GraphLanes::new, |tip| GraphLanes::with_trunk(tip.oid()))
+        .map_or_else(GraphLanes::new, |tip| {
+            GraphLanes::with_trunk_ref(tip.oid(), tip.name())
+        })
 }
 
 /// The full name of the ref the checkout stands on, as a history row's refs

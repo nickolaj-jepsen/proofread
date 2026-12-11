@@ -40,6 +40,11 @@ pub struct GraphRow {
     incoming: Vec<usize>,
     joins: Vec<usize>,
     parent_lanes: Vec<usize>,
+    /// The colour each lane's line has entering the row, by lane.
+    colours_in: Vec<usize>,
+    /// The colour each lane's line has leaving the row, by lane.
+    colours_out: Vec<usize>,
+    node_colour: usize,
 }
 
 impl GraphRow {
@@ -51,6 +56,22 @@ impl GraphRow {
     /// The lane this commit's node sits in.
     pub(crate) fn node_lane(&self) -> usize {
         self.node_lane
+    }
+
+    /// The colour (an index into the theme's lane colours) of the node's line:
+    /// the branch it belongs to, not the lane it happens to sit in.
+    pub fn node_colour(&self) -> usize {
+        self.node_colour
+    }
+
+    /// The colour of the line in `lane` where it enters the row.
+    pub(crate) fn colour_in(&self, lane: usize) -> usize {
+        self.colours_in.get(lane).copied().unwrap_or(0)
+    }
+
+    /// The colour of the line in `lane` where it leaves the row.
+    pub(crate) fn colour_out(&self, lane: usize) -> usize {
+        self.colours_out.get(lane).copied().unwrap_or(0)
     }
 
     /// The lanes whose line enters the row from above.
@@ -82,6 +103,33 @@ pub struct GraphLanes {
     /// Whether lane 0 is held for the trunk's commit, whose row is not read
     /// yet: the lane is not free, and no line is drawn in it.
     trunk_held: bool,
+    /// The colour of each lane's line, by lane, set where the line starts.
+    colours: Vec<usize>,
+}
+
+/// The colour a branch's line and pills are drawn in: a stable hash of its
+/// name into the theme's lane colours, so it does not depend on the lane the
+/// branch takes, on which branches are shown, or on the order they are read
+/// in. A remote-tracking branch has its local twin's colour.
+pub fn ref_colour(name: &str) -> usize {
+    let short = short_name(name);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in short.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash % proofread_theme::GRAPH_LANE_COLOURS as u64) as usize
+}
+
+/// A ref's name without `refs/heads/`, `refs/remotes/<remote>/` or
+/// `refs/tags/`, so a branch and its remote twin share one.
+fn short_name(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("refs/remotes/") {
+        return rest.split_once('/').map_or(rest, |(_, branch)| branch);
+    }
+    name.strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("refs/tags/"))
+        .unwrap_or(name)
 }
 
 impl GraphLanes {
@@ -93,16 +141,30 @@ impl GraphLanes {
     /// An empty graph whose leftmost lane is held for `trunk`, the commit the
     /// checkout stands on, so its line is the left edge from its row down.
     pub fn with_trunk(trunk: &str) -> Self {
+        Self::with_trunk_ref(trunk, trunk)
+    }
+
+    /// As [`with_trunk`](Self::with_trunk), with the line coloured by the ref
+    /// the checkout stands on.
+    pub fn with_trunk_ref(trunk: &str, reference: &str) -> Self {
         Self {
             lanes: vec![Some(trunk.to_owned())],
             trunk_held: true,
+            colours: vec![ref_colour(reference)],
         }
     }
 
     /// Record the next row down: the commit `oid` and the parents its edges lead
     /// to, first parent first.
     pub fn push(&mut self, oid: &str, parents: &[String]) -> GraphRow {
+        self.push_refs(oid, parents, &[])
+    }
+
+    /// As [`push`](Self::push), for a commit that carries the branches `refs`
+    /// (full names): a line that starts at this commit is coloured by them.
+    pub fn push_refs(&mut self, oid: &str, parents: &[String], refs: &[&str]) -> GraphRow {
         let incoming = self.occupied();
+        let colours_in = self.colours.clone();
         // The lanes that were already waiting for this commit reach its node.
         let mut joins: Vec<usize> = self
             .lanes
@@ -133,6 +195,18 @@ impl GraphLanes {
             }
         }
         self.occupy(node_lane, None);
+        // A line already running keeps its colour; one that starts here takes
+        // its branch's, or the commit's when no branch names it. The held
+        // trunk lane was coloured when it was held.
+        let node_colour = if trunk_here || !joins.is_empty() {
+            self.colour_of(node_lane)
+        } else {
+            refs.iter()
+                .map(|name| short_name(name))
+                .min()
+                .map_or_else(|| ref_colour(oid), ref_colour)
+        };
+        self.colours[node_lane] = node_colour;
 
         // A parent already expected by a lane keeps that lane, so two children
         // of one commit draw one line down to it instead of two. The first
@@ -152,15 +226,21 @@ impl GraphLanes {
                 _ if index == 0 => node_lane,
                 _ => self.free_lane(),
             };
+
             // A commit whose parent is the trunk's draws a line to the held
             // lane, which carries it from here down.
             if lane == 0 {
                 self.trunk_held = false;
             }
             self.occupy(lane, Some(parent.clone()));
+            if existing != Some(lane) && !(index == 0 && lane == node_lane) {
+                // A line that starts here, for a parent no line reached yet.
+                self.colours[lane] = ref_colour(parent);
+            }
             parent_lanes.push(lane);
         }
         let outgoing = self.occupied();
+        let colours_out = self.colours.clone();
 
         let lanes = incoming
             .iter()
@@ -181,7 +261,14 @@ impl GraphLanes {
             incoming,
             joins,
             parent_lanes,
+            colours_in,
+            colours_out,
+            node_colour,
         }
+    }
+
+    fn colour_of(&self, lane: usize) -> usize {
+        self.colours.get(lane).copied().unwrap_or(0)
     }
 
     /// The lanes that currently carry a line; a held trunk lane carries none.
@@ -210,6 +297,9 @@ impl GraphLanes {
             self.lanes.resize(lane + 1, None);
         }
         self.lanes[lane] = expected;
+        if self.colours.len() < self.lanes.len() {
+            self.colours.resize(self.lanes.len(), 0);
+        }
     }
 
     /// Forget trailing lanes that no longer expect anything.
@@ -391,5 +481,48 @@ mod tests {
             }
             assert_eq!(rows, expected, "a page boundary at {boundary} is invisible");
         }
+    }
+
+    /// A branch's colour comes from its ref name, not from the lane it was
+    /// given, so reading the same refs in another order paints them the same.
+    #[test]
+    fn a_branch_keeps_its_colour_whatever_order_the_tips_are_walked_in() {
+        let a = "refs/heads/agent/parser";
+        let b = "refs/heads/agent/lexer";
+        let mut forward = GraphLanes::new();
+        let first = forward.push_refs("a1", &parents(&["r"]), &[a]);
+        let second = forward.push_refs("b1", &parents(&["r"]), &[b]);
+        let mut backward = GraphLanes::new();
+        let first_back = backward.push_refs("b1", &parents(&["r"]), &[b]);
+        let second_back = backward.push_refs("a1", &parents(&["r"]), &[a]);
+
+        assert_ne!(first.node_lane(), second_back.node_lane());
+        assert_eq!(first.node_colour(), second_back.node_colour());
+        assert_eq!(second.node_colour(), first_back.node_colour());
+        assert_eq!(first.node_colour(), ref_colour(a));
+        assert_eq!(second.node_colour(), ref_colour(b));
+    }
+
+    /// A branch and its remote-tracking twin are one branch to the eye.
+    #[test]
+    fn a_remote_twin_has_the_colour_of_its_local_branch() {
+        assert_eq!(
+            ref_colour("refs/heads/feature/x"),
+            ref_colour("refs/remotes/origin/feature/x")
+        );
+    }
+
+    /// A line keeps its colour down the list, through commits that carry other
+    /// refs, and a merging branch's edge keeps the colour it was drawn in.
+    #[test]
+    fn a_line_keeps_the_colour_it_started_with() {
+        let mut lanes = GraphLanes::new();
+        let tip = lanes.push_refs("t", &parents(&["m"]), &["refs/heads/topic"]);
+        let middle = lanes.push_refs("m", &parents(&["r"]), &["refs/heads/other"]);
+        let root = lanes.push_refs("r", &parents(&[]), &[]);
+        assert_eq!(tip.colour_out(0), ref_colour("refs/heads/topic"));
+        assert_eq!(middle.colour_in(0), tip.node_colour());
+        assert_eq!(middle.node_colour(), tip.node_colour());
+        assert_eq!(root.node_colour(), tip.node_colour());
     }
 }
