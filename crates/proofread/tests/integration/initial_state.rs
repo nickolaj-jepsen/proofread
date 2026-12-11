@@ -107,6 +107,8 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 // button for it: the palette and Ctrl-O are its other ways.
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
+                // A repository on another host is the repository's second way.
+                "Remote repository…".to_owned(),
                 // The title bar's review picker, where a pull request is
                 // reviewed by its address and two branches are compared.
                 "Switch review".to_owned(),
