@@ -204,8 +204,10 @@ fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
 /// next file come up. Coverage is showing first, so the command is on offer and
 /// the panel has a total to report.
 fn mark_reviewed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    // The progress footer only appears after the first mark. Wait for a file
+    // control instead, so the very first mark can be made.
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-files-coverage").is_some()
+        !window.find_all_by_label("Reviewed").is_empty()
     });
     support::run_command_via(cx, handle, "Mark the file Reviewed and go to the next");
     cx.run_until_parked();
