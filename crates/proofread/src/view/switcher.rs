@@ -714,9 +714,55 @@ impl Proofread {
 fn known_location(known: &KnownReview) -> Option<RepositoryLocation> {
     let worktree = known.worktree.as_deref()?;
     let repository = match known.review.subject() {
-        SavedSubject::Branch(branch) => branch.repository.as_str(),
-        // A pull request's checkout is a local one, found by its address.
-        SavedSubject::PullRequest(_) => "",
+        SavedSubject::Branch(branch) => branch.repository.clone(),
+        // A pull request's record keeps no repository identity, only the host
+        // its checkout is on, so the identity is that host's.
+        SavedSubject::PullRequest(_) => known
+            .host
+            .as_deref()
+            .map_or_else(String::new, |host| format!("ssh://{host}/")),
     };
-    RepositoryLocation::saved(repository, known.host.as_deref(), worktree)
+    RepositoryLocation::saved(&repository, known.host.as_deref(), worktree)
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+    use proofread_workspace_store::{SavedPlace, SavedPullRequest, SavedReview};
+
+    fn pull_request_record(host: Option<&str>) -> KnownReview {
+        KnownReview {
+            review: SavedReview::new(
+                SavedSubject::PullRequest(SavedPullRequest {
+                    provider: "github".to_owned(),
+                    address: "https://github.com/o/r/pull/1".to_owned(),
+                    title: "A change".to_owned(),
+                    base: "a".to_owned(),
+                    head: "b".to_owned(),
+                    draft_source: "forge/github".to_owned(),
+                    draft_review: "o/r#1".to_owned(),
+                }),
+                SavedPlace::default(),
+            )
+            .expect("a review"),
+            worktree: Some(std::path::PathBuf::from("/srv/app")),
+            host: host.map(str::to_owned),
+            touched: 1,
+            work: true,
+            unsent: 0,
+            sent: false,
+            covered: None,
+            unopenable: None,
+        }
+    }
+
+    /// The picker places a pull request's checkout on its host, as startup does.
+    #[test]
+    fn a_pull_request_record_with_a_host_keeps_its_host() {
+        let remote = known_location(&pull_request_record(Some("dev"))).expect("a location");
+        assert_eq!(remote.host(), Some("dev"));
+        assert_eq!(remote.path(), std::path::Path::new("/srv/app"));
+        let local = known_location(&pull_request_record(None)).expect("a location");
+        assert_eq!(local.host(), None);
+    }
 }
