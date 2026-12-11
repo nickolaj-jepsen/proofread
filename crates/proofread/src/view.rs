@@ -69,6 +69,7 @@ use proofread_workspace_store::{SavedRepository, SavedWorkspace, SavedWorktree};
 mod analyzers;
 mod column;
 mod commands;
+mod commit_page;
 mod commits;
 mod composer;
 mod coverage;
@@ -5429,8 +5430,20 @@ impl Proofread {
                     .min_w_0()
                     .min_h_0()
                     .children(self.render_resume_notice(window, cx))
-                    .child(self.render_metadata(&entry, cx))
-                    .child(self.comparison_region(window))
+                    .map(|column| {
+                        let header = self.render_metadata(&entry, cx);
+                        let comparison = self.comparison_region(window);
+                        if let SelectedEntry::Local(commit) = &entry {
+                            column.child(commit_page::CommitPage {
+                                id: commit.metadata().id().to_owned(),
+                                header,
+                                comparison: comparison.into_any_element(),
+                                detail: self.detail.clone(),
+                            })
+                        } else {
+                            column.child(header).child(comparison)
+                        }
+                    })
                     // The plugin is an independent bounded region: approving one
                     // adds it below the comparison rather than replacing it.
                     .child(self.plugin_slot.clone())
@@ -6535,8 +6548,7 @@ struct CommitCommands {
 ///
 /// It is the same band the sample review uses — identity, attribution, subject,
 /// full message, and the explicit comparison target — so both sources read
-/// alike. A long message scrolls inside the band rather than clipping the
-/// comparison below it.
+/// alike. The whole band scrolls away above the comparison.
 ///
 /// A commit with more than one parent also offers the parent choices here: the
 /// target line above them names the comparison being shown, the one being
@@ -6592,9 +6604,6 @@ fn render_commit_metadata(
         .flex_col()
         .gap_1()
         .py_1()
-        // Grow with the wrapped text, not the number of newlines in the
-        // source. Only the message gives way when the diff needs the space.
-        .when(!body.is_empty(), |band| band.max_h(gpui_kit::relative(0.4)))
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -6758,33 +6767,18 @@ fn render_commit_metadata(
         );
     if !body.is_empty() {
         band = band.child(
-            div()
-                .id("proofread-commit-message-region")
-                .test_support()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .mt_1()
-                .child(
-                    div()
-                        .h_auto()
-                        .w_full()
-                        .px(review_header::HEADER_INSET)
-                        .child(
-                            div()
-                                .id("proofread-commit-message")
-                                .role(Role::Label)
-                                .test_support()
-                                .aria_label(body.to_owned())
-                                .max_w(rems(60.))
-                                .whitespace_normal()
-                                .text_base()
-                                .text_color(cx.theme().foreground)
-                                .child(body.to_owned()),
-                        )
-                        .overflow_y_scrollbar()
-                        .id(format!("commit-message-scroll/{}", metadata.id())),
-                ),
+            div().px(review_header::HEADER_INSET).mt_1().child(
+                div()
+                    .id("proofread-commit-message")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(body.to_owned())
+                    .max_w(rems(60.))
+                    .whitespace_normal()
+                    .text_base()
+                    .text_color(cx.theme().foreground)
+                    .child(body.to_owned()),
+            ),
         );
     }
     if description.parents().len() > 1 {

@@ -1411,6 +1411,17 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     .expect("the fifth parent's choice");
 }
 
+// Return to the commit's controls without moving the reading position inside
+// the diff. The file toolbar stays reachable when the message is offscreen.
+fn reveal_commit_header(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.scroll(
+        "proofread-detail-caption",
+        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), window.viewport_size().height)),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
 #[gpui_kit::test]
 fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
     cx: &mut TestAppContext,
@@ -1453,6 +1464,7 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
     // already current — is not a new comparison. It must not reset the region,
     // drop the file selection, or restart the read.
     cx.update_window(handle, |_, window, cx| {
+        reveal_commit_header(window, cx);
         window.click(
             proofread::identity::parent_choice(&row, &merged.parents()[0].to_string()),
             cx,
@@ -3908,6 +3920,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
     // The second parent is a different comparison: it starts at its own first
     // file rather than inheriting the other baseline's second one.
     cx.update_window(handle, |_, window, cx| {
+        reveal_commit_header(window, cx);
         window.click(choice(&parents[1]), cx);
     })
     .expect("choose the second parent");
@@ -3938,6 +3951,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
     // Each baseline returns to its own file: the parent that was left on file
     // 2 lands on file 2, the one left on file 3 lands on file 3.
     cx.update_window(handle, |_, window, cx| {
+        reveal_commit_header(window, cx);
         window.click(choice(&parents[0]), cx);
     })
     .expect("choose the first parent again");
@@ -3954,6 +3968,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
             Some("File 2 of 3"),
             "the commit's own comparison keeps its own place"
         );
+        reveal_commit_header(window, cx);
         window.click(choice(&parents[1]), cx);
     })
     .expect("back to the second parent");
@@ -6067,77 +6082,110 @@ fn the_commit_header_is_two_lines_with_the_time_relative_and_the_date_in_its_nam
 }
 
 #[gpui_kit::test]
-fn the_commit_message_fits_its_text_then_scrolls_without_moving_the_comparison(
-    cx: &mut TestAppContext,
-) {
+fn the_commit_header_scrolls_away_and_returns_above_the_diff(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
-    // One source line can wrap onto many more lines than a hard-wrapped body.
-    let long = fixture.commit(
+    let first = fixture.commit(
         &format!(
-            "Long paragraph\n\n{}",
-            "Some context for this change. ".repeat(300)
+            "First commit\n\n{}",
+            "A long paragraph in the commit message. ".repeat(300)
         ),
         &[("note", "before")],
     );
+    let changes = (0..100).map(|i| format!("Line {i}\n")).collect::<String>();
     fixture.commit(
         "Explain the change\n\nFirst line\nSecond line\nThird line\nFourth line\nLast line",
-        &[("note", "after")],
+        &[("note", &changes)],
     );
     let handle = open_proofread(cx);
-    cx.simulate_window_resize(handle, gpui_kit::size(px(1120.), px(760.)));
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path())
     })
     .expect("open the repository");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-commit-message").is_some()
+        window.try_find("diff-body").is_some()
     });
+    let wheel = |cx: &mut TestAppContext, dy| {
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(dy))),
+                cx,
+            );
+        })
+        .expect("wheel over the diff");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render after scrolling");
+    };
+    let header = "proofread-commit-metadata";
+    let page = "proofread-commit-page";
+    wheel(cx, -500.);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.find(header).bounds().bottom() <= window.find(page).bounds().top(),
+            "the whole header leaves the pane"
+        );
+        assert_eq!(
+            window.find("proofread-comparison-region").bounds().top(),
+            window.find(page).bounds().top()
+        );
+    })
+    .expect("the diff owns the pane");
+    wheel(cx, -500.);
+    wheel(cx, 50.);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.find(header).bounds().bottom() <= window.find(page).bounds().top(),
+            "scrolling within the patch does not reopen the header"
+        );
+    })
+    .expect("read within the patch");
+    for _ in 0..3 {
+        wheel(cx, 5000.);
+    }
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find(header).bounds().top(),
+            window.find(page).bounds().top(),
+            "the header returns at the top"
+        );
+    })
+    .expect("read the message again");
+    wheel(cx, -500.);
     cx.update_window(handle, |_, window, cx| {
-        let viewport = window.find("proofread-commit-message-region").bounds();
-        let text = window.find("proofread-commit-message").bounds();
-        assert_eq!(text.top(), viewport.top());
-        assert_eq!(text.bottom(), viewport.bottom(), "five lines fit exactly");
-        assert_eq!(
-            text.left(),
-            window.find("proofread-commit-subject").bounds().left()
-        );
-        assert_eq!(
-            viewport.right(),
-            window.find("proofread-commit-metadata").bounds().right()
-        );
         window.click(
-            history_identity::commit_row(&proofread_git_comparison(&long)),
+            history_identity::commit_row(&proofread_git_comparison(&first)),
             cx,
         );
     })
-    .expect("select the long message");
+    .expect("select a different commit");
     settle_until(cx, handle, |window, _| {
-        window.find("proofread-commit-subject").label() == Some("Long paragraph")
+        window.find("proofread-commit-subject").label() == Some("First commit")
     });
     cx.update_window(handle, |_, window, cx| {
-        let region = "proofread-commit-message-region";
-        let viewport = window.find(region).bounds();
-        let text = window.find("proofread-commit-message").bounds();
-        let diff = window.find("proofread-comparison-region").bounds();
-        assert!(text.size.height > viewport.size.height);
+        let viewport = window.find(page).bounds();
+        let intro = window.find(header).bounds();
+        assert_eq!(
+            intro.top(),
+            viewport.top(),
+            "the next commit starts at its header"
+        );
         assert!(
-            diff.size.height > viewport.size.height
-                && diff.bottom() <= window.viewport_size().height
+            intro.size.height > viewport.size.height,
+            "the long message is not clipped to a preview"
         );
         window.scroll(
-            region,
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -text.size.height)),
+            page,
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -intro.size.height)),
             cx,
         );
         window.render_frame(cx);
-        let end = window.find("proofread-commit-message").bounds();
-        assert!(
-            end.top() < text.top() && (end.bottom() - viewport.bottom()).abs() <= px(2.),
-            "the end of the paragraph can be read: {end:?} in {viewport:?}"
+        assert_eq!(
+            window.find("proofread-comparison-region").bounds().top(),
+            viewport.top()
         );
-        assert_eq!(window.find("proofread-comparison-region").bounds(), diff);
     })
-    .expect("read to the end of the message");
+    .expect("read through a long message into the diff");
 }
 
 #[gpui_kit::test]
