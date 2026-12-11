@@ -14,9 +14,9 @@ use std::task::{Poll, Waker};
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
-    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
-    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
-    RepositoryOpen,
+    BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
+    FileHistoryPage, FileHistoryPath, HistoryPage, HistoryScope, NavigationCatalog, Nearby,
+    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_client::{
     Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
@@ -194,18 +194,67 @@ impl RepositoryHost {
         }
     }
 
-    pub(crate) fn read_history_at(
+    /// One page of the history `scope` names: a ref's own commits, or the
+    /// graph of the tips that are not hidden. The hidden refs are sent with
+    /// every page, the first and each load-more alike, so a remote host walks
+    /// the same graph this one would.
+    pub(crate) fn read_history_scoped(
         &self,
         path: &Path,
-        target: Option<&str>,
+        scope: HistoryScope<'_>,
         after: Option<&str>,
         limit: usize,
     ) -> Result<HistoryPage, Problem> {
         match self {
-            Self::Local => proofread_git::read_history_at(path, target, after, limit),
+            Self::Local => proofread_git::read_history_at(path, scope, after, limit),
             Self::Remote { hosts, alias } => {
-                hosts.read_history_at(alias, path, target, after, limit)
+                hosts.read_history_scoped(alias, path, scope, after, limit)
             }
+        }
+    }
+
+    /// `proofread_git::read_new_since`: how `tip` compares with the head of an
+    /// earlier review (`was`).
+    pub(crate) fn read_new_since(
+        &self,
+        path: &Path,
+        was: &str,
+        tip: &str,
+    ) -> Result<NewSince, Problem> {
+        match self {
+            Self::Local => proofread_git::read_new_since(path, was, tip),
+            Self::Remote { hosts, alias } => hosts.read_new_since(alias, path, was, tip),
+        }
+    }
+
+    /// `proofread_git::read_commit_holding`: which of `branches` hold
+    /// `commit`, and how each stands against `default`.
+    pub(crate) fn read_commit_holding(
+        &self,
+        path: &Path,
+        commit: &str,
+        branches: &[RefTip],
+        default: Option<&RefTip>,
+    ) -> Result<CommitHolding, Problem> {
+        match self {
+            Self::Local => proofread_git::read_commit_holding(path, commit, branches, default),
+            Self::Remote { hosts, alias } => {
+                hosts.read_commit_holding(alias, path, commit, branches, default)
+            }
+        }
+    }
+
+    /// `proofread_git::commits_between`: how many commits `tip` reaches that
+    /// `base` does not.
+    pub(crate) fn commits_between(
+        &self,
+        path: &Path,
+        base: &str,
+        tip: &str,
+    ) -> Result<usize, Problem> {
+        match self {
+            Self::Local => proofread_git::commits_between(path, base, tip),
+            Self::Remote { hosts, alias } => hosts.commits_between(alias, path, base, tip),
         }
     }
 

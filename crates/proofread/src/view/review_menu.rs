@@ -1405,10 +1405,23 @@ pub(super) fn covered(rows: &[HistoryEntry], base: &str, head: &str) -> HashSet<
 /// repository, commit or set of branches makes it stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HoldingKey {
+    /// The repository the commit was looked up in, as its identity names it:
+    /// the same path on another host is another repository, and its answer is
+    /// its own.
+    repository: String,
     path: std::path::PathBuf,
     commit: String,
     branches: Vec<RefTip>,
     default: Option<RefTip>,
+}
+
+impl HoldingKey {
+    /// Whether this read is of `commit` in `repository`. A commit id says
+    /// nothing about which repository answered for it, so a repository that
+    /// is no longer open never lends its branches to the one that is.
+    fn is_of(&self, repository: Option<&str>, commit: &str) -> bool {
+        self.commit == commit && Some(self.repository.as_str()) == repository
+    }
 }
 
 /// How many commits' reads are kept.
@@ -1419,6 +1432,36 @@ const HOLDING_KEPT: usize = 16;
 pub(super) enum PullAhead {
     Reading { _task: Task<()> },
     Known(Option<(usize, usize)>),
+}
+
+/// What one count of a pull request's head against a tip was read in: the same
+/// commit ids in another repository are another repository's answer.
+///
+/// A commit id is unique but its presence is not: a repository reached over
+/// ssh may have the pull request's head (`Known(Some(..))`) where the clone on
+/// this machine does not (`Known(None)`), so a count read in one must never
+/// answer for the other. The repository is its identity, `ssh://host/path` for
+/// a repository on another host, so switching hosts never carries the last
+/// host's miss — or its count — across.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PullAheadKey {
+    /// The repository the count was read in, as its identity names it.
+    repository: String,
+    /// The pull request's head.
+    head: String,
+    /// The tip the head is compared with.
+    tip: String,
+}
+
+impl PullAheadKey {
+    /// The count of `head` against `tip` in `repository`.
+    fn of(repository: &str, head: &str, tip: &str) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            head: head.to_owned(),
+            tip: tip.to_owned(),
+        }
+    }
 }
 
 /// The first seven characters of a commit id.
@@ -1452,12 +1495,14 @@ impl Proofread {
     /// graph does not show it. `None` when it is shown, or when no branch is
     /// known to hold it.
     pub(super) fn hiding_refs(&self, commit: &str, cx: &App) -> Option<Vec<String>> {
-        let hidden = self.local.read(cx).hidden_refs();
+        let local = self.local.read(cx);
+        let hidden = local.hidden_refs();
+        let repository = local.summary().map(|summary| summary.id().as_str());
         let holding = self
             .holding
             .iter()
             .rev()
-            .find(|read| read.key.commit == commit)?
+            .find(|read| read.key.is_of(repository, commit))?
             .result
             .as_ref()?
             .as_ref()
@@ -1510,7 +1555,10 @@ impl Proofread {
             .holding
             .iter()
             .rev()
-            .find(|read| read.key.commit == commit)
+            .find(|read| {
+                read.key
+                    .is_of(local.summary().map(|summary| summary.id().as_str()), commit)
+            })
             .and_then(|read| Some((&read.key, read.result.as_ref()?)));
         let holding = read.map(|(key, result)| match result {
             Ok(holding) => Holding {
@@ -1579,10 +1627,12 @@ impl Proofread {
     pub(super) fn range_on(&self, newest: &str, cx: &App) -> Result<Option<String>, String> {
         let state = self.review_menu_state_without_range(newest, cx);
         let Some(holding) = state.holding else {
+            let local = self.local.read(cx);
+            let repository = local.summary().map(|summary| summary.id().as_str());
             let reading = self
                 .holding
                 .iter()
-                .any(|read| read.key.commit == newest && read.result.is_none());
+                .any(|read| read.result.is_none() && read.key.is_of(repository, newest));
             return if reading {
                 Err(LOOKING_FOR_BRANCH.to_owned())
             } else {
@@ -1613,7 +1663,18 @@ impl Proofread {
             .iter()
             .find(|tip| tip.name() == name)
             .cloned();
-        let hidden = self.local.read(cx).hidden_refs().contains(name);
+        let (hidden, remote) = {
+            let opened = self.local.read(cx);
+            (
+                opened.hidden_refs().contains(name),
+                // A repository on another host is read-only for now: its Check
+                // out is shown with the reason instead of being choosable, the
+                // same one the Check out branch command gives.
+                // `LocalGit::checkout` refuses it too, so a stale menu can
+                // never start one.
+                opened.host().is_remote(),
+            )
+        };
         let display = tip
             .as_ref()
             .map_or_else(|| name.to_owned(), RefTip::display);
@@ -1637,7 +1698,9 @@ impl Proofread {
             part: "check-out",
             label: "Check out".to_owned(),
             key: None,
-            action: if !local {
+            action: if remote {
+                Err(crate::host::CHECKOUT_NOT_REMOTE.to_owned())
+            } else if !local {
                 Err("Only a local branch can be checked out".to_owned())
             } else if checked_out {
                 Err("It is already checked out".to_owned())
@@ -1679,13 +1742,28 @@ impl Proofread {
 
     /// What the menu says of a pull request whose head is not the local tip:
     /// how many commits each has that the other lacks, counted off the
-    /// interface's thread and kept for the session.
+    /// interface's thread and kept for the session, in the repository it was
+    /// counted in.
     fn pull_note(&mut self, pull: &PullFound, tip: &str, cx: &mut Context<Self>) -> PullNote {
         let Some(head) = pull.head.as_deref().filter(|head| *head != tip) else {
             return PullNote::None;
         };
-        let key = (head.to_owned(), tip.to_owned());
         let at = format!("#{} is at {}", pull.number, short_id(head));
+        // The repository is read once, before the cache is asked: a count of
+        // another repository is never the answer here, and neither is its
+        // miss. Its host and path are chosen with it, once for this request.
+        let (repository, path, host) = {
+            let local = self.local.read(cx);
+            let Some(summary) = local.summary() else {
+                return PullNote::None;
+            };
+            (
+                summary.id().as_str().to_owned(),
+                summary.path().to_path_buf(),
+                local.host().clone(),
+            )
+        };
+        let key = PullAheadKey::of(&repository, head, tip);
         match self.pull_ahead.get(&key) {
             Some(PullAhead::Known(Some((ahead, behind)))) => {
                 return PullNote::Says(match (ahead, behind) {
@@ -1704,27 +1782,22 @@ impl Proofread {
             Some(PullAhead::Reading { .. }) => return PullNote::Reading,
             None => {}
         }
-        let Some(path) = self
-            .local
-            .read(cx)
-            .summary()
-            .map(|summary| summary.path().to_path_buf())
-        else {
-            return PullNote::None;
-        };
         let asked = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let counts = cx
                 .background_spawn({
-                    let (head, tip) = asked.clone();
+                    let (head, tip) = (asked.head.clone(), asked.tip.clone());
                     async move {
-                        let ahead = proofread_git::commits_between(&path, &head, &tip).ok()?;
-                        let behind = proofread_git::commits_between(&path, &tip, &head).ok()?;
+                        let ahead = host.commits_between(&path, &head, &tip).ok()?;
+                        let behind = host.commits_between(&path, &tip, &head).ok()?;
                         Some((ahead, behind))
                     }
                 })
                 .await;
             this.update(cx, |this, cx| {
+                // The answer lands under the repository it was counted in, so
+                // a read still in flight while the reviewer moves to another
+                // repository never answers for that one.
                 this.pull_ahead.insert(asked, PullAhead::Known(counts));
                 cx.notify();
             })
@@ -1986,11 +2059,13 @@ impl Proofread {
         let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
             return;
         };
+        let host = local.host().clone();
         let default = catalog
             .default_branch()
             .and_then(|name| catalog.refs().iter().find(|tip| tip.name() == name))
             .cloned();
         let key = HoldingKey {
+            repository: summary.id().as_str().to_owned(),
             path: summary.path().to_path_buf(),
             commit: commit.to_owned(),
             branches: catalog
@@ -2009,8 +2084,10 @@ impl Proofread {
         }
         // A commit read again (the branches moved) replaces its old read; the
         // reads of the last few commits are kept, so pointing at other rows
-        // does not lose the commit on screen's.
-        self.holding.retain(|read| read.key.commit != key.commit);
+        // does not lose the commit on screen's. A read of another repository
+        // is let go: it can never answer for this one.
+        self.holding
+            .retain(|read| read.key.repository != key.repository || read.key.commit != key.commit);
         while self.holding.len() >= HOLDING_KEPT {
             self.holding.remove(0);
         }
@@ -2019,7 +2096,7 @@ impl Proofread {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    proofread_git::read_commit_holding(
+                    host.read_commit_holding(
                         &asked.path,
                         &asked.commit,
                         &asked.branches,
@@ -2112,6 +2189,38 @@ mod tests {
         assert!(cut.contains('\u{2026}'));
         // Characters, not bytes: no name is cut inside one.
         assert_eq!(middle("\u{202e}gnp.exe\u{202c}-xxxx", 8).chars().count(), 8);
+    }
+
+    /// A pull request's count is the repository's answer: a miss on this
+    /// machine's clone is not a miss on the host, which may have the head.
+    #[test]
+    fn a_count_read_in_one_repository_is_not_reused_in_another() {
+        let mut counts: HashMap<PullAheadKey, PullAhead> = HashMap::new();
+        let head = "a".repeat(40);
+        let tip = "b".repeat(40);
+        let here = PullAheadKey::of("/srv/app/.git", &head, &tip);
+        let on_the_host = PullAheadKey::of("ssh://dev/srv/app/.git", &head, &tip);
+        assert_ne!(
+            here, on_the_host,
+            "the same path on another host is another"
+        );
+        // This machine's clone does not have the pull request's head at all.
+        counts.insert(here.clone(), PullAhead::Known(None));
+        assert!(matches!(counts.get(&here), Some(PullAhead::Known(None))));
+        assert!(
+            !counts.contains_key(&on_the_host),
+            "the host's count is not yet read, so the miss is not reused there"
+        );
+        // The host has it, and its own count lands under its own key.
+        counts.insert(on_the_host.clone(), PullAhead::Known(Some((3, 0))));
+        assert!(matches!(
+            counts.get(&on_the_host),
+            Some(PullAhead::Known(Some((3, 0))))
+        ));
+        assert!(
+            matches!(counts.get(&here), Some(PullAhead::Known(None))),
+            "and neither answer borrows the other repository's"
+        );
     }
 
     /// A failed read of a commit that is not on screen does not know its

@@ -11,6 +11,8 @@ use proofread_git::{NewSince, RefKind, RefTip};
 use proofread_review_index::KnownReview;
 use proofread_workspace_store::{SavedBranch, SavedSubject};
 
+use crate::host::RepositoryHost;
+
 use super::*;
 
 /// Which review *New since your last review* updates.
@@ -52,6 +54,10 @@ struct LastReview {
 /// What one read was made from: a different tip or head makes it stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SinceKey {
+    /// The repository the branch is in. The same path on another host is
+    /// another repository, and its branches' counts are its own: a count read
+    /// on one host is never shown for the other.
+    repository: String,
     path: std::path::PathBuf,
     branch: String,
     tip: String,
@@ -61,7 +67,7 @@ struct SinceKey {
 impl SinceKey {
     /// Whether `other` is about the same branch of the same repository.
     fn same_branch(&self, other: &SinceKey) -> bool {
-        self.path == other.path && self.branch == other.branch
+        self.repository == other.repository && self.branch == other.branch
     }
 }
 
@@ -174,12 +180,14 @@ fn is_branch(tip: &RefTip) -> bool {
 }
 
 /// Read, on the background executor, how far `key`'s tip is past its head.
-fn read_since(key: SinceKey, cx: &mut Context<Proofread>) -> Task<()> {
+/// `host` is where the repository lives, chosen once for this read: the same
+/// call reads this machine or asks another host.
+fn read_since(key: SinceKey, host: RepositoryHost, cx: &mut Context<Proofread>) -> Task<()> {
     let answered = key.clone();
     cx.spawn(async move |this, cx| {
         let result = cx
             .background_spawn(async move {
-                proofread_git::read_new_since(&key.path, &key.last.head, &key.tip)
+                host.read_new_since(&key.path, &key.last.head, &key.tip)
                     .map_err(|problem| problem.message().to_owned())
             })
             .await;
@@ -212,6 +220,7 @@ impl Proofread {
         };
         let repository = summary.id().as_str().to_owned();
         let path = summary.path().to_path_buf();
+        let host = local.host().clone();
         let unchanged = self.since.inputs.as_ref().is_some_and(|inputs| {
             inputs.path == path
                 && inputs.repository == repository
@@ -228,6 +237,7 @@ impl Proofread {
             .filter(|tip| is_branch(tip))
             .filter_map(|tip| {
                 Some(SinceKey {
+                    repository: repository.clone(),
                     path: path.clone(),
                     branch: tip.name().to_owned(),
                     tip: tip.oid().to_owned(),
@@ -256,10 +266,10 @@ impl Proofread {
                 Some(at) if self.since.reads[at].key == key => {}
                 Some(at) => {
                     self.since.reads[at].key = key.clone();
-                    self.since.reads[at].task = Some(read_since(key, cx));
+                    self.since.reads[at].task = Some(read_since(key, host.clone(), cx));
                 }
                 None => {
-                    let task = read_since(key.clone(), cx);
+                    let task = read_since(key.clone(), host.clone(), cx);
                     self.since.reads.push(SinceRead {
                         key,
                         task: Some(task),
@@ -356,11 +366,11 @@ impl Proofread {
     /// The read of `branch` in the open repository.
     fn since_read(&self, branch: &str, cx: &App) -> Option<&SinceRead> {
         let local = self.local.read(cx);
-        let path = local.summary()?.path();
+        let repository = local.summary()?.id().as_str();
         self.since
             .reads
             .iter()
-            .find(|read| read.key.path == path && read.key.branch == branch)
+            .find(|read| read.key.repository == repository && read.key.branch == branch)
     }
 
     /// What `branch` (a full reference name) gained since the review of it
@@ -419,13 +429,13 @@ impl Proofread {
     /// tip and review as they are now: what the Review menu offers.
     pub(super) fn all_since(&self, cx: &App) -> Vec<Since> {
         let local = self.local.read(cx);
-        let Some(path) = local.summary().map(|summary| summary.path()) else {
+        let Some(repository) = local.summary().map(|summary| summary.id().as_str()) else {
             return Vec::new();
         };
         self.since
             .reads
             .iter()
-            .filter(|read| read.key.path == path && read.current())
+            .filter(|read| read.key.repository == repository && read.current())
             .filter_map(SinceRead::since)
             .collect()
     }

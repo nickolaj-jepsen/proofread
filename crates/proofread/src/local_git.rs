@@ -692,6 +692,7 @@ impl LocalGit {
             let page = cx
                 .background_spawn(async move {
                     read_page(
+                        &host,
                         &path,
                         requested.as_deref(),
                         &hidden,
@@ -956,6 +957,9 @@ impl LocalGit {
                     // the caller reports why instead of inventing rows.
                     let page = match &opened {
                         RepositoryOpen::Ready(_) | RepositoryOpen::Unborn(_) => Some(read_page(
+                            // A checkout is written on this machine only, so
+                            // the refresh it triggers reads this machine.
+                            &RepositoryHost::Local,
                             &path,
                             scope.as_deref(),
                             &hidden,
@@ -1659,7 +1663,14 @@ impl LocalGit {
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    read_page(&path, target.as_deref(), &hidden, after.as_deref(), limit)
+                    read_page(
+                        &host,
+                        &path,
+                        target.as_deref(),
+                        &hidden,
+                        after.as_deref(),
+                        limit,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1974,8 +1985,11 @@ impl LocalGit {
 }
 
 /// Read one page of the inspected ref's history, or of the graph the tips that
-/// are not hidden reach.
+/// are not hidden reach. `host` is where the repository lives, chosen once for
+/// this read: the same call reads this machine or asks another host, and the
+/// hidden refs are sent with every page, the first and each load-more alike.
 fn read_page(
+    host: &RepositoryHost,
     path: &Path,
     target: Option<&str>,
     hidden: &HiddenRefs,
@@ -1986,7 +2000,7 @@ fn read_page(
         Some(name) => HistoryScope::Ref(name),
         None => HistoryScope::Visible { hidden },
     };
-    proofread_git::read_history_at(path, scope, after, limit)
+    host.read_history_scoped(path, scope, after, limit)
 }
 
 /// The next row of the graph for `entry`: a line that starts at it is coloured

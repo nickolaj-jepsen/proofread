@@ -495,8 +495,11 @@ pub struct Proofread {
     /// The pull request found for a branch this session, by provider,
     /// repository and branch.
     pull_answers: HashMap<(String, String, String), review_menu::PullLook>,
-    /// How pull requests' heads and local tips differ, by head and tip.
-    pull_ahead: HashMap<(String, String), review_menu::PullAhead>,
+    /// How pull requests' heads and local tips differ, by the repository the
+    /// count was read in, the head and the tip: the same commit ids are not
+    /// there in every clone, so a repository on another host answers for
+    /// itself alone.
+    pull_ahead: HashMap<review_menu::PullAheadKey, review_menu::PullAhead>,
     /// Where a range of commits selected in the history starts; it ends at
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
