@@ -498,6 +498,9 @@ pub struct Proofread {
     /// Where a range of commits selected in the history starts; it ends at
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
+    /// The range's review the main area shows or is reading under the
+    /// range's summary, in place of the commit the range ends on.
+    range_diff: Option<BranchRequest>,
     /// What each branch with a reviewed history gained since that review.
     since: review_since::SinceReads,
     /// What the selected history row holds, so the keyboard can be put inside
@@ -859,6 +862,7 @@ impl Proofread {
             holding: Vec::new(),
             pull_answers: HashMap::new(),
             range_anchor: None,
+            range_diff: None,
             since: review_since::SinceReads::default(),
             row_menu_focus: cx.focus_handle(),
             pill_focus: HashMap::new(),
@@ -1743,6 +1747,7 @@ impl Proofread {
                 // refused an answer for a parent that was replaced.
                 if self.active != Some(ActiveSource::Local)
                     || self.selected.as_ref() != Some(&commit)
+                    || self.range_diff.is_some()
                 {
                     return;
                 }
@@ -1769,6 +1774,15 @@ impl Proofread {
                 // replace what the detail holds: an answer for another pair of
                 // revisions, or another mode, is dropped.
                 let Some(branch) = self.review.branch.as_mut() else {
+                    // Outside a review, the one branch comparison shown is a
+                    // range's, under its summary.
+                    if self.range_diff.as_ref() == Some(&request) {
+                        let shown = review.comparison().clone();
+                        self.detail.update(cx, |detail, cx| {
+                            detail.show_prepared(&shown, *presentation, cx)
+                        });
+                        cx.notify();
+                    }
                     return;
                 };
                 // With the scope on, the review's own comparison is read
@@ -1796,6 +1810,11 @@ impl Proofread {
             }
             LocalGitEvent::BranchPreparationFailed { request, message } => {
                 let Some(branch) = self.review.branch.as_mut() else {
+                    if self.range_diff.as_ref() == Some(&request) {
+                        self.detail
+                            .update(cx, |detail, cx| detail.show_problem(message, cx));
+                        cx.notify();
+                    }
                     return;
                 };
                 if branch.shown_request() != request && !branch.awaits_own(&request) {
@@ -1861,7 +1880,13 @@ impl Proofread {
                     // old context and is simply asked for again.
                     self.start_branch(request, since, cx);
                 } else if let Some(selected) = self.selected.clone() {
-                    if still_listed {
+                    if still_listed
+                        && self.range_diff.take().is_some()
+                        && self.range_diff_request(cx).is_some()
+                    {
+                        // A range is still selected: its diff is read again.
+                        self.sync_range_diff(cx);
+                    } else if still_listed {
                         // The selection is still a commit of the rows shown. The
                         // owner dropped the prepared comparison with the old
                         // context, so it is requested again from the actual
@@ -2197,6 +2222,7 @@ impl Proofread {
         }
         let id = review.shown_request().comparison_id();
         self.selected = Some(id.clone());
+        self.range_diff = None;
         self.review.leave_group();
         self.review.branch = Some(review);
         self.detail
@@ -2366,6 +2392,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.selected = Some(commit.clone());
+        self.range_diff = None;
         self.review.leave_group();
         self.local_description = None;
         self.local_outcome = None;

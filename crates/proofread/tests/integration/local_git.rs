@@ -5079,7 +5079,7 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
             .try_find("proofread-range-review")
             .is_some_and(|button| button.disabled() != Some(true))
     });
-    cx.update_window(handle, |_, window, cx| {
+    cx.update_window(handle, |_, window, _| {
         // The main area sums the range up in place of one commit's header:
         // what the review will be called, its commits, and the button that
         // starts it, at the header's trailing edge.
@@ -5130,6 +5130,23 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
             range_label(window, "proofread-range-status").as_deref(),
             Some("3 selected \u{b7} Esc clears")
         );
+    })
+    .expect("the range's summary");
+    // Under the summary is the range's combined diff, what its review will
+    // show: from the oldest commit's parent to the newest, not the commit
+    // the selection ends on.
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-range-totals").is_some()
+    });
+    let preview = cx
+        .update_window(handle, |_, window, _| {
+            assert_eq!(range_files(window), ["one.txt", "three.txt", "two.txt"]);
+            let totals = range_label(window, "proofread-range-totals").expect("the range's totals");
+            assert_eq!(totals, "3 files changed, 3 lines added, 0 lines removed");
+            totals
+        })
+        .expect("the range's combined diff");
+    cx.update_window(handle, |_, window, cx| {
         // The row's Review menu leads with the same item.
         window.press("shift-f10", cx);
     })
@@ -5182,8 +5199,29 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         for path in ["base.txt", "four.txt"] {
             assert!(!names(path), "{path} is outside the range");
         }
+        // The diff the summary showed is the one the review opened.
+        assert_eq!(range_files(window), ["one.txt", "three.txt", "two.txt"]);
+        assert_eq!(
+            range_label(window, "proofread-diff-totals").as_deref(),
+            Some(preview.as_str())
+        );
     })
     .expect("the range's review");
+}
+
+/// The range fixture's files the diff on screen shows, by name, sorted.
+fn range_files(window: &Window) -> Vec<String> {
+    let mut files: Vec<String> = ["base.txt", "one.txt", "two.txt", "three.txt", "four.txt"]
+        .into_iter()
+        .filter(|path| {
+            window
+                .try_find(format!("proofread-file-path/{path}"))
+                .is_some()
+        })
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files
 }
 
 /// Every non-plain fill of a commit row keeps this WCAG contrast against the

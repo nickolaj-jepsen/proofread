@@ -4,8 +4,9 @@
 //! Shift+↑/↓ adds an anchor, the row the range started from; the range runs
 //! from the anchor to the selected row, its end, both included. While a
 //! range is chosen the main area sums it up in place of the end's header,
-//! with the button that reviews it; Enter in the list does the same. A plain
-//! click, a plain arrow or Esc leaves the end alone.
+//! with the button that reviews it, and shows the diff that review opens in
+//! place of the end's own; Enter in the list does the same. A plain click, a
+//! plain arrow or Esc leaves the end alone.
 //!
 //! A range follows first parents only. It is reviewed from the first parent
 //! of its oldest commit to its newest, so the newest's line of first parents
@@ -49,6 +50,20 @@ pub(super) struct CommitRange {
     /// line of first parents and what its merges brought in, as far as the
     /// rows show them.
     pub(super) commits: Vec<String>,
+}
+
+impl CommitRange {
+    /// The comparison the range is reviewed with: from the oldest commit's
+    /// first parent to the newest, both pinned by full id. It is also the
+    /// diff the main area shows under the range's summary.
+    pub(super) fn request(&self) -> BranchRequest {
+        let pin = |id: &str| PinnedRevision::new(id, id);
+        BranchRequest::new(
+            pin(&self.base),
+            pin(&self.newest),
+            BranchComparisonMode::MergeBase,
+        )
+    }
 }
 
 /// Why the rows chosen cannot be reviewed as one range.
@@ -235,22 +250,15 @@ impl RangeChoice {
 /// first item and the summary's button. While the branch is being read
 /// (`on` is `Err`), the item waits, with why.
 pub(super) fn range_item(choice: &RangeChoice, on: Result<Option<String>, String>) -> MenuItem {
-    let pin = |id: &str| PinnedRevision::new(id, id);
     let label = format!("Review {} commits", choice.selected());
     let action = match (&choice.range, on) {
         (Ok(_), Err(waiting)) => Err(waiting),
-        (Ok(range), Ok(on)) => Ok(Action::Start(
-            BranchRequest::new(
-                pin(&range.base),
-                pin(&range.newest),
-                BranchComparisonMode::MergeBase,
-            )
-            .with_on(on)
-            .with_shape(Some(ReviewShape {
+        (Ok(range), Ok(on)) => Ok(Action::Start(range.request().with_on(on).with_shape(Some(
+            ReviewShape {
                 oldest: Some(range.oldest.clone()),
                 ..ReviewShape::new(ReviewPreset::Range)
-            })),
-        )),
+            },
+        )))),
         (Err(problem), _) => Err(problem.reason.clone()),
     };
     MenuItem::new(ReviewPreset::Range, label, action)
@@ -333,6 +341,44 @@ impl Proofread {
         if let Some(choice) = self.range_choice(cx) {
             self.prepare_review_menu(&choice.newest, cx);
         }
+        self.sync_range_diff(cx);
+        cx.notify();
+    }
+
+    /// The diff the main area should show under the range's summary: the
+    /// range's own review, when the rows selected make one.
+    pub(super) fn range_diff_request(&self, cx: &App) -> Option<BranchRequest> {
+        self.range_choice(cx)?
+            .range
+            .ok()
+            .map(|range| range.request())
+    }
+
+    /// Show under the range's summary the diff its review opens; once the
+    /// range is left, or its rows make none, show the commit it ends on.
+    pub(super) fn sync_range_diff(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.range_diff_request(cx);
+        if wanted == self.range_diff {
+            return;
+        }
+        let Some(request) = wanted else {
+            self.range_diff = None;
+            if let Some(selected) = self.selected.clone() {
+                self.show_local_at(selected, ComparisonBase::FirstParent, cx);
+            }
+            return;
+        };
+        let id = request.comparison_id();
+        self.range_diff = Some(request.clone());
+        self.detail
+            .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
+        let started = self
+            .local
+            .update(cx, |local, cx| local.request_branch(request, cx));
+        if let Err(problem) = started {
+            self.detail
+                .update(cx, |detail, cx| detail.show_problem(problem, cx));
+        }
         cx.notify();
     }
 
@@ -343,6 +389,7 @@ impl Proofread {
             cx.propagate();
             return;
         }
+        self.sync_range_diff(cx);
         cx.notify();
     }
 
@@ -518,6 +565,15 @@ impl Proofread {
             Err(_) => button.disabled(true),
         };
         let more = commits.len().saturating_sub(SUMMARY_LINES);
+        // The totals count the diff under the summary once it is the
+        // range's, never the commit the selection ends on.
+        let totals = {
+            let detail = self.detail.read(cx);
+            detail
+                .shows_comparison(&range.request().comparison_id())
+                .then(|| detail.change_totals())
+                .flatten()
+        };
         band.aria_label(title.clone())
             .child(
                 div()
@@ -614,6 +670,36 @@ impl Proofread {
                         )
                     }),
             )
+            .when_some(totals, |this, totals| {
+                this.child(
+                    div()
+                        .id("proofread-range-totals")
+                        .role(Role::Group)
+                        .test_support()
+                        .aria_label(totals.sentence())
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .pt_1()
+                        .text_size(proofread_theme::SMALL)
+                        .child(
+                            div()
+                                .text_color(theme.success)
+                                .child(format!("+{}", totals.added)),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.danger)
+                                .child(format!("\u{2212}{}", totals.removed)),
+                        )
+                        .child(div().text_color(theme.muted_foreground).child(format!(
+                            "\u{b7} {} file{}",
+                            totals.files,
+                            if totals.files == 1 { "" } else { "s" }
+                        ))),
+                )
+            })
             .into_any_element()
     }
 
