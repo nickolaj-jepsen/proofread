@@ -1052,6 +1052,32 @@ impl Proofread {
         }
     }
 
+    /// The checkout to save for the remote `location` while it opens or
+    /// cannot be opened: under the repository it was saved or visited as, or,
+    /// for one never opened, under its host alone, as a pull request's
+    /// checkout is.
+    fn unsettled_remote_active(
+        &self,
+        location: &RepositoryLocation,
+        remote: &proofread_remote_client::RemoteLocation,
+        local: &LocalGit,
+    ) -> SavedWorktree {
+        if let Some((_, saved)) = self
+            .restored_active
+            .as_ref()
+            .filter(|(restored, _)| restored == location)
+        {
+            return saved.clone();
+        }
+        let alias = remote.alias().to_string();
+        let repository = local
+            .repositories()
+            .iter()
+            .find(|entry| entry.host() == Some(alias.as_str()) && entry.path() == remote.path())
+            .map_or_else(|| format!("ssh://{alias}/"), |entry| entry.repository().to_owned());
+        SavedWorktree::new(repository, remote.path().to_path_buf()).on_host(alias)
+    }
+
     /// The durable model of this workspace, as the store reads it back.
     fn workspace_state(&self, cx: &App) -> SavedWorkspace {
         let local = self.local.read(cx);
@@ -1081,14 +1107,16 @@ impl Proofread {
                     None => saved,
                 })
             }
-            // The saved checkout stands while it is reopened or cannot be: a
-            // host that is unreachable today must not lose its review on the
-            // next start.
-            None => self
-                .restored_active
-                .as_ref()
-                .filter(|(location, _)| local.unsettled_location() == Some(location))
-                .map(|(_, saved)| saved.clone()),
+            // A remote checkout stands while it is opened or cannot be, however
+            // it was opened: a host that is unreachable today must not lose
+            // its review on the next start. A local one that cannot be opened
+            // is dropped, as it always was.
+            None => match local.unsettled_location() {
+                Some(location @ RepositoryLocation::Remote(remote)) => {
+                    Some(self.unsettled_remote_active(location, remote, local))
+                }
+                Some(RepositoryLocation::Local(_)) | None => None,
+            },
         };
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
             .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)

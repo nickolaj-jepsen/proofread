@@ -1671,3 +1671,89 @@ fn a_side_that_cannot_be_read_says_why_and_is_read_on_retry(cx: &mut TestAppCont
             .expect("read the window")
     );
 }
+
+/// Compare `main` with `feature` through the target picker, and wait for its
+/// one file.
+fn compare_with(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    let feature: &'static str =
+        Box::leak(format!("proofread-branch-feature/refs/heads/{feature}").into_boxed_str());
+    for row in ["proofread-branch-target/refs/heads/main", feature] {
+        assert!(
+            settle_until(cx, handle, |window| window.try_find(row).is_some()),
+            "{row} is offered"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+        }),
+        "the branch review shows the feature's one file"
+    );
+}
+
+#[gpui_kit::test]
+fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_next_run(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&root.path().join("repo"), "topic", "topic.txt", "topic\n");
+    branch_with_commit(&root.path().join("repo"), "extra", "extra.txt", "extra\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    let link = Link::default();
+    let handle = open_remote(
+        cx,
+        &state,
+        Path::new("/remote-only/repo"),
+        link.connector(root.path()),
+    );
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    review_topic(cx, handle, "Name the topic");
+    compare_with(cx, handle, "extra");
+
+    // The host goes away, and the reviewer goes back to the first review.
+    link.down.store(true, Ordering::SeqCst);
+    link.cut();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        window.click("proofread-review-choice/git/branch/main..topic", cx);
+    })
+    .expect("choose the first review");
+    assert!(
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-repository-unusable").is_some()
+        }),
+        "the host is unreachable"
+    );
+    let file = state.path().join("state/workspace.json");
+    let before = std::fs::read_to_string(&file).expect("the saved workspace");
+    press(cx, handle, "ctrl-b");
+    wait_for_change(cx, &file, &before);
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(&file).expect("the saved workspace");
+    assert_ne!(saved, before, "the workspace was written while the host was down");
+
+    let mut online = cx.new_app();
+    let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = restart_remote(&mut online, &state, connector);
+    assert!(
+        settle_until(&mut online, handle, |window| {
+            window.try_find("proofread-branch-review").is_some()
+                && shows(window, "Findings · 1")
+        }),
+        "the review chosen while the host was down is open again: {saved}"
+    );
+}

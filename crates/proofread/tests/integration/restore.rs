@@ -4795,3 +4795,45 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
     })
     .expect("the review picker again");
 }
+
+#[gpui_kit::test]
+fn a_saved_local_checkout_that_cannot_be_opened_is_not_saved_again(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let root = Root::new();
+    let missing = fixture.path().to_path_buf();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+    drop(fixture);
+    assert!(!missing.exists(), "the saved checkout no longer exists");
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-repository-unusable").is_some()
+    });
+    let before = std::fs::read_to_string(root.state_file()).expect("the saved workspace");
+    assert!(
+        before.contains(&format!("\"worktree\": \"{}\"", missing.display()))
+            && !before.contains("\"active\": null"),
+        "the checkout was saved: {before}"
+    );
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        })
+        .expect("hide the sidebar");
+    restarted.run_until_parked();
+    let saved = std::fs::read_to_string(root.state_file()).expect("the saved workspace");
+    assert_ne!(saved, before, "the workspace was written");
+    assert!(
+        saved.contains("\"active\": null"),
+        "a local checkout that cannot be opened is dropped, as before remote repositories: \
+         {saved}"
+    );
+}

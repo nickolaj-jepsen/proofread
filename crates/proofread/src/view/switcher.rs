@@ -355,8 +355,14 @@ impl Proofread {
         // A restart reopens this review from now on, not the one that was left.
         self.persist_workspace(cx);
         if let Some(location) = location {
+            let remote = matches!(location, RepositoryLocation::Remote(_));
             self.local
                 .update(cx, |local, cx| local.open_location(location, cx));
+            // A remote checkout is saved as soon as it is being opened, so a
+            // host that cannot be reached keeps it for the next start.
+            if remote {
+                self.persist_workspace(cx);
+            }
         }
         self.history_focus.focus(window, cx);
         cx.notify();
