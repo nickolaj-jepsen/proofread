@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 use proofread::{RemoteLocation, RepositoryLocation};
 use proofread_remote_client::{Alias, Channel, Connector};
@@ -56,9 +56,20 @@ fn repository(dir: &Path, subjects: &[&str]) {
 /// answers names `asked` back. A history can then
 /// only appear if it was read through the helper.
 fn in_process(started: Arc<AtomicUsize>, asked: String, real: String) -> Arc<dyn Connector> {
+    in_process_with_budget(started, asked, real, proofread_remote::CONTENT_BUDGET)
+}
+
+/// [`in_process`], whose helper keeps a review's loaded content up to `budget`
+/// encoded bytes: a small one shows what is past it without megabytes.
+fn in_process_with_budget(
+    started: Arc<AtomicUsize>,
+    asked: String,
+    real: String,
+    budget: usize,
+) -> Arc<dyn Connector> {
     Arc::new(move |_: &Alias| {
         started.fetch_add(1, Ordering::SeqCst);
-        let (app_input, app_output) = relayed_helper(&asked, &real)?;
+        let (app_input, app_output) = relayed_helper(&asked, &real, budget)?;
         Ok(Channel::new(app_input, app_output))
     })
 }
@@ -68,6 +79,7 @@ fn in_process(started: Arc<AtomicUsize>, asked: String, real: String) -> Arc<dyn
 fn relayed_helper(
     asked: &str,
     real: &str,
+    budget: usize,
 ) -> Result<(std::io::PipeReader, std::io::PipeWriter), proofread_git::Problem> {
     /// Copy lines from `from` to `to`, naming `to_name` where they say `from_name`.
     fn relay(
@@ -94,7 +106,9 @@ fn relayed_helper(
     let (relay_input, app_output) = std::io::pipe().map_err(pipe)?;
     let (answers_input, helper_output) = std::io::pipe().map_err(pipe)?;
     let (app_input, answers_output) = std::io::pipe().map_err(pipe)?;
-    std::thread::spawn(move || proofread_remote::serve(helper_input, helper_output));
+    std::thread::spawn(move || {
+        proofread_remote::serve_with_budget(helper_input, helper_output, budget)
+    });
     relay(relay_input, relay_output, asked.to_owned(), real.to_owned());
     relay(
         answers_input,
@@ -152,7 +166,8 @@ impl Link {
                 return Ok(Channel::new(std::io::empty(), std::io::sink()));
             }
             let number = link.opened.fetch_add(1, Ordering::SeqCst) + 1;
-            let (answers, requests) = relayed_helper("/remote-only", &real)?;
+            let (answers, requests) =
+                relayed_helper("/remote-only", &real, proofread_remote::CONTENT_BUDGET)?;
             let answers = Cuttable {
                 inner: answers,
                 number,
@@ -1047,5 +1062,168 @@ fn a_read_after_the_connection_dropped_reconnects_by_itself(cx: &mut TestAppCont
     assert!(
         link.opened.load(Ordering::SeqCst) >= 2,
         "a new helper was started"
+    );
+}
+
+/// Commit each of `files` on a new branch `name` from `main`'s tip, in one
+/// commit.
+fn branch_with_files(dir: &Path, name: &str, files: &[(&str, &str)]) {
+    let repository = git2::Repository::open(dir).expect("the repository");
+    let tip = repository
+        .head()
+        .expect("HEAD")
+        .peel_to_commit()
+        .expect("main's tip");
+    repository.branch(name, &tip, false).expect("the branch");
+    let mut builder = repository
+        .treebuilder(Some(&tip.tree().expect("main's tree")))
+        .expect("a tree builder");
+    for (file, text) in files {
+        let blob = repository.blob(text.as_bytes()).expect("a blob");
+        builder
+            .insert(file, blob, git2::FileMode::Blob.into())
+            .expect("add the file");
+    }
+    let tree = repository
+        .find_tree(builder.write().expect("write the tree"))
+        .expect("the tree");
+    let author = tip.author();
+    repository
+        .commit(
+            Some(&format!("refs/heads/{name}")),
+            &author,
+            &author,
+            "Add the files",
+            &tree,
+            &[&tip],
+        )
+        .expect("commit on the branch");
+}
+
+/// Every visible file row's accessible label.
+fn file_rows(window: &gpui_kit::Window) -> Vec<String> {
+    window
+        .find_all_by_role(gpui_kit::Role::ListItem)
+        .iter()
+        .filter(|row| row.visible())
+        .filter_map(|row| row.label().map(str::to_owned))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_file_past_the_helpers_budget_is_read_when_it_is_opened(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    // Each file's text is 14 encoded bytes; the helper keeps 20, so the first
+    // file's text comes with the review and the second's does not.
+    branch_with_files(
+        &root.path().join("repo"),
+        "topic",
+        &[("a.txt", "a\n"), ("b.txt", "b\n")],
+    );
+    let state = TempDir::new().expect("a temporary state folder");
+    let connector = in_process_with_budget(
+        Arc::new(AtomicUsize::new(0)),
+        "/remote-only".to_owned(),
+        root.path().to_string_lossy().into_owned(),
+        20,
+    );
+    let handle = open_remote(cx, &state, Path::new("/remote-only/repo"), connector);
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        assert!(
+            settle_until(cx, handle, |window| window.try_find(row).is_some()),
+            "{row} is offered"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+        }),
+        "the branch review lists both files"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("]", cx);
+    })
+    .expect("open the second file");
+    assert!(
+        settle_until(cx, handle, |window| {
+            file_rows(window).iter().any(|row| row == "Added: b.txt")
+        }),
+        "the second file's text is read through the helper when it is opened, but the file \
+         list says {:?}",
+        cx.update_window(handle, |_, window, _| file_rows(window))
+            .expect("read the window")
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_past_the_helpers_budget_reads_its_later_file_when_it_is_opened(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_files(
+        &root.path().join("repo"),
+        "topic",
+        &[("a.txt", "a\n"), ("b.txt", "b\n")],
+    );
+    let state = TempDir::new().expect("a temporary state folder");
+    let connector = in_process_with_budget(
+        Arc::new(AtomicUsize::new(0)),
+        "/remote-only".to_owned(),
+        root.path().to_string_lossy().into_owned(),
+        20,
+    );
+    let handle = open_remote(cx, &state, Path::new("/remote-only/repo"), connector);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
+    );
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render the tall window");
+    // The newest commit is selected: its two files are listed, the second
+    // without its text.
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+        }),
+        "the commit lists both files"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-main-area", cx);
+        window.press("]", cx);
+    })
+    .expect("open the second file");
+    // A file with no text to show says why in a banner; one with text has none.
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 2 of 2")
+                && label_of(window, "proofread-file-banner/b.txt").is_none()
+        }),
+        "the second file's text is read through the helper when it is opened, but its banner \
+         says {:?}",
+        cx.update_window(handle, |_, window, _| (
+            label_of(window, "proofread-file-indicator"),
+            label_of(window, "proofread-file-banner/b.txt"),
+            label_of(window, "proofread-file-banner/a.txt")
+        ))
+        .expect("read the window")
     );
 }

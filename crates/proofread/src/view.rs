@@ -89,6 +89,7 @@ mod plugin_runs;
 mod pull_request;
 mod reader_plugins;
 mod reading;
+mod remote_sides;
 mod resume;
 mod review_header;
 mod revisions;
@@ -513,6 +514,8 @@ pub struct Proofread {
     follow_landing: Option<FollowTarget>,
     /// What the last comparison attempt for the selected commit produced.
     local_outcome: Option<LocalOutcome>,
+    /// The sides of a remote review that were left unloaded and are being read.
+    remote_sides: remote_sides::RemoteSides,
     /// The repository identity the workspace last entered, so a late history
     /// page for an already-shown repository does not re-enter its source.
     observed_repository: Option<String>,
@@ -633,6 +636,7 @@ impl Proofread {
             this.note_review(cx);
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
+            this.read_shown_remote_sides(cx);
             // The comparison arrives after the workspace last drew the bar's
             // follow control: draw it again when what it should show changed.
             if this.follow_control(cx) != this.detail.read(cx).follow() {
@@ -811,6 +815,7 @@ impl Proofread {
             local_description: None,
             copied_commit: None,
             local_outcome: None,
+            remote_sides: remote_sides::RemoteSides::default(),
             observed_repository: None,
             follow: None,
             follow_request: 0,

@@ -9,13 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation};
+use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation, ReviewSide, SideReview};
 
 /// Why Check out is not offered for a repository on another host: those are
 /// read-only for now.
@@ -218,6 +218,22 @@ impl RepositoryHost {
             Self::Remote { hosts, alias } => hosts
                 .read_remotes(alias, path)
                 .map_err(|problem| problem.message().to_owned()),
+        }
+    }
+
+    /// One side of one file of a review, which a remote review left unloaded
+    /// when it was past the helper's budget. A review read on this machine
+    /// never leaves one, so there is nothing to read.
+    pub(crate) fn read_side(
+        &self,
+        path: &Path,
+        review: &SideReview,
+        file: &FileId,
+        side: ReviewSide,
+    ) -> Result<Content, Problem> {
+        match self {
+            Self::Local => Err(Problem::new("This review has no content left to read.")),
+            Self::Remote { hosts, alias } => hosts.read_side(alias, path, review, file, side),
         }
     }
 }
