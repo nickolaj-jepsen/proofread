@@ -98,7 +98,9 @@ impl Host {
         host.script(
             "ssh",
             &format!(
-                "#!/bin/sh\nexec env HOME='{}' SHELL='{}' PATH='{}:{path}' '{}' \"$@\"\n",
+                "#!/bin/sh\nif [ -f '{}' ]; then cat '{}'; fi\nexec env HOME='{}' SHELL='{}' PATH='{}:{path}' '{}' \"$@\"\n",
+                host.banner().display(),
+                host.banner().display(),
                 host.home().display(),
                 on_path(shell).display(),
                 host.bin().display(),
@@ -126,6 +128,12 @@ impl Host {
         std::fs::write(&path, text).expect("write a script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("make it executable");
+    }
+
+    /// What the host's shell startup files print on stdout before any
+    /// command's own output, when the file exists.
+    fn banner(&self) -> PathBuf {
+        self.dir.path().join("banner")
     }
 
     fn home(&self) -> PathBuf {
@@ -308,6 +316,118 @@ fn install_says_proofread_cannot_run_on_another_system() {
         assert!(
             host.files().is_empty(),
             "under {shell}: nothing was installed"
+        );
+    }
+}
+
+#[test]
+fn install_tolerates_a_banner_before_the_helper_and_before_the_install_marker() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        std::fs::write(
+            host.banner(),
+            "Welcome to the host\nLast login: never\n\nmotd line\n",
+        )
+        .expect("a banner");
+        // The first connect finds no helper, so the banner comes before the
+        // install marker; the second, before the hello.
+        for _ in 0..2 {
+            assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
+            assert_eq!(host.files(), [helper_name()], "under {shell}");
+        }
+    }
+}
+
+#[test]
+fn install_gives_up_on_a_banner_that_never_ends() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        std::fs::write(host.banner(), "noise noise noise\n".repeat(300)).expect("a banner");
+        let opened = host.hosts().open(&alias(), &path);
+        let RepositoryOpen::Unusable { problem, .. } = opened else {
+            panic!("under {shell}: {opened:?}");
+        };
+        assert!(
+            problem.contains("printed too much before the helper started"),
+            "under {shell}: {problem}"
+        );
+        assert!(
+            host.files().is_empty(),
+            "under {shell}: nothing was installed"
+        );
+    }
+}
+
+#[test]
+fn install_of_a_short_upload_leaves_no_helper_and_no_temporary_file() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        // The upload's `cat` reads only part of the helper.
+        host.script("cat", "#!/bin/sh\nexec head -c 1000\n");
+        let opened = host.hosts().open(&alias(), &path);
+        let RepositoryOpen::Unusable { problem, .. } = opened else {
+            panic!("under {shell}: {opened:?}");
+        };
+        assert!(
+            problem.contains("could not be installed"),
+            "under {shell}: {problem}"
+        );
+        assert!(host.files().is_empty(), "under {shell}: {:?}", host.files());
+    }
+}
+
+/// Set the modification time of `path` to `age` ago.
+fn age(path: &Path, age: std::time::Duration) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("the file")
+        .set_modified(std::time::SystemTime::now() - age)
+        .expect("set the time");
+}
+
+#[test]
+fn install_prunes_an_old_temporary_upload_and_keeps_a_fresh_one() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        std::fs::create_dir_all(host.installed()).expect("the install folder");
+        let old = host.installed().join(".proofread-remote-0.0.1-aa.111");
+        let fresh = host.installed().join(".proofread-remote-0.0.1-bb.222");
+        for file in [&old, &fresh] {
+            std::fs::write(file, "partial").expect("a temporary upload");
+        }
+        age(&old, std::time::Duration::from_secs(3 * 24 * 60 * 60));
+        assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
+        let mut expected = vec![".proofread-remote-0.0.1-bb.222".to_owned(), helper_name()];
+        expected.sort();
+        assert_eq!(host.files(), expected, "under {shell}");
+    }
+}
+
+#[test]
+fn install_replaces_an_installed_helper_that_is_not_the_build_its_name_says() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
+        let installed = host.installed().join(helper_name());
+        // Still a working helper, but not the file its name says.
+        let mut corrupted = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&installed)
+            .expect("the installed helper");
+        std::io::Write::write_all(&mut corrupted, b"corrupted").expect("append");
+        drop(corrupted);
+        assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
+        assert_eq!(host.files(), [helper_name()], "under {shell}");
+        assert_eq!(
+            std::fs::read(&installed).expect("the helper"),
+            std::fs::read(helper()).expect("the built helper"),
+            "under {shell}: the helper is the built one again"
         );
     }
 }

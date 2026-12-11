@@ -28,6 +28,14 @@ pub trait Connector: Send + Sync {
         let _ = setup;
         self.connect(alias)
     }
+
+    /// Remove the installed helper `build` from `alias`, because its hello
+    /// named another build, so the next connect installs it afresh. Whether
+    /// it was removed; a connector that installs nothing keeps this default.
+    fn discard(&self, alias: &Alias, build: &str) -> bool {
+        let _ = (alias, build);
+        false
+    }
 }
 
 impl<F> Connector for F
@@ -180,6 +188,11 @@ impl<'a> Setup<'a> {
 ///    renames it into place, so no connect ever finds a partial helper.
 /// 3. The start command again.
 ///
+/// The start command also deletes temporary uploads (`.proofread-remote-*`)
+/// more than a day old, which an upload cut short by a lost link leaves. A
+/// helper whose hello names another build than its file name says is removed by
+/// `sh -c '<discard>' proofread-remote <build id>` and installed afresh once.
+///
 /// The alias comes after `--`. Each command is fixed text, a script in single
 /// quotes holding no quote or backslash, then the build id and size, which
 /// hold only letters, digits and `.-`. So it reads the same under sh, bash, zsh
@@ -213,8 +226,13 @@ const START: &str = "s=$(uname -sm); \
      PLACE\
      for f in \"$d\"/proofread-remote-*; do \
      if [ \"$f\" = \"$h\" ]; then :; elif [ -f \"$f\" ]; then rm -f \"$f\"; fi; done; \
+     find \"$d\" -name \".proofread-remote-*\" -type f -mtime +0 -exec rm -f {} + 2>/dev/null; \
      if [ -f \"$h\" ] && [ -x \"$h\" ]; then exec \"$h\"; fi; \
      echo \"proofread-install: missing\"";
+
+/// Remove the installed helper `$1`, whose file is not the build its name says.
+const DISCARD: &str = "PLACE\
+     if [ -f \"$h\" ]; then rm -f \"$h\"; fi; echo \"proofread-install: discarded\"";
 
 /// Write the helper read on input to a temporary file, check that all `$2`
 /// bytes came, and rename it into place. A failure leaves no temporary file.
@@ -227,6 +245,36 @@ const UPLOAD: &str = "PLACE\
 /// The longest first line read from the start command: a hello is far
 /// shorter.
 const FIRST_LINE_MAX: u64 = 64 * 1024;
+
+/// How much output, in bytes and in lines, is skipped before the install
+/// marker or the hello: what a login shell's startup files print.
+const BANNER_MAX: (usize, usize) = (64 * 1024, 100);
+
+/// Read past a banner to the first line the start command says: the install
+/// marker or the helper's hello. Nothing at the end of the output gives an
+/// empty line, for the connection to explain from how ssh exited; more than
+/// [`BANNER_MAX`] of something else gives `None`.
+fn first_protocol_line(
+    output: Box<dyn Read + Send>,
+) -> std::io::Result<Option<(Vec<u8>, BufReader<Box<dyn Read + Send>>)>> {
+    let mut output = BufReader::new(output);
+    let (mut bytes, mut lines) = (0, 0);
+    loop {
+        let mut line = Vec::new();
+        let read = output
+            .by_ref()
+            .take(FIRST_LINE_MAX)
+            .read_until(b'\n', &mut line)?;
+        bytes += read;
+        lines += 1;
+        if read == 0 || line.starts_with(SAID.as_bytes()) || line.starts_with(b"{\"protocol\"") {
+            return Ok(Some((line, output)));
+        }
+        if bytes > BANNER_MAX.0 || lines > BANNER_MAX.1 {
+            return Ok(None);
+        }
+    }
+}
 
 /// How long the start command has to print its first line.
 const START_DEADLINE: Duration = Duration::from_secs(30);
@@ -283,16 +331,17 @@ impl SshConnector {
         let output = std::mem::replace(&mut channel.output, Box::new(std::io::empty()));
         let (sender, first) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            let mut line = Vec::new();
-            let read = output
-                .by_ref()
-                .take(FIRST_LINE_MAX)
-                .read_until(b'\n', &mut line);
-            sender.send(read.map(|_| (line, output))).ok();
+            sender.send(first_protocol_line(output)).ok();
         });
         let (line, output) = match first.recv_timeout(START_DEADLINE) {
-            Ok(Ok(read)) => read,
+            Ok(Ok(Some(read))) => read,
+            Ok(Ok(None)) => {
+                channel.stop();
+                return Err(Problem::new(format!(
+                    "{alias} printed too much before the helper started: check what its shell \
+                     startup files print."
+                )));
+            }
             Ok(Err(error)) => {
                 channel.stop();
                 return Err(Problem::new(format!("Can't reach {alias}: {error}.")));
@@ -367,6 +416,21 @@ impl SshConnector {
 }
 
 impl Connector for SshConnector {
+    fn discard(&self, alias: &Alias, build: &str) -> bool {
+        shell_neutral(build)
+            && self
+                .command(alias, DISCARD, &[build])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout)
+                            .lines()
+                            .any(|line| line == "proofread-install: discarded")
+                })
+    }
+
     fn connect(&self, alias: &Alias) -> Result<Channel, Problem> {
         self.connect_reporting(alias, &Setup::quiet())
     }
@@ -440,6 +504,7 @@ mod tests {
         for (script, words) in [
             (START, vec!["0.1.0-0123456789abcdef"]),
             (UPLOAD, vec!["0.1.0-0123456789abcdef", "123"]),
+            (DISCARD, vec!["0.1.0-0123456789abcdef"]),
         ] {
             let command = connector.command(&alias, script, &words);
             let line = command

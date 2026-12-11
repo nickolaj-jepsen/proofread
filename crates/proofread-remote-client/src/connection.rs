@@ -70,6 +70,30 @@ impl CallFailure {
     }
 }
 
+/// Why one attempt to open a connection failed.
+enum Failure {
+    /// The helper file started is not the build its name says.
+    Mismatch {
+        problem: Problem,
+        build: String,
+    },
+    Other(Problem),
+}
+
+impl Failure {
+    fn into_problem(self) -> Problem {
+        match self {
+            Self::Mismatch { problem, .. } | Self::Other(problem) => problem,
+        }
+    }
+}
+
+impl From<Problem> for Failure {
+    fn from(problem: Problem) -> Self {
+        Self::Other(problem)
+    }
+}
+
 /// A helper that has answered the handshake, and the requests in flight on it.
 ///
 /// [`Self::call`] blocks the calling thread until its answer arrives or its
@@ -104,12 +128,35 @@ impl Connection {
     }
 
     /// [`Self::open_within`], telling `setup` when the host is set up first.
+    ///
+    /// A helper installed under the build the app expects whose hello names
+    /// another is discarded through the connector and installed afresh, once;
+    /// a second mismatch is the error.
     pub fn open_reporting(
         connector: &dyn Connector,
         alias: &Alias,
         deadlines: Deadlines,
         setup: &Setup<'_>,
     ) -> Result<Self, Problem> {
+        match Self::open_once(connector, alias, deadlines, setup) {
+            Err(Failure::Mismatch { problem, build }) => {
+                if connector.discard(alias, &build) {
+                    Self::open_once(connector, alias, deadlines, setup)
+                        .map_err(|failure| failure.into_problem())
+                } else {
+                    Err(problem)
+                }
+            }
+            other => other.map_err(Failure::into_problem),
+        }
+    }
+
+    fn open_once(
+        connector: &dyn Connector,
+        alias: &Alias,
+        deadlines: Deadlines,
+        setup: &Setup<'_>,
+    ) -> Result<Self, Failure> {
         let Channel {
             output,
             mut input,
@@ -117,7 +164,7 @@ impl Connection {
             stderr,
             build,
         } = connector.connect_reporting(alias, setup)?;
-        let ours = build.map_or_else(Hello::current, Hello::new);
+        let ours = build.as_deref().map_or_else(Hello::current, Hello::new);
         let process = Arc::new(Mutex::new(process));
         let pending = Arc::new(Mutex::new(Pending::Open(HashMap::new())));
         let (greeted, greeting) = mpsc::channel();
@@ -139,7 +186,8 @@ impl Connection {
                     &process,
                     stderr,
                     "the helper did not start.".to_owned(),
-                ));
+                )
+                .into());
             }
             Ok(Err(error)) => {
                 return Err(explain(
@@ -147,21 +195,27 @@ impl Connection {
                     &process,
                     stderr,
                     format!("the helper did not start: {error}."),
-                ));
+                )
+                .into());
             }
             Err(_) => {
                 stop(&process);
                 return Err(Problem::new(format!(
                     "Can't reach {alias}: no answer within {} seconds.",
                     deadlines.connect.as_secs_f32().ceil()
-                )));
+                ))
+                .into());
             }
         };
         if let Err(mismatch) = hello.check(&ours) {
             stop(&process);
-            return Err(Problem::new(format!(
+            let problem = Problem::new(format!(
                 "The helper on {alias} is another version. {mismatch}"
-            )));
+            ));
+            return Err(match build {
+                Some(build) => Failure::Mismatch { problem, build },
+                None => Failure::Other(problem),
+            });
         }
         if let Err(error) = sent {
             return Err(explain(
@@ -169,7 +223,8 @@ impl Connection {
                 &process,
                 stderr,
                 format!("the helper could not be written to: {error}."),
-            ));
+            )
+            .into());
         }
         Ok(Self {
             alias: alias.clone(),
