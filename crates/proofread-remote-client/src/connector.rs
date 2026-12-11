@@ -226,7 +226,7 @@ const START: &str = "s=$(uname -sm); \
      PLACE\
      for f in \"$d\"/proofread-remote-*; do \
      if [ \"$f\" = \"$h\" ]; then :; elif [ -f \"$f\" ]; then rm -f \"$f\"; fi; done; \
-     find \"$d\" -name \".proofread-remote-*\" -type f -mtime +0 -exec rm -f {} + 2>/dev/null; \
+     find \"$d\"/. -name . -o -prune -name \".proofread-remote-*\" -type f -mtime +0 -exec rm -f {} + 2>/dev/null; \
      if [ -f \"$h\" ] && [ -x \"$h\" ]; then exec \"$h\"; fi; \
      echo \"proofread-install: missing\"";
 

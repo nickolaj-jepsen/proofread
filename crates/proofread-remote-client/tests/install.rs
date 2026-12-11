@@ -409,6 +409,21 @@ fn install_prunes_an_old_temporary_upload_and_keeps_a_fresh_one() {
 }
 
 #[test]
+fn install_keeps_an_old_dotfile_in_a_folder_inside_the_install_folder() {
+    for shell in SHELLS {
+        let host = Host::new(shell);
+        let path = host.repository("repo");
+        let nested = host.installed().join("keep");
+        std::fs::create_dir_all(&nested).expect("a nested folder");
+        let inner = nested.join(".proofread-remote-0.0.1-aa.111");
+        std::fs::write(&inner, "not ours").expect("a file");
+        age(&inner, std::time::Duration::from_secs(3 * 24 * 60 * 60));
+        assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
+        assert!(inner.exists(), "under {shell}");
+    }
+}
+
+#[test]
 fn install_replaces_an_installed_helper_that_is_not_the_build_its_name_says() {
     for shell in SHELLS {
         let host = Host::new(shell);
