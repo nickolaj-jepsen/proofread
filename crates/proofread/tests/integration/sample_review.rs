@@ -420,7 +420,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         // Split is the reviewer's choice: the line is rendered once per side,
         // side by side on one row.
-        window.click("proofread-diff-layout-split", cx);
+        support::choose_reading(window, cx, "proofread-diff-layout-split");
         window.render_frame(cx);
         window.render_frame(cx);
         let context_line =

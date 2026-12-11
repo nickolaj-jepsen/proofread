@@ -1624,7 +1624,7 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
     let handle = review_reader_repo(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         // Side by side, each half of the diff is about half the window.
-        window.click("proofread-diff-layout-split", cx);
+        support::choose_reading(window, cx, "proofread-diff-layout-split");
         window.render_frame(cx);
         // Step to the change the long line is in, which puts it at the top of
         // the viewport with its following lines below.
@@ -3617,7 +3617,7 @@ mod continuous_scroll {
         };
         wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-diff-layout-split", cx);
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
             window.render_frame(cx);
             window.render_frame(cx);
             assert_eq!(
@@ -4487,7 +4487,7 @@ mod narrow_window {
         };
         wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-diff-layout-split", cx);
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
             window.render_frame(cx);
             window.render_frame(cx);
             assert_eq!(

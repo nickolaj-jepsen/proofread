@@ -291,7 +291,7 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             Some("File 1 of 2")
         );
         // Read one file at a time, the diff shows the selected file alone.
-        window.click("proofread-files-view-single", cx);
+        support::choose_reading(window, cx, "proofread-files-view-single");
         window.render_frame(cx);
         assert!(visible_label(window, "Collapse src/lib.rs"));
         assert!(visible_label(window, "fn two_reader() {}"));

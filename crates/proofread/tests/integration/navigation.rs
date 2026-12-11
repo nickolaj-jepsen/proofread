@@ -2109,6 +2109,9 @@ fn the_title_bar_and_every_region_fit_the_minimum_window_and_zoom(cx: &mut TestA
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        // The narrow window collapses the sidebar; the reviewer brings it back
+        // and every region still fits.
+        support::show_sidebar(window, cx);
         assert_chrome_fits(window, "minimum window");
     })
     .expect("the minimum window without an inspection");
@@ -2178,7 +2181,7 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
     cx.update_window(handle, |_, window, cx| {
         assert!(shown(window, "src/detail.rs"), "the newest commit's file");
         support::read_single_file(window, cx);
-        window.click("proofread-diff-layout-split", cx);
+        support::choose_reading(window, cx, "proofread-diff-layout-split");
         window.render_frame(cx);
     })
     .expect("choose one file at a time and a split diff");

@@ -244,27 +244,96 @@ pub fn finding_menu(window: &mut Window, cx: &mut App, index: usize) {
     window.render_frame(cx);
 }
 
+/// Bring back the sidebar that a repository view narrower than about 1100 px
+/// collapses, as a reviewer does with Ctrl+B.
+#[allow(dead_code)]
+pub fn show_sidebar(window: &mut Window, cx: &mut App) {
+    let shown = window
+        .try_find("proofread-sidebar")
+        .is_some_and(|sidebar| sidebar.visible() && sidebar.bounds().size.width > gpui_kit::px(1.));
+    if !shown {
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+    }
+}
+
+/// The words of a diff bar choice, by its button's id: the same words name
+/// its entry in the bar's View menu.
+#[allow(dead_code)]
+fn choice_words(choice_id: &str) -> &'static str {
+    match choice_id {
+        "proofread-files-view-continuous" => "Continuous",
+        "proofread-files-view-single" => "Single file",
+        "proofread-diff-layout-unified" => "Unified",
+        "proofread-diff-layout-split" => "Split",
+        other => panic!("not a choice of the diff bar: {other}"),
+    }
+}
+
+/// Make a choice of the diff bar as a reviewer does: press its button, or,
+/// where the bar has no room for the switches, its entry in the View menu.
+#[allow(dead_code)]
+pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
+    if window.try_find(choice_id.to_owned()).is_some() {
+        window.click(choice_id.to_owned(), cx);
+        window.render_frame(cx);
+        return;
+    }
+    let words = choice_words(choice_id);
+    let find = |window: &Window| {
+        window
+            .find_all_by_label(words)
+            .into_iter()
+            .chain(window.find_all_by_label("Split, when the window is wider"))
+            .find(|entry| {
+                entry.visible()
+                    && entry.role() == Some(Role::MenuItem)
+                    && entry.label().is_some_and(|label| {
+                        label == words || label.starts_with(&format!("{words},"))
+                    })
+            })
+    };
+    let entry = match find(window) {
+        Some(entry) => entry,
+        None => {
+            window.click("proofread-diff-view-menu", cx);
+            window.render_frame(cx);
+            find(window).unwrap_or_else(|| panic!("the View menu has `{words}`"))
+        }
+    };
+    let center = entry.bounds().center();
+    window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    window.render_frame(cx);
+    window.render_frame(cx);
+}
+
 /// Read one file at a time, as a reviewer does: the "Single file" choice of
 /// the diff bar.
 #[allow(dead_code)]
 pub fn read_single_file(window: &mut Window, cx: &mut App) {
-    window.click("proofread-files-view-single", cx);
-    window.render_frame(cx);
+    choose_reading(window, cx, "proofread-files-view-single");
 }
 
 /// Read every file in one scroll: the "Continuous" choice of the diff bar.
 #[allow(dead_code)]
 pub fn read_continuously(window: &mut Window, cx: &mut App) {
-    window.click("proofread-files-view-continuous", cx);
-    window.render_frame(cx);
+    choose_reading(window, cx, "proofread-files-view-continuous");
 }
 
-/// Whether the diff bar's button `choice_id` is the chosen one of its switch.
+/// Whether the diff bar's choice `choice_id` is the chosen one of its switch:
+/// its button is checked, or, where the switches are in the View menu, the
+/// menu's name says it.
 #[allow(dead_code)]
 pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
+    if let Some(button) = window.try_find(choice_id.to_owned()) {
+        return button.checked() == Some(true);
+    }
+    let words = choice_words(choice_id);
     window
-        .try_find(choice_id.to_owned())
-        .is_some_and(|button| button.checked() == Some(true))
+        .try_find("proofread-diff-view-menu")
+        .and_then(|menu| menu.label().map(str::to_owned))
+        .is_some_and(|label| label.split(" · ").skip(1).any(|part| part == words))
 }
 
 /// Put the keyboard in the Finish review panel's summary field, as a reviewer

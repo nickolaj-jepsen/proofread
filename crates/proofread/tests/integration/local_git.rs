@@ -4650,16 +4650,16 @@ mod stacked {
                     && support::is_chosen(window, "proofread-diff-layout-split"),
                 "`o` and `v` choose one file at a time and a split diff on a commit"
             );
-            window.click("proofread-files-view-continuous", cx);
-            window.click("proofread-diff-layout-unified", cx);
+            support::choose_reading(window, cx, "proofread-files-view-continuous");
+            support::choose_reading(window, cx, "proofread-diff-layout-unified");
             window.render_frame(cx);
             assert!(
                 support::is_chosen(window, "proofread-files-view-continuous")
                     && support::is_chosen(window, "proofread-diff-layout-unified"),
                 "the pointer chooses them back"
             );
-            window.click("proofread-files-view-single", cx);
-            window.click("proofread-diff-layout-split", cx);
+            support::choose_reading(window, cx, "proofread-files-view-single");
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
             window.render_frame(cx);
         })
         .expect("choose on a commit");
@@ -5799,6 +5799,12 @@ fn hostile_branch_names_keep_one_row_and_a_bounded_width(cx: &mut TestAppContext
         let (graph, reference) = overlay_fixture(&name);
         let handle = open_overlay(cx, &graph);
         cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
+        // The narrow window collapses the sidebar; bring it back to see its row.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            support::show_sidebar(window, cx);
+        })
+        .expect("show the sidebar");
         let row = history_identity::commit_row(&proofread_git_comparison(&graph.topic));
         open_row_menu(cx, handle, row);
         cx.update_window(handle, |_, window, cx| {

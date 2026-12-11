@@ -809,7 +809,9 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
                 history.size.width
             );
             // The small window still navigates normally: choosing the other
-            // checkout commits a new context, and with it the layout.
+            // checkout commits a new context, and with it the layout. The
+            // narrow window collapses the sidebar; the reviewer brings it back.
+            support::show_sidebar(window, cx);
             window.press("ctrl-shift-w", cx);
             window.render_frame(cx);
         })
@@ -2680,7 +2682,7 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
     restarted
         .update_window(handle, |_, window, cx| {
             support::read_single_file(window, cx);
-            window.click("proofread-diff-layout-split", cx);
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
             window.render_frame(cx);
         })
         .expect("choose");
@@ -2729,7 +2731,7 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
     );
     compare(cx, handle, "main", "topic");
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-diff-layout-split", cx);
+        support::choose_reading(window, cx, "proofread-diff-layout-split");
         window.render_frame(cx);
     })
     .expect("choose split");

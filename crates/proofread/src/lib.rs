@@ -227,6 +227,11 @@ pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(50.), rems(35.));
 /// Comfortable initial width of the repository sidebar: the boards' 232 px.
 pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(19.25);
 
+/// The window width below which the repository view collapses its sidebar,
+/// about 1100 px at the 12 px base font: the diff beside the commit list
+/// needs the room more than the refs do. A review collapses it at any width.
+pub const SIDEBAR_COLLAPSE_WIDTH: Rems = rems(91.5);
+
 /// The narrowest sidebar that still reads its branch and worktree names.
 ///
 /// With the list column's and the main area's minima it is what the minimum
@@ -306,6 +311,15 @@ const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 /// plus what the sidebar takes, grows with the interface's zoom like every
 /// other region.
 pub const DIFF_USEFUL_WIDTH: Rems = rems(36.);
+
+/// The narrowest main area whose diff bar holds a review's totals, its file,
+/// its change steps, the Finding menu and both switches on one row; narrower,
+/// the switches go into the bar's View menu.
+pub const DIFF_BAR_FULL_WIDTH: Rems = rems(74.);
+
+/// The same for a commit's diff bar, which also holds the file picker and the
+/// file steps.
+pub const COMMIT_BAR_FULL_WIDTH: Rems = rems(80.);
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";

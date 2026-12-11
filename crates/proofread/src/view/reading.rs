@@ -64,6 +64,30 @@ impl Proofread {
     /// width of a readable column. Where it is not, in particular in a narrow
     /// window, the diff is drawn unified and the reviewer's choice is left as it
     /// was.
+    /// Whether the diff bar has too little room for its two switches beside
+    /// its other controls, so they go into its View menu instead of a second
+    /// row. A commit's bar also carries the file picker and the file steps.
+    pub(super) fn diff_bar_compact(&self, window: &Window, files_navigator: bool) -> bool {
+        let rem = window.rem_size();
+        let sidebar = if self.sidebar_shown() {
+            self.effective_sidebar_width(window)
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
+        let column = if files_navigator && !self.list_column_fits(window) {
+            gpui_kit::Pixels::ZERO
+        } else {
+            self.effective_history_width(window, Self::main_area_floor(files_navigator))
+                .to_pixels(rem)
+        };
+        let full = if files_navigator {
+            crate::DIFF_BAR_FULL_WIDTH
+        } else {
+            crate::COMMIT_BAR_FULL_WIDTH
+        };
+        window.viewport_size().width - sidebar - column < full.to_pixels(rem)
+    }
+
     pub(super) fn main_area_fits_split(&self, window: &Window, files_navigator: bool) -> bool {
         if files_navigator && !self.list_column_fits(window) {
             return false;

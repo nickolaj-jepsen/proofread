@@ -1284,6 +1284,8 @@ fn the_checkout_command_keeps_the_band_legible_at_the_minimum_window(cx: &mut Te
         );
         window.press("escape", cx);
         window.render_frame(cx);
+        // The narrow window collapses the sidebar; the reviewer brings it back.
+        support::show_sidebar(window, cx);
         let head = window.find("proofread-repository-head");
         assert!(head.visible(), "the actual branch stays visible");
         assert_eq!(head.label(), Some("branch main"));

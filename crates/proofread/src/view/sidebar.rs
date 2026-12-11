@@ -52,6 +52,13 @@ pub(super) struct SidebarState {
     /// window returns to the repository, and in both views Ctrl+B is the
     /// reviewer's.
     pub(super) review_open: bool,
+    /// Whether the repository view was narrower than
+    /// [`crate::SIDEBAR_COLLAPSE_WIDTH`] when the sidebar last followed the
+    /// window's width.
+    narrow_window: bool,
+    /// Hidden because the repository view became narrow, not by the reviewer:
+    /// not saved, and shown again when the window widens or Ctrl+B asks.
+    narrow_hidden: bool,
     /// The width the reviewer last chose, in rems, exactly as saved: a window
     /// too small for it leaves it alone, so a larger one brings it back.
     pub(super) saved_width_rem: Option<f32>,
@@ -78,6 +85,8 @@ impl SidebarState {
         Self {
             collapsed: false,
             review_open: false,
+            narrow_window: false,
+            narrow_hidden: false,
             saved_width_rem: None,
             width_rem: crate::SIDEBAR_INITIAL_WIDTH.0,
             focus,
@@ -249,7 +258,26 @@ impl Proofread {
     /// it beside the other two regions gives it up without changing what the
     /// reviewer chose.
     pub(super) fn sidebar_shown(&self) -> bool {
-        !self.sidebar.collapsed
+        !self.sidebar.collapsed && !self.sidebar.narrow_hidden
+    }
+
+    /// Collapse the sidebar when the repository view becomes narrower than
+    /// [`crate::SIDEBAR_COLLAPSE_WIDTH`], as a review does, so the diff keeps
+    /// the room; show it again when the window widens. Only crossing the width
+    /// does this: in between the sidebar is the reviewer's, and Ctrl+B is how.
+    pub(super) fn follow_window_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let narrow = !self.sidebar.review_open
+            && window.viewport_size().width
+                < crate::SIDEBAR_COLLAPSE_WIDTH.to_pixels(window.rem_size());
+        if narrow == self.sidebar.narrow_window {
+            return;
+        }
+        self.sidebar.narrow_window = narrow;
+        self.sidebar.narrow_hidden = narrow;
+        // The keyboard must not stay in a region that is no longer drawn.
+        if narrow && self.sidebar.focus.contains_focused(window, cx) {
+            self.history_focus.focus(window, cx);
+        }
     }
 
     /// The sidebar's width in this window, in pixels.
@@ -266,7 +294,7 @@ impl Proofread {
     /// The title bar's control for the sidebar: the same command as Ctrl+B, with
     /// its state in the icon and in its name.
     pub(super) fn render_sidebar_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hidden = self.sidebar.collapsed;
+        let hidden = !self.sidebar_shown();
         let name = if hidden {
             "Show the repository sidebar"
         } else {
@@ -308,7 +336,12 @@ impl Proofread {
 
     /// Show or hide the sidebar, and remember which.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = !self.sidebar.collapsed;
+        if self.sidebar_shown() {
+            self.sidebar.collapsed = true;
+        } else {
+            self.sidebar.collapsed = false;
+            self.sidebar.narrow_hidden = false;
+        }
         // The keyboard must not stay in a region that is no longer drawn.
         if self.sidebar.collapsed && self.sidebar.focus.contains_focused(window, cx) {
             self.history_focus.focus(window, cx);

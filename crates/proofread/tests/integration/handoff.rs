@@ -1194,8 +1194,8 @@ fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usi
     cx.update_window(handle, |_, window, cx| {
         // A line of the original side has its own control only side by side,
         // and the file on show alone has one line of that number.
-        window.click("proofread-files-view-single", cx);
-        window.click("proofread-diff-layout-split", cx);
+        support::choose_reading(window, cx, "proofread-files-view-single");
+        support::choose_reading(window, cx, "proofread-diff-layout-split");
         window.render_frame(cx);
         let mut adds = window.find_all_by_label(&format!("Add annotation to line {line}"));
         adds.sort_by(|a, b| {

@@ -5948,6 +5948,7 @@ impl Render for Proofread {
         {
             self.detail_focus.focus(window, cx);
         }
+        self.follow_window_width(window, cx);
         self.sync_narrow_list(window, cx);
         self.take_back_stray_keyboard(window, cx);
         // The sidebar's "3 new" counts are read in the background.
@@ -5961,8 +5962,10 @@ impl Render for Proofread {
         let history = self.reading_a_commit();
         let room = self.main_area_fits_split(window, listed);
         let narrow = self.narrow_bar(window, cx);
+        let compact = self.diff_bar_compact(window, listed);
         self.detail.update(cx, |detail, _| {
             detail.set_narrow(narrow);
+            detail.set_compact_bar(compact);
             detail.set_files_listed(listed);
             detail.set_history(history);
             detail.set_room_for_split(room);

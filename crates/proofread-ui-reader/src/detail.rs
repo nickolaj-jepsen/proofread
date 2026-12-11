@@ -390,6 +390,9 @@ pub struct ReviewDetail {
     choices: ReadingChoices,
     /// Whether the main area is wide enough for a split diff.
     room_for_split: bool,
+    /// Whether the bar is too narrow for its two switches beside the other
+    /// controls: they move into its View menu, so the bar never wraps.
+    compact_bar: bool,
     /// What the bar holds in place of the list column, while the window has none.
     narrow: Option<NarrowBar>,
     /// The follow-a-file control the workspace offers in the bar, when it does.
@@ -584,6 +587,7 @@ impl ReviewDetail {
             diff,
             choices: ReadingChoices::default(),
             room_for_split: true,
+            compact_bar: false,
             narrow: None,
             follow: None,
             near_view: Vec::new(),
@@ -1087,6 +1091,12 @@ impl ReviewDetail {
     /// narrow shows unified and leaves the reviewer's choice as it was.
     pub fn set_room_for_split(&mut self, room: bool) {
         self.room_for_split = room;
+    }
+
+    /// Say whether the bar is too narrow for its switches beside its other
+    /// controls, which moves them into a menu rather than onto a second row.
+    pub fn set_compact_bar(&mut self, compact: bool) {
+        self.compact_bar = compact;
     }
 
     /// Say what the bar holds while the window has no list column, or `None`
@@ -1905,6 +1915,8 @@ impl ReviewDetail {
             .unwrap_or_default();
         let follow_control = self.render_follow_control(cx);
         let tool_controls = self.render_comparison_tools(cx);
+        let view_menu =
+            (self.compact_bar && self.narrow.is_none()).then(|| self.render_view_menu(cx));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let has_previous_file = nav.file > 1;
@@ -1959,6 +1971,12 @@ impl ReviewDetail {
         let listed = self.files_listed;
         let narrow = self.narrow.as_ref();
         let totals = self.change_totals().filter(|_| listed && narrow.is_none());
+        // Too narrow for the switches: they go into the View menu, so the row
+        // stays one row. The path takes what room is left and is cut in the
+        // middle rather than pushing a control onto a second row; the row only
+        // wraps where even that does not fit.
+        let compact = self.compact_bar && narrow.is_none();
+        let path_shown = selected.is_some() && narrow.is_none();
         let row =
             div()
                 .id("proofread-detail-caption-row")
@@ -2048,9 +2066,17 @@ impl ReviewDetail {
                 // Which file the reading position is at, where a header that has
                 // scrolled away cannot say it.
                 .children(selected.filter(|_| narrow.is_none()).map(|file| {
-                    Self::render_selected_path(&file.path, "proofread-selected-path", cx)
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Self::render_selected_path(
+                            &file.path,
+                            "proofread-selected-path",
+                            cx,
+                        ))
                 }))
-                .child(div().flex_1())
+                .children((!path_shown).then(|| div().flex_1()))
                 .child(
                     div()
                         .id("proofread-change-indicator")
@@ -2080,7 +2106,8 @@ impl ReviewDetail {
                 ))
                 .children(finding_menu)
                 .children(follow_control.filter(|_| narrow.is_none()))
-                .children((self.follows_scroll() && narrow.is_none()).then(|| {
+                .children(view_menu)
+                .children((self.follows_scroll() && narrow.is_none() && !compact).then(|| {
                     self.render_switch(
                         SwitchSpec {
                             id: "proofread-files-view",
@@ -2098,7 +2125,7 @@ impl ReviewDetail {
                         cx,
                     )
                 }))
-                .children(narrow.is_none().then(|| {
+                .children((narrow.is_none() && !compact).then(|| {
                     self.render_switch(
                         SwitchSpec {
                             id: "proofread-diff-layout",
@@ -2300,6 +2327,81 @@ fn resolve_position(
         position.change.min(changes - 1)
     };
     Some((index, change, found.is_some()))
+}
+
+impl ReviewDetail {
+    /// The bar's View menu, where the two switches go when the bar has no room
+    /// for them: each choice is an item, the chosen one checked.
+    fn render_view_menu(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let detail = cx.entity();
+        let single = self.choices.single_file;
+        let split = self.choices.split;
+        let room = self.room_for_split;
+        let continuous_scroll = self.follows_scroll();
+        // The name says what is chosen, as the switches' checked buttons do.
+        let mut name = String::from("View");
+        if continuous_scroll {
+            name.push_str(if single { " · Single file" } else { " · Continuous" });
+        }
+        name.push_str(if split { " · Split" } else { " · Unified" });
+        let tooltip = if continuous_scroll {
+            "How files are shown and the diff layout"
+        } else {
+            "The diff layout"
+        };
+        Button::new("proofread-diff-view-menu")
+            .small()
+            .ghost()
+            .flex_shrink_0()
+            .label("View")
+            .dropdown_caret(true)
+            .accessibility_label(name)
+            .tooltip(tooltip)
+            .dropdown_menu(move |menu, _, _| {
+                let choose_files = |single_file: bool| {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| detail.choose_files_view(single_file, cx));
+                    }
+                };
+                let choose_layout = |split: bool| {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| detail.choose_diff_layout(split, cx));
+                    }
+                };
+                let mut menu = menu;
+                if continuous_scroll {
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new("Continuous")
+                                .checked(!single)
+                                .on_click(choose_files(false)),
+                        )
+                        .item(
+                            PopupMenuItem::new("Single file")
+                                .checked(single)
+                                .on_click(choose_files(true)),
+                        )
+                        .separator();
+                }
+                menu.item(
+                    PopupMenuItem::new("Unified")
+                        .checked(!split)
+                        .on_click(choose_layout(false)),
+                )
+                .item(
+                    PopupMenuItem::new(if room {
+                        "Split"
+                    } else {
+                        "Split, when the window is wider"
+                    })
+                    .checked(split)
+                    .on_click(choose_layout(true)),
+                )
+            })
+            .into_any_element()
+    }
 }
 
 /// One compact icon button with an accessible name and tooltip.

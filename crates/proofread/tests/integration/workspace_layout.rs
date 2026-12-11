@@ -129,6 +129,15 @@ fn dragging_the_sidebars_divider_trades_width_with_the_list_column(cx: &mut Test
     .expect("render the Proofread window");
 }
 
+/// Bring back the sidebar a narrow repository view collapses, as a reviewer
+/// does with Ctrl+B, so that all three regions are measured side by side.
+fn show_sidebar(window: &mut Window, cx: &mut gpui_kit::App) {
+    if !region_shown(window, "proofread-sidebar") {
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+    }
+}
+
 /// The production window minimum keeps every region useful: no header is
 /// clipped, the regions sit side by side without overlapping, each respects its
 /// declared minimum, and nothing asks the window as a whole to scroll.
@@ -215,6 +224,7 @@ fn minimum_window_size_keeps_every_region_usable_when_zoomed(cx: &mut TestAppCon
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        show_sidebar(window, cx);
         assert_workspace_usable(window);
     })
     .expect("render the minimum-size Proofread window");
@@ -273,6 +283,7 @@ fn the_window_follows_light_and_dark_and_keeps_its_zoom_across_a_change(cx: &mut
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.rem_size(), px(20.));
+            show_sidebar(window, cx);
             assert_workspace_usable(window);
         })
         .expect("render the window after the change");
@@ -541,6 +552,109 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
             .as_deref()
             == Some("File 1 of 1")
     });
+}
+
+/// Every button of the diff bar sits on one row inside it: none is pushed to a
+/// second line and none is cut off at its end.
+fn assert_diff_bar_on_one_row(window: &Window, context: &str) {
+    let bar = window.find("proofread-detail-caption").bounds();
+    let buttons: Vec<_> = window
+        .find_all_by_role(gpui_kit::Role::Button)
+        .into_iter()
+        .filter(|button| button.visible() && bar.intersects(&button.bounds()))
+        .collect();
+    assert!(
+        buttons.len() >= 3,
+        "{context}: the diff bar has its controls: {}",
+        buttons.len()
+    );
+    let row = buttons[0].bounds().center().y;
+    for button in &buttons {
+        let bounds = button.bounds();
+        assert!(
+            (bounds.center().y - row).abs() <= px(2.),
+            "{context}: {:?} sits on the bar's one row: {bounds:?} vs a centre at {row:?}",
+            button.label()
+        );
+        assert!(
+            bounds.left() >= bar.left() - px(1.) && bounds.right() <= bar.right() + px(1.),
+            "{context}: {:?} is inside the bar: {bounds:?} vs {bar:?}",
+            button.label()
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn at_1000_by_700_the_diff_bar_keeps_its_controls_on_one_row(cx: &mut TestAppContext) {
+    let fixture = topic_repository();
+    let handle = open_topic_repository(cx, &fixture, size(px(1000.), px(700.)));
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-detail-caption").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_diff_bar_on_one_row(window, "a commit in the repository view");
+    })
+    .expect("render the repository view");
+
+    review_topic(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_diff_bar_on_one_row(window, "a branch review");
+        // The switches the bar has no room for are still one click away.
+        assert!(
+            window.try_find("proofread-diff-layout-split").is_some()
+                || window.try_find("proofread-diff-view-menu").is_some(),
+            "the diff layout stays reachable from the bar"
+        );
+    })
+    .expect("render the branch review");
+}
+
+#[gpui_kit::test]
+fn below_1100_px_the_repository_view_collapses_its_sidebar(cx: &mut TestAppContext) {
+    let fixture = topic_repository();
+    let handle = open_topic_repository(cx, &fixture, size(px(1050.), px(700.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !region_shown(window, "proofread-sidebar"),
+            "at 1050 px the repository view gives the sidebar's room to the diff"
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-toggle").label(),
+            Some("Show the repository sidebar"),
+            "the control says the sidebar can be shown"
+        );
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(
+            region_shown(window, "proofread-sidebar"),
+            "Ctrl+B brings it back in the narrow window"
+        );
+    })
+    .expect("render the narrow repository view");
+
+    cx.simulate_window_resize(handle, size(px(1300.), px(800.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            region_shown(window, "proofread-sidebar"),
+            "a wide window shows the sidebar"
+        );
+    })
+    .expect("render the wide repository view");
+    cx.simulate_window_resize(handle, size(px(1050.), px(700.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !region_shown(window, "proofread-sidebar"),
+            "narrowing the window again collapses it again"
+        );
+    })
+    .expect("render the narrowed repository view");
 }
 
 #[gpui_kit::test]
