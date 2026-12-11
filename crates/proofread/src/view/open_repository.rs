@@ -259,7 +259,7 @@ impl Proofread {
         // typed, and nothing is read.
         if let Some(Err(problem)) = &remote {
             if let Some(picker) = &mut self.picker {
-                picker.problem = Some(format!("Can't open {typed}: {problem}."));
+                picker.problem = Some(format!("{typed} could not be opened: {problem}."));
                 picker.nearby = None;
             }
             window.refresh();

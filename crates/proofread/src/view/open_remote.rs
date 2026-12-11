@@ -188,7 +188,7 @@ impl Proofread {
                 );
             }
             Err(problem) => {
-                form.problem = Some(format!("Can't open this repository: {problem}."));
+                form.problem = Some(format!("The repository could not be opened: {problem}."));
                 window.refresh();
                 cx.notify();
             }

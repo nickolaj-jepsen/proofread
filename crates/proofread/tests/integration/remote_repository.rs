@@ -1757,3 +1757,64 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
         "the review chosen while the host was down is open again: {saved}"
     );
 }
+
+#[gpui_kit::test]
+fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    let (handle, _state, _started) = nothing_open(cx, &root);
+    click(cx, handle, "proofread-empty-open-remote");
+    type_into(cx, handle, "proofread-remote-host", "test");
+    type_into(cx, handle, "proofread-remote-path", "remote-only/repo");
+    click(cx, handle, "proofread-remote-open");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let problem = label_of(window, "proofread-remote-problem").unwrap_or_default();
+        assert!(
+            problem.starts_with("The repository could not be opened: "),
+            "the form: {problem}"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("read the form");
+    open_typed(cx, handle, "test:remote-only/repo");
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-repository-problem").is_some_and(|problem| {
+                problem.starts_with("test:remote-only/repo could not be opened: ")
+            })
+        }),
+        "the typed field: {:?}",
+        cx.update_window(handle, |_, window, _| label_of(
+            window,
+            "proofread-repository-problem"
+        ))
+        .expect("read the window")
+    );
+
+    // A remote repository saved by one run, and restored by the next while
+    // its host is down.
+    let state = TempDir::new().expect("a temporary state folder");
+    let mut online = cx.new_app();
+    opened(&mut online, &state, &root, "Begin the notes");
+    wait_for_file(&mut online, &state.path().join("state/workspace.json"));
+    online.run_until_parked();
+    let link = Link::default();
+    link.down.store(true, Ordering::SeqCst);
+    let mut offline = cx.new_app();
+    let handle = restart_remote(&mut offline, &state, link.connector(root.path()));
+    assert!(
+        settle_until(&mut offline, handle, |window| {
+            label_of(window, "proofread-repository-unusable").is_some_and(|said| {
+                said.starts_with("ssh://test/remote-only/repo could not be opened: Can't reach test")
+            })
+        }),
+        "the history: {:?}",
+        offline
+            .update_window(handle, |_, window, _| label_of(
+                window,
+                "proofread-repository-unusable"
+            ))
+            .expect("read the window")
+    );
+}

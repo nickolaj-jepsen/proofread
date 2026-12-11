@@ -4592,7 +4592,7 @@ impl Proofread {
                     .into_any_element();
                 history_message_with(
                     "proofread-repository-unusable",
-                    &format!("{address} could not be opened. {problem}"),
+                    &format!("{address} could not be opened: {problem}"),
                     true,
                     Some(retry),
                     cx,
