@@ -1197,6 +1197,14 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     })
     .unwrap();
 
+    // A verdict shortcut must not silently replace the receipt with a new draft.
+    press(cx, handle, "2");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-finish-accepted").is_some());
+        assert!(window.try_find("proofread-finish-verdict-label").is_none());
+    })
+    .unwrap();
+
     // Another review is started on purpose, and the sent one is not carried in.
     click(cx, handle, "proofread-finish-another");
     settle_until(cx, handle, |window| {

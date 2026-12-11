@@ -361,25 +361,13 @@ impl Proofread {
     /// Choose a verdict: the panel keeps it, and the draft keeps what the
     /// panel took.
     pub(super) fn choose_verdict(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
-        let (open, destination) = {
-            let panel = self.review.finish.read(cx);
-            (panel.is_open(), panel.destination())
-        };
-        if !open || destination != FinishDestination::GitHub || self.sending(cx) {
+        let panel = self.review.finish.read(cx);
+        if !panel.is_open()
+            || panel.destination() != FinishDestination::GitHub
+            || panel.accepted().is_some()
+            || self.sending(cx)
+        {
             return;
-        }
-        // A review the forge accepted is finished. Choosing a verdict then
-        // begins another review, as "Start another review…" does, rather than
-        // editing the finished one's empty form.
-        let finished = self.review.finish.read(cx).accepted().is_some();
-        if finished {
-            self.review.submission.requested = None;
-            self.review.submission.in_flight = None;
-            self.review
-                .finish
-                .update(cx, |panel, _| panel.start_another());
-            self.extensions
-                .update(cx, |host, cx| host.cancel_forge_submission(cx));
         }
         let offered = self
             .extensions
@@ -712,7 +700,12 @@ impl Proofread {
 
     /// Why a verdict cannot be chosen by key now, for the palette.
     pub(super) fn finish_is_closed_reason(&self, cx: &App) -> Option<String> {
-        (!self.finish_is_open(cx)).then(|| "Open Finish review first.".to_owned())
+        if !self.finish_is_open(cx) {
+            return Some("Open Finish review first.".to_owned());
+        }
+        self.review.finish.read(cx).accepted().is_some().then(|| {
+            "This review was sent. Start another review to choose a new verdict.".to_owned()
+        })
     }
 
     /// Why the review cannot be sent by key now, for the palette.
