@@ -1715,8 +1715,8 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
     let root = remote_folder(&["Begin the notes"]);
     let (handle, _state, _started) = nothing_open(cx, &root);
     click(cx, handle, "proofread-empty-open-remote");
-    type_into(cx, handle, "proofread-remote-host", "test");
-    type_into(cx, handle, "proofread-remote-path", "remote-only/repo");
+    support::type_into(cx, handle, "proofread-remote-host", "test");
+    support::type_into(cx, handle, "proofread-remote-path", "remote-only/repo");
     click(cx, handle, "proofread-remote-open");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1749,7 +1749,7 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
     let state = TempDir::new().expect("a temporary state folder");
     let mut online = cx.new_app();
     opened(&mut online, &state, &root, "Begin the notes");
-    wait_for_file(&mut online, &state.path().join("state/workspace.json"));
+    support::wait_for_file(&mut online, &state.path().join("state/workspace.json"));
     online.run_until_parked();
     let link = Link::default();
     link.down.store(true, Ordering::SeqCst);
