@@ -110,7 +110,7 @@ pub use branch::{
 pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
-    describe_commit, read_commit, read_commit_based,
+    describe_commit, read_commit, read_commit_based, read_side_content,
 };
 pub use file_history::{
     FILE_HISTORY_LIMIT, FileHistoryChange, FileHistoryChangeKind, FileHistoryEntry,

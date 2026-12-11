@@ -17,7 +17,7 @@ use proofread_git::{
 };
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, ReviewSide,
-    SideReview, encode_frame, read_frame, write_frame,
+    SideBlob, SideReview, encode_frame, read_frame, write_frame,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -314,9 +314,20 @@ fn every_request_crosses_unchanged() {
     ] {
         request_trips(Request::ReadSide {
             path: path.clone(),
+            review: review.clone(),
+            file: FileId::new("src/a \"b\".rs"),
+            side,
+            blob: None,
+        });
+        request_trips(Request::ReadSide {
+            path: path.clone(),
             review,
             file: FileId::new("src/a \"b\".rs"),
             side,
+            blob: Some(SideBlob {
+                id: OID.to_owned(),
+                mode: Some("100644".to_owned()),
+            }),
         });
     }
 }

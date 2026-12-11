@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use proofread_comparison::{ComparisonId, Content, FileId};
-use proofread_remote_client::{ReviewSide, SideReview};
+use proofread_remote_client::{ReviewSide, SideBlob, SideReview};
 use proofread_ui_reader::detail::{FileNote, FileNotes};
 
 use super::*;
@@ -66,6 +66,16 @@ fn waits(side: &proofread_comparison::FileSide) -> bool {
     side.version()
         .and_then(|version| version.content().as_unloaded())
         .is_some_and(|unloaded| unloaded.later().is_some())
+}
+
+/// The object `side` holds, as the review stated it, so the helper reads it
+/// alone.
+fn blob_of(side: &proofread_comparison::FileSide) -> Option<SideBlob> {
+    let version = side.version()?;
+    Some(SideBlob {
+        id: version.identity()?.to_owned(),
+        mode: version.mode().map(str::to_owned),
+    })
 }
 
 /// Whether the helper's answer is itself content still left to read later: it
@@ -142,7 +152,7 @@ impl Proofread {
         else {
             return;
         };
-        let waiting: Vec<SideKey> = {
+        let waiting: Vec<(SideKey, Option<SideBlob>)> = {
             let detail = self.detail.read(cx);
             let Some(comparison) = detail.comparison() else {
                 return;
@@ -161,14 +171,14 @@ impl Proofread {
                         && !self.remote_sides.reading.contains_key(&key)
                         && !self.remote_sides.failed.contains_key(&key)
                     {
-                        waiting.push(key);
+                        waiting.push((key, blob_of(of)));
                     }
                 }
             }
             waiting
         };
         let mut started = false;
-        for key in waiting {
+        for (key, blob) in waiting {
             if self.remote_sides.reading.len() >= READS_AT_ONCE {
                 break;
             }
@@ -178,7 +188,7 @@ impl Proofread {
             let task = cx.spawn(async move |this, cx| {
                 let content = cx
                     .background_spawn(async move {
-                        host.read_side(&path, &review, &file, side)
+                        host.read_side(&path, &review, &file, side, blob)
                             .map_err(|problem| problem.message().to_owned())
                     })
                     .await;

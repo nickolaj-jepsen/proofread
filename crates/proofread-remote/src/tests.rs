@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use proofread_comparison::{BranchComparisonMode, PinnedRevision};
 use proofread_git::{BranchRequest, ComparisonBase};
-use proofread_remote_protocol::MAX_FRAME_BYTES;
+use proofread_remote_protocol::{MAX_FRAME_BYTES, SideBlob};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -300,6 +300,7 @@ fn a_side_past_the_budget_is_read_by_itself_and_an_unknown_file_is_a_problem() {
                 review: review.clone(),
                 file,
                 side: ReviewSide::Modified,
+                blob: None,
             },
         })
     };
@@ -343,6 +344,66 @@ fn a_side_past_the_budget_is_read_by_itself_and_an_unknown_file_is_a_problem() {
     assert!(
         matches!(answers[&3], Answer::Side(Err(_))),
         "{:?}",
+        answers[&3]
+    );
+}
+
+#[test]
+fn a_side_named_by_its_object_is_read_alone_without_reading_the_review_again() {
+    let (_dir, path, oid) = repository(&[
+        ("a.txt".to_owned(), "a\n".to_owned()),
+        ("b.txt".to_owned(), "b\n".to_owned()),
+    ]);
+    let full = proofread_git::read_commit_based(&path, &oid, &ComparisonBase::FirstParent)
+        .expect("the commit reads");
+    let file = &full.comparison().files()[1];
+    let version = file.modified().version().expect("present");
+    let blob = SideBlob {
+        id: version.identity().expect("the object id").to_owned(),
+        mode: version.mode().map(str::to_owned),
+    };
+    // The review named is one that cannot be read: only the object is.
+    let request = |id, blob| {
+        line(&RequestFrame {
+            id,
+            request: Request::ReadSide {
+                path: path.clone(),
+                review: SideReview::Commit {
+                    oid: "0".repeat(40),
+                    base: ComparisonBase::FirstParent,
+                },
+                file: file.id().clone(),
+                side: ReviewSide::Modified,
+                blob,
+            },
+        })
+    };
+    let mut input = line(&Hello::current());
+    input.extend(request(1, Some(blob)));
+    input.extend(request(
+        2,
+        Some(SideBlob {
+            id: "not-an-object".to_owned(),
+            mode: None,
+        }),
+    ));
+    input.extend(request(3, None));
+    let mut output = Vec::new();
+    serve_with_budget(input.as_slice(), &mut output, 20).expect("served");
+    let mut reader = output.as_slice();
+    let _: Hello = read_frame(&mut reader).expect("hello").expect("a hello");
+    let mut answers = HashMap::new();
+    while let Some(AnswerFrame { id, answer }) = read_frame(&mut reader).expect("readable") {
+        answers.insert(id, answer);
+    }
+    let Answer::Side(Ok(content)) = &answers[&1] else {
+        panic!("the object reads: {:?}", answers[&1]);
+    };
+    assert_eq!(content.as_text(), Some("b\n"));
+    assert!(matches!(answers[&2], Answer::Side(Err(_))), "{:?}", answers[&2]);
+    assert!(
+        matches!(answers[&3], Answer::Side(Err(_))),
+        "without its object the review is read, and this one cannot be: {:?}",
         answers[&3]
     );
 }

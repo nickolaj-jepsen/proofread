@@ -11,7 +11,7 @@ use proofread_git::{
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_protocol::{Answer, Request, ReviewSide, SideReview};
+use proofread_remote_protocol::{Answer, Request, ReviewSide, SideBlob, SideReview};
 
 use crate::connection::CallFailure;
 use crate::{Alias, Connection, Connector, Deadlines, Setup};
@@ -290,7 +290,8 @@ impl RemoteHosts {
     }
 
     /// One side of one file of a review, which the review's own answer left
-    /// unloaded because it was past the helper's budget.
+    /// unloaded because it was past the helper's budget. With the side's
+    /// `blob`, as the review stated it, the helper reads that object alone.
     pub fn read_side(
         &self,
         alias: &Alias,
@@ -298,12 +299,14 @@ impl RemoteHosts {
         review: &SideReview,
         file: &FileId,
         side: ReviewSide,
+        blob: Option<SideBlob>,
     ) -> Result<Content, Problem> {
         let request = Request::ReadSide {
             path: path.to_path_buf(),
             review: review.clone(),
             file: file.clone(),
             side,
+            blob,
         };
         match self.call(alias, request)? {
             Answer::Side(content) => content,

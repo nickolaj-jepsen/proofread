@@ -776,7 +776,32 @@ fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Con
         // has no blob here and no size this repository can report.
         return Content::unloaded_unknown_size(SUBMODULE_MEDIA, SUBMODULE_SCHEMA);
     }
-    let oid = file.id();
+    blob_content(repository, file.id())
+}
+
+/// One side's content read by itself, from the object id and mode a review
+/// stated for it ([`proofread_comparison::SideFacts`]), under the same bounds
+/// and descriptions as the review's own read: a side a review left to be read
+/// later is read without reading or diffing the review again.
+pub fn read_side_content(
+    path: impl AsRef<Path>,
+    id: &str,
+    mode: Option<&str>,
+) -> Result<Content, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    if mode == Some(mode_text(git2::FileMode::Commit).as_str()) {
+        return Ok(Content::unloaded_unknown_size(
+            SUBMODULE_MEDIA,
+            SUBMODULE_SCHEMA,
+        ));
+    }
+    let oid = git2::Oid::from_str(id)
+        .map_err(|error| Problem::new(format!("`{id}` is not an object id: {error}")))?;
+    Ok(blob_content(&repository, oid))
+}
+
+/// The content of the blob `oid`, as [`side_content`] describes it.
+fn blob_content(repository: &git2::Repository, oid: git2::Oid) -> Content {
     let Ok(odb) = repository.odb() else {
         return unreadable_object();
     };

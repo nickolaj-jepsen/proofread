@@ -18,7 +18,9 @@ use proofread_git::{
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideReview};
+use proofread_remote_client::{
+    Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
+};
 
 /// Why Check out is not offered for a repository on another host: those are
 /// read-only for now.
@@ -271,10 +273,11 @@ impl RepositoryHost {
         review: &SideReview,
         file: &FileId,
         side: ReviewSide,
+        blob: Option<SideBlob>,
     ) -> Result<Content, Problem> {
         match self {
             Self::Local => Err(Problem::new("This review has no content left to read.")),
-            Self::Remote { hosts, alias } => hosts.read_side(alias, path, review, file, side),
+            Self::Remote { hosts, alias } => hosts.read_side(alias, path, review, file, side, blob),
         }
     }
 }

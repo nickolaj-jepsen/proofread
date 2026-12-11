@@ -220,7 +220,22 @@ pub enum Request {
         file: FileId,
         /// Which side of the file.
         side: ReviewSide,
+        /// The side's object as the review stated it, when it did: the helper
+        /// then reads that object alone, not the whole review again.
+        #[serde(default)]
+        blob: Option<SideBlob>,
     },
+}
+
+/// The object a side holds, as the review's answer stated it
+/// (`proofread_comparison::SideFacts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideBlob {
+    /// The object id.
+    pub id: String,
+    /// The mode it is stored with, when the review said.
+    pub mode: Option<String>,
 }
 
 /// The review a [`Request::ReadSide`] reads a side of: the same arguments the

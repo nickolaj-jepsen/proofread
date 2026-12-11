@@ -169,7 +169,11 @@ fn answer(request: Request, budget: usize) -> Answer {
             review,
             file,
             side,
-        } => Answer::Side(read_side(&path, &review, &file, side)),
+            blob,
+        } => Answer::Side(match blob {
+            Some(blob) => proofread_git::read_side_content(&path, &blob.id, blob.mode.as_deref()),
+            None => read_side(&path, &review, &file, side),
+        }),
         // A request a newer protocol declares and this helper does not answer.
         _ => Answer::Refused("The helper on this host cannot answer this request.".to_owned()),
     }
