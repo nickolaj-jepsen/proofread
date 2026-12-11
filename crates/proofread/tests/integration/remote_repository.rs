@@ -1507,5 +1507,41 @@ fn the_empty_state_lists_a_visited_remote_repository_with_its_host(cx: &mut Test
             "Read the notes over ssh"
         )),
         "the visited row reopens it"
+||||||| parent of 5482ba5 (fix(remote): clear "Setting up" when the open thread ends without an answer)
+
+/// A connector whose install starts and then ends without an answer, as a
+/// panic on the open thread does.
+struct Abandoning;
+
+impl Connector for Abandoning {
+    fn connect(&self, _: &Alias) -> Result<Channel, proofread_git::Problem> {
+        unreachable!("the open reports its setup")
+    }
+
+    fn connect_reporting(
+        &self,
+        _: &Alias,
+        setup: &proofread_remote_client::Setup<'_>,
+    ) -> Result<Channel, proofread_git::Problem> {
+        setup.begin();
+        // Long enough for the window to show the status first.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        panic!("the install ended without an answer");
+    }
+}
+
+#[gpui_kit::test]
+fn a_failed_install_clears_the_status_line(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    let state = TempDir::new().expect("a temporary state folder");
+    let (asked, _) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = open_remote(cx, &state, Path::new(&asked), Arc::new(Abandoning));
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Setting up test…")),
+        "the status line shows while the install runs"
+    );
+    assert!(
+        settle_until(cx, handle, |window| !shows(window, "Setting up test…")),
+        "the status line clears once the open thread has ended"
     );
 }

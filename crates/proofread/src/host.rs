@@ -147,6 +147,18 @@ impl RepositoryHost {
         mailbox
     }
 
+    /// What an open on a thread of its own comes to when the thread ends
+    /// without answering, as a panic does.
+    pub(crate) fn open_without_answer(&self, path: &Path) -> proofread_git::RepositoryOpen {
+        let host = self
+            .alias()
+            .map_or_else(|| "the host".to_owned(), ToString::to_string);
+        proofread_git::RepositoryOpen::Unusable {
+            path: path.to_path_buf(),
+            problem: format!("Opening the repository on {host} ended without an answer."),
+        }
+    }
+
     /// The repositories near a folder that is not one. Only asked on this
     /// machine: a remote folder that cannot be opened shows its problem alone.
     pub(crate) fn nearby(&self, path: &Path) -> Option<Nearby> {

@@ -441,6 +441,7 @@ impl LocalGit {
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         if host.is_remote() {
+            let ended = host.open_without_answer(&path);
             let progress = host.open_on_thread(path);
             self.open_task = Some(cx.spawn(async move |this, cx| {
                 while let Some(message) = progress.next().await {
@@ -464,6 +465,13 @@ impl LocalGit {
                     .ok();
                     return;
                 }
+                // The thread ended without an answer, as a panic does: the
+                // status line must not stay.
+                this.update(cx, |this, cx| {
+                    this.setting_up = false;
+                    this.finish_open(generation, summary_version, ended, None, cx)
+                })
+                .ok();
             }));
             return;
         }

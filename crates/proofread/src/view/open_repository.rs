@@ -311,6 +311,7 @@ impl Proofread {
         if host.is_remote() {
             // A remote folder has no neighbours to offer, and its open runs on
             // a thread of its own, which says when the host is set up first.
+            let ended = host.open_without_answer(&read);
             let progress = host.open_on_thread(read);
             let task = cx.spawn_in(window, async move |this, cx| {
                 while let Some(message) = progress.next().await {
@@ -335,6 +336,11 @@ impl Proofread {
                         }
                     }
                 }
+                // The thread ended without an answer, as a panic does.
+                this.update_in(cx, |this, window, cx| {
+                    this.finish_opening_repository(ended, None, origin, window, cx);
+                })
+                .ok();
             });
             self.opening_repository = Some(OpeningRepository {
                 location,
