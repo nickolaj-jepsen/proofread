@@ -5518,3 +5518,336 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
     })
     .expect("the merge's line");
 }
+
+// ---------------------------------------------------------------------------
+// Overlays and pills
+// ---------------------------------------------------------------------------
+
+/// A subject long enough to be cut in any column the tests open.
+const LONG_SUBJECT: &str = "Teach the scanner to read a tokenizer state that was written by an \
+    older release, keep the states it cannot name, and report the ones it dropped to the reader";
+
+/// How many popover-coloured surfaces the last frame painted: a tooltip is
+/// one, and nothing in a history draws one when no popup is open.
+fn popovers(window: &Window, cx: &gpui_kit::App) -> usize {
+    let popover = gpui_kit::component::Theme::global(cx).popover;
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| quad.background.as_solid() == Some(popover))
+        .count()
+}
+
+/// Rest the pointer on `id` long enough for its tooltip to show.
+fn rest_on(cx: &mut TestAppContext, handle: AnyWindowHandle, id: gpui_kit::ElementId) {
+    cx.update_window(handle, |_, window, cx| {
+        window.hover(id, cx);
+        window.render_frame(cx);
+    })
+    .expect("hover the row");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("draw the tooltip");
+}
+
+/// Whether the window draws a menu's items.
+fn menu_open(window: &Window) -> bool {
+    !window.find_all_by_role(Role::MenuItem).is_empty()
+}
+
+/// Right-click `id` until its menu lists items: its branches are read as the
+/// pointer reaches the row, so the first try may draw an empty menu.
+fn open_row_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, id: gpui_kit::ElementId) {
+    for _ in 0..200 {
+        cx.update_window(handle, |_, window, cx| {
+            window.hover(id.clone(), cx);
+            window.right_click(id.clone(), cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("open the menu");
+        cx.run_until_parked();
+        if cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                menu_open(window)
+            })
+            .expect("look at the menu")
+        {
+            return;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close the empty menu");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the row's menu never listed an item");
+}
+
+/// A history whose newest commit has a long subject and sits under two
+/// branches, `topic` (named as asked) and `also`, apart from `main`.
+fn overlay_fixture(topic: &str) -> (GraphFixture, String) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Open", &[("app.txt", "one\n")], 1_709_543_520);
+    let main = fixture.commit_on_at(
+        "HEAD",
+        "Add the graph",
+        &[("app.txt", "two\n")],
+        1_709_543_580,
+    );
+    let reference = format!("refs/heads/{topic}");
+    fixture.branch_at(&reference, root);
+    let tip = fixture.commit_on_at(
+        &reference,
+        LONG_SUBJECT,
+        &[("lane.txt", "topic\n")],
+        1_709_543_640,
+    );
+    // A second branch on the same tip, and none of them under `main`, so the
+    // tip's menu has a section for each.
+    fixture.branch_at("refs/heads/also", tip);
+    (
+        GraphFixture {
+            fixture,
+            root,
+            topic: tip,
+            released: root,
+            merge: main,
+        },
+        reference,
+    )
+}
+
+fn open_overlay(cx: &mut TestAppContext, graph: &GraphFixture) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, graph.fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 3
+    });
+    handle
+}
+
+#[gpui_kit::test]
+fn no_tooltip_is_drawn_while_a_menu_is_open(cx: &mut TestAppContext) {
+    let (graph, _) = overlay_fixture("topic");
+    let handle = open_overlay(cx, &graph);
+    let row = history_identity::commit_row(&proofread_git_comparison(&graph.topic));
+    let other = history_identity::commit_row(&proofread_git_comparison(&graph.root));
+
+    let before = cx
+        .update_window(handle, |_, window, cx| popovers(window, cx))
+        .expect("count the surfaces");
+    // A row whose subject is cut still explains itself.
+    rest_on(cx, handle, row.clone());
+    let at_rest = cx
+        .update_window(handle, |_, window, cx| popovers(window, cx))
+        .expect("count the surfaces");
+    assert!(at_rest > before, "a cut subject has a tooltip at rest");
+
+    open_row_menu(cx, handle, row.clone());
+    let opened = cx
+        .update_window(handle, |_, window, cx| popovers(window, cx))
+        .expect("count the surfaces");
+    rest_on(cx, handle, other);
+    rest_on(cx, handle, row);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(menu_open(window));
+        assert_eq!(
+            popovers(window, cx),
+            opened,
+            "a tooltip would be drawn over the menu"
+        );
+    })
+    .expect("the menu open");
+}
+
+#[gpui_kit::test]
+fn a_row_whose_subject_fits_has_no_tooltip(cx: &mut TestAppContext) {
+    let (graph, _) = overlay_fixture("topic");
+    let handle = open_overlay(cx, &graph);
+    let before = cx
+        .update_window(handle, |_, window, cx| popovers(window, cx))
+        .expect("count the surfaces");
+    rest_on(
+        cx,
+        handle,
+        history_identity::commit_row(&proofread_git_comparison(&graph.root)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            popovers(window, cx),
+            before,
+            "the id and the date are in the header; a short subject has nothing to add"
+        );
+    })
+    .expect("no tooltip");
+}
+
+#[gpui_kit::test]
+fn the_row_a_menu_is_open_on_is_marked_until_it_closes(cx: &mut TestAppContext) {
+    let (graph, _) = overlay_fixture("topic");
+    let handle = open_overlay(cx, &graph);
+    let target = history_identity::commit_row(&proofread_git_comparison(&graph.root));
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(
+            window.find(target.clone()).selected(),
+            Some(true),
+            "the target is not the selection yet"
+        );
+    })
+    .expect("the target before");
+    open_row_menu(cx, handle, target.clone());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find(target.clone()).selected(),
+            Some(true),
+            "the row the menu is about is marked while it is open"
+        );
+    })
+    .expect("the target while open");
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("close the menu");
+    settle_until(cx, handle, |window, _| {
+        !menu_open(window) && window.find(target.clone()).selected() != Some(true)
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_branch_pill_selects_its_tip_and_opens_no_menu(cx: &mut TestAppContext) {
+    let (graph, reference) = overlay_fixture("topic");
+    let handle = open_overlay(cx, &graph);
+    let pill = history_identity::ref_chip(&proofread_git_comparison(&graph.topic), &reference);
+    cx.update_window(handle, |_, window, cx| window.click(pill.clone(), cx))
+        .expect("click the pill");
+    settle_until(cx, handle, |window, _| {
+        support::is_inspecting(window, &reference)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!menu_open(window), "a pill is a label: it opens no menu");
+        assert_eq!(
+            window
+                .find(history_identity::commit_row(&proofread_git_comparison(
+                    &graph.topic
+                )))
+                .selected(),
+            Some(true)
+        );
+    })
+    .expect("the revealed tip");
+}
+
+/// A branch name made to break the menu and the sidebar: right-to-left marks,
+/// and a name as long as git allows in a component.
+fn hostile_names() -> [String; 2] {
+    [
+        format!("fix/\u{202e}gnp.exe\u{202c}-{}", "x".repeat(30)),
+        format!("long/{}", "abcdefghij".repeat(19)),
+    ]
+}
+
+#[gpui_kit::test]
+fn hostile_branch_names_keep_one_row_and_a_bounded_width(cx: &mut TestAppContext) {
+    for name in hostile_names() {
+        let (graph, reference) = overlay_fixture(&name);
+        let handle = open_overlay(cx, &graph);
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
+        let row = history_identity::commit_row(&proofread_git_comparison(&graph.topic));
+        open_row_menu(cx, handle, row);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let items = window.find_all_by_role(Role::MenuItem);
+            let rem = window.rem_size();
+            for item in &items {
+                let bounds = item.bounds();
+                assert!(
+                    bounds.size.height <= rem * 4.,
+                    "{name:?}: a menu row of {:?} is {:?} tall: it wrapped",
+                    item.label(),
+                    bounds.size.height
+                );
+                assert!(
+                    bounds.left() >= px(0.)
+                        && bounds.right() <= viewport.width
+                        && bounds.bottom() <= viewport.height,
+                    "{name:?}: {:?} is outside the window: {bounds:?}",
+                    item.label()
+                );
+                assert!(
+                    bounds.size.width <= rem * 26.,
+                    "{name:?}: {:?} is {:?} wide",
+                    item.label(),
+                    bounds.size.width
+                );
+            }
+            let sidebar = window
+                .try_find(format!("proofread-sidebar-ref/{reference}"))
+                .expect("the sidebar row");
+            let normal = window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .expect("the main row");
+            assert!(
+                sidebar.bounds().size.height <= normal.bounds().size.height * 1.5,
+                "{name:?}: the sidebar row wrapped: {:?} against {:?}",
+                sidebar.bounds(),
+                normal.bounds()
+            );
+            assert!(sidebar.bounds().right() <= viewport.width);
+        })
+        .expect("the hostile name");
+    }
+}
+
+#[gpui_kit::test]
+fn a_menu_with_a_long_branch_name_stays_in_the_window(cx: &mut TestAppContext) {
+    let name = format!("claude/{}", "tidy-docs-and-make-the-readable-".repeat(2));
+    assert!(name.len() >= 70);
+    let (graph, _) = overlay_fixture(&name);
+    let handle = open_overlay(cx, &graph);
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
+    let row = history_identity::commit_row(&proofread_git_comparison(&graph.topic));
+    open_row_menu(cx, handle, row);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        for item in window.find_all_by_role(Role::MenuItem) {
+            let bounds = item.bounds();
+            assert!(
+                bounds.left() >= px(0.)
+                    && bounds.top() >= px(0.)
+                    && bounds.right() <= viewport.width
+                    && bounds.bottom() <= viewport.height,
+                "{:?} is outside the {viewport:?} window: {bounds:?}",
+                item.label()
+            );
+        }
+    })
+    .expect("the long name");
+    // The heading is cut in the middle; the whole name is in its tooltip.
+    let heading = format!("proofread-review-heading/{name}");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find(heading.clone()).label(),
+            Some(name.as_str()),
+            "the accessible name keeps the whole branch name"
+        );
+    })
+    .expect("the heading");
+    let opened = cx
+        .update_window(handle, |_, window, cx| popovers(window, cx))
+        .expect("count the surfaces");
+    rest_on(cx, handle, heading.into());
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            popovers(window, cx) > opened,
+            "a cut name shows whole in a tooltip"
+        );
+    })
+    .expect("the tooltip");
+}

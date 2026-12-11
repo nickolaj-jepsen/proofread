@@ -663,7 +663,7 @@ fn fill_tracked(
 ) -> PopupMenu {
     entries.iter().fold(menu, |menu, entry| match entry {
         Entry::Separator => menu.separator(),
-        Entry::Heading(words) => menu.item(PopupMenuItem::label(words.clone())),
+        Entry::Heading(words) => menu.item(heading(words)),
         Entry::Slot(words) => choice(
             menu,
             Row {
@@ -731,6 +731,55 @@ fn fill_tracked(
     })
 }
 
+/// The most characters of a name a menu row draws before it cuts the middle:
+/// a branch name ends in what tells it apart, as well as starting in what
+/// groups it.
+const NAME_CHARS: usize = 34;
+
+/// `text` cut in the middle to `chars` characters, with an ellipsis where the
+/// middle was.
+pub(super) fn middle(text: &str, chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= chars {
+        return text.to_owned();
+    }
+    let kept = chars.saturating_sub(1);
+    let (head, tail) = (kept.div_ceil(2), kept / 2);
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{start}\u{2026}{end}")
+}
+
+/// A heading above one branch's items. It is not a choice. A long name is cut
+/// in the middle, and shows whole in a tooltip.
+fn heading(words: &str) -> PopupMenuItem {
+    let name = words.to_owned();
+    PopupMenuItem::element(move |window, cx| {
+        let words = name.clone();
+        let muted = cx.theme().muted_foreground;
+        let shown = middle(&words, NAME_CHARS);
+        let whole = words.clone();
+        div()
+            .id(gpui_kit::ElementId::Name(
+                format!("proofread-review-heading/{words}").into(),
+            ))
+            .test_support()
+            .aria_label(words.clone())
+            .w(window.rem_size() * (MENU_WIDTH_REMS - 1.5))
+            .truncate()
+            .text_size(proofread_theme::SMALL)
+            .text_color(muted)
+            .when(shown != words, |this| {
+                this.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx)
+                })
+            })
+            .child(shown)
+    })
+    .accessibility_label(words.to_owned())
+    .disabled(true)
+}
+
 /// What one menu row says.
 struct Row {
     /// The row's element id.
@@ -763,6 +812,10 @@ fn choice(
     let item = PopupMenuItem::element({
         move |window, cx| {
             let muted = cx.theme().muted_foreground;
+            // A long branch name is cut in the middle, and the whole label is
+            // in the row's tooltip.
+            let shown = middle(&row.label, NAME_CHARS + 12);
+            let whole = row.label.clone();
             // The menu's width less its padding: the row's own text never
             // decides how wide the row is.
             let width = window.rem_size() * (MENU_WIDTH_REMS - 1.5);
@@ -771,7 +824,7 @@ fn choice(
                 .gap_3()
                 .items_baseline()
                 .justify_between()
-                .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+                .child(div().flex_1().min_w_0().truncate().child(shown.clone()))
                 .children(row.count.clone().map(|count| {
                     div()
                         .id(gpui_kit::ElementId::Name(
@@ -796,6 +849,11 @@ fn choice(
                 .role(Role::MenuItem)
                 .test_support()
                 .aria_label(row.label.clone())
+                .when(shown != row.label, |this| {
+                    this.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx)
+                    })
+                })
                 .w(width)
                 .child(first)
                 .children(
@@ -846,7 +904,9 @@ fn live_menu(
     cx: &mut Context<PopupMenu>,
     view: &Entity<Proofread>,
     entries_for: EntriesFor,
+    target: Option<String>,
 ) -> PopupMenu {
+    track_open(view, window, cx, target);
     // A menu opening asks again where the last look failed; the rebuilds
     // below never do, so a failure is not asked for in a loop.
     view.update(cx, |this, cx| this.forget_failed_pull(cx));
@@ -1050,12 +1110,15 @@ pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> Any
         .label("Review")
         .dropdown_caret(true)
         .accessibility_label("Review this commit")
-        .dropdown_menu(move |menu, window, cx| live_menu(menu, window, cx, &view, entries.clone()))
+        .dropdown_menu(move |menu, window, cx| {
+            live_menu(menu, window, cx, &view, entries.clone(), None)
+        })
         .into_any_element()
 }
 
 /// The menus a history row opens for `commit`: its own from a right click,
-/// the keyboard's Shift+F10, Enter and the menu key, and one per branch pill.
+/// the keyboard's Shift+F10, Enter and the menu key. A branch pill opens none:
+/// its click reveals the branch.
 ///
 /// Each is built when it opens, from what the window knows then, so a row that
 /// is not the commit on screen asks for its branches as the pointer reaches it
@@ -1066,36 +1129,25 @@ pub(super) fn row_menus(
     view: &Entity<Proofread>,
     commit: &str,
     keyboard: &FocusHandle,
-    pill_focus: Vec<(String, FocusHandle)>,
 ) -> RowMenus {
-    let entries = {
-        let view = view.clone();
-        let commit = commit.to_owned();
-        move |only: Option<&str>, cx: &mut App| {
-            view.update(cx, |this, cx| this.menu_entries(&commit, only, cx))
-        }
-    };
     RowMenus {
         row: {
-            let (view, entries) = (view.clone(), entries.clone());
+            let view = view.clone();
+            let commit = commit.to_owned();
             Rc::new(move |menu, window, cx| {
                 let entries: EntriesFor = {
-                    let entries = entries.clone();
-                    Rc::new(move |cx: &mut App| entries(None, cx))
+                    let (view, commit) = (view.clone(), commit.clone());
+                    Rc::new(move |cx: &mut App| {
+                        view.update(cx, |this, cx| this.menu_entries(&commit, None, cx))
+                    })
                 };
-                live_menu(menu, window, cx, &view, entries)
+                live_menu(menu, window, cx, &view, entries, Some(commit.clone()))
             })
         },
-        pill: {
+        reveal: {
             let view = view.clone();
-            let entries = entries.clone();
-            Rc::new(move |reference, menu, window, cx| {
-                let reference = reference.to_owned();
-                let entries: EntriesFor = {
-                    let entries = entries.clone();
-                    Rc::new(move |cx: &mut App| entries(Some(&reference), cx))
-                };
-                live_menu(menu, window, cx, &view, entries)
+            Rc::new(move |name, cx| {
+                view.update(cx, |this, cx| this.reveal_pill(name, cx));
             })
         },
         hover: {
@@ -1106,12 +1158,51 @@ pub(super) fn row_menus(
             })
         },
         keyboard: Some(keyboard.clone()),
-        pill_focus,
     }
 }
 
-fn is_branch(kind: RefKind) -> bool {
-    matches!(kind, RefKind::LocalBranch | RefKind::RemoteTracking)
+/// The menu that is open: whose row it is about, if a row's.
+#[derive(Clone)]
+pub(super) struct OpenMenu {
+    generation: u64,
+    /// The commit the menu is about, marked while it is open.
+    pub(super) target: Option<String>,
+}
+
+/// Note that `menu` is open for `target`, and that it is not once it
+/// is dismissed: the window draws no tooltip meanwhile and marks the row.
+pub(super) fn track_open(
+    view: &Entity<Proofread>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    target: Option<String>,
+) {
+    let generation = view.update(cx, |this, cx| {
+        this.menu_generation += 1;
+        let generation = this.menu_generation;
+        this.open_menu = Some(OpenMenu { generation, target });
+        cx.notify();
+        generation
+    });
+    let view = view.clone();
+    window
+        .subscribe(
+            &cx.entity(),
+            cx,
+            move |_, _: &gpui_kit::DismissEvent, _, cx| {
+                view.update(cx, |this, cx| {
+                    if this
+                        .open_menu
+                        .as_ref()
+                        .is_some_and(|open| open.generation == generation)
+                    {
+                        this.open_menu = None;
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .detach();
 }
 
 /// What was read about one commit, and what it was read from: a different
@@ -1126,10 +1217,6 @@ struct HoldingKey {
 
 /// How many commits' reads are kept.
 const HOLDING_KEPT: usize = 16;
-
-/// How many branch pills' focus handles are kept before those of rows no
-/// longer read are let go.
-pub(super) const PILL_FOCUS_KEPT: usize = 512;
 
 /// How a pull request's head and the local tip differ: the commits each has
 /// that the other lacks, `None` when the head is not in the local repository.
@@ -1151,66 +1238,18 @@ pub(super) struct HoldingRead {
 }
 
 impl Proofread {
-    /// Make sure every branch pill of the history rows in `range` has a focus
-    /// handle: a pill is redrawn every frame and its handle must not change.
-    pub(super) fn keep_pill_focus(&mut self, range: std::ops::Range<usize>, cx: &mut App) {
-        let wanted: Vec<(String, String)> = {
-            let entries = self.local.read(cx).history_entries();
-            range
-                .filter_map(|index| entries.get(index))
-                .flat_map(|entry| {
-                    entry
-                        .refs()
-                        .iter()
-                        .filter(|reference| is_branch(reference.kind()))
-                        .map(|reference| (entry.oid().to_owned(), reference.name().to_owned()))
-                })
-                .collect()
-        };
-        for key in wanted {
-            self.pill_focus
-                .entry(key)
-                .or_insert_with(|| cx.focus_handle());
-        }
-        // A pill whose ref moved, or of a history no longer read, keeps its
-        // handle until the map outgrows its bound; then only the pills of the
-        // rows read stay. Those are bounded by the refs, and the bound grows
-        // with them so the walk is not made again every frame.
-        if self.pill_focus.len() > self.pill_focus_bound {
-            let entries = self.local.read(cx).history_entries();
-            let read: std::collections::HashSet<(&str, &str)> = entries
-                .iter()
-                .flat_map(|entry| {
-                    entry
-                        .refs()
-                        .iter()
-                        .filter(|reference| is_branch(reference.kind()))
-                        .map(|reference| (entry.oid(), reference.name()))
-                })
-                .collect();
-            self.pill_focus
-                .retain(|(oid, name), _| read.contains(&(oid.as_str(), name.as_str())));
-            self.pill_focus_bound = PILL_FOCUS_KEPT.max(self.pill_focus.len() * 2);
-        }
-    }
-
-    /// The focus handles of one history entry's branch pills, by reference.
-    pub(super) fn pill_focus_of(
-        &self,
-        entry: &proofread_git::HistoryEntry,
-    ) -> Vec<(String, FocusHandle)> {
-        entry
-            .refs()
+    /// Reveal the branch a pill names, as the sidebar's row does.
+    pub(super) fn reveal_pill(&mut self, name: &str, cx: &mut Context<Self>) {
+        let tip = self
+            .local
+            .read(cx)
+            .ref_tips()
             .iter()
-            .filter(|reference| is_branch(reference.kind()))
-            .filter_map(|reference| {
-                let key = (entry.oid().to_owned(), reference.name().to_owned());
-                Some((
-                    reference.name().to_owned(),
-                    self.pill_focus.get(&key)?.clone(),
-                ))
-            })
-            .collect()
+            .find(|tip| tip.name() == name)
+            .cloned();
+        if let Some(tip) = tip {
+            self.reveal_from_sidebar(tip, cx);
+        }
     }
 
     /// The menu for `commit`, from the state as it is now.
@@ -1676,6 +1715,19 @@ impl Proofread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long name is cut in its middle, where a branch name has the least to
+    /// say, and keeps both its group and the end that tells it apart.
+    #[test]
+    fn a_long_name_is_cut_in_the_middle() {
+        assert_eq!(middle("main", 10), "main");
+        let cut = middle("claude/tidy-docs-and-make-the-readable-entry-point", 20);
+        assert_eq!(cut.chars().count(), 20);
+        assert!(cut.starts_with("claude/tid") && cut.ends_with("try-point"));
+        assert!(cut.contains('\u{2026}'));
+        // Characters, not bytes: no name is cut inside one.
+        assert_eq!(middle("\u{202e}gnp.exe\u{202c}-xxxx", 8).chars().count(), 8);
+    }
 
     /// A failed read of a commit that is not on screen does not know its
     /// parent: the commit's own item does not claim it has none.

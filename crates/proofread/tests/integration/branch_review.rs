@@ -2536,27 +2536,6 @@ fn the_palette_opens_the_selected_commits_menu_and_says_when_none_is(cx: &mut Te
     .expect("the command in a review");
 }
 
-#[gpui_kit::test]
-fn a_click_on_a_branch_pill_offers_only_that_branches_reviews(cx: &mut TestAppContext) {
-    let fixture = diverged();
-    let handle = open_branched_diverged(cx, &fixture);
-    let pill = format!(
-        "proofread-ref-label/{}/refs/heads/topic",
-        proofread_git::commit_comparison_id(&fixture.topic_tip.to_string())
-    );
-    open_until_listing(
-        cx,
-        handle,
-        "proofread-review-preset/branch",
-        |window, cx| window.click(pill.clone(), cx),
-    );
-    assert_eq!(
-        menu_ids(cx, handle),
-        ["proofread-review-preset/branch"],
-        "the branch's items, and not the commit's own; on its tip the rest are the same diff"
-    );
-}
-
 /// Open the diverged repository and wait for its rows.
 fn open_branched_diverged(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHandle {
     let handle = open_proofread(cx);

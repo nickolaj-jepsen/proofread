@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, FocusHandle, Hsla,
@@ -61,31 +61,38 @@ const DOT_REMS: f32 = 9. / 12.;
 /// What opens a menu: it fills the popup the way its owner needs.
 pub type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// What opens the menu for the branch named by a full reference name.
-pub type RefMenuBuilder =
-    Rc<dyn Fn(&str, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+/// What reveals the branch named by a full reference name.
+pub type RevealHandler = Rc<dyn Fn(&str, &mut App)>;
 
 /// The menus one commit row opens, built by the window that owns what they
 /// do: the row, which holds only where they open from.
 ///
 /// The row's menu opens from a right click and from the keyboard (through
-/// `keyboard`, see below); a click on a branch pill opens the pill's own.
+/// `keyboard`, see below). A click on a branch pill opens none: it reveals the
+/// pill's ref, as the sidebar's row does.
 #[derive(Clone)]
 pub struct RowMenus {
     /// The menu for the commit, from a right click on its row.
     pub row: MenuBuilder,
-    /// The menu for one branch pill, from a click on it.
-    pub pill: RefMenuBuilder,
+    /// Reveal the branch named by a full reference name, from a click on its
+    /// pill.
+    pub reveal: RevealHandler,
     /// Called as the pointer comes onto the row, so what the menu says can be
     /// read before it is asked for.
     pub hover: Rc<dyn Fn(&mut App)>,
     /// A focus handle the *selected* row holds, so the window can put the
     /// keyboard inside it and open the row's menu as Shift+F10 does there.
     pub keyboard: Option<FocusHandle>,
-    /// A focus handle for each branch pill of the row, by the full reference
-    /// name, that outlives the frame: a click on the pill puts the keyboard in
-    /// it to open its menu.
-    pub pill_focus: Vec<(String, FocusHandle)>,
+}
+
+/// What decides whether a row explains itself with a tooltip.
+#[derive(Clone, Copy)]
+pub struct RowHints {
+    /// A popup is open: no tooltip is drawn, because the Kit draws tooltips
+    /// above popups and would cover the menu's first items.
+    pub quiet: bool,
+    /// The width of the list the row is in.
+    pub column: Pixels,
 }
 
 /// A request from a row to select one comparison.
@@ -100,6 +107,9 @@ pub struct RowSelection {
     pub selected: bool,
     /// The row is inside a range of commits, its end included.
     pub in_range: bool,
+    /// A menu is open on the row: it is marked as the selection is, so the
+    /// reviewer sees what the menu is about, until the menu closes.
+    pub menu_target: bool,
     /// The history list, or a row in it, holds the keyboard: the selected row
     /// then shows the keyboard's place.
     pub list_has_keyboard: bool,
@@ -613,10 +623,11 @@ fn ref_pill(
     lane: Hsla,
     theme: &gpui_kit::component::Theme,
     menus: &RowMenus,
+    quiet: bool,
 ) -> AnyElement {
     let commit = entry.comparison_id();
-    // A branch's pill opens that branch's menu; a tag's and the detached
-    // head's have none.
+    // A branch's pill reveals that branch; a tag's and the detached head's
+    // go nowhere.
     let branch = match pill {
         Pill::Ref { reference, .. }
             if matches!(
@@ -704,7 +715,7 @@ fn ref_pill(
         .id(element_id)
         .test_support()
         .aria_label(name)
-        .when_some(tooltip, |this, tooltip| {
+        .when_some(tooltip.filter(|_| !quiet), |this, tooltip| {
             this.tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
@@ -731,29 +742,44 @@ fn ref_pill(
         .children(icon.map(symbol))
         .child(div().min_w_0().truncate().child(text))
         .when(twinned, |this| this.child(symbol(IconName::Cloud)));
-    let focus = branch.as_ref().and_then(|reference| {
-        menus
-            .pill_focus
-            .iter()
-            .find(|(name, _)| name == reference)
-            .map(|(_, focus)| focus.clone())
-    });
-    match (branch, focus) {
-        (Some(reference), Some(focus)) => {
-            let menu = menus.pill.clone();
-            pill.track_focus(&focus)
-                // A click asks for the menu as Shift+F10 on the pill would: the
-                // keyboard goes into the pill, which opens the pill's menu below
-                // it. A right click opens the same menu where it lands.
-                .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    focus.focus(window, cx);
-                    window.dispatch_action(Box::new(ShowContextMenu), cx);
-                })
-                .context_menu(move |menu_view, window, cx| menu(&reference, menu_view, window, cx))
-                .into_any_element()
+    match branch {
+        Some(reference) => {
+            let reveal = menus.reveal.clone();
+            // A pill is a label that goes where it names: the click is the
+            // sidebar's, and the row under it is not selected as well.
+            pill.on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                reveal(&reference, cx);
+            })
+            .into_any_element()
         }
-        _ => pill.into_any_element(),
+        None => pill.into_any_element(),
     }
+}
+
+/// Whether the row's line cuts its subject: the width it has beside the graph
+/// and the padding, against the subject's own width as the line would draw it.
+fn subject_is_cut(
+    entry: &HistoryEntry,
+    hints: &RowHints,
+    gutter_lanes: usize,
+    window: &Window,
+) -> bool {
+    let rem = window.rem_size();
+    // The row's padding and border, the gap after the graph, the gutter, and
+    // the scrollbar's lane.
+    let around = rem * (4. / 12. + 10. / 12. + 0.5 + 1.)
+        + rem * LANE_WIDTH_REMS * gutter_lanes as f32
+        + px(2.); // house-lint: allow raw-px the row's two border pixels
+    let room = hints.column - around;
+    let style = window.text_style();
+    let text: gpui_kit::SharedString = entry.subject().replace('\n', " ").into();
+    let run = style.to_run(text.len());
+    let width = window
+        .text_system()
+        .shape_line(text, style.font_size.to_pixels(rem), &[run], None)
+        .width;
+    width > room
 }
 
 /// The narrowest a pill that is not the checkout's shrinks to: its symbol and
@@ -817,6 +843,7 @@ pub fn commit_row(
     selection: RowSelection,
     now: i64,
     menus: &RowMenus,
+    hints: RowHints,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -826,6 +853,7 @@ pub fn commit_row(
     let RowSelection {
         selected,
         in_range,
+        menu_target,
         list_has_keyboard,
         pulse,
         on_select,
@@ -842,7 +870,7 @@ pub fn commit_row(
     let cell = graph_cell(entry, graph, gutter_lanes, here || in_range, cx, rem);
     let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
         .iter()
-        .map(|pill| ref_pill(entry, pill, lane, theme, menus))
+        .map(|pill| ref_pill(entry, pill, lane, theme, menus, hints.quiet))
         .collect();
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());
@@ -863,10 +891,17 @@ pub fn commit_row(
             entry.author(),
             full_date.to_lowercase()
         ))
-        .aria_selected(selected || in_range)
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(hover_text.clone()).build(window, cx)
-        })
+        .aria_selected(selected || in_range || menu_target)
+        // The id and the date are in the header: a row says them only when the
+        // line has cut its subject, and never while a popup is open.
+        .when(
+            !hints.quiet && subject_is_cut(entry, &hints, gutter_lanes, window),
+            |this| {
+                this.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(hover_text.clone()).build(window, cx)
+                })
+            },
+        )
         .flex_shrink_0()
         // The column's width, whatever the row says: a long subject is cut to it
         // instead of making the row wider than the column that holds it.
@@ -887,12 +922,16 @@ pub fn commit_row(
         .border_1()
         .border_color(gpui_kit::transparent_black())
         .text_color(theme.foreground)
-        .when(selected, |this| {
+        .when(selected || menu_target, |this| {
             this.bg(theme.list_active)
-                .when(list_has_keyboard, |this| this.border_color(theme.ring))
+                .when(list_has_keyboard || menu_target, |this| {
+                    this.border_color(theme.ring)
+                })
         })
-        .when(in_range && !selected, |this| this.bg(look.range_fill))
-        .when(!selected && !in_range, |this| {
+        .when(in_range && !selected && !menu_target, |this| {
+            this.bg(look.range_fill)
+        })
+        .when(!selected && !in_range && !menu_target, |this| {
             this.hover(|style| style.bg(theme.list_hover))
         })
         .relative()

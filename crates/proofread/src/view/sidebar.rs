@@ -979,7 +979,8 @@ impl Proofread {
             return row.into_any_element();
         };
         row.when(is_cursor, |this| this.track_focus(&menu_focus))
-            .context_menu(move |menu, _, cx| {
+            .context_menu(move |menu, window, cx| {
+                super::review_menu::track_open(&view, window, cx, None);
                 let entries =
                     view.update(cx, |this, cx| this.menu_entries(&commit, Some(&name), cx));
                 super::review_menu::fill_menu(menu, &entries, &view)

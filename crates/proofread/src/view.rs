@@ -508,11 +508,12 @@ pub struct Proofread {
     /// What the selected history row holds, so the keyboard can be put inside
     /// it to open its menu.
     row_menu_focus: FocusHandle,
-    /// The focus handle of each branch pill drawn, by commit and reference.
-    pill_focus: HashMap<(String, String), FocusHandle>,
-    /// How many pill handles are kept before those of rows no longer read
-    /// are let go.
-    pill_focus_bound: usize,
+    /// The menu open on a history row or the Review button, if any: tooltips
+    /// are not drawn while it is, and the row it is about is marked.
+    open_menu: Option<review_menu::OpenMenu>,
+    /// How many menus have opened, so a menu closing late never clears the
+    /// one that replaced it.
+    menu_generation: u64,
     /// A ref tip the user asked for whose row has not been read yet. Further
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
@@ -868,8 +869,8 @@ impl Proofread {
             range_diff: None,
             since: review_since::SinceReads::default(),
             row_menu_focus: cx.focus_handle(),
-            pill_focus: HashMap::new(),
-            pill_focus_bound: review_menu::PILL_FOCUS_KEPT,
+            open_menu: None,
+            menu_generation: 0,
             pending_ref_tip: None,
             sidebar_reveal: None,
             reveal_pulse: None,
@@ -5065,7 +5066,6 @@ impl Proofread {
                         this.extend_range_to(id.clone(), cx)
                     }));
                 let chosen_range = this.range_choice(cx);
-                this.keep_pill_focus(range.clone(), cx);
                 let local = this.local.read(cx);
                 let entries = local.history_entries();
                 let graph = local.graph_rows();
@@ -5077,6 +5077,15 @@ impl Proofread {
                 let list_has_keyboard = this.history_focus.contains_focused(window, cx);
                 let pulse = this.reveal_pulse.clone();
                 let keyboard = this.row_menu_focus.clone();
+                let quiet = this.open_menu.is_some();
+                let menu_target = this.open_menu.as_ref().and_then(|open| open.target.clone());
+                let column = this
+                    .split
+                    .read(cx)
+                    .sizes()
+                    .get(usize::from(this.sidebar_shown()))
+                    .copied()
+                    .unwrap_or(rems(this.history_width_rem).to_pixels(window.rem_size()));
                 let view = cx.entity();
                 let now = proofread_clock::Clock::now(cx);
                 let mut built = Vec::with_capacity(range.len());
@@ -5096,18 +5105,15 @@ impl Proofread {
                             in_range: chosen_range
                                 .as_ref()
                                 .is_some_and(|chosen| chosen.tints(entry.oid())),
+                            menu_target: menu_target.as_deref() == Some(entry.oid()),
                             list_has_keyboard,
                             pulse: pulse.as_ref() == Some(&entry.comparison_id()),
                             on_select: on_select.clone(),
                             on_extend: on_extend.clone(),
                         },
                         now,
-                        &review_menu::row_menus(
-                            &view,
-                            entry.oid(),
-                            &keyboard,
-                            this.pill_focus_of(entry),
-                        ),
+                        &review_menu::row_menus(&view, entry.oid(), &keyboard),
+                        history::RowHints { quiet, column },
                         window,
                         cx,
                     ));
