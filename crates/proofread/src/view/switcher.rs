@@ -474,6 +474,13 @@ impl Proofread {
         // detail region still holds the findings of the review that was left
         // until it is told, and a commit would show that review's Finding button.
         self.push_findings(cx);
+        // Coverage is the same: the fresh state holds no marks and has no review
+        // to compare one against, so nothing would ever tell the reader that the
+        // marks it still draws belong to the review that was left. It is handed
+        // the review with no marks here, or the commit the repository returns to
+        // keeps the files the review had marked collapsed, with their Reviewed
+        // control ticked.
+        self.sync_coverage(cx);
         self.history_focus.focus(window, cx);
         cx.notify();
     }
@@ -815,9 +822,11 @@ impl Proofread {
         self.end_review_surfaces(window, cx);
         self.review.replace(cx);
         self.select_repository_source(window, cx);
-        // The detail region still holds the findings of the review that was
-        // left until it is told.
+        // The detail region still holds the findings and the coverage of the
+        // review that was left until it is told: the branch comparison is read
+        // with none of them, and its own marks follow once it is.
         self.push_findings(cx);
+        self.sync_coverage(cx);
     }
 
     /// The review's place in the title bar: its name returns to the review the

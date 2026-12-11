@@ -683,6 +683,69 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
 }
 
 #[gpui_kit::test]
+fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+
+    // The reviewer was on a commit of the branch's own before the review, so
+    // that commit is where the repository returns, and the branch review holds a
+    // file of it too: returning must show the commit as it is, not as the
+    // review's marks left it.
+    click_commit(cx, handle, &fixture.t1, "Topic one");
+    compare(cx, handle, "main", "topic");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && window
+                .try_find("proofread-file-reviewed/base.txt")
+                .is_some()
+    });
+
+    // Mark that file reviewed, as the reviewer does in its header.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-file-reviewed/base.txt", cx);
+        window.render_frame(cx);
+    })
+    .expect("mark base.txt reviewed");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        let footer = label_of(window, "proofread-files-coverage").unwrap_or_default();
+        assert!(
+            footer.starts_with("1 of ") && footer.contains("1 by you"),
+            "the review's base.txt is marked: {footer:?}"
+        );
+    })
+    .expect("the mark");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-titlebar-repository", cx);
+    })
+    .expect("go back to the repository by its name");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none()
+            && label_of(window, "proofread-commit-subject").as_deref() == Some("Topic one")
+            && (visible_label(window, "Collapse base.txt")
+                || visible_label(window, "Expand base.txt"))
+    });
+
+    // The commit shows its own change: no mark of the review is left on it, and
+    // its file is open, whatever the review had marked.
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-file-reviewed/base.txt")
+                .is_none()
+                && window.try_find("proofread-file-mark/base.txt").is_none(),
+            "the commit's header offers no Reviewed control and says nothing was reviewed"
+        );
+        assert!(
+            visible_label(window, "Collapse base.txt"),
+            "the commit's file is open, not collapsed by a mark that is not the commit's"
+        );
+    })
+    .expect("the commit returned to");
+}
+
+#[gpui_kit::test]
 fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
     let fixture = diverged();
     let handle = open_and_settle(cx, &fixture);
