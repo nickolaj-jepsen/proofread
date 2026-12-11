@@ -506,7 +506,12 @@ pub fn read_branch_comparison(
         ),
         Snapshot::new(
             SnapshotId::new(format!("git/tree/{}", head_tree.id())),
-            format!("{} · {}", request.head().name(), request.head().short_id()),
+            // A commit review names its head by the whole id: say it once, short.
+            if request.head().name() == request.head().id() {
+                request.head().short_id().to_owned()
+            } else {
+                format!("{} · {}", request.head().name(), request.head().short_id())
+            },
         ),
         files,
     );

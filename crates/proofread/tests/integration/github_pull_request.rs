@@ -1535,6 +1535,14 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     cx.run_until_parked();
 }
 
+/// The "at 9f8e7d6" part of the header's detail line, when it has one.
+fn pinned_head_of(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, "proofread-review-detail")?
+        .rsplit(" · ")
+        .find(|part| part.starts_with("at "))
+        .map(str::to_owned)
+}
+
 fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
     window
         .try_find(id.to_owned())
@@ -2240,7 +2248,7 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
     let before = cx
         .update_window(handle, |_, window, _| {
             (
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             )
@@ -2268,7 +2276,7 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
         assert_eq!(input.focused(), Some(true), "the editor keeps the keyboard");
         assert_eq!(
             (
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             ),
@@ -2386,7 +2394,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-review-pinned-head"),
+            pinned_head_of(window),
             Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
             "the newer head is the pinned head"
         );
@@ -2498,7 +2506,7 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
     let before = cx
         .update_window(handle, |_, window, _| {
             (
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             )
@@ -2517,7 +2525,7 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             (
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             ),
@@ -2574,7 +2582,7 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
     restarted
         .update_window(reopened, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
             );
             assert_eq!(
@@ -2603,7 +2611,7 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
     again
         .update_window(reopened, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-review-pinned-head"),
+                pinned_head_of(window),
                 Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
                 "still read at the revisions it was left at"
             );
@@ -3819,7 +3827,7 @@ fn updating_a_large_pull_request_reads_the_newer_comparison_once(cx: &mut TestAp
             Some("File 1 of 250")
         );
         assert_eq!(
-            label_of(window, "proofread-review-pinned-head"),
+            pinned_head_of(window),
             Some(format!("at {}", &NEWER_HEAD_SHA[..7]))
         );
     })
@@ -4318,19 +4326,25 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             Some("Add the pull request reader")
         );
         assert_eq!(
-            window.find("proofread-review-number").label(),
-            Some("#12"),
-            "the pull request's number"
+            window.find("proofread-review-detail").label(),
+            Some(format!("#12 · pr-reader into main · at {}", &HEAD_SHA[..7]).as_str()),
+            "the number, the branches and the pinned head are one detail line"
         );
-        assert_eq!(
-            window.find("proofread-review-branches").label(),
-            Some("pr-reader into main"),
-            "the feature branch into the target branch"
-        );
-        assert_eq!(
-            window.find("proofread-review-pinned-head").label(),
-            Some(format!("at {}", &HEAD_SHA[..7]).as_str()),
-            "the pinned head"
+        for chip in [
+            "proofread-review-number",
+            "proofread-review-branches",
+            "proofread-review-pinned-head",
+        ] {
+            assert!(window.try_find(chip).is_none(), "{chip} is no chip");
+        }
+        assert!(
+            window
+                .find_all_by_role(Role::Label)
+                .into_iter()
+                .filter(|element| header.contains(&element.bounds().center()))
+                .filter_map(|element| support::name(&element).map(str::to_owned))
+                .all(|label| !label.contains(HEAD_SHA)),
+            "no label in the header is a whole id"
         );
         assert_eq!(
             window.find("proofread-finish-review").label(),
@@ -4344,9 +4358,7 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             .y
             .as_f32();
         for id in [
-            "proofread-review-number",
-            "proofread-review-branches",
-            "proofread-review-pinned-head",
+            "proofread-review-detail",
             "proofread-revision-update",
             "proofread-finish-review",
         ] {
@@ -5759,16 +5771,8 @@ mod by_eye {
                 Some("Add the pull request reader")
             );
             assert_eq!(
-                label_of(window, "proofread-review-number").as_deref(),
-                Some("#12")
-            );
-            assert_eq!(
-                label_of(window, "proofread-review-branches").as_deref(),
-                Some("pr-reader into main")
-            );
-            assert_eq!(
-                label_of(window, "proofread-review-pinned-head").as_deref(),
-                Some("at 9f8e7d6")
+                label_of(window, "proofread-review-detail").as_deref(),
+                Some("#12 · pr-reader into main · at 9f8e7d6")
             );
             // What the provider wrote for itself, and the whole ids, are not in
             // the row.

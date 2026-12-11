@@ -394,7 +394,12 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         );
         // The row names the review as a person does; the provider's own id and
         // context line are within reach under Context, whole.
-        assert_eq!(window.find("proofread-review-number").label(), Some("#12"));
+        assert!(
+            window
+                .find("proofread-review-detail")
+                .label()
+                .is_some_and(|label| label.starts_with("#12"))
+        );
         assert!(window.try_find("proofread-review-id").is_none());
         window.click("proofread-review-description-toggle", cx);
         window.render_frame(cx);

@@ -152,21 +152,6 @@ impl Proofread {
     }
 }
 
-/// A branch or revision name as the boards draw a ref: a bordered mono chip.
-pub(crate) fn ref_chip(name: &str, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
-    div()
-        .max_w(rems(12.))
-        .truncate()
-        .px(rems(7. / 12.))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .font_family(theme.mono_font_family.clone())
-        .text_color(theme.foreground)
-        .child(name.to_owned())
-}
-
 /// How a forge review is named to a person: the repository and number the
 /// provider's id ends in ("octo/proofread#214"), without the plumbing before it.
 pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
@@ -204,69 +189,43 @@ pub(super) fn forge_header_identity(
     review: &ReviewMetadata,
     cx: &mut Context<Proofread>,
 ) -> (String, Vec<AnyElement>) {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let mut facts = Vec::new();
+    let muted = cx.theme().muted_foreground;
+    // One muted line, as a branch review has: the number, the feature branch
+    // into the target, and the pinned head as a short id.
+    let mut parts = Vec::new();
     if let Some(number) = forge_review_number(review) {
-        facts.push(
-            div()
-                .id("proofread-review-number")
-                .role(Role::Label)
-                .test_support()
-                .flex_shrink_0()
-                .aria_label(number.clone())
-                .text_size(proofread_theme::SMALL)
-                .text_color(muted)
-                .child(number)
-                .into_any_element(),
-        );
+        parts.push(number);
     }
     let target = pinned(review, "Base");
     let feature = pinned(review, "Head");
     if let (Some(feature), Some(target)) = (feature, target) {
-        let chip = |name: &str| ref_chip(name, theme);
-        let text = format!("{} into {}", feature.name(), target.name());
-        facts.push(
-            div()
-                .id("proofread-review-branches")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(text)
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap_1()
-                .text_size(proofread_theme::SMALL)
-                .text_color(muted)
-                .child(chip(feature.name()))
-                .child("into")
-                .child(chip(target.name()))
-                .into_any_element(),
-        );
+        parts.push(format!("{} into {}", feature.name(), target.name()));
     }
+    let full = feature.map(|head| head.id().to_owned());
     if let Some(head) = feature {
-        let full = head.id().to_owned();
+        parts.push(format!("at {}", head.short_id()));
+    }
+    let mut facts = Vec::new();
+    if !parts.is_empty() {
+        let line = parts.join(" · ");
         facts.push(
             div()
-                .id("proofread-review-pinned-head")
+                .id("proofread-review-detail")
                 .role(Role::Label)
                 .test_support()
-                .flex_shrink_0()
-                .aria_label(format!("at {}", head.short_id()))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(format!("Pinned head {full}"))
-                        .build(window, cx)
+                .min_w_0()
+                .flex_shrink_1()
+                .truncate()
+                .aria_label(line.clone())
+                .when_some(full, |this, full| {
+                    this.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(format!("Pinned head {full}"))
+                            .build(window, cx)
+                    })
                 })
-                .flex()
-                .gap_1()
                 .text_size(proofread_theme::SMALL)
                 .text_color(muted)
-                .child("at")
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .child(head.short_id()),
-                )
+                .child(line)
                 .into_any_element(),
         );
     }

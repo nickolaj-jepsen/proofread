@@ -3563,6 +3563,12 @@ fn a_commit_reviews_header_has_no_chips_whole_ids_or_update_and_comparison_holds
                 .is_some_and(|line| line.contains(&short(&fixture.topic_tip))),
             "the detail line says which commit"
         );
+        for element in window.find_all_by_role(Role::Label) {
+            let label = element.label().unwrap_or_default();
+            if element.visible() && label.contains(" → ") {
+                assert!(!holds_a_whole_id(label), "a whole id in the band: {label}");
+            }
+        }
     })
     .expect("the commit review's header");
     open_comparison(cx, handle);
