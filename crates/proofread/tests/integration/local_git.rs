@@ -1326,8 +1326,8 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     );
     assert_eq!(
         minimum.width,
-        px(50. * 20.),
-        "the minimum window is 50 rem wide at the 20 px font"
+        px(57. * 20.),
+        "the minimum window is 57 rem wide at the 20 px font"
     );
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {

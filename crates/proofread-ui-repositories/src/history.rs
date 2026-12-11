@@ -961,7 +961,13 @@ pub fn commit_row(
         .map(|pill| ref_pill(entry, pill, lane, theme, menus, hints.quiet))
         .collect();
     if all.len() > SHOWN_PILLS {
-        refs.push(more_pill(entry, &all[SHOWN_PILLS..], lane, theme, hints.quiet));
+        refs.push(more_pill(
+            entry,
+            &all[SHOWN_PILLS..],
+            lane,
+            theme,
+            hints.quiet,
+        ));
     }
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());

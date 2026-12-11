@@ -217,8 +217,8 @@ fn minimum_window_size_keeps_every_region_usable_when_zoomed(cx: &mut TestAppCon
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     assert_eq!(
         minimum,
-        // 50 by 35 rem at the 12 px base font.
-        size(px(600.), px(420.)),
+        // 57 by 35 rem at the 12 px base font.
+        size(px(684.), px(420.)),
         "the default minimum window keeps the sidebar, the list column and the main area side by side"
     );
     cx.simulate_window_resize(handle, minimum);
@@ -465,7 +465,14 @@ fn topic_repository() -> TopicRepository {
             .find_tree(index.write_tree().expect("a tree"))
             .expect("the tree");
         repository
-            .commit(Some(reference), &signature, &signature, message, &tree, parents)
+            .commit(
+                Some(reference),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                parents,
+            )
             .expect("a commit")
     };
     std::fs::write(dir.path().join("README.md"), "parser\n").expect("a fixture file");
@@ -475,7 +482,11 @@ fn topic_repository() -> TopicRepository {
     std::fs::create_dir_all(&deep).expect("a fixture directory");
     std::fs::write(deep.join("parse.rs"), "// cover empty and quoted input\n")
         .expect("a fixture file");
-    commit("refs/heads/topic", "test(parser): cover empty and quoted input", &[&root]);
+    commit(
+        "refs/heads/topic",
+        "test(parser): cover empty and quoted input",
+        &[&root],
+    );
     drop(root);
     drop(repository);
     TopicRepository { dir }

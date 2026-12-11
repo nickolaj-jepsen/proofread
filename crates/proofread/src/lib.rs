@@ -222,7 +222,7 @@ pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(105.), rems(56.25));
 /// minimum follows it: a zoomed interface needs more room before both pane
 /// minima fit, and a window that did not grow with it would clip them. The
 /// height has room for the title bar, whose height is fixed in pixels.
-pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(50.), rems(35.));
+pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(57.), rems(35.));
 
 /// Comfortable initial width of the repository sidebar: the boards' 232 px.
 pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(19.25);
@@ -242,7 +242,7 @@ pub const SIDEBAR_MIN_WIDTH: Rems = rems(11.);
 pub const HISTORY_INITIAL_WIDTH: Rems = rems(28.25);
 
 /// The narrowest list column that still reads as a commit list.
-pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
+pub const HISTORY_MIN_WIDTH: Rems = rems(22.);
 
 /// The narrowest main area that still fits a side-by-side comparison.
 pub const DETAIL_MIN_WIDTH: Rems = rems(22.);

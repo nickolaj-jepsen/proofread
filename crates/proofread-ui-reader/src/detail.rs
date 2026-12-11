@@ -2107,24 +2107,26 @@ impl ReviewDetail {
                 .children(finding_menu)
                 .children(follow_control.filter(|_| narrow.is_none()))
                 .children(view_menu)
-                .children((self.follows_scroll() && narrow.is_none() && !compact).then(|| {
-                    self.render_switch(
-                        SwitchSpec {
-                            id: "proofread-files-view",
-                            name: "How files are shown",
-                            action: &SwitchFilesView,
-                            first: ("proofread-files-view-continuous", "Continuous"),
-                            second: ("proofread-files-view-single", "Single file"),
-                            second_chosen: self.choices.single_file,
-                            tooltip: "Every file in one scroll, or one file at a time",
-                        },
-                        std::rc::Rc::new(cx.listener(|this, single: &bool, _, cx| {
-                            this.choose_files_view(*single, cx)
-                        })),
-                        theme,
-                        cx,
-                    )
-                }))
+                .children(
+                    (self.follows_scroll() && narrow.is_none() && !compact).then(|| {
+                        self.render_switch(
+                            SwitchSpec {
+                                id: "proofread-files-view",
+                                name: "How files are shown",
+                                action: &SwitchFilesView,
+                                first: ("proofread-files-view-continuous", "Continuous"),
+                                second: ("proofread-files-view-single", "Single file"),
+                                second_chosen: self.choices.single_file,
+                                tooltip: "Every file in one scroll, or one file at a time",
+                            },
+                            std::rc::Rc::new(cx.listener(|this, single: &bool, _, cx| {
+                                this.choose_files_view(*single, cx)
+                            })),
+                            theme,
+                            cx,
+                        )
+                    }),
+                )
                 .children((narrow.is_none() && !compact).then(|| {
                     self.render_switch(
                         SwitchSpec {
@@ -2341,7 +2343,11 @@ impl ReviewDetail {
         // The name says what is chosen, as the switches' checked buttons do.
         let mut name = String::from("View");
         if continuous_scroll {
-            name.push_str(if single { " · Single file" } else { " · Continuous" });
+            name.push_str(if single {
+                " · Single file"
+            } else {
+                " · Continuous"
+            });
         }
         name.push_str(if split { " · Split" } else { " · Unified" });
         let tooltip = if continuous_scroll {

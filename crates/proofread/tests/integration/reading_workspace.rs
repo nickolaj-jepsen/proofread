@@ -3814,7 +3814,7 @@ mod narrow_window {
             for base_font in ZOOMS {
                 zoom(cx, base_font);
                 // The column's minimum and the diff's useful width, in rems.
-                let needed = base_font * (15. + 36.);
+                let needed = base_font * (22. + 36.);
                 for beyond in [-24., -3., 3., 24., 200.] {
                     let sidebar = if show_sidebar {
                         cx.update_window(handle, |_, window, _| {
@@ -3826,7 +3826,7 @@ mod narrow_window {
                     } else {
                         0.
                     };
-                    let width = (needed + sidebar + beyond).max(50. * base_font);
+                    let width = (needed + sidebar + beyond).max(57. * base_font);
                     cx.simulate_window_resize(handle, size(px(width), px(900.)));
                     settle_frames(cx, handle);
                     cx.update_window(handle, |_, window, _| {
@@ -3846,7 +3846,7 @@ mod narrow_window {
                                 })
                                 .bounds();
                             assert!(
-                                list.size.width.as_f32() >= rem * 15. - 1.
+                                list.size.width.as_f32() >= rem * 22. - 1.
                                     && diff.size.width.as_f32() >= rem * 36. - 1.
                                     && list.right() <= diff.left() + px(1.),
                                 "{when}: both regions fit: {list:?} beside {diff:?}"

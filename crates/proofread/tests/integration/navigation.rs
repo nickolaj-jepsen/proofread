@@ -2149,8 +2149,8 @@ fn the_title_bar_and_every_region_fit_the_minimum_window_and_zoom(cx: &mut TestA
     });
     assert_eq!(
         zoomed,
-        gpui_kit::size(px(1000.), px(700.)),
-        "20 px rem makes the 50x35 rem minimum 1000x700"
+        gpui_kit::size(px(1140.), px(700.)),
+        "20 px rem makes the 57x35 rem minimum 1140x700"
     );
     cx.simulate_window_resize(handle, zoomed);
     cx.update_window(handle, |_, window, cx| {
