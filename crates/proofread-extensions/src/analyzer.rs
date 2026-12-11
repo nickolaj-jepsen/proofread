@@ -1074,6 +1074,7 @@ mod tests {
                 base: PinnedRevision::new("main", "aaa111"),
                 head: PinnedRevision::new("topic", "bbb222"),
                 merge_base: Some("aaa111".into()),
+                since: None,
             },
             comparison,
         }

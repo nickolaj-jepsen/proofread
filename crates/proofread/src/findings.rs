@@ -512,6 +512,23 @@ impl Findings {
         Ok(())
     }
 
+    /// A Finish review panel is opened anew: findings handed off earlier start
+    /// unticked, whatever was ticked again in the last one.
+    pub(crate) fn settle_hand_again(&mut self) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.settle_hand_again();
+        }
+    }
+
+    /// The handoff was copied: the findings it carried are handed off at `at`
+    /// (seconds since the epoch), out of the next handoff by default.
+    pub(crate) fn mark_handed_off(&mut self, ids: &[FindingId], at: u64) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.mark_handed_off(ids, at);
+            self.keep();
+        }
+    }
+
     /// Keep the outcome the reviewer asks of a handoff, and keep the draft.
     pub(crate) fn set_outcome(&mut self, text: &str) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;

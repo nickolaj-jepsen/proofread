@@ -528,7 +528,11 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     })
     .unwrap();
     assert_eq!(ticks_of(cx, handle, "finding-1"), (Some(true), Some(false)));
-    assert_eq!(ticks_of(cx, handle, "finding-2"), (Some(false), Some(true)));
+    assert_eq!(
+        ticks_of(cx, handle, "finding-2"),
+        (Some(false), Some(false)),
+        "the copied finding is handed off, so the next handoff starts without it"
+    );
 
     // Submitting the first to GitHub does not carry the second.
     press(cx, handle, "s");
@@ -659,8 +663,8 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     .unwrap();
     assert_eq!(
         ticks_of(cx, handle, "finding-2"),
-        (Some(true), Some(true)),
-        "selected for both, and nothing claims it was sent"
+        (Some(true), Some(false)),
+        "selected for GitHub, handed off by the copy, and nothing claims it was sent"
     );
     let records = reviewer
         .environment
@@ -2039,4 +2043,43 @@ fn a_local_handoff_names_a_remote_added_after_the_repository_opened(cx: &mut Tes
         text.contains("`upstream`: `https://example.com/team/project.git`"),
         "the repository's remotes are read as the handoff is prepared:\n{text}"
     );
+}
+
+/// Copying a handoff hands its findings off: the next one starts with only what
+/// was written since ticked, and a finding can be ticked again on purpose.
+#[gpui_kit::test]
+fn what_was_handed_off_starts_unticked_in_the_next_handoff(cx: &mut TestAppContext) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+
+    write_line(cx, handle, "The first finding.");
+    show_draft(cx, handle);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "The first finding.");
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert!(clipboard(cx).is_some_and(|text| text.contains("The first finding.")));
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+
+    write_line(cx, handle, "The second finding.");
+    show_draft(cx, handle);
+    begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(handoff_tick(window, "finding-1"), Some(false), "handed off");
+        assert_eq!(handoff_tick(window, "finding-2"), Some(true), "new");
+    })
+    .unwrap();
+    preview_holds(cx, handle, "The second finding.");
+    assert!(!preview(cx, handle).contains("The first finding."));
+
+    // Ticking the handed-off one hands it off again.
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    preview_holds(cx, handle, "The first finding.");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(handoff_tick(window, "finding-1"), Some(true));
+    })
+    .unwrap();
 }

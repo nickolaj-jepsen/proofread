@@ -2749,6 +2749,86 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
     .expect("the finding's place");
 }
 
+/// A handoff made while *New since* is on states the review's own base and
+/// head, never the scope's, and names the range it was narrowed to.
+#[gpui_kit::test]
+fn a_handoff_made_while_the_scope_is_on_states_the_reviews_own_revisions_and_its_range(
+    cx: &mut TestAppContext,
+) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_writing(cx, handle, &fixture, Some(0));
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
+    // The restart carries the bundled handoff format.
+    let mut restarted = cx.new_app();
+    restarted.update(proofread::init);
+    let (handle, _view) = support::open_app(
+        &mut restarted,
+        support::Entry::State(
+            proofread::ExtensionSources::at(root.path().join("plugins"), root.path().join("data"))
+                .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")),
+            Some(proofread::StateStore::at(
+                root.path().join("state/workspace.json"),
+            )),
+        ),
+    );
+    let cx = &mut restarted;
+    let row = commit_row(&t4);
+    settle_until(cx, handle, |window, _| {
+        window.try_find(row.clone()).is_some()
+    });
+    open_menu_listing(
+        cx,
+        handle,
+        &t4,
+        "Topic four",
+        "proofread-review-preset/since",
+    );
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/since",
+        "topic into main",
+        &format!("Target main · {}", short(&fixture.main_tip)),
+        &format!("Feature topic · {}", short(&t4)),
+    );
+    settle_until(cx, handle, |window, _| {
+        scope_on(window).is_some_and(|(on, _)| on)
+    });
+    support::run_command_via(cx, handle, "Agent handoff…");
+    let preview = |window: &gpui_kit::Window| {
+        window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Handoff preview"))
+            .and_then(|input| input.value().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let mut text = String::new();
+    settle_until(cx, handle, |window, _| {
+        text = preview(window);
+        text.contains("Base:")
+    });
+    for wanted in [
+        format!("`{}`", fixture.main_tip),
+        format!("`{}`", t4),
+        format!("since `{}`", short(&fixture.t2)),
+    ] {
+        assert!(
+            text.contains(&wanted),
+            "the handoff holds {wanted}:\n{text}"
+        );
+    }
+}
+
 /// The files of the drafts kept under the state directory `root`.
 fn draft_files(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {

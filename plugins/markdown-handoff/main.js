@@ -164,6 +164,13 @@ function describeRevisions(revisions) {
       ? `- Merge base: ${inline(revisions.merge_base)}`
       : "- Merge base: none; the base and the head share no common ancestor.",
   );
+  if (revisions.since) {
+    const short = clean(revisions.since).replace(/\s+/g, "").slice(0, 7);
+    lines.push(
+      `- Range: since \`${short}\`. The reviewer had read the head up to ${inline(revisions.since)} ` +
+        "and was looking at what came after it; the base and the head above are the whole review.",
+    );
+  }
   const from = mergeBased && revisions.merge_base ? revisions.merge_base : revisions.base.id;
   const command = `git diff ${clean(from).replace(/\s+/g, "")} ${clean(revisions.head.id).replace(/\s+/g, "")}`;
   return {

@@ -93,6 +93,10 @@ pub struct HandoffRevisions {
     pub head: PinnedRevision,
     /// The merge base's full id, when the two share one.
     pub merge_base: Option<String>,
+    /// The full id of the head the reviewer last read, when the review being
+    /// handed off was narrowed to what is new since; the revisions above stay
+    /// the review's own.
+    pub since: Option<String>,
 }
 
 /// The lines of a file around a finding, as they were recorded.
@@ -391,6 +395,7 @@ mod tests {
             base: PinnedRevision::new("main", BASE),
             head: PinnedRevision::new("feature", HEAD),
             merge_base: None,
+            since: None,
         }
     }
 

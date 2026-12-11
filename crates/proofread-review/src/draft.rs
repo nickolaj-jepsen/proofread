@@ -1067,6 +1067,12 @@ impl ReviewDraft {
         }
     }
 
+    /// Forget which handed-off findings were ticked again: a panel opened anew
+    /// starts from what was not handed off.
+    pub fn settle_hand_again(&mut self) {
+        self.hand_again.clear();
+    }
+
     /// When the finding was last handed off, if it was.
     pub fn handed_off_at(&self, id: &FindingId) -> Option<u64> {
         self.handed_off.get(id).copied()

@@ -23,7 +23,8 @@
 //!   "revisions": { "comparison": "merge-base-to-head" | "tip-to-tip",
 //!                  "base": { "name": "...", "id": "<full id>" },
 //!                  "head": { "name": "...", "id": "<full id>" },
-//!                  "merge_base": "<full id>" | null },
+//!                  "merge_base": "<full id>" | null,
+//!                  "since": "<full id>" | null },
 //!   "outcome": "what the reviewer asked for; empty when nothing was asked",
 //!   "findings": [ { "text": "exactly as written",
 //!                   "scope": "comparison" | "file" | "line",
@@ -440,11 +441,15 @@ impl HandoffFamily {
 }
 
 fn request_json(generation: u64, request: &HandoffRequest) -> Value {
+    // `since` is the handoff's own: the other contracts that state revisions
+    // have no scope.
+    let mut revisions = revisions_json(request.revisions());
+    revisions["since"] = json!(request.revisions().since);
     json!({
         "schema": HANDOFF_REQUEST_SCHEMA,
         "request": generation,
         "repository": repository_json(request.repository()),
-        "revisions": revisions_json(request.revisions()),
+        "revisions": revisions,
         "outcome": request.outcome(),
         "findings": request.findings().iter().map(finding_json).collect::<Vec<_>>(),
     })
@@ -767,6 +772,7 @@ mod tests {
                 base: PinnedRevision::new("main", BASE),
                 head: PinnedRevision::new("feature", HEAD),
                 merge_base: None,
+                since: None,
             },
             BASE,
             HEAD,

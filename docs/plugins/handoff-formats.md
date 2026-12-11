@@ -28,7 +28,7 @@ new HandoffFormatter("markdown", this.token, this.format);
               | { "kind": "local", "name": "...", "remotes": [ { "name": "origin", "url": "..." } ] },
   "revisions": { "comparison": "merge-base-to-head" | "tip-to-tip",
                  "base": { "name": "...", "id": "<full id>" }, "head": { "name": "...", "id": "<full id>" },
-                 "merge_base": "<full id>" | null },
+                 "merge_base": "<full id>" | null, "since": "<full id>" | null },
   "outcome": "what the reviewer asked for; empty when nothing was asked",
   "findings": [ { "text": "exactly as written", "scope": "comparison" | "file" | "line",
                   "path": "...", "old_path": "..." | null, "side": "original" | "modified", "line": 42,
@@ -37,7 +37,7 @@ new HandoffFormatter("markdown", this.token, this.format);
                   "written_against": { "base": "<id>", "head": "<id>" } } ] }
 ```
 
-`path`, `old_path`, `side`, `line` and `snippet` are present for the scopes that have them; `written_against` only when the finding was written against other revisions than `revisions`. The request carries only the findings the reviewer selected for the handoff: never an unselected finding, the forge selection or summary, coverage, publication history, a token or a local path.
+`path`, `old_path`, `side`, `line` and `snippet` are present for the scopes that have them; `written_against` only when the finding was written against other revisions than `revisions`. `revisions.since` is the full id of the head the reviewer last read when the review was narrowed to what is new since; otherwise `null`. `base`, `head` and `merge_base` stay the review's own. The request carries only the findings the reviewer selected for the handoff: never an unselected finding, the forge selection or summary, coverage, publication history, a token or a local path.
 
 ## The answer: `proofread.handoff-document/1`
 

@@ -81,6 +81,10 @@ impl Proofread {
                 base: ready.base().clone(),
                 head: ready.head().clone(),
                 merge_base: ready.merge_base().map(str::to_owned),
+                since: branch
+                    .since()
+                    .filter(|since| since.shown)
+                    .map(|since| since.from.clone()),
             });
         }
         if !matches!(&self.active, Some(ActiveSource::Forge { .. })) {
@@ -113,6 +117,7 @@ impl Proofread {
             base,
             head,
             merge_base: revision("Merge base").map(|revision| revision.id().to_owned()),
+            since: None,
         })
     }
 
@@ -199,6 +204,25 @@ impl Proofread {
         let repository = self.handoff_repository(cx)?;
         Ok((repository, revisions))
     }
+    /// The handoff was copied: its findings are handed off, so the next one
+    /// starts without them. They stay ticked, with the preview, until the panel
+    /// is opened anew.
+    pub(super) fn mark_handoff_copied(&mut self) {
+        let handed: Vec<_> = self
+            .review
+            .findings
+            .selected(Destination::Handoff)
+            .iter()
+            .map(|finding| finding.id().clone())
+            .collect();
+        self.review
+            .findings
+            .mark_handed_off(&handed, proofread_clock::now());
+        for id in &handed {
+            let _ = self.review.findings.put_in(Destination::Handoff, id);
+        }
+    }
+
     /// The format the handoff is asked of: the reviewer's choice when there is
     /// one, otherwise the first available.
     fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {

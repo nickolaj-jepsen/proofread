@@ -309,10 +309,10 @@ impl FinishPanel {
         cx.notify();
     }
 
-    /// Put exactly the previewed text on the clipboard.
-    pub(super) fn copy_handoff(&mut self, cx: &mut Context<Self>) {
+    /// Put exactly the previewed text on the clipboard, and say whether it was.
+    pub(super) fn copy_handoff(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.handoff_side_open() {
-            return;
+            return false;
         }
         let document = match (self.handoff_block(cx), self.inputs.handoff.document.clone()) {
             (None, Some(document)) => document,
@@ -323,7 +323,7 @@ impl FinishPanel {
                     detail: None,
                 });
                 cx.notify();
-                return;
+                return false;
             }
         };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
@@ -335,6 +335,7 @@ impl FinishPanel {
             detail: None,
         });
         cx.notify();
+        true
     }
 
     /// Ask where to save exactly the previewed text, and write it there.

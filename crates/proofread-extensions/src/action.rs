@@ -643,6 +643,7 @@ mod tests {
                 base: PinnedRevision::new("main", BASE),
                 head: PinnedRevision::new("feature", HEAD),
                 merge_base: None,
+                since: None,
             },
             HandoffFinding {
                 text: text.to_owned(),

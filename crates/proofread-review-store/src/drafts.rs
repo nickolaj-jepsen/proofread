@@ -293,7 +293,10 @@ impl Choices {
     }
 
     fn is_empty(&self) -> bool {
-        self.left_out.is_empty() && self.handed_off.is_empty() && self.verdict.is_none() && self.unsaved.is_empty()
+        self.left_out.is_empty()
+            && self.handed_off.is_empty()
+            && self.verdict.is_none()
+            && self.unsaved.is_empty()
     }
 }
 
@@ -1866,7 +1869,13 @@ mod tests {
         let store = store(&dir);
         store.save(&saved).unwrap();
         let before = std::fs::read_to_string(store.file(&saved.key())).unwrap();
-        assert!(store.load(&saved.key()).selected(Destination::Handoff, &none).len() == 3);
+        assert!(
+            store
+                .load(&saved.key())
+                .selected(Destination::Handoff, &none)
+                .len()
+                == 3
+        );
 
         saved.mark_handed_off(std::slice::from_ref(&first), 1_700_000_000);
         store.save(&saved).unwrap();

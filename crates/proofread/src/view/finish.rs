@@ -146,9 +146,13 @@ impl Proofread {
             // true now: a click may arrive before the next frame is drawn.
             FinishEvent::HandoffCopy => {
                 self.push_finish_inputs(cx);
-                self.review
+                if self
+                    .review
                     .finish
-                    .update(cx, |panel, cx| panel.copy_handoff(cx));
+                    .update(cx, |panel, cx| panel.copy_handoff(cx))
+                {
+                    self.mark_handoff_copied();
+                }
             }
             FinishEvent::HandoffSave => {
                 self.push_finish_inputs(cx);
@@ -306,6 +310,7 @@ impl Proofread {
             return;
         }
         self.review.findings.clear_notice();
+        self.review.findings.settle_hand_again();
         self.review.submission.requested = None;
         // The verdict kept with the draft comes back, unless the provider no
         // longer offers it: none is chosen for the reviewer.
