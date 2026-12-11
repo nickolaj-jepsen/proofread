@@ -2468,6 +2468,43 @@ mod composer {
     }
 
     #[gpui_kit::test]
+    fn a_failed_save_keeps_the_editor_and_retries_the_finding_once(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "A paused thought");
+        press(cx, handle, "escape");
+        press(cx, handle, "c");
+        let main = data.drafts().pop().expect("the saved draft");
+        let backup = data.dir.path().join("previous-draft");
+        std::fs::rename(&main, &backup).unwrap();
+        std::fs::create_dir(&main).unwrap();
+        press(cx, handle, "ctrl-enter");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some("A paused thought"));
+            assert!(
+                label_of(window, "proofread-composer-problem")
+                    .is_some_and(|words| words.contains("Could not finish saving"))
+            );
+            assert!(finding_input(window).is_some_and(|input| input.focused() == Some(true)));
+        })
+        .expect("still writing");
+        std::fs::remove_dir(&main).unwrap();
+        std::fs::rename(backup, &main).unwrap();
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-composer").is_none()
+                && sees_part(
+                    window,
+                    "Your finding on line 3 of src/lib.rs (modified side): A paused thought",
+                )
+        });
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(main).unwrap()).unwrap();
+        assert_eq!(saved["findings"].as_array().unwrap().len(), 1);
+    }
+
+    #[gpui_kit::test]
     fn what_was_kept_survives_a_restart_and_only_discard_removes_it(cx: &mut TestAppContext) {
         let data = Data::new();
         let (handle, fixture) = reading(cx, &data);

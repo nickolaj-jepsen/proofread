@@ -8,9 +8,9 @@
 //! review so drafts of separate reviews are distinct by construction and one
 //! review's trouble cannot cost another's findings.
 //!
-//! Writing is atomic (a torn write leaves the previous draft intact) and
-//! bounded: a draft larger than this owner will read back is refused rather
-//! than written. Reading is tolerant by design: a missing, unreadable,
+//! Each file is replaced atomically. A finding reaches disk before the paused
+//! words it replaces are cleared. A draft larger than this owner will read back
+//! is refused rather than written. Reading is tolerant: a missing, unreadable,
 //! oversized, malformed, newer-versioned or mismatched file means "nothing
 //! saved yet", never a failed start, and a single finding that cannot be
 //! restored does not take the others with it. The draft file keeps exactly the
@@ -73,7 +73,7 @@ impl DraftStore {
             .unwrap_or_else(|| ReviewDraft::new(key.source().clone(), key.review().clone()))
     }
 
-    fn read(&self, key: &ReviewKey) -> Option<ReviewDraft> {
+    fn read_document(&self, key: &ReviewKey) -> Option<Document> {
         // Bound the read before allocating: a file that grew past the cap is
         // refused even if it looked small a moment ago.
         let text = read_bounded(&self.file(key), MAX_DRAFT_BYTES)?;
@@ -84,6 +84,14 @@ impl DraftStore {
         {
             return None;
         }
+        Some(document)
+    }
+
+    fn read(&self, key: &ReviewKey) -> Option<ReviewDraft> {
+        let mut document = self.read_document(key)?;
+        let choices = self
+            .read_choices(key)
+            .unwrap_or_else(|| document.take_inline_choices());
         let mut next = document.next;
         let mut findings: Vec<Finding> = Vec::new();
         let mut carried: Vec<(FindingId, Carried)> = Vec::new();
@@ -142,15 +150,6 @@ impl DraftStore {
                 .filter_map(RunField::into_record)
                 .collect(),
         );
-        // What the reviewer chose lives beside the draft, in a file of its own,
-        // so the draft file stays exactly what an earlier build reads. A draft
-        // written while these keys were inside it is read from there once.
-        let choices = self.read_choices(key).unwrap_or(Choices {
-            left_out: document.left_out,
-            verdict: document.verdict,
-            unsaved: document.unsaved,
-            ..Choices::default()
-        });
         draft.restore_handed_off(
             choices
                 .handed_off
@@ -187,8 +186,9 @@ impl DraftStore {
 
     /// Replace the saved draft of its review.
     ///
-    /// An error means this change was not remembered; the previous draft on
-    /// disk is intact, and the session carries on with the draft in memory.
+    /// The files are individually atomic, not a transaction. If saving stops
+    /// between them, the new finding is durable but old choices (including
+    /// paused words) can still appear. Retrying the same draft is safe.
     pub fn save(&self, draft: &ReviewDraft) -> std::io::Result<()> {
         let text =
             serde_json::to_string_pretty(&Document::of(draft)).map_err(std::io::Error::other)?;
@@ -197,10 +197,20 @@ impl DraftStore {
                 "the draft exceeded its own read bound",
             ));
         }
-        // The choices go first: were this write to fail after the draft's own,
-        // a draft that still held them would have lost them.
-        self.save_choices(&draft.key(), &Choices::of(draft))?;
-        replace_atomically(&self.file(&draft.key()), text.as_bytes())
+        let key = draft.key();
+        let choices = Choices::of(draft).encode()?;
+        // If choices must survive rewriting an old combined document, first
+        // give its inline choices a file of their own. When no choices remain,
+        // replacing that legacy file already commits both changes together.
+        if choices.is_some()
+            && self.read_choices(&key).is_none()
+            && let Some(mut old) = self.read_document(&key)
+            && let Some(bytes) = old.take_inline_choices().encode()?
+        {
+            replace_atomically(&self.choices_file(&key), &bytes)?;
+        }
+        replace_atomically(&self.file(&key), text.as_bytes())?;
+        self.write_choices(&key, choices.as_deref())
     }
 
     /// The file a review's choices live in, beside its draft.
@@ -215,21 +225,15 @@ impl DraftStore {
             .then_some(choices)
     }
 
-    fn save_choices(&self, key: &ReviewKey, choices: &Choices) -> std::io::Result<()> {
+    fn write_choices(&self, key: &ReviewKey, bytes: Option<&[u8]>) -> std::io::Result<()> {
         let file = self.choices_file(key);
-        if choices.is_empty() {
-            return match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            };
+        if let Some(bytes) = bytes {
+            return replace_atomically(&file, bytes);
         }
-        let text = serde_json::to_string_pretty(choices).map_err(std::io::Error::other)?;
-        if text.len() > MAX_DRAFT_BYTES {
-            return Err(std::io::Error::other(
-                "the choices exceeded their own read bound",
-            ));
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
-        replace_atomically(&file, text.as_bytes())
     }
 }
 
@@ -264,6 +268,20 @@ struct Choices {
 }
 
 impl Choices {
+    /// Check the size before publishing the main document.
+    fn encode(&self) -> std::io::Result<Option<Vec<u8>>> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        if bytes.len() > MAX_DRAFT_BYTES {
+            return Err(std::io::Error::other(
+                "the choices exceeded their own read bound",
+            ));
+        }
+        Ok(Some(bytes))
+    }
+
     fn of(draft: &ReviewDraft) -> Self {
         Self {
             version: 1,
@@ -893,6 +911,19 @@ struct OriginField {
 }
 
 impl Document {
+    /// A build before the choices file kept these three fields in the draft.
+    fn take_inline_choices(&mut self) -> Choices {
+        Choices {
+            version: 1,
+            source: self.source.clone(),
+            review: self.review.clone(),
+            left_out: std::mem::take(&mut self.left_out),
+            verdict: self.verdict.take(),
+            unsaved: std::mem::take(&mut self.unsaved),
+            ..Choices::default()
+        }
+    }
+
     fn of(draft: &ReviewDraft) -> Self {
         Self {
             version: DRAFT_VERSION,
@@ -2064,6 +2095,80 @@ mod tests {
             !text.contains("left_out") && !text.contains("verdict"),
             "{text}"
         );
+        assert_eq!(store.load(&saved.key()), saved);
+    }
+
+    #[test]
+    fn a_failed_finding_write_preserves_the_paused_new_finding_or_edit() {
+        for editing in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let store = store(&dir);
+            let mut before = draft("main..topic");
+            let place = if editing {
+                ComposerPlace::Finding(before.findings()[0].id().clone())
+            } else {
+                ComposerPlace::Change
+            };
+            before.keep_unsaved(place.clone(), "paused words").unwrap();
+            store.save(&before).unwrap();
+            let mut after = before.clone();
+            match &place {
+                ComposerPlace::Finding(id) => after.edit(id, "finished words").unwrap(),
+                _ => {
+                    after
+                        .add(
+                            "finished words",
+                            ComparisonContext::new(&comparison(), "a", "b"),
+                            FindingTarget::Comparison,
+                        )
+                        .unwrap();
+                }
+            }
+            after.discard_unsaved(&place);
+
+            // Refuse only the main replacement, leaving the choices directory
+            // writable. Restore the previous main file as a failed rename does.
+            let main = store.file(&before.key());
+            let backup = dir.path().join("previous");
+            std::fs::rename(&main, &backup).unwrap();
+            std::fs::create_dir(&main).unwrap();
+            assert!(store.save(&after).is_err());
+            std::fs::remove_dir(&main).unwrap();
+            std::fs::rename(backup, &main).unwrap();
+            assert_eq!(store.load(&before.key()), before);
+
+            // Now interrupt the other half. Reopening may offer the paused
+            // words as well, but must already show the completed finding.
+            let sidecar = store.choices_file(&before.key());
+            let backup = dir.path().join("previous-choices");
+            std::fs::rename(&sidecar, &backup).unwrap();
+            std::fs::create_dir(&sidecar).unwrap();
+            assert!(store.save(&after).is_err());
+            std::fs::remove_dir(&sidecar).unwrap();
+            std::fs::rename(backup, sidecar).unwrap();
+            assert_eq!(store.load(&before.key()).findings(), after.findings());
+            store.save(&after).unwrap();
+            assert_eq!(store.load(&before.key()), after);
+        }
+    }
+
+    #[test]
+    fn a_failed_choices_migration_keeps_the_legacy_draft_intact() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let mut saved = draft("old");
+        saved.keep_unsaved(ComposerPlace::Change, "paused").unwrap();
+        store.save(&saved).unwrap();
+        let main = store.file(&saved.key());
+        let sidecar = store.choices_file(&saved.key());
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&main).unwrap()).unwrap();
+        legacy["unsaved"] = serde_json::json!([{"place":"change", "text":"paused"}]);
+        std::fs::write(&main, legacy.to_string()).unwrap();
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        assert_eq!(store.load(&saved.key()), saved);
+        assert!(store.save(&saved).is_err());
         assert_eq!(store.load(&saved.key()), saved);
     }
 

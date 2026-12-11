@@ -172,6 +172,13 @@ pub(crate) enum DraftUndo {
     PutBack(Box<Finding>),
 }
 
+/// A composer can retry a device failure without adding the finding twice.
+#[derive(Debug)]
+pub(crate) enum SaveFindingError {
+    Invalid(DraftError),
+    NotSaved,
+}
+
 /// The draft the workspace has open, and what the reviewer last learned about
 /// keeping it.
 #[derive(Default)]
@@ -366,37 +373,48 @@ impl Findings {
         Some(removed)
     }
 
-    /// Save new words as a finding, and with them forget the words kept for the
-    /// composer's `place`. One write keeps both.
+    /// Save new words as a finding and retire the paused copy at `place`.
     pub(crate) fn save_new(
         &mut self,
         place: &ComposerPlace,
         text: &str,
         against: ComparisonContext,
         target: FindingTarget,
-    ) -> Result<FindingId, DraftError> {
-        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
-        let id = draft.add(text, against, target)?;
-        draft.discard_unsaved(place);
-        self.unsaved_changed = false;
-        self.keep();
-        Ok(id)
+    ) -> Result<FindingId, SaveFindingError> {
+        self.save_composed(place, |draft| draft.add(text, against, target))
     }
 
-    /// Replace a finding's words, and forget the words kept for the composer's
-    /// `place`, in one write.
+    /// Replace a finding's words and retire the paused edit.
     pub(crate) fn save_edit(
         &mut self,
         place: &ComposerPlace,
         id: &FindingId,
         text: &str,
-    ) -> Result<(), DraftError> {
-        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
-        draft.edit(id, text)?;
-        draft.discard_unsaved(place);
+    ) -> Result<(), SaveFindingError> {
+        self.save_composed(place, |draft| draft.edit(id, text))
+    }
+
+    fn save_composed<T>(
+        &mut self,
+        place: &ComposerPlace,
+        change: impl FnOnce(&mut ReviewDraft) -> Result<T, DraftError>,
+    ) -> Result<T, SaveFindingError> {
+        // Publish to the session only after both file changes succeeded. On an
+        // error the open editor still owns its words and the same finding id
+        // will be used on retry. Hosts with no store are explicitly in-memory.
+        let mut next = self
+            .draft
+            .clone()
+            .ok_or(SaveFindingError::Invalid(DraftError::Missing))?;
+        let value = change(&mut next).map_err(SaveFindingError::Invalid)?;
+        next.discard_unsaved(place);
+        if let Some(store) = &self.store {
+            store.save(&next).map_err(|_| SaveFindingError::NotSaved)?;
+        }
+        self.draft = Some(next);
         self.unsaved_changed = false;
-        self.keep();
-        Ok(())
+        self.notice = None;
+        Ok(value)
     }
 
     /// The words kept for `place`, which are not a finding.
@@ -920,9 +938,8 @@ impl Findings {
     ///
     /// A save that fails is said out loud, because the reviewer would
     /// otherwise believe their words were safe; the draft stays in memory and
-    /// the next change tries again. The write is small and atomic, so it is
-    /// done before the change is reported: an interrupted session never loses
-    /// a finding the reviewer saw saved.
+    /// the next change tries again. Composer saves use `save_composed`
+    /// instead: a failed save must leave the editor available for retry.
     fn keep(&mut self) {
         let (Some(store), Some(draft)) = (&self.store, &self.draft) else {
             return;

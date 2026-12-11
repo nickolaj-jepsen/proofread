@@ -15,6 +15,7 @@ use proofread_review::{
 use proofread_ui_findings::words as finding_words;
 
 use super::*;
+use crate::findings::SaveFindingError;
 use proofread_ui_reader::composer::{ComposerView, Scope, Site, Switch};
 use proofread_ui_reader::pick::LinePick;
 
@@ -596,10 +597,19 @@ impl Proofread {
             }
             Err(error) => {
                 let words = match error {
-                    Some(DraftError::Empty) => "Write something first, or discard it.",
-                    Some(DraftError::TooLong) => "This finding is too long to keep.",
-                    Some(DraftError::Full) => "This draft holds as many findings as it can.",
-                    Some(_) => "This finding could not be kept.",
+                    Some(SaveFindingError::Invalid(DraftError::Empty)) => {
+                        "Write something first, or discard it."
+                    }
+                    Some(SaveFindingError::Invalid(DraftError::TooLong)) => {
+                        "This finding is too long to keep."
+                    }
+                    Some(SaveFindingError::Invalid(DraftError::Full)) => {
+                        "This draft holds as many findings as it can."
+                    }
+                    Some(SaveFindingError::Invalid(_)) => "This finding could not be kept.",
+                    Some(SaveFindingError::NotSaved) => {
+                        "Could not finish saving this finding on this device. Your words are still here. Try saving again."
+                    }
                     None => "This finding has nowhere to go in the review on screen.",
                 };
                 self.problem_in_composer(words, cx);
