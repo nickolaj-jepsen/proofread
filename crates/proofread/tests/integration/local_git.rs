@@ -4153,7 +4153,8 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
 #[gpui_kit::test]
 fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppContext) {
     let (fixture, commits) = aged_fixture(&[300, 10]);
-    fixture.branch_at("refs/tags/v1.0", commits[0]);
+    // Two pills a row at most: the tag stands beside the checkout's branch.
+    fixture.branch_at("refs/tags/v1.0", commits[1]);
     fixture.branch_at("refs/heads/topic", commits[0]);
     fixture.branch_at("refs/remotes/upstream/elsewhere", commits[0]);
     let handle = open_at_now(cx, &fixture, 2);
@@ -4167,7 +4168,7 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
                 .map(str::to_owned)
         };
         assert_eq!(
-            label(&older, "refs/tags/v1.0").as_deref(),
+            label(&newer, "refs/tags/v1.0").as_deref(),
             Some("tag v1.0"),
             "one tag is a pill of its own, named as a tag"
         );
@@ -4240,6 +4241,42 @@ fn many_tags_on_one_commit_are_one_pill_with_their_count(cx: &mut TestAppContext
         );
     })
     .expect("the tagged row");
+}
+
+#[gpui_kit::test]
+fn past_two_pills_a_row_collapses_the_rest_into_one_count(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    fixture.branch_at("refs/heads/alpha", commits[1]);
+    fixture.branch_at("refs/heads/beta", commits[1]);
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, _| {
+        let id = proofread_git_comparison(&commits[1]);
+        let pills: Vec<_> = ["refs/heads/main", "refs/heads/alpha", "refs/heads/beta"]
+            .into_iter()
+            .filter(|name| {
+                window
+                    .try_find(history_identity::ref_chip(&id, name))
+                    .is_some()
+            })
+            .collect();
+        assert_eq!(
+            pills,
+            ["refs/heads/main", "refs/heads/alpha"],
+            "the checkout's pill and one more are drawn; the third is not a pill of its own"
+        );
+        let more = window.find(history_identity::ref_overflow(&id));
+        let name = more.label().expect("the count has a name").to_owned();
+        assert_eq!(name, "1 more: beta", "the count names what it holds");
+        let alpha = window
+            .find(history_identity::ref_chip(&id, "refs/heads/alpha"))
+            .bounds();
+        assert!(
+            more.bounds().left() >= alpha.right(),
+            "the count follows the pills: {alpha:?} {:?}",
+            more.bounds()
+        );
+    })
+    .expect("the row with three branches");
 }
 
 #[gpui_kit::test]

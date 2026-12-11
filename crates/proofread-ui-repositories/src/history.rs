@@ -611,6 +611,81 @@ fn pills<'a>(refs: &'a [CommitRef], checked_out: Option<&str>) -> Vec<Pill<'a>> 
     pills
 }
 
+/// How many pills a row draws before the rest become one count ("+2"): the
+/// checkout's (it comes first) and one more, so the subject and the age keep
+/// their room in the column.
+const SHOWN_PILLS: usize = 2;
+
+/// What one pill names, for the count that stands for it.
+fn pill_names(pill: &Pill) -> Vec<String> {
+    match pill {
+        Pill::Ref {
+            reference, twins, ..
+        } => std::iter::once(reference.display())
+            .chain(twins.iter().map(|twin| twin.display()))
+            .collect(),
+        Pill::Tags(tags) => tags.iter().map(|tag| tag.display()).collect(),
+    }
+}
+
+/// The count that stands for the pills past the first two: the first one's
+/// symbol and "+N", tinted as they are, with every name they hold in its
+/// accessible name and its tooltip.
+fn more_pill(
+    entry: &HistoryEntry,
+    rest: &[Pill],
+    lane: Hsla,
+    theme: &gpui_kit::component::Theme,
+    quiet: bool,
+) -> AnyElement {
+    let names: Vec<String> = rest.iter().flat_map(pill_names).collect();
+    let icon = match rest.first() {
+        Some(Pill::Ref { reference, .. }) => match reference.kind() {
+            RefKind::Tag => IconName::Tag,
+            RefKind::RemoteTracking => IconName::Cloud,
+            _ => IconName::GitBranch,
+        },
+        _ => IconName::Tag,
+    };
+    let name = format!("{} more: {}", rest.len(), names.join(", "));
+    let mut listed = names
+        .iter()
+        .take(TOOLTIP_TAGS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if names.len() > TOOLTIP_TAGS {
+        listed.push_str(&format!("\nand {} more", names.len() - TOOLTIP_TAGS));
+    }
+    div()
+        .id(identity::ref_overflow(&entry.comparison_id()))
+        .test_support()
+        .aria_label(name)
+        .when(!quiet, |this| {
+            this.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(listed.clone()).build(window, cx)
+            })
+        })
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(rems(3. / 12.))
+        .h(rems(16. / 12.))
+        .px(rems(5. / 12.))
+        .rounded(theme.radius)
+        .bg(lane.opacity(proofread_theme::REF_TINT))
+        .text_size(proofread_theme::SMALL)
+        .text_color(theme.foreground)
+        .child(
+            Icon::new(icon)
+                .size(rems(10. / 12.))
+                .flex_shrink_0()
+                .text_color(lane),
+        )
+        .child(format!("+{}", rest.len()))
+        .into_any_element()
+}
+
 /// The most tag names a tag pill's tooltip lists before it says how many more.
 const TOOLTIP_TAGS: usize = 12;
 
@@ -879,10 +954,15 @@ pub fn commit_row(
         cx,
         rem,
     );
-    let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
+    let all = pills(entry.refs(), checked_out);
+    let mut refs: Vec<AnyElement> = all
         .iter()
+        .take(SHOWN_PILLS)
         .map(|pill| ref_pill(entry, pill, lane, theme, menus, hints.quiet))
         .collect();
+    if all.len() > SHOWN_PILLS {
+        refs.push(more_pill(entry, &all[SHOWN_PILLS..], lane, theme, hints.quiet));
+    }
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());
     let meta = format!("{} · {age}", entry.author());

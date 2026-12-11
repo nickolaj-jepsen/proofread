@@ -55,6 +55,12 @@ pub fn ref_chip(id: &ComparisonId, ref_name: &str) -> ElementId {
     ElementId::Name(format!("proofread-ref-label/{}/{}", id.as_str(), ref_name).into())
 }
 
+/// The identity of the count that stands for a row's pills past the first two
+/// ("+2"), whose name lists the references it holds.
+pub fn ref_overflow(id: &ComparisonId) -> ElementId {
+    ElementId::Name(format!("proofread-ref-overflow/{}", id.as_str()).into())
+}
+
 /// The identity of the commit subject line inside one history row.
 ///
 /// It exists so the shared subject spine can be measured: every row's subject
