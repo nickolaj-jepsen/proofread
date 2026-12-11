@@ -7,12 +7,13 @@
 //! `ssh://test/<path>`.
 
 use crate::support;
+use crate::support::plugins::{click, press};
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 use proofread::{RemoteLocation, RepositoryLocation};
 use proofread_remote_client::{Alias, Channel, Connector};
@@ -305,38 +306,14 @@ fn allow_remote_threads(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
 }
 
-/// Run queued work until `done` holds, rendering a frame each time. The reads
-/// run on the helper's threads, so the bound is wall-clock.
+/// [`support::settle_within`] for 30 seconds: the reads run on the helper's
+/// threads, so the bound is wall-clock.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     done: impl FnMut(&gpui_kit::Window) -> bool,
 ) -> bool {
-    settle_until_within(cx, handle, std::time::Duration::from_secs(30), done)
-}
-
-/// [`settle_until`], giving up after `within`.
-fn settle_until_within(
-    cx: &mut TestAppContext,
-    handle: AnyWindowHandle,
-    within: std::time::Duration,
-    mut done: impl FnMut(&gpui_kit::Window) -> bool,
-) -> bool {
-    let deadline = std::time::Instant::now() + within;
-    while std::time::Instant::now() < deadline {
-        cx.run_until_parked();
-        let reached = cx
-            .update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                done(window)
-            })
-            .expect("render the Proofread window");
-        if reached {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    false
+    support::settle_within(cx, handle, std::time::Duration::from_secs(30), done)
 }
 
 fn shows(window: &gpui_kit::Window, name: &str) -> bool {
@@ -391,14 +368,6 @@ fn restart_remote(
     support::settle_opening(cx, opening).0
 }
 
-fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
-    cx.update_window(handle, |_, window, cx| window.press(key, cx))
-        .expect("press");
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("render");
-}
-
 /// Compare `main` with `topic`, then write one finding on the topic's file and
 /// mark it reviewed.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
@@ -442,15 +411,6 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.run_until_parked();
 }
 
-/// Wait for what a window writes after a change to reach `file`.
-fn wait_for_file(cx: &mut TestAppContext, file: &Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline && !file.exists() {
-        cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
 #[gpui_kit::test]
 fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &mut TestAppContext) {
     let root = remote_folder(&["Begin the notes"]);
@@ -465,7 +425,7 @@ fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &m
         );
     })
     .expect("read the window");
-    wait_for_file(cx, &state.path().join("state/workspace.json"));
+    support::wait_for_file(cx, &state.path().join("state/workspace.json"));
     cx.run_until_parked();
 
     // The first run is never closed: the next one starts from what reached the
@@ -658,7 +618,7 @@ fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
     );
     review_topic(cx, handle, "A local finding");
     cx.run_until_parked();
-    wait_for_file(cx, &file);
+    support::wait_for_file(cx, &file);
     cx.run_until_parked();
 
     // Point `active` at a remote checkout, leaving the local review as it is.
@@ -942,15 +902,18 @@ fn settle_until_picker(
     false
 }
 
-/// Wait until `file` holds something other than `before`.
+/// Wait until `file` holds something other than `before`; the window did not
+/// save when it does not.
 fn wait_for_change(cx: &mut TestAppContext, file: &Path, before: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline
-        && std::fs::read_to_string(file).is_ok_and(|now| now == before)
-    {
+    while std::time::Instant::now() < deadline {
+        if std::fs::read_to_string(file).is_ok_and(|now| now != before) {
+            return;
+        }
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    panic!("{} did not change", file.display());
 }
 
 /// A first run that reviews `topic` in a remote repository, with one finding
@@ -962,7 +925,7 @@ fn reviewed_remotely(cx: &mut TestAppContext, state: &TempDir, root: &TempDir) {
         assert!(shows(window, "Findings · 1"), "the finding is written");
     })
     .expect("read the window");
-    wait_for_file(cx, &state.path().join("state/workspace.json"));
+    support::wait_for_file(cx, &state.path().join("state/workspace.json"));
     cx.run_until_parked();
 }
 
@@ -1296,7 +1259,7 @@ fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut
     // Still installing: the status stays, and no history has come.
     for _ in 0..20 {
         assert!(
-            !settle_until_within(cx, handle, std::time::Duration::from_millis(10), |window| {
+            !support::settle_within(cx, handle, std::time::Duration::from_millis(10), |window| {
                 !shows(window, "Setting up test…") || shows(window, "Install the helper")
             }),
             "the status line stays while the install runs"
@@ -1309,27 +1272,6 @@ fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut
         }),
         "once it is installed, the history replaces the status line"
     );
-}
-
-/// Focus the field `id` by clicking it, and type `text`.
-fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str, text: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let center = window.find(id).bounds().center();
-        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
-        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
-        window.input(text, cx);
-        window.render_frame(cx);
-    })
-    .expect("type into the field");
-}
-
-fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(id, cx);
-    })
-    .expect("click");
 }
 
 /// A window with nothing open, whose connector counts its connections.
@@ -1353,8 +1295,8 @@ fn the_remote_form_opens_a_repository_through_the_helper(cx: &mut TestAppContext
     let root = remote_folder(&["Begin the notes", "Read the notes over ssh"]);
     let (handle, _state, started) = nothing_open(cx, &root);
     click(cx, handle, "proofread-empty-open-remote");
-    type_into(cx, handle, "proofread-remote-host", "test");
-    type_into(cx, handle, "proofread-remote-path", "/remote-only/repo");
+    support::type_into(cx, handle, "proofread-remote-host", "test");
+    support::type_into(cx, handle, "proofread-remote-path", "/remote-only/repo");
     click(cx, handle, "proofread-remote-open");
     assert!(
         settle_until(cx, handle, |window| shows(
@@ -1431,8 +1373,8 @@ fn a_bad_alias_or_relative_path_is_refused_and_opens_nothing(cx: &mut TestAppCon
         ("test", "remote-only/repo", "not absolute"),
     ] {
         click(cx, handle, "proofread-empty-open-remote");
-        type_into(cx, handle, "proofread-remote-host", host);
-        type_into(cx, handle, "proofread-remote-path", path);
+        support::type_into(cx, handle, "proofread-remote-host", host);
+        support::type_into(cx, handle, "proofread-remote-path", path);
         click(cx, handle, "proofread-remote-open");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

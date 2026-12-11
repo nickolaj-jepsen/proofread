@@ -425,3 +425,51 @@ pub fn focus_main_area(window: &mut Window, cx: &mut App) {
         cx,
     );
 }
+
+/// Run queued work until `done` holds, rendering a frame each time, for at
+/// most `within`: whether it held. For reads on other threads, where the bound
+/// is wall-clock.
+pub fn settle_within(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    within: std::time::Duration,
+    mut done: impl FnMut(&Window) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+/// Wait for what a window writes after a change to reach `file`.
+pub fn wait_for_file(cx: &mut TestAppContext, file: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && !file.exists() {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Focus the field `id` by clicking it, and type `text`.
+pub fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let center = window.find(id).bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.input(text, cx);
+        window.render_frame(cx);
+    })
+    .expect("type into the field");
+}
