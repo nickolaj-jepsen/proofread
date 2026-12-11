@@ -1507,7 +1507,8 @@ fn the_empty_state_lists_a_visited_remote_repository_with_its_host(cx: &mut Test
             "Read the notes over ssh"
         )),
         "the visited row reopens it"
-||||||| parent of 5482ba5 (fix(remote): clear "Setting up" when the open thread ends without an answer)
+    );
+}
 
 /// A connector whose install starts and then ends without an answer, as a
 /// panic on the open thread does.
