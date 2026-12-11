@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState};
 use gpui_kit::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -362,6 +362,63 @@ impl ReadingScroll {
                 .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
         }
         true
+    }
+
+    /// Replace the file at `index` with `file`, the same file with more of its
+    /// content loaded, keeping the reading position, what is collapsed and
+    /// what was seen. Where the diff held it, the diff is handed the files
+    /// again at the line that was at its top.
+    pub(crate) fn replace_file<T: 'static>(
+        &mut self,
+        index: usize,
+        file: ReadFile,
+        cx: &mut Context<T>,
+    ) {
+        let Some(slot) = self.files.get_mut(index) else {
+            return;
+        };
+        if slot.path != file.path {
+            return;
+        }
+        *slot = file;
+        if self.file == index {
+            let changes = self.changes_in(index);
+            self.change = self.change.min(changes.saturating_sub(1));
+        }
+        match self.held {
+            Held::Everything => {
+                let top = {
+                    let diff = self.diff.read(cx);
+                    diff.top_visible_line(DiffSide::Modified)
+                        .or_else(|| diff.top_visible_line(DiffSide::Original))
+                };
+                let selection = self.diff.read(cx).selected_lines();
+                let documents: Vec<DiffFile> = self
+                    .files
+                    .iter()
+                    .map(|file| file.document.clone())
+                    .collect();
+                self.diff
+                    .update(cx, |state, cx| state.set_files(documents, cx));
+                self.apply_collapsed(cx);
+                match top {
+                    Some(top) => self
+                        .diff
+                        .update(cx, |state, cx| state.scroll_to_line(top, cx)),
+                    None => self.bring_to_top(cx),
+                }
+                if let Some(range) = selection {
+                    self.diff
+                        .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+                }
+            }
+            // One file at a time: the file now with text is held when it is
+            // the one on show.
+            Held::One(_) | Held::Nothing => {
+                self.held = Held::Nothing;
+                self.show(self.layout, cx);
+            }
+        }
     }
 
     /// Change how a file's two sides are drawn, and keep the reading position.

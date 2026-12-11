@@ -1273,6 +1273,61 @@ impl ReviewDetail {
         }
     }
 
+    /// Put the content `updated` now has for `file` in place: `updated` is the
+    /// comparison on screen with more of that file loaded. Only that file is
+    /// prepared again; the reading position, the scroll, what is collapsed and
+    /// the plugin work for the comparison stay. Returns `false`, changing
+    /// nothing, when `updated` is not the comparison on screen with that file,
+    /// for the caller to [`Self::show`] it instead.
+    pub fn fill_file(&mut self, updated: &Comparison, file: &FileId, cx: &mut Context<Self>) -> bool {
+        let same = self.comparison.as_ref().is_some_and(|current| {
+            current.id() == updated.id() && current.files().len() == updated.files().len()
+        });
+        if !same || self.pending.is_some() {
+            return false;
+        }
+        let Some(changed) = updated.file(file) else {
+            return false;
+        };
+        let Some(index) = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.files.iter().position(|shown| &shown.file == file))
+        else {
+            return false;
+        };
+        let one = Comparison::new(
+            updated.id().clone(),
+            updated.original().clone(),
+            updated.modified().clone(),
+            vec![changed.clone()],
+        );
+        let Ok(presentation) = ComparisonPresentation::prepare(&one, &self.tools) else {
+            return false;
+        };
+        let (Some(prepared), Some(document)) = (
+            presentation.shown().into_iter().next(),
+            presentation.files().into_iter().next(),
+        ) else {
+            return false;
+        };
+        let Some(shown) = self.shown.as_mut() else {
+            return false;
+        };
+        if shown.files[index].path != prepared.path {
+            return false;
+        }
+        let Some(read) = read_files(std::slice::from_ref(&prepared), vec![document]).pop() else {
+            return false;
+        };
+        shown.entries[index] = FileEntry::of(changed, prepared.unsupported.is_some());
+        shown.files[index] = prepared;
+        self.comparison = Some(updated.clone());
+        self.scroll.replace_file(index, read, cx);
+        cx.notify();
+        true
+    }
+
     /// Show that a comparison is being prepared, and invalidate what came before.
     ///
     /// A repository comparison is read and diffed on the background executor.

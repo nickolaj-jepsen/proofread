@@ -213,8 +213,8 @@ impl Proofread {
         self.ask_for_remote_sides(cx);
     }
 
-    /// Show the review again with the side the helper read, where the reviewer
-    /// is: the same file and change, and a visit to the file goes on. A side
+    /// Put the side the helper read in place, where the reviewer is: the same
+    /// file and change, scroll and collapse, and a visit to the file goes on. A side
     /// that could not be read says why; the slot it held is given to the next
     /// side waiting.
     fn finish_remote_side(
@@ -281,6 +281,14 @@ impl Proofread {
             };
             shown.with_file(changed.with_content(original, modified))
         };
+        // The file is put in place where the reviewer is; only a comparison the
+        // reader cannot update that way is shown again.
+        if self
+            .detail
+            .update(cx, |detail, cx| detail.fill_file(&updated, file, cx))
+        {
+            return;
+        }
         let position = self.detail.read(cx).position();
         self.detail.update(cx, |detail, cx| {
             if let Some(position) = position {
