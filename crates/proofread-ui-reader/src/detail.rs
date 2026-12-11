@@ -3062,26 +3062,30 @@ fn coverage_notes(
     if let Some(notice) = &coverage.notice {
         notes.push(
             div()
-                .id("proofread-coverage-notice")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(notice.clone())
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.foreground)
-                .child(notice.clone())
-                .into_any_element(),
-        );
-    }
-    if let Some(first) = coverage.first_unreviewed.clone() {
-        let reader = detail.clone();
-        notes.push(
-            Button::new("proofread-first-unreviewed")
-                .xsmall()
-                .outline()
-                .label("Go to first unreviewed file")
-                .on_click(move |_, _, cx| {
-                    reader.update(cx, |detail, cx| detail.select_file(&first, cx));
-                })
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .id("proofread-coverage-notice")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(notice.clone())
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.foreground)
+                        .child(notice.clone()),
+                )
+                .children(coverage.first_unreviewed.clone().map(|first| {
+                    let reader = detail.clone();
+                    Button::new("proofread-first-unreviewed")
+                        .xsmall()
+                        .outline()
+                        .label("Go to first unreviewed file")
+                        .on_click(move |_, _, cx| {
+                            reader.update(cx, |detail, cx| detail.select_file(&first, cx));
+                        })
+                }))
                 .into_any_element(),
         );
     }
