@@ -107,7 +107,7 @@ pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) ->
                 .child(div().min_w_0().whitespace_normal().child(text))
                 .child(
                     Button::new("proofread-commits-retry")
-                        .xsmall()
+                        .small()
                         .outline()
                         .label("Try again")
                         .accessibility_label("Try listing the commits again")

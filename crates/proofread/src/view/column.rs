@@ -268,7 +268,7 @@ impl Proofread {
             None => format!("More: {more_names}"),
         };
         let menu = Button::new("proofread-list-more")
-            .xsmall()
+            .small()
             .ghost()
             .icon(Icon::new(IconName::Ellipsis))
             .selected(more.iter().any(|entry| entry.tab == open))

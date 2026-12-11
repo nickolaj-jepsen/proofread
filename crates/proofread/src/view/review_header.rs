@@ -312,7 +312,7 @@ pub(super) fn forge_review_details(
         )
         .child(
             Button::new("proofread-review-copy-ids")
-                .xsmall()
+                .small()
                 .ghost()
                 .label("Copy ids")
                 .accessibility_label("Copy the full revision ids")

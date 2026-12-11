@@ -556,7 +556,7 @@ impl Proofread {
         )
         .child(
             Button::new("proofread-update-clear")
-                .xsmall()
+                .small()
                 .ghost()
                 .flex_shrink_0()
                 .label("Clear markers")
@@ -678,7 +678,7 @@ impl Proofread {
                 )
                 .child(
                     Button::new("proofread-revision-retry")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .flex_shrink_0()
                         .label("Check again")
@@ -757,7 +757,7 @@ impl Proofread {
 
     fn dismiss_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new("proofread-revision-dismiss")
-            .xsmall()
+            .small()
             .ghost()
             .flex_shrink_0()
             .label(label)
@@ -767,7 +767,7 @@ impl Proofread {
 
     fn dismiss_refusal_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("proofread-revision-dismiss")
-            .xsmall()
+            .small()
             .ghost()
             .flex_shrink_0()
             .label("Dismiss")

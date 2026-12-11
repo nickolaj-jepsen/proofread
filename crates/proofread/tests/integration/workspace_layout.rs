@@ -2,7 +2,7 @@
 //! split with comfortable proportions, usable minima, and pane-owned geometry.
 
 use gpui_kit::component::Theme;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, TestAppContext, Window, point, px, size};
 
 use crate::support;
@@ -425,4 +425,150 @@ fn hiding_the_sidebar_does_not_strand_the_keyboard(cx: &mut TestAppContext) {
         );
     })
     .expect("render the Proofread window");
+}
+
+/// A real repository with `main` checked out and `topic` one commit ahead of
+/// it, adding a file deep enough that its path takes room in the diff bar.
+struct TopicRepository {
+    dir: tempfile::TempDir,
+}
+
+fn topic_repository() -> TopicRepository {
+    let dir = tempfile::TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let commit = |reference: &str, message: &str, parents: &[&git2::Commit<'_>]| {
+        let mut index = repository.index().expect("an index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage");
+        index.write().expect("write the index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("a tree"))
+            .expect("the tree");
+        repository
+            .commit(Some(reference), &signature, &signature, message, &tree, parents)
+            .expect("a commit")
+    };
+    std::fs::write(dir.path().join("README.md"), "parser\n").expect("a fixture file");
+    let root = commit("HEAD", "Open the workspace", &[]);
+    let root = repository.find_commit(root).expect("the root");
+    let deep = dir.path().join("crates/parser/tests");
+    std::fs::create_dir_all(&deep).expect("a fixture directory");
+    std::fs::write(deep.join("parse.rs"), "// cover empty and quoted input\n")
+        .expect("a fixture file");
+    commit("refs/heads/topic", "test(parser): cover empty and quoted input", &[&root]);
+    drop(root);
+    drop(repository);
+    TopicRepository { dir }
+}
+
+/// Run queued work until `done` observes the expected state.
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut Window, &mut gpui_kit::App) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window, cx)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the workspace did not reach the expected state within 30 s");
+}
+
+/// Open the repository at `size` and wait for its history.
+fn open_topic_repository(
+    cx: &mut TestAppContext,
+    fixture: &TopicRepository,
+    size: gpui_kit::Size<Pixels>,
+) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.simulate_window_resize(handle, size);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::run_command(window, cx, "switch repository");
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(fixture.dir.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(gpui_kit::Role::ListItem).len() >= 2
+    });
+    handle
+}
+
+/// Start the review of `topic` into `main` through the title bar's picker.
+fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        settle_until(cx, handle, |window, _| window.try_find(row).is_some());
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-file-indicator")
+            .and_then(|indicator| indicator.label().map(str::to_owned))
+            .as_deref()
+            == Some("File 1 of 1")
+    });
+}
+
+#[gpui_kit::test]
+fn the_review_headers_buttons_are_at_least_the_small_tier(cx: &mut TestAppContext) {
+    let fixture = topic_repository();
+    let handle = open_topic_repository(cx, &fixture, size(px(1400.), px(880.)));
+    review_topic(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // The Kit's small tier is a button one and a half rems high.
+        let small = window.rem_size() * 1.5;
+        for region in ["proofread-review-header", "proofread-detail-caption"] {
+            let area = window.find(region).bounds();
+            let buttons: Vec<_> = window
+                .find_all_by_role(gpui_kit::Role::Button)
+                .into_iter()
+                .filter(|button| button.visible() && area.intersects(&button.bounds()))
+                .collect();
+            assert!(!buttons.is_empty(), "{region} has buttons");
+            for button in buttons {
+                assert!(
+                    button.bounds().size.height >= small - px(0.5),
+                    "{region}: {:?} is at least the small tier's height: {:?} < {small:?}",
+                    button.label(),
+                    button.bounds().size.height
+                );
+            }
+        }
+    })
+    .expect("render the branch review");
 }

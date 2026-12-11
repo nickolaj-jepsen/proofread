@@ -86,7 +86,7 @@ impl ReviewDetail {
             .flex_shrink_1()
             .child(
                 Button::new("proofread-narrow-file-picker")
-                    .xsmall()
+                    .small()
                     .outline()
                     .min_w_0()
                     .label(picker_label)
@@ -119,7 +119,7 @@ impl ReviewDetail {
                 None => name.to_owned(),
             };
             Button::new(id)
-                .xsmall()
+                .small()
                 .ghost()
                 .flex_shrink_0()
                 .label(label)
@@ -169,7 +169,7 @@ impl ReviewDetail {
         let name =
             "More: diff switches, commits, plugin runs, follow file, file filter, branch details";
         Button::new("proofread-narrow-overflow")
-            .xsmall()
+            .small()
             .ghost()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Ellipsis))

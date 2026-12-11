@@ -301,7 +301,7 @@ pub(crate) fn body(
                         // its label names both the destination and the act.
                         .child(
                             Button::new("proofread-return-to-review")
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .flex_shrink_0()
                                 .label("Return to review")

@@ -6197,7 +6197,7 @@ fn render_forge_metadata(
                     .when(discloses, |this| {
                         this.child(
                             Button::new("proofread-review-description-toggle")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .flex_shrink_0()
                                 .label("Context")
@@ -6295,7 +6295,7 @@ fn render_forge_metadata(
 pub(crate) fn check_button(unsupported_by: Option<&str>, cx: &mut Context<Proofread>) -> Button {
     if let Some(title) = unsupported_by {
         return Button::new("proofread-revision-check")
-            .xsmall()
+            .small()
             .ghost()
             .flex_shrink_0()
             .label("Check")
@@ -6307,7 +6307,7 @@ pub(crate) fn check_button(unsupported_by: Option<&str>, cx: &mut Context<Proofr
             ));
     }
     Button::new("proofread-revision-check")
-        .xsmall()
+        .small()
         .ghost()
         .flex_shrink_0()
         .label("Check")
@@ -6437,7 +6437,7 @@ fn render_pane(
                     .border_color(theme.border)
                     .font_family(theme.font_family.clone())
                     .text_base()
-                    .font_medium()
+                    .font_semibold()
                     .text_color(theme.muted_foreground)
                     .map(|this| match spec.heading {
                         Some(heading) => this.child(heading),
@@ -6660,8 +6660,8 @@ fn render_commit_metadata(
                                     .build(window, cx)
                             }
                         })
-                        .text_base()
-                        .font_medium()
+                        .text_size(proofread_theme::TITLE)
+                        .font_semibold()
                         .text_color(theme.foreground)
                         .child(metadata.subject().to_owned()),
                 )
@@ -6677,7 +6677,7 @@ fn render_commit_metadata(
                 )
                 .child(
                     Button::new("proofread-commit-copy")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .flex_shrink_0()
                         .icon(IconName::Copy)
@@ -6780,7 +6780,7 @@ fn render_commit_metadata(
                         )
                         .child(
                             Button::new("proofread-commit-show")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .flex_shrink_0()
                                 .label("Show")
@@ -6870,7 +6870,7 @@ fn render_parent_choices(
         let pick = parent.clone();
         choices = choices.child(
             Button::new(identity::parent_choice(&commit, parent.oid()))
-                .xsmall()
+                .small()
                 .label(format!("{} {}", parent.position(), parent.short_oid()))
                 .selected(chosen)
                 .accessibility_label(name)

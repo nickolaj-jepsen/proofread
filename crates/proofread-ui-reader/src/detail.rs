@@ -1977,7 +1977,7 @@ impl ReviewDetail {
                     // The file picker is the way to any file by name where no list
                     // is beside the diff.
                     Button::new("proofread-files-open")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .flex_shrink_0()
                         .label("Files…")
@@ -2200,7 +2200,7 @@ impl ReviewDetail {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
             let choose = choose.clone();
             crate::chosen::chosen(
-                Button::new(id).xsmall().label(label),
+                Button::new(id).small().label(label),
                 spec.second_chosen == second,
                 theme,
             )
@@ -2313,7 +2313,7 @@ fn nav_button(
 ) -> Button {
     Button::new(id)
         .icon(Icon::new(icon))
-        .xsmall()
+        .small()
         .ghost()
         .accessibility_label(label)
         .tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT))
@@ -3745,7 +3745,7 @@ impl ReviewDetail {
     /// the whole change.
     fn render_finding_menu(detail: Entity<Self>) -> impl IntoElement {
         Button::new("proofread-finding-menu")
-            .xsmall()
+            .small()
             .outline()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Plus))

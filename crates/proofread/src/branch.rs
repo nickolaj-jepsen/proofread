@@ -189,7 +189,7 @@ fn scope_choices(since: &SavedSince, cx: &mut Context<Proofread>) -> AnyElement 
         .outline()
         .child(
             Button::new("proofread-review-scope/all")
-                .xsmall()
+                .small()
                 .label("All changes")
                 .selected(!since.shown)
                 .tooltip("The whole review")
@@ -199,7 +199,7 @@ fn scope_choices(since: &SavedSince, cx: &mut Context<Proofread>) -> AnyElement 
         )
         .child(
             Button::new("proofread-review-scope/new")
-                .xsmall()
+                .small()
                 .label(new_label)
                 .selected(since.shown)
                 .tooltip(new_tooltip)
@@ -510,7 +510,7 @@ pub(crate) fn comparison_menu(
         .anchor(gpui_kit::Anchor::TopLeft)
         .trigger(
             Button::new("proofread-branch-comparison")
-                .xsmall()
+                .small()
                 .ghost()
                 .label("Comparison…")
                 .accessibility_label("Comparison: merge base, ids and base")
@@ -542,7 +542,7 @@ pub(crate) fn comparison_menu(
             let check = {
                 let this = this.clone();
                 let button = Button::new("proofread-revision-check")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::RefreshCw);
                 match &unsupported_by {
@@ -568,7 +568,7 @@ pub(crate) fn comparison_menu(
             let copy = {
                 let ids = ids.clone();
                 Button::new("proofread-branch-copy-ids")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .label("Copy ids")
                     .accessibility_label("Copy the full revision ids")
@@ -620,7 +620,7 @@ pub(crate) fn comparison_menu(
                                     .outline()
                                     .child(
                                         Button::new("proofread-branch-mode/merge-base")
-                                            .xsmall()
+                                            .small()
                                             .label(BranchComparisonMode::MergeBase.label())
                                             .selected(mode == BranchComparisonMode::MergeBase)
                                             .accessibility_label("Compare from the merge base")
@@ -634,7 +634,7 @@ pub(crate) fn comparison_menu(
                                     )
                                     .child(
                                         Button::new("proofread-branch-mode/tip-to-tip")
-                                            .xsmall()
+                                            .small()
                                             .label(BranchComparisonMode::TipToTip.label())
                                             .selected(mode == BranchComparisonMode::TipToTip)
                                             .accessibility_label("Compare tip to tip")

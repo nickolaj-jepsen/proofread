@@ -79,7 +79,7 @@ impl ReviewDetail {
         Some(
             Button::new("proofread-follow-file")
                 .icon(Icon::new(IconName::ListTree))
-                .xsmall()
+                .small()
                 .ghost()
                 .flex_shrink_0()
                 .selected(following)
@@ -123,7 +123,7 @@ impl ReviewDetail {
         group = group.child(
             crate::chosen::chosen(
                 Button::new("proofread-comparison-tool-text")
-                    .xsmall()
+                    .small()
                     .label("Text")
                     .tooltip("Show the changes as text, with the built-in comparison tool"),
                 selected.is_none(),
@@ -136,7 +136,7 @@ impl ReviewDetail {
             group = group.child(
                 crate::chosen::chosen(
                     Button::new(format!("proofread-comparison-tool/{id}"))
-                        .xsmall()
+                        .small()
                         .label(tool.title.clone())
                         .tooltip(format!(
                             "Show the changes with the {} comparison tool",

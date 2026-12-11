@@ -371,7 +371,7 @@ impl Proofread {
             let label = self.file_filter_label();
             controls = controls.child(
                 Button::new("proofread-file-filter-open")
-                    .xsmall()
+                    .small()
                     .outline()
                     .label(label.clone())
                     .accessibility_label(format!("{label}. Choose a file filter. Now: {current}"))
@@ -385,7 +385,7 @@ impl Proofread {
             if active.is_some() {
                 controls = controls.child(
                     Button::new("proofread-file-filter-clear")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .label("Show all")
                         .accessibility_label("Show all files: remove the file filter")
