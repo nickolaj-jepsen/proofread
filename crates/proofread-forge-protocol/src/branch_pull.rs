@@ -11,9 +11,11 @@
 //! `{schema, request, provider, pull}` where `pull` is `null` (no open pull
 //! request has that head) or the waiting list's row `[url, number, title,
 //! author]`, read as it is there (see `translate_waiting`). A provider that
-//! finds several answers with the one it judges to be the branch's.
+//! finds several answers with the one it judges to be the branch's. It may add
+//! `head`, the full id of the pull request's head commit (40 to 64 hex
+//! digits), which lets the commit menu say when the local branch differs.
 
-use crate::value::{Operation, Request, Value, as_object, echo, field, only};
+use crate::value::{Operation, Request, Value, as_object, as_string, echo, field, only};
 use crate::waiting::{WaitingReview, translate_row};
 
 /// The schema of a provider's answer with a branch's open pull request.
@@ -23,12 +25,18 @@ pub const BRANCH_PULL_SCHEMA: &str = "proofread.forge-branch-pull/1";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchPull {
     pull: Option<WaitingReview>,
+    head: Option<String>,
 }
 
 impl BranchPull {
     /// The open pull request, if the branch has one.
     pub fn pull(&self) -> Option<&WaitingReview> {
         self.pull.as_ref()
+    }
+
+    /// The full id of the pull request's head commit, when the provider said.
+    pub fn head(&self) -> Option<&str> {
+        self.head.as_deref()
     }
 }
 
@@ -40,7 +48,11 @@ impl BranchPull {
 pub fn translate_branch_pull(value: &Value, request: &Request) -> Result<BranchPull, String> {
     let at = "the branch's pull request";
     let fields = as_object(value, at)?;
-    only(fields, &["schema", "request", "provider", "pull"], at)?;
+    only(
+        fields,
+        &["schema", "request", "provider", "pull", "head"],
+        at,
+    )?;
     echo(fields, request, at)?;
     if request.operation != Operation::Pull {
         return Err("a branch's pull request answers only a request for it".to_owned());
@@ -49,7 +61,17 @@ pub fn translate_branch_pull(value: &Value, request: &Request) -> Result<BranchP
         Value::Null => None,
         row => Some(translate_row(row, "the pull request")?),
     };
-    Ok(BranchPull { pull })
+    let head = match fields.iter().find(|(name, _)| name == "head") {
+        None | Some((_, Value::Null)) => None,
+        Some((_, value)) => {
+            let id = as_string(value, "the pull request's head")?;
+            if !(40..=64).contains(&id.len()) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("the pull request's head must be a full commit id".to_owned());
+            }
+            Some(id.to_ascii_lowercase())
+        }
+    };
+    Ok(BranchPull { pull, head })
 }
 
 #[cfg(test)]
@@ -100,6 +122,33 @@ mod tests {
                 .pull(),
             None
         );
+    }
+
+    #[test]
+    fn the_head_is_optional_and_a_full_commit_id() {
+        let with = |head: Value| {
+            let mut value = answer(row());
+            if let Value::Object(fields) = &mut value {
+                fields.push(("head".to_owned(), head));
+            }
+            translate_branch_pull(&value, &request())
+        };
+        let id = "2CA8E90".repeat(5) + "abcde";
+        assert_eq!(id.len(), 40);
+        assert_eq!(
+            with(string(&id)).unwrap().head(),
+            Some(id.to_ascii_lowercase().as_str())
+        );
+        assert_eq!(with(Value::Null).unwrap().head(), None);
+        assert_eq!(
+            translate_branch_pull(&answer(row()), &request())
+                .unwrap()
+                .head(),
+            None
+        );
+        assert!(with(string("2ca8e90")).is_err(), "not a full id");
+        assert!(with(string(&"g".repeat(40))).is_err(), "not hex");
+        assert!(with(Value::Number(1.)).is_err());
     }
 
     #[test]

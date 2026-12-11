@@ -479,3 +479,45 @@ fn what_a_branch_gained_since_a_head_counts_new_commits_and_notices_a_rewrite() 
     let found = read_new_since(path, &was, &amended.to_string()).unwrap();
     assert_eq!((found.count(), found.rewritten()), (1, true));
 }
+
+#[test]
+fn commits_between_two_revisions_are_counted_and_a_commit_holding_says_what_each_review_covers() {
+    use proofread_git::{commits_between, read_commit_holding, read_ref_tips};
+
+    let history = diverged();
+    let path = history.fixture.path();
+    let one = history.fixture.commit_tree(
+        "One more",
+        history.fixture.tree(&[("feature.txt", "v2\n")]),
+        &[history.topic_tip],
+        Some("refs/heads/topic"),
+    );
+    let two = history.fixture.commit_tree(
+        "And another",
+        history.fixture.tree(&[("feature.txt", "v3\n")]),
+        &[one],
+        Some("refs/heads/topic"),
+    );
+    let (root, tip) = (history.root.to_string(), two.to_string());
+    assert_eq!(commits_between(path, &root, &tip).unwrap(), 3);
+    assert_eq!(commits_between(path, &tip, &tip).unwrap(), 0);
+    assert_eq!(commits_between(path, &tip, &root).unwrap(), 0, "not ahead");
+    assert!(commits_between(path, "not an id", &tip).is_err());
+
+    let tips = read_ref_tips(history.fixture.repository()).unwrap();
+    let find = |name: &str| tips.iter().find(|tip| tip.name() == name).unwrap().clone();
+    let (topic, main) = (find("refs/heads/topic"), find("refs/heads/main"));
+    // From the first commit of the topic branch: itself, then the two on top.
+    let holding = read_commit_holding(
+        path,
+        &history.topic_tip.to_string(),
+        std::slice::from_ref(&topic),
+        Some(&main),
+    )
+    .unwrap();
+    let held = &holding.holders()[0];
+    assert_eq!(
+        (held.to_tip(), held.up_to_here(), held.whole()),
+        (Some(3), Some(1), Some(3))
+    );
+}

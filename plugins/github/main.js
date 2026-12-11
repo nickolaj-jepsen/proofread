@@ -1177,6 +1177,7 @@ function readBranchPull(generation, provider, repository, branch, responses) {
           shorten(pull.user && pull.user.login, 100) || "unknown",
         ]
       : null,
+    head: pull && pull.head && /^[0-9a-f]{40,64}$/i.test(pull.head.sha) ? pull.head.sha : null,
   });
 }
 

@@ -158,6 +158,9 @@ pub struct CommitHolding {
 pub struct BranchHolding {
     name: String,
     merge_base: Option<String>,
+    to_tip: Option<usize>,
+    up_to_here: Option<usize>,
+    whole: Option<usize>,
 }
 
 impl CommitHolding {
@@ -188,6 +191,39 @@ impl BranchHolding {
     pub fn merge_base(&self) -> Option<&str> {
         self.merge_base.as_deref()
     }
+
+    /// How many commits the branch has from the commit's first parent to its
+    /// tip: what a review "from here to the tip" covers. `None` for a root
+    /// commit.
+    pub fn to_tip(&self) -> Option<usize> {
+        self.to_tip
+    }
+
+    /// How many commits lie between the fork from the default branch and the
+    /// commit: what a review "up to here" covers.
+    pub fn up_to_here(&self) -> Option<usize> {
+        self.up_to_here
+    }
+
+    /// How many commits the branch has beyond the fork from the default
+    /// branch: what a review of the whole branch covers.
+    pub fn whole(&self) -> Option<usize> {
+        self.whole
+    }
+}
+
+/// How many commits `tip` reaches that `base` does not: the commits a review
+/// of `base` to `tip` covers. Reads the commit graph, so it belongs on a
+/// background thread.
+pub fn commits_between(path: impl AsRef<Path>, base: &str, tip: &str) -> Result<usize, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    let parse = |id: &str| {
+        git2::Oid::from_str(id)
+            .map_err(|error| Problem::new(format!("`{id}` is not a commit id: {error}")))
+    };
+    let (base, tip) = (parse(base)?, parse(tip)?);
+    commits_only_in(&repository, tip, base)
+        .ok_or_else(|| Problem::new("the commits between two revisions could not be counted"))
 }
 
 /// Find which of `branches` hold `commit`: its tip is the commit or has it in
@@ -215,17 +251,30 @@ pub fn read_commit_holding(
             .is_ok_and(|tip| tip == id || repository.graph_descendant_of(tip, id).unwrap_or(false))
     };
     let default_oid = default.and_then(|tip| git2::Oid::from_str(tip.oid()).ok());
+    let parent = repository
+        .find_commit(id)
+        .ok()
+        .and_then(|commit| commit.parent_ids().next());
     let holders = branches
         .iter()
         .filter(|branch| holds(branch.oid()))
-        .map(|branch| BranchHolding {
-            name: branch.name().to_owned(),
-            merge_base: default
+        .map(|branch| {
+            let tip = git2::Oid::from_str(branch.oid()).ok();
+            let merge_base = default
                 .filter(|default| default.name() != branch.name())
                 .and(default_oid)
-                .zip(git2::Oid::from_str(branch.oid()).ok())
-                .and_then(|(default, tip)| repository.merge_base(default, tip).ok())
-                .map(|base| base.to_string()),
+                .zip(tip)
+                .and_then(|(default, tip)| repository.merge_base(default, tip).ok());
+            let count = |base: Option<git2::Oid>, head: Option<git2::Oid>| {
+                commits_only_in(&repository, head?, base?)
+            };
+            BranchHolding {
+                name: branch.name().to_owned(),
+                to_tip: count(parent, tip),
+                up_to_here: count(merge_base, Some(id)),
+                whole: count(merge_base, tip),
+                merge_base: merge_base.map(|base| base.to_string()),
+            }
         })
         .collect();
     Ok(CommitHolding {
