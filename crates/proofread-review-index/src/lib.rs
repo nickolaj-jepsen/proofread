@@ -375,7 +375,9 @@ fn read(path: &std::path::Path) -> Option<KnownReview> {
             .worktree
             .map(PathBuf::from)
             .filter(|path| path.is_absolute()),
-        host: document.host.filter(|host| !host.is_empty() && host.len() <= 255),
+        host: document
+            .host
+            .filter(|host| !host.is_empty() && host.len() <= 255),
         touched: document.touched,
         work: document.work,
         unsent: document.unsent,
@@ -708,6 +710,9 @@ mod tests {
         assert_eq!(review.worktree, None);
         assert_eq!(review.host, None);
         let reason = review.unopenable.expect("it cannot be opened from a draft");
-        assert!(!reason.contains("on this device"), "no local probe: {reason}");
+        assert!(
+            !reason.contains("on this device"),
+            "no local probe: {reason}"
+        );
     }
 }

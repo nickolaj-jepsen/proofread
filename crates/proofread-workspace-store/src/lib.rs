@@ -694,7 +694,10 @@ struct LayoutField {
 impl Document {
     fn from_saved(saved: &SavedWorkspace) -> Self {
         let remote = saved.recents.iter().any(|entry| entry.host.is_some())
-            || saved.active.as_ref().is_some_and(|active| active.host.is_some());
+            || saved
+                .active
+                .as_ref()
+                .is_some_and(|active| active.host.is_some());
         Self {
             version: if remote {
                 STATE_VERSION
@@ -745,8 +748,11 @@ impl Document {
                     && entry.host.as_deref().is_none_or(bounded)
             })
             .map(|entry| {
-                let saved =
-                    SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree));
+                let saved = SavedRepository::new(
+                    entry.repository,
+                    entry.name,
+                    PathBuf::from(entry.worktree),
+                );
                 match entry.host {
                     Some(host) => saved.on_host(host),
                     None => saved,
@@ -1308,6 +1314,9 @@ mod tests {
         store.save(&saved()).expect("save");
         let text = std::fs::read_to_string(store.path()).expect("the file");
         assert!(text.contains("\"version\": 2"), "{text}");
-        assert!(!text.contains("host"), "a local document is unchanged: {text}");
+        assert!(
+            !text.contains("host"),
+            "a local document is unchanged: {text}"
+        );
     }
 }
