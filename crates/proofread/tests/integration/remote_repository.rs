@@ -524,6 +524,71 @@ fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &m
     );
 }
 
+/// A workspace file whose `active` is a remote checkout but whose review is of
+/// a local repository must not show that review, or its local draft.
+#[gpui_kit::test]
+fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
+    cx: &mut TestAppContext,
+) {
+    let local = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&local.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let local_root = local.path().canonicalize().expect("the local folder");
+    let state = TempDir::new().expect("a temporary state folder");
+    cx.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    let file = state.path().join("state/workspace.json");
+    let store = Some(proofread::StateStore::at(file.clone()));
+    let opening = cx
+        .update(|cx| proofread::open_with_repository(sources, store, local_root.join("repo"), cx));
+    let handle = support::settle_opening(cx, opening).0;
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the local history is read"
+    );
+    review_topic(cx, handle, "A local finding");
+    cx.run_until_parked();
+    wait_for_file(cx, &file);
+    cx.run_until_parked();
+
+    // Point `active` at a remote checkout, leaving the local review as it is.
+    let mut document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("saved")).expect("json");
+    document["active"] = serde_json::json!({
+        "repository": "ssh://test/remote-only/repo/.git",
+        "worktree": "/remote-only/repo",
+        "host": "test",
+    });
+    assert!(document.get("review").is_some(), "a review is saved: {document}");
+    std::fs::write(&file, document.to_string()).expect("craft the workspace");
+
+    let other = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&other.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let mut next = cx.new_app();
+    let (_, connector) = relayed(other.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = restart_remote(&mut next, &state, connector);
+    assert!(
+        settle_until(&mut next, handle, |window| shows(window, "Begin the notes")),
+        "the remote history is read"
+    );
+    next.run_until_parked();
+    next.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-branch-review").is_none(),
+            "the local review is not shown under the remote repository"
+        );
+        assert!(
+            window.try_find("proofread-resume-findings").is_none(),
+            "nor is its local draft listed"
+        );
+        assert!(
+            window.try_find("proofread-resume-status").is_none(),
+            "and nothing is being reopened"
+        );
+    })
+    .expect("read the window");
+}
+
 #[gpui_kit::test]
 fn a_remote_commit_shows_its_files(cx: &mut TestAppContext) {
     let root = remote_folder(&["Begin the notes", "Keep the notes short"]);

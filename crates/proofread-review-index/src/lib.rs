@@ -710,9 +710,6 @@ mod tests {
         assert_eq!(review.worktree, None);
         assert_eq!(review.host, None);
         let reason = review.unopenable.expect("it cannot be opened from a draft");
-        assert!(
-            !reason.contains("on this device"),
-            "no local probe: {reason}"
-        );
+        assert_eq!(reason, "the host it was read on is not recorded");
     }
 }

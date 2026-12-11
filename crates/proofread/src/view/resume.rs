@@ -70,8 +70,22 @@ impl Proofread {
         worktree: Option<RepositoryLocation>,
         cx: &mut Context<Self>,
     ) {
-        if matches!(review.subject(), SavedSubject::Branch(_)) && worktree.is_none() {
-            return;
+        if let SavedSubject::Branch(branch) = review.subject() {
+            // The checkout and the review's repository must be on the same
+            // host, or a draft of one would be read and written under the
+            // other.
+            let agrees = worktree.as_ref().is_some_and(|location| {
+                RepositoryLocation::saved(
+                    &branch.repository,
+                    proofread_git::RepositoryId::host_named(&branch.repository),
+                    location.path(),
+                )
+                .as_ref()
+                    == Some(location)
+            });
+            if !agrees {
+                return;
+            }
         }
         self.keep_forge_through_restore =
             matches!(review.subject(), SavedSubject::PullRequest(_)) && worktree.is_some();
