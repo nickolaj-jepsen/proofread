@@ -20,21 +20,21 @@ use std::path::PathBuf;
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
-    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
-    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
-    RepositoryOpen,
+    BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
+    FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, NewSince, Problem,
+    RefTip, RemoteAddress, RepositoryOpen,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. A change to a message's shape raises it.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The build of a helper that is not run from a file of its own, such as
 /// `proofread_remote::serve` on a thread in this process: the package version
 /// and the protocol. A helper run from a file names itself by [`build_id`]
 /// instead.
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p1");
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p2");
 
 /// The build id of the helper binary read from `helper`: the package version
 /// and a 64-bit FNV-1a hash of the file's bytes, as `0.1.0-0123456789abcdef`.
@@ -69,6 +69,25 @@ pub fn build_id(mut helper: impl io::Read) -> io::Result<String> {
 /// A comparison's text side may be 512 KiB and is escaped in JSON, so the cap
 /// leaves room for several of them in one answer.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most hidden ref names, and the most hidden ref prefixes, one request
+/// may carry.
+///
+/// A reviewer hides as many refs as a repository has, which is far fewer; a
+/// list beyond the bound is refused rather than walked, so a peer cannot make
+/// the helper spend a read on it.
+pub const MAX_HIDDEN_REFS: usize = 4096;
+
+/// The most branches one holding request may name.
+///
+/// Each named branch costs the helper a graph walk, and a menu asks about the
+/// repository's branches: an app that has more asks in batches of this many,
+/// so one request neither walks an unbounded graph nor needs a frame past the
+/// bound.
+pub const MAX_HOLDING_BRANCHES: usize = 256;
+
+/// The longest ref name or prefix a request may hide.
+pub const MAX_REF_NAME_BYTES: usize = 1024;
 
 /// The first message each side sends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,12 +178,53 @@ pub enum Request {
         /// The repository's directory.
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
-        /// The full ref name to walk from, or none for every tip.
+        /// The full ref name to walk from ([`proofread_git::HistoryScope::Ref`]),
+        /// or none for the visible graph.
         target: Option<String>,
+        /// The refs the reviewer hid by their full name, for the visible graph
+        /// ([`proofread_git::HistoryScope::Visible`]).
+        #[serde(default)]
+        hidden_names: Vec<String>,
+        /// The prefixes that hide every ref under them, for the visible graph.
+        #[serde(default)]
+        hidden_prefixes: Vec<String>,
         /// The last commit of the previous page.
         after: Option<String>,
         /// How many commits to read.
         limit: usize,
+    },
+    /// `proofread_git::read_new_since`.
+    NewSince {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The head of the earlier review.
+        was: String,
+        /// The branch's tip now.
+        tip: String,
+    },
+    /// `proofread_git::read_commit_holding`.
+    CommitHolding {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The full commit id.
+        commit: String,
+        /// The branches to look in, as the app read them.
+        branches: Vec<RefTip>,
+        /// The branch a review is measured against, when the app knows it.
+        #[serde(default)]
+        default: Option<RefTip>,
+    },
+    /// `proofread_git::commits_between`.
+    CommitsBetween {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The full id the count starts from.
+        base: String,
+        /// The full id the count reaches.
+        tip: String,
     },
     /// `proofread_git::nearby`.
     Nearby {
@@ -307,6 +367,12 @@ pub enum Answer {
     Open(RepositoryOpen),
     /// The answer to [`Request::ReadHistoryAt`].
     History(Result<HistoryPage, Problem>),
+    /// The answer to [`Request::NewSince`].
+    NewSince(Result<NewSince, Problem>),
+    /// The answer to [`Request::CommitHolding`].
+    CommitHolding(Result<CommitHolding, Problem>),
+    /// The answer to [`Request::CommitsBetween`].
+    CommitsBetween(Result<usize, Problem>),
     /// The answer to [`Request::Nearby`].
     Nearby(Option<Nearby>),
     /// The answer to [`Request::ReadNavigation`].

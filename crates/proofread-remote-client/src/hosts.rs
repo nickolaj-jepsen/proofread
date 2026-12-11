@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
-    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
-    FileHistoryPath, HistoryPage, NavigationCatalog, Problem, RemoteAddress, RepositoryOpen,
+    BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
+    FileHistoryPage, FileHistoryPath, HiddenRefs, HistoryPage, HistoryScope, NavigationCatalog,
+    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
-    Answer, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
+    Answer, MAX_HOLDING_BRANCHES, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
 };
 
 use crate::connection::CallFailure;
@@ -122,7 +123,10 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_history_at` on `alias`.
+    /// `proofread_git::read_history_at` on `alias` with no ref hidden: the
+    /// whole visible graph, or `target`'s own commits when one is named.
+    ///
+    /// [`Self::read_history_scoped`] is the read every reviewer's scope uses.
     pub fn read_history_at(
         &self,
         alias: &Alias,
@@ -131,14 +135,141 @@ impl RemoteHosts {
         after: Option<&str>,
         limit: usize,
     ) -> Result<HistoryPage, Problem> {
+        let shown = HiddenRefs::new();
+        let scope = match target {
+            Some(name) => HistoryScope::Ref(name),
+            None => HistoryScope::Visible { hidden: &shown },
+        };
+        self.read_history_scoped(alias, path, scope, after, limit)
+    }
+
+    /// `proofread_git::read_history_at` on `alias`, under the scope the
+    /// reviewer chose: one inspected ref, or the visible graph with the refs
+    /// they hid left out of its starting tips.
+    ///
+    /// The scope travels with every page, so the next page walks the same
+    /// graph the first one did. `after` is the last commit of the previous
+    /// page, as it is locally.
+    pub fn read_history_scoped(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        scope: HistoryScope<'_>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<HistoryPage, Problem> {
+        let mut hidden_names = Vec::new();
+        let mut hidden_prefixes = Vec::new();
+        let target = match scope {
+            HistoryScope::Ref(name) => Some(name.to_owned()),
+            HistoryScope::Visible { hidden } => {
+                hidden_names = hidden.names().iter().cloned().collect();
+                hidden_prefixes = hidden.prefixes().iter().cloned().collect();
+                None
+            }
+        };
         let request = Request::ReadHistoryAt {
             path: path.to_path_buf(),
-            target: target.map(str::to_owned),
+            target,
+            hidden_names,
+            hidden_prefixes,
             after: after.map(str::to_owned),
             limit,
         };
         match self.call(alias, request)? {
             Answer::History(page) => page.map(|page| page.with_total_at_most(MAX_HISTORY_TOTAL)),
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_new_since` on `alias`.
+    pub fn read_new_since(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        was: &str,
+        tip: &str,
+    ) -> Result<NewSince, Problem> {
+        let request = Request::NewSince {
+            path: path.to_path_buf(),
+            was: was.to_owned(),
+            tip: tip.to_owned(),
+        };
+        match self.call(alias, request)? {
+            Answer::NewSince(new_since) => {
+                new_since.map(|new_since| new_since.with_count_at_most(MAX_HISTORY_TOTAL))
+            }
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_commit_holding` on `alias`.
+    ///
+    /// One request names at most [`MAX_HOLDING_BRANCHES`] branches, each of
+    /// which the helper walks the graph for, so a menu with more branches is
+    /// asked in batches and their holders joined in the order it gave them.
+    /// One batch that fails fails the read: a partial list would silently
+    /// claim the branches it never looked in hold nothing.
+    pub fn read_commit_holding(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        commit: &str,
+        branches: &[RefTip],
+        default: Option<&RefTip>,
+    ) -> Result<CommitHolding, Problem> {
+        // Even with no branch to look in, one request is made: it answers the
+        // commit's own facts — its first parent and whether the default branch
+        // holds it — and every answer goes through the same check.
+        let nothing: &[RefTip] = &[];
+        let batches: Vec<&[RefTip]> = if branches.is_empty() {
+            vec![nothing]
+        } else {
+            branches.chunks(MAX_HOLDING_BRANCHES).collect()
+        };
+        let mut holding: Option<CommitHolding> = None;
+        for batch in batches {
+            let request = Request::CommitHolding {
+                path: path.to_path_buf(),
+                commit: commit.to_owned(),
+                branches: batch.to_vec(),
+                default: default.cloned(),
+            };
+            let read = match self.call(alias, request)? {
+                Answer::CommitHolding(holding) => holding,
+                other => return Err(unexpected(alias, other)),
+            }?;
+            // A peer's answer is cut to what was asked, with the counts it
+            // made up bounded before the menu shows them.
+            let read = read
+                .holders_among(batch)
+                .with_counts_at_most(MAX_HISTORY_TOTAL);
+            holding = Some(match holding {
+                Some(first) => first.with_holders_from(read),
+                None => read,
+            });
+        }
+        // The batches are never empty: a read with no branch asks once.
+        holding.ok_or_else(|| {
+            Problem::new("The helper was never asked which branches hold the commit.")
+        })
+    }
+
+    /// `proofread_git::commits_between` on `alias`.
+    pub fn commits_between(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        base: &str,
+        tip: &str,
+    ) -> Result<usize, Problem> {
+        let request = Request::CommitsBetween {
+            path: path.to_path_buf(),
+            base: base.to_owned(),
+            tip: tip.to_owned(),
+        };
+        match self.call(alias, request)? {
+            Answer::CommitsBetween(count) => count.map(|count| count.min(MAX_HISTORY_TOTAL)),
             other => Err(unexpected(alias, other)),
         }
     }

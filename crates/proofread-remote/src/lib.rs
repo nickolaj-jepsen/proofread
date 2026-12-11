@@ -21,10 +21,11 @@ use std::sync::Mutex;
 use proofread_comparison::{
     ChangedFile, Comparison, Content, FileId, FileSide, ReadLater, UnloadedContent,
 };
-use proofread_git::Problem;
+use proofread_git::{HiddenRefs, HistoryScope, Problem};
 use proofread_remote_protocol::{
-    Answer, AnswerFrame, FrameError, FrameId, Hello, MAX_FRAME_BYTES, Request, RequestFrame,
-    RequestId, ReviewSide, SideReview, encode_frame, read_frame, read_line, write_frame,
+    Answer, AnswerFrame, FrameError, FrameId, Hello, MAX_FRAME_BYTES, MAX_HIDDEN_REFS,
+    MAX_HOLDING_BRANCHES, MAX_REF_NAME_BYTES, Request, RequestFrame, RequestId, ReviewSide,
+    SideReview, encode_frame, read_frame, read_line, write_frame,
 };
 
 /// The most loaded content, in encoded bytes, one review's answer carries.
@@ -119,14 +120,30 @@ fn answer(request: Request, budget: usize) -> Answer {
         Request::ReadHistoryAt {
             path,
             target,
+            hidden_names,
+            hidden_prefixes,
             after,
             limit,
-        } => Answer::History(proofread_git::read_history_at(
-            &path,
-            target.as_deref(),
-            after.as_deref(),
+        } => Answer::History(read_history(HistoryRequest {
+            path: &path,
+            target: target.as_deref(),
+            hidden_names,
+            hidden_prefixes,
+            after: after.as_deref(),
             limit,
-        )),
+        })),
+        Request::NewSince { path, was, tip } => {
+            Answer::NewSince(proofread_git::read_new_since(&path, &was, &tip))
+        }
+        Request::CommitHolding {
+            path,
+            commit,
+            branches,
+            default,
+        } => Answer::CommitHolding(read_holding(&path, &commit, branches, default)),
+        Request::CommitsBetween { path, base, tip } => {
+            Answer::CommitsBetween(proofread_git::commits_between(&path, &base, &tip))
+        }
         Request::Nearby { path } => Answer::Nearby(proofread_git::nearby(&path)),
         Request::ReadNavigation { path } => {
             Answer::Navigation(proofread_git::read_navigation(&path))
@@ -177,6 +194,72 @@ fn answer(request: Request, budget: usize) -> Answer {
         // A request a newer protocol declares and this helper does not answer.
         _ => Answer::Refused("The helper on this host cannot answer this request.".to_owned()),
     }
+}
+
+/// One history read as the wire carries it.
+struct HistoryRequest<'a> {
+    path: &'a Path,
+    /// The ref inspected, or none for the visible graph.
+    target: Option<&'a str>,
+    /// The refs hidden by their own full name.
+    hidden_names: Vec<String>,
+    /// The prefixes that hide every ref under them.
+    hidden_prefixes: Vec<String>,
+    after: Option<&'a str>,
+    limit: usize,
+}
+
+/// Read one page of history under the scope the request names.
+///
+/// An inspected ref walks that ref's own commits; otherwise the walk starts
+/// from every tip except the hidden ones, exactly as the app reads a local
+/// repository. A hidden set past [`MAX_HIDDEN_REFS`], or a ref name past
+/// [`MAX_REF_NAME_BYTES`], is refused with a problem: ignoring it would show
+/// commits the reviewer hid.
+fn read_history(request: HistoryRequest<'_>) -> Result<proofread_git::HistoryPage, Problem> {
+    let hidden = hidden_refs(request.hidden_names, request.hidden_prefixes)?;
+    let scope = match request.target {
+        Some(name) => HistoryScope::Ref(name),
+        None => HistoryScope::Visible { hidden: &hidden },
+    };
+    proofread_git::read_history_at(request.path, scope, request.after, request.limit)
+}
+
+/// The hidden refs a request names, or why they cannot be read.
+fn hidden_refs(names: Vec<String>, prefixes: Vec<String>) -> Result<HiddenRefs, Problem> {
+    for name in names.iter().chain(&prefixes) {
+        if name.len() > MAX_REF_NAME_BYTES {
+            return Err(Problem::new(format!(
+                "The helper cannot hide a ref name longer than {MAX_REF_NAME_BYTES} bytes."
+            )));
+        }
+    }
+    if names.len() > MAX_HIDDEN_REFS || prefixes.len() > MAX_HIDDEN_REFS {
+        return Err(Problem::new(format!(
+            "The helper cannot hide more than {MAX_HIDDEN_REFS} refs."
+        )));
+    }
+    Ok(HiddenRefs::from_parts(names, prefixes))
+}
+
+/// Which of `branches` hold `commit`, as one holding request asks it.
+///
+/// Each branch is a walk of the commit graph on this host, so the list a
+/// request names is bounded ([`MAX_HOLDING_BRANCHES`]): a menu with more
+/// branches asks in batches instead of making one request walk them all.
+fn read_holding(
+    path: &Path,
+    commit: &str,
+    branches: Vec<proofread_git::RefTip>,
+    default: Option<proofread_git::RefTip>,
+) -> Result<proofread_git::CommitHolding, Problem> {
+    if branches.len() > MAX_HOLDING_BRANCHES {
+        return Err(Problem::new(format!(
+            "The helper can look for a commit in at most {MAX_HOLDING_BRANCHES} branches at a \
+             time."
+        )));
+    }
+    proofread_git::read_commit_holding(path, commit, &branches, default.as_ref())
 }
 
 /// One side of one file, read again by itself: the review is read as the app

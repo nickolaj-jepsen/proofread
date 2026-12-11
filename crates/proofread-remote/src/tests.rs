@@ -236,6 +236,8 @@ fn a_history_request_answers_while_a_slow_branch_comparison_is_in_progress() {
             request: Request::ReadHistoryAt {
                 path: path.clone(),
                 target: None,
+                hidden_names: Vec::new(),
+                hidden_prefixes: Vec::new(),
                 after: None,
                 limit: 10,
             },
@@ -409,5 +411,322 @@ fn a_side_named_by_its_object_is_read_alone_without_reading_the_review_again() {
         matches!(answers[&3], Answer::Side(Err(_))),
         "without its object the review is read, and this one cannot be: {:?}",
         answers[&3]
+    );
+}
+
+/// A repository of four commits: `First` and `Second` on `refs/heads/main`, a
+/// `Side` commit on `refs/heads/side` and a `Remote` commit on
+/// `refs/remotes/origin/only`, each of the last two branching from `First`.
+struct Branched {
+    /// Held for as long as the repository is read: dropping it removes the folder.
+    _dir: TempDir,
+    path: PathBuf,
+    first: String,
+    second: String,
+    side: String,
+    remote: String,
+}
+
+impl Branched {
+    fn new() -> Self {
+        let dir = TempDir::new().expect("a temporary repository");
+        let path = dir.path().to_path_buf();
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(&path, &options).expect("a repository");
+        let author = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_700_000_000, 0),
+        )
+        .expect("a signature");
+        let commit = |subject: &str, parent: Option<git2::Oid>, update: Option<&str>| {
+            let mut index = repository.index().expect("the index");
+            let tree = repository
+                .find_tree(index.write_tree().expect("a tree"))
+                .expect("the tree");
+            let parents: Vec<git2::Commit> = parent
+                .iter()
+                .map(|id| repository.find_commit(*id).expect("the parent"))
+                .collect();
+            let borrowed: Vec<&git2::Commit> = parents.iter().collect();
+            repository
+                .commit(update, &author, &author, subject, &tree, &borrowed)
+                .expect("commit")
+        };
+        let first = commit("First", None, Some("refs/heads/main"));
+        let second = commit("Second", Some(first), Some("refs/heads/main"));
+        let side = commit("Side", Some(first), Some("refs/heads/side"));
+        let remote = commit("Remote", Some(first), Some("refs/remotes/origin/only"));
+        Self {
+            _dir: dir,
+            path,
+            first: first.to_string(),
+            second: second.to_string(),
+            side: side.to_string(),
+            remote: remote.to_string(),
+        }
+    }
+
+    /// The subjects of one history answer, newest first.
+    fn subjects(
+        &self,
+        id: RequestId,
+        target: Option<&str>,
+        hidden: (&[&str], &[&str]),
+    ) -> Vec<String> {
+        let request = json!({"id": id, "request": {"ReadHistoryAt": {
+            "path": self.path.to_string_lossy(),
+            "target": target,
+            "hidden_names": hidden.0,
+            "hidden_prefixes": hidden.1,
+            "after": null,
+            "limit": 50,
+        }}});
+        let mut line = serde_json::to_vec(&request).expect("serializes");
+        line.push(b'\n');
+        let (answers, served) = exchange(&[line]);
+        served.expect("the connection ends cleanly");
+        match &answers[&id] {
+            Answer::History(Ok(page)) => {
+                assert!(
+                    page.ref_tips().len() >= 3,
+                    "the refs are read whatever is hidden"
+                );
+                page.entries()
+                    .iter()
+                    .map(|entry| entry.subject().to_owned())
+                    .collect()
+            }
+            other => panic!("a history page: {other:?}"),
+        }
+    }
+
+    fn tips(&self) -> Vec<proofread_git::RefTip> {
+        proofread_git::read_history_at(
+            &self.path,
+            HistoryScope::Visible {
+                hidden: &HiddenRefs::new(),
+            },
+            None,
+            50,
+        )
+        .expect("the history reads")
+        .ref_tips()
+        .to_vec()
+    }
+}
+
+/// A request and the answer it was given, as a JSON line each.
+fn ask(id: RequestId, request: serde_json::Value) -> Answer {
+    let mut line = serde_json::to_vec(&json!({"id": id, "request": request})).expect("serializes");
+    line.push(b'\n');
+    let (answers, served) = exchange(&[line]);
+    served.expect("the connection ends cleanly");
+    answers
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| panic!("an answer to {id}"))
+}
+
+#[test]
+fn a_history_read_walks_the_ref_it_names_and_nothing_else() {
+    let repository = Branched::new();
+    assert_eq!(
+        repository.subjects(1, Some("refs/heads/side"), (&[], &[])),
+        ["Side", "First"]
+    );
+    assert_eq!(
+        repository.subjects(2, Some("refs/heads/main"), (&[], &[])),
+        ["Second", "First"]
+    );
+    // The visible graph is every tip: an inspected ref is never the default.
+    let visible = repository.subjects(3, None, (&[], &[]));
+    assert_eq!(visible.len(), 4, "{visible:?}");
+    assert!(visible.contains(&"Remote".to_owned()), "{visible:?}");
+}
+
+#[test]
+fn hidden_names_and_prefixes_are_left_out_of_the_walked_graph() {
+    let repository = Branched::new();
+    let by_name = repository.subjects(1, None, (&["refs/heads/side"], &[]));
+    assert!(!by_name.contains(&"Side".to_owned()), "{by_name:?}");
+    assert!(by_name.contains(&"Remote".to_owned()), "{by_name:?}");
+    let by_prefix = repository.subjects(2, None, (&[], &["refs/remotes/origin/"]));
+    assert!(!by_prefix.contains(&"Remote".to_owned()), "{by_prefix:?}");
+    assert!(by_prefix.contains(&"Side".to_owned()), "{by_prefix:?}");
+    assert_eq!(
+        repository.subjects(3, None, (&["refs/heads/side"], &["refs/remotes/origin/"])),
+        ["Second", "First"]
+    );
+}
+
+#[test]
+fn a_hidden_set_past_the_bound_is_a_problem_not_a_wider_graph() {
+    let repository = Branched::new();
+    let many: Vec<String> = (0..=MAX_HIDDEN_REFS)
+        .map(|index| format!("refs/heads/hidden-{index}"))
+        .collect();
+    let Answer::History(Err(problem)) = ask(
+        1,
+        json!({"ReadHistoryAt": {
+            "path": repository.path.to_string_lossy(),
+            "target": null,
+            "hidden_names": many,
+            "hidden_prefixes": [],
+            "after": null,
+            "limit": 50,
+        }}),
+    ) else {
+        panic!("a hidden set over the bound is refused");
+    };
+    assert!(problem.message().contains("cannot hide"), "{problem:?}");
+
+    let Answer::History(Err(problem)) = ask(
+        2,
+        json!({"ReadHistoryAt": {
+            "path": repository.path.to_string_lossy(),
+            "target": null,
+            "hidden_names": [],
+            "hidden_prefixes": ["refs/heads/".to_owned() + &"x".repeat(MAX_REF_NAME_BYTES)],
+            "after": null,
+            "limit": 50,
+        }}),
+    ) else {
+        panic!("an over-long ref name is refused");
+    };
+    assert!(problem.message().contains("longer than"), "{problem:?}");
+}
+
+#[test]
+fn new_since_counts_what_the_tip_gained_and_calls_a_rewrite_a_rewrite() {
+    let repository = Branched::new();
+    let ask_since = |id, was: &str, tip: &str| {
+        ask(
+            id,
+            json!({"NewSince": {
+                "path": repository.path.to_string_lossy(), "was": was, "tip": tip,
+            }}),
+        )
+    };
+    let Answer::NewSince(Ok(newer)) = ask_since(1, &repository.first, &repository.second) else {
+        panic!("a count");
+    };
+    assert_eq!(newer.count(), 1);
+    assert!(!newer.rewritten());
+    let Answer::NewSince(Ok(same)) = ask_since(2, &repository.second, &repository.second) else {
+        panic!("a count");
+    };
+    assert_eq!((same.count(), same.rewritten()), (0, false));
+    // The side commit is not behind the main line: history was rewritten.
+    let Answer::NewSince(Ok(rebased)) = ask_since(3, &repository.side, &repository.second) else {
+        panic!("a count");
+    };
+    assert!(rebased.rewritten(), "{rebased:?}");
+    let Answer::NewSince(Ok(remote)) = ask_since(4, &repository.remote, &repository.second) else {
+        panic!("a count");
+    };
+    assert!(remote.rewritten(), "the remote line is no ancestor either");
+    assert!(
+        matches!(
+            ask_since(5, "not-an-id", &repository.second),
+            Answer::NewSince(Err(_))
+        ),
+        "a ref that is not a commit id is a problem"
+    );
+}
+
+#[test]
+fn a_commit_holding_names_the_branches_that_hold_the_commit() {
+    let repository = Branched::new();
+    let tips = repository.tips();
+    let main = tips
+        .iter()
+        .find(|tip| tip.name() == "refs/heads/main")
+        .expect("the main branch");
+    let request = |commit: &str| {
+        json!({"CommitHolding": {
+            "path": repository.path.to_string_lossy(),
+            "commit": commit,
+            "branches": tips,
+            "default": main,
+        }})
+    };
+    let Answer::CommitHolding(Ok(holding)) = ask(1, request(&repository.second)) else {
+        panic!("a holding");
+    };
+    assert_eq!(holding.first_parent(), Some(repository.first.as_str()));
+    assert!(holding.on_default(), "{holding:?}");
+    let holders: Vec<&str> = holding
+        .holders()
+        .iter()
+        .map(|holder| holder.name())
+        .collect();
+    assert_eq!(holders, ["refs/heads/main"]);
+    assert_eq!(holding.holders()[0].to_tip(), Some(1));
+    assert_eq!(
+        holding.holders()[0].whole(),
+        None,
+        "the default branch has no fork to count from"
+    );
+    assert!(
+        matches!(
+            ask(2, request("0123456789012345678901234567890123456789")),
+            Answer::CommitHolding(Err(_))
+        ),
+        "a commit this repository does not have is a problem"
+    );
+
+    // Each named branch is a graph walk: a list past the bound is refused
+    // rather than walked.
+    let many: Vec<proofread_git::RefTip> = (0..=MAX_HOLDING_BRANCHES)
+        .map(|index| {
+            serde_json::from_value(json!({
+                "name": format!("refs/heads/branch-{index}"),
+                "kind": "LocalBranch",
+                "oid": repository.first,
+            }))
+            .expect("a branch tip")
+        })
+        .collect();
+    let Answer::CommitHolding(Err(problem)) = ask(
+        3,
+        json!({"CommitHolding": {
+            "path": repository.path.to_string_lossy(),
+            "commit": repository.second,
+            "branches": many,
+            "default": null,
+        }}),
+    ) else {
+        panic!("a branch list over the bound is refused");
+    };
+    assert!(problem.message().contains("at most"), "{problem:?}");
+}
+
+#[test]
+fn commits_between_counts_only_the_tip_own_commits() {
+    let repository = Branched::new();
+    let count = |id, base: &str, tip: &str| {
+        ask(
+            id,
+            json!({"CommitsBetween": {
+                "path": repository.path.to_string_lossy(), "base": base, "tip": tip,
+            }}),
+        )
+    };
+    assert!(matches!(
+        count(1, &repository.first, &repository.second),
+        Answer::CommitsBetween(Ok(1))
+    ));
+    assert!(matches!(
+        count(2, &repository.second, &repository.second),
+        Answer::CommitsBetween(Ok(0))
+    ));
+    assert!(
+        matches!(
+            count(3, "not-an-id", &repository.second),
+            Answer::CommitsBetween(Err(_))
+        ),
+        "a ref that is not a commit id is a problem"
     );
 }

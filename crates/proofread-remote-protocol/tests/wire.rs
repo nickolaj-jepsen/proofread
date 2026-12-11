@@ -11,9 +11,9 @@ use proofread_comparison::{
     ReadLater, SideFacts, Snapshot, SnapshotId,
 };
 use proofread_git::{
-    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, ComparisonParent,
-    FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem,
-    RemoteAddress, RepositoryOpen,
+    BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
+    ComparisonParent, FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby,
+    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, ReviewSide,
@@ -131,11 +131,27 @@ fn branch(mode: BranchComparisonMode) -> BranchComparison {
         comparison(),
     )
     .expect("a merge base is named")
-    .with_commits(vec![BranchCommit::new(OID, "Add b", "Ada")], true)
+    .with_commits(vec![BranchCommit::new(OID, "Add b", "Ada", 1)], true)
 }
 
 fn parent_json() -> Value {
     json!({"oid": PARENT, "short_oid": "spoofed", "position": 2, "count": 2})
+}
+
+/// A branch tip as a history page or a navigation catalog states one.
+fn main_tip() -> RefTip {
+    value(json!({"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID}))
+}
+
+fn holding_json() -> Value {
+    json!({
+        "first_parent": PARENT,
+        "on_default": true,
+        "holders": [{
+            "name": "refs/heads/main", "merge_base": PARENT,
+            "to_tip": 2, "up_to_here": 3, "whole": null,
+        }],
+    })
 }
 
 fn description_json() -> Value {
@@ -143,7 +159,8 @@ fn description_json() -> Value {
         "commit": format!("git/{OID}"),
         "metadata": {
             "id": OID, "short_id": "0123456", "author": "Ada",
-            "authored_at": "2026-12-10 23:00 +0100", "subject": "Add b", "body": "Body.\n"
+            "authored_at": "2026-12-10 23:00 +0100", "authored_seconds": 1_765_400_000,
+            "subject": "Add b", "body": "Body.\n"
         },
         "parents": [parent_json()],
     })
@@ -197,6 +214,7 @@ fn a_comparison_and_every_read_result_cross_unchanged() {
             "problem": "It is locked.", "is_main": false
         }],
         "refs": [{"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID}],
+        "tags": [{"name": "refs/tags/v1.0", "kind": "Tag", "oid": OID}],
         "default_branch": "main",
         "branch_activity": [{
             "tip": {"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID},
@@ -205,6 +223,7 @@ fn a_comparison_and_every_read_result_cross_unchanged() {
         "problem": null,
     }));
     assert_eq!(catalog.worktrees().len(), 2);
+    assert_eq!(catalog.tags()[0].name(), "refs/tags/v1.0");
     answer_trips(Answer::Navigation(Ok(catalog)));
 
     let tips: BranchTips =
@@ -246,6 +265,32 @@ fn a_comparison_and_every_read_result_cross_unchanged() {
         json!({"name": "origin", "url": "https://github.com/o/r.git"}),
     )]));
     answer_trips(Answer::Pinned(Ok(PinnedRevision::new("main", OID))));
+
+    let new_since: NewSince = value(json!({"count": 2, "rewritten": false}));
+    assert_eq!((new_since.count(), new_since.rewritten()), (2, false));
+    answer_trips(Answer::NewSince(Ok(new_since)));
+    answer_trips(Answer::NewSince(Err(Problem::new("unknown commit"))));
+
+    let holding: CommitHolding = value(holding_json());
+    assert_eq!(holding.first_parent(), Some(PARENT));
+    assert!(holding.on_default());
+    assert_eq!(holding.holders()[0].to_tip(), Some(2));
+    assert_eq!(holding.holders()[0].whole(), None);
+    answer_trips(Answer::CommitHolding(Ok(holding)));
+    answer_trips(Answer::CommitHolding(Err(Problem::new(
+        "not a commit here",
+    ))));
+
+    answer_trips(Answer::CommitsBetween(Ok(3)));
+    answer_trips(Answer::CommitsBetween(Err(Problem::new("no commits"))));
+
+    let page: HistoryPage = value(json!({
+        "entries": [], "has_more": true, "total": 4, "ref_tips": [
+            {"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID}
+        ],
+    }));
+    assert_eq!(page.ref_tips()[0].name(), "refs/heads/main");
+    answer_trips(Answer::History(Ok(page)));
 }
 
 #[test]
@@ -293,6 +338,38 @@ fn every_request_crosses_unchanged() {
         ),
     });
     request_trips(Request::ReadRemotes { path: path.clone() });
+    request_trips(Request::ReadHistoryAt {
+        path: path.clone(),
+        target: None,
+        hidden_names: vec!["refs/heads/main".to_owned()],
+        hidden_prefixes: vec!["refs/remotes/origin/".to_owned()],
+        after: Some(OID.to_owned()),
+        limit: 50,
+    });
+    request_trips(Request::ReadHistoryAt {
+        path: path.clone(),
+        target: Some("refs/heads/main".to_owned()),
+        hidden_names: Vec::new(),
+        hidden_prefixes: Vec::new(),
+        after: None,
+        limit: 50,
+    });
+    request_trips(Request::NewSince {
+        path: path.clone(),
+        was: PARENT.to_owned(),
+        tip: OID.to_owned(),
+    });
+    request_trips(Request::CommitHolding {
+        path: path.clone(),
+        commit: OID.to_owned(),
+        branches: vec![main_tip()],
+        default: Some(main_tip()),
+    });
+    request_trips(Request::CommitsBetween {
+        path: path.clone(),
+        base: PARENT.to_owned(),
+        tip: OID.to_owned(),
+    });
     for (review, side) in [
         (
             SideReview::Commit {
@@ -506,6 +583,65 @@ fn a_merge_base_comparison_with_no_merge_base_is_refused() {
         },
     );
     assert!(error.contains("no merge base"), "{error}");
+}
+
+#[test]
+fn a_history_request_from_an_older_build_names_no_hidden_refs() {
+    let request: Request = value(json!({
+        "ReadHistoryAt": {
+            "path": "/srv/repo", "target": null, "after": null, "limit": 50
+        }
+    }));
+    let Request::ReadHistoryAt {
+        target,
+        hidden_names,
+        hidden_prefixes,
+        ..
+    } = request
+    else {
+        panic!("a history read");
+    };
+    assert_eq!(target, None);
+    assert!(hidden_names.is_empty(), "a missing field reads as none");
+    assert!(hidden_prefixes.is_empty(), "a missing field reads as none");
+}
+
+#[test]
+fn a_branch_request_from_an_older_build_reads_its_missing_name() {
+    let old: BranchRequest = value(json!({
+        "base": {"name": "main", "id": PARENT},
+        "head": {"name": "topic", "id": OID},
+        "mode": "MergeBase",
+    }));
+    assert_eq!(old.on(), None);
+    assert_eq!(old.shape(), None);
+    assert_eq!(old.base().id(), PARENT);
+
+    let named = value::<BranchRequest>(json!({
+        "base": {"name": "main", "id": PARENT},
+        "head": {"name": "topic", "id": OID},
+        "mode": "MergeBase",
+        "on": "agent/topic",
+        "shape": {"preset": "Range", "oldest": PARENT, "reviewed_on": null},
+    }));
+    assert_eq!(named.on(), Some("agent/topic"));
+    let shape = named.shape().expect("a shape");
+    assert_eq!(shape.preset, proofread_comparison::ReviewPreset::Range);
+    assert_eq!(shape.oldest.as_deref(), Some(PARENT));
+    request_trips(Request::ReadBranchComparison {
+        path: PathBuf::from("/srv/repo"),
+        request: named,
+    });
+}
+
+#[test]
+fn a_history_answer_beyond_the_bounds_is_refused_when_it_is_read() {
+    // The count a peer made up is bounded by the client, not trusted here, but
+    // a page whose text does not decode is still refused for its own frame.
+    let error = refused_line(
+        br#"{"id":11,"answer":{"NewSince":{"Ok":{"count":-1,"rewritten":false}}}}"#.to_vec(),
+    );
+    assert!(!error.is_empty(), "a negative count is not a count");
 }
 
 #[test]

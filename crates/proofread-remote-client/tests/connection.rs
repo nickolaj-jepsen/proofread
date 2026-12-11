@@ -202,3 +202,358 @@ fn real_ssh_opens_the_repository_and_reads_one_history_page() {
     println!("history over ssh {host}: {read:?}");
     assert_eq!(read, ["Over ssh, second", "Over ssh, first"]);
 }
+
+/// A repository with `First` and `Second` on `refs/heads/main` and a `Side`
+/// commit on `refs/heads/side`: the ids of each, oldest first.
+fn branched(dir: &Path) -> (PathBuf, String, String, String) {
+    let path = dir.join("branched");
+    let repository = git2::Repository::init(&path).expect("a new repository");
+    let author = git2::Signature::new("Ada", "ada@example.com", &git2::Time::new(1_700_000_000, 0))
+        .expect("a signature");
+    let commit = |subject: &str, parent: Option<git2::Oid>, update: &str| {
+        let mut index = repository.index().expect("the index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("an empty tree"))
+            .expect("the tree");
+        let parent = parent.map(|id| repository.find_commit(id).expect("the parent"));
+        let parents: Vec<&git2::Commit> = parent.iter().collect();
+        repository
+            .commit(Some(update), &author, &author, subject, &tree, &parents)
+            .expect("commit")
+            .to_string()
+    };
+    let first = commit("First", None, "refs/heads/main");
+    let second = commit(
+        "Second",
+        git2::Oid::from_str(&first).ok(),
+        "refs/heads/main",
+    );
+    let side = commit("Side", git2::Oid::from_str(&first).ok(), "refs/heads/side");
+    // `HEAD` names the main line, as an opened checkout does.
+    repository
+        .set_head("refs/heads/main")
+        .expect("the main line is checked out");
+    (path, first, second, side)
+}
+
+fn subjects_of(page: &proofread_git::HistoryPage) -> Vec<String> {
+    page.entries()
+        .iter()
+        .map(|entry| entry.subject().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
+    use proofread_git::{HiddenRefs, HistoryScope};
+
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (path, first, second, side) = branched(dir.path());
+    let hosts = RemoteHosts::new(in_process());
+    let alias = Alias::new("test").expect("an alias");
+    let opened = hosts.open(&alias, &path);
+    assert!(matches!(opened, RepositoryOpen::Ready(_)), "{opened:?}");
+
+    // The visible graph holds every tip until one is hidden.
+    let visible = hosts
+        .read_history_scoped(
+            &alias,
+            &path,
+            HistoryScope::Visible {
+                hidden: &HiddenRefs::new(),
+            },
+            None,
+            50,
+        )
+        .expect("a visible page");
+    assert_eq!(visible.total(), 3, "every tip is walked");
+    assert!(!visible.has_more());
+    let subjects = subjects_of(&visible);
+    assert!(subjects.contains(&"Side".to_owned()), "{subjects:?}");
+    assert!(
+        visible
+            .ref_tips()
+            .iter()
+            .any(|tip| tip.name() == "refs/heads/side"),
+        "the refs are read whatever is hidden"
+    );
+
+    // A hidden ref's own commits leave the walk; its label stays in the refs.
+    let hidden = HiddenRefs::from_parts(["refs/heads/side".to_owned()], []);
+    let page = hosts
+        .read_history_scoped(
+            &alias,
+            &path,
+            HistoryScope::Visible { hidden: &hidden },
+            None,
+            50,
+        )
+        .expect("a page with one branch hidden");
+    let subjects = subjects_of(&page);
+    assert_eq!(subjects, ["Second", "First"]);
+    assert!(
+        page.ref_tips()
+            .iter()
+            .any(|tip| tip.name() == "refs/heads/side")
+    );
+
+    // An inspected ref walks it, and paging carries the scope on.
+    let side_page = hosts
+        .read_history_scoped(&alias, &path, HistoryScope::Ref("refs/heads/side"), None, 1)
+        .expect("the side branch's first page");
+    assert_eq!(subjects_of(&side_page), ["Side"]);
+    assert!(side_page.has_more(), "the branch has its root below");
+    let cursor = side_page.entries()[0].oid().to_owned();
+    let next = hosts
+        .read_history_scoped(
+            &alias,
+            &path,
+            HistoryScope::Ref("refs/heads/side"),
+            Some(&cursor),
+            1,
+        )
+        .expect("the side branch's second page");
+    assert_eq!(subjects_of(&next), ["First"]);
+    assert!(!next.has_more());
+
+    // The older call still reads the visible graph with nothing hidden.
+    let old = hosts
+        .read_history_at(&alias, &path, None, None, 50)
+        .expect("the default history");
+    assert_eq!(old.total(), 3);
+    let one = hosts
+        .read_history_at(&alias, &path, Some("refs/heads/side"), None, 50)
+        .expect("one ref's history");
+    assert_eq!(subjects_of(&one), ["Side", "First"]);
+
+    let newer = hosts
+        .read_new_since(&alias, &path, &first, &second)
+        .expect("the commits the tip gained");
+    assert_eq!((newer.count(), newer.rewritten()), (1, false));
+    let rewritten = hosts
+        .read_new_since(&alias, &path, &side, &second)
+        .expect("a rewritten branch");
+    assert!(rewritten.rewritten(), "{rewritten:?}");
+    assert!(
+        hosts
+            .read_new_since(&alias, &path, "not-an-id", &second)
+            .is_err(),
+        "a ref that is not a commit id is a problem, not a count of zero"
+    );
+
+    assert_eq!(
+        hosts
+            .commits_between(&alias, &path, &first, &second)
+            .expect("a count between the two"),
+        1
+    );
+    assert_eq!(
+        hosts
+            .commits_between(&alias, &path, &second, &second)
+            .expect("no commit between a tip and itself"),
+        0
+    );
+    assert!(
+        hosts
+            .commits_between(&alias, &path, "not-an-id", &second)
+            .is_err()
+    );
+
+    let tips = visible.ref_tips().to_vec();
+    let main = tips
+        .iter()
+        .find(|tip| tip.name() == "refs/heads/main")
+        .expect("the main branch");
+    let holding = hosts
+        .read_commit_holding(&alias, &path, &second, &tips, Some(main))
+        .expect("which branches hold the commit");
+    assert_eq!(holding.first_parent(), Some(first.as_str()));
+    assert!(holding.on_default());
+    let holders: Vec<&str> = holding
+        .holders()
+        .iter()
+        .map(|holder| holder.name())
+        .collect();
+    assert_eq!(holders, ["refs/heads/main"]);
+    assert_eq!(holding.holders()[0].to_tip(), Some(1));
+    assert!(
+        hosts
+            .read_commit_holding(&alias, &path, "0".repeat(40).as_str(), &tips, None)
+            .is_err(),
+        "a commit this repository does not have is a problem"
+    );
+}
+
+/// A helper that answers holding requests itself, recording how many branches
+/// each request named and failing every request `fail_from` on.
+fn holding_helper(
+    sizes: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+    fail_from: Option<usize>,
+    extra_holder: bool,
+) -> Arc<dyn Connector> {
+    use proofread_remote_protocol::{Hello, RequestFrame, read_frame, write_frame};
+    use std::io::Write as _;
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Arc::new(move |_: &Alias| {
+        let sizes = std::sync::Arc::clone(&sizes);
+        let seen = std::sync::Arc::clone(&seen);
+        let (helper_input, app_output) = std::io::pipe().map_err(problem)?;
+        let (app_input, mut helper_output) = std::io::pipe().map_err(problem)?;
+        std::thread::spawn(move || {
+            let mut input = std::io::BufReader::new(helper_input);
+            write_frame(&mut helper_output, &Hello::current()).expect("hello");
+            read_frame::<Hello>(&mut input).expect("hello back");
+            while let Ok(Some(RequestFrame { id, request })) = read_frame(&mut input) {
+                let count = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let answer = match request {
+                    proofread_remote_protocol::Request::CommitHolding { branches, .. } => {
+                        sizes.lock().expect("the sizes").push(branches.len());
+                        if fail_from.is_some_and(|from| count >= from) {
+                            serde_json::json!({"CommitHolding": {"Err": "the graph was lost"}})
+                        } else {
+                            // A peer that claims every branch holds it, with a
+                            // count it made up, and one branch nobody asked
+                            // about.
+                            let holder = |name: &str| {
+                                serde_json::json!({
+                                    "name": name, "merge_base": null,
+                                    "to_tip": 999_999_999, "up_to_here": null, "whole": null,
+                                })
+                            };
+                            let mut holders: Vec<_> =
+                                branches.iter().map(|tip| holder(tip.name())).collect();
+                            if extra_holder {
+                                holders.push(holder("refs/heads/not-asked"));
+                            }
+                            serde_json::json!({"CommitHolding": {"Ok": {
+                                "first_parent": "1".repeat(40),
+                                "on_default": false,
+                                "holders": holders,
+                            }}})
+                        }
+                    }
+                    _ => serde_json::json!({"Refused": "another question"}),
+                };
+                let line = serde_json::json!({ "id": id, "answer": answer });
+                if writeln!(helper_output, "{line}").is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Channel::new(app_input, app_output))
+    })
+}
+
+/// `count` branch tips, as a history page states them.
+fn tips(count: usize) -> Vec<proofread_git::RefTip> {
+    (0..count)
+        .map(|index| {
+            serde_json::from_value(serde_json::json!({
+                "name": format!("refs/heads/branch-{index:04}"),
+                "kind": "LocalBranch",
+                "oid": "a".repeat(40),
+            }))
+            .expect("a branch tip")
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_since_count_a_host_made_up_is_bounded_and_a_problem_still_reads() {
+    let alias = Alias::new("test").expect("an alias");
+    let boasting = serde_json::json!({
+        "NewSince": {"Ok": {"count": usize::MAX, "rewritten": true}}
+    });
+    let newer = RemoteHosts::new(answering(boasting))
+        .read_new_since(
+            &alias,
+            Path::new("/srv/repo"),
+            &"a".repeat(40),
+            &"b".repeat(40),
+        )
+        .expect("a count");
+    assert_eq!(newer.count(), 10_000_000);
+    assert!(
+        newer.rewritten(),
+        "the host's own answer to a rewrite is kept"
+    );
+
+    let failed = serde_json::json!({"NewSince": {"Err": "the branch is gone"}});
+    let problem = RemoteHosts::new(answering(failed))
+        .read_new_since(
+            &alias,
+            Path::new("/srv/repo"),
+            &"a".repeat(40),
+            &"b".repeat(40),
+        )
+        .expect_err("the read failed");
+    assert!(problem.message().contains("branch is gone"), "{problem:?}");
+}
+
+#[test]
+fn a_commit_holding_is_asked_in_batches_and_its_answer_cut_to_what_was_asked() {
+    let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hosts = RemoteHosts::new(holding_helper(std::sync::Arc::clone(&sizes), None, true));
+    let alias = Alias::new("test").expect("an alias");
+    let branches = tips(300);
+    let holding = hosts
+        .read_commit_holding(
+            &alias,
+            Path::new("/srv/repo"),
+            &"a".repeat(40),
+            &branches,
+            None,
+        )
+        .expect("a holding");
+    let asked = sizes.lock().expect("the sizes").clone();
+    assert_eq!(asked, [256, 44], "one request per batch of branches");
+    let names: Vec<&str> = holding
+        .holders()
+        .iter()
+        .map(|holder| holder.name())
+        .collect();
+    let expected: Vec<&str> = branches.iter().map(|tip| tip.name()).collect();
+    assert_eq!(names, expected, "the order asked is the order answered");
+    assert!(
+        holding
+            .holders()
+            .iter()
+            .all(|holder| holder.to_tip() == Some(10_000_000)),
+        "a count a peer made up is bounded"
+    );
+    assert_eq!(holding.first_parent(), Some("1".repeat(40).as_str()));
+    assert!(!holding.on_default());
+}
+
+#[test]
+fn a_holding_batch_that_fails_fails_the_read_instead_of_claiming_the_rest() {
+    let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hosts = RemoteHosts::new(holding_helper(sizes, Some(1), false));
+    let alias = Alias::new("test").expect("an alias");
+    let problem = hosts
+        .read_commit_holding(
+            &alias,
+            Path::new("/srv/repo"),
+            &"a".repeat(40),
+            &tips(300),
+            None,
+        )
+        .expect_err("the second batch could not be read");
+    assert!(
+        problem.message().contains("the graph was lost"),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn a_holding_read_with_no_branch_still_names_the_commits_parent() {
+    let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hosts = RemoteHosts::new(holding_helper(std::sync::Arc::clone(&sizes), None, false));
+    let alias = Alias::new("test").expect("an alias");
+    let holding = hosts
+        .read_commit_holding(&alias, Path::new("/srv/repo"), &"a".repeat(40), &[], None)
+        .expect("a holding");
+    assert_eq!(sizes.lock().expect("the sizes").clone(), [0]);
+    assert!(holding.holders().is_empty());
+    assert_eq!(holding.first_parent(), Some("1".repeat(40).as_str()));
+}

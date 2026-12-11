@@ -44,6 +44,7 @@ struct CommitMetadataFields {
     id: String,
     author: String,
     authored_at: String,
+    authored_seconds: i64,
     subject: String,
     body: String,
 }
@@ -55,6 +56,7 @@ impl From<CommitMetadataFields> for CommitMetadata {
             id: fields.id,
             author: fields.author,
             authored_at: fields.authored_at,
+            authored_seconds: fields.authored_seconds,
             subject: fields.subject,
             body: fields.body,
         }

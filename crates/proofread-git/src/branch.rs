@@ -35,7 +35,11 @@ pub struct BranchRequest {
     base: PinnedRevision,
     head: PinnedRevision,
     mode: BranchComparisonMode,
+    // A request saved or sent by an older build carries neither: both name the
+    // review, and a review without them is one of two named branches.
+    #[serde(default)]
     on: Option<String>,
+    #[serde(default)]
     shape: Option<Box<ReviewShape>>,
 }
 
@@ -146,7 +150,7 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
 
 /// Which branches hold one commit, and what the menu of reviews started from
 /// it needs to know about each.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitHolding {
     first_parent: Option<String>,
     on_default: bool,
@@ -154,7 +158,7 @@ pub struct CommitHolding {
 }
 
 /// One branch that holds a commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchHolding {
     name: String,
     merge_base: Option<String>,
@@ -177,6 +181,55 @@ impl CommitHolding {
     /// The branches that hold the commit, in the order they were given.
     pub fn holders(&self) -> &[BranchHolding] {
         &self.holders
+    }
+
+    /// The same holding with every commit count held to at most `most`.
+    ///
+    /// A count read from a peer is only a number it made up: the menu sizes
+    /// text with it, so it is bounded before it is shown.
+    #[must_use]
+    pub fn with_counts_at_most(mut self, most: usize) -> Self {
+        for holder in &mut self.holders {
+            holder.to_tip = holder.to_tip.map(|count| count.min(most));
+            holder.up_to_here = holder.up_to_here.map(|count| count.min(most));
+            holder.whole = holder.whole.map(|count| count.min(most));
+        }
+        self
+    }
+
+    /// The same holding with only the holders `asked` names, each once, in the
+    /// order `asked` gives them.
+    ///
+    /// A read is answered for the branches it named: a peer may neither add a
+    /// branch nor claim one twice, and its answer is cut to what was asked
+    /// before the menu shows it. Looking a holder up by its name keeps the
+    /// work to the branches asked about, however long a fabricated list is.
+    #[must_use]
+    pub fn holders_among(self, asked: &[crate::RefTip]) -> Self {
+        let mut held: std::collections::HashMap<&str, &BranchHolding> =
+            std::collections::HashMap::new();
+        for holder in &self.holders {
+            held.entry(holder.name.as_str()).or_insert(holder);
+        }
+        let mut holders: Vec<BranchHolding> = Vec::with_capacity(asked.len());
+        for tip in asked {
+            // Removing the entry answers a name asked twice only once.
+            if let Some(holder) = held.remove(tip.name()) {
+                holders.push(holder.clone());
+            }
+        }
+        Self { holders, ..self }
+    }
+
+    /// The same holding followed by the holders another read of the same
+    /// commit found, for branches read in batches.
+    ///
+    /// The commit's own facts — its first parent, whether the default branch
+    /// holds it — are the ones the first read named.
+    #[must_use]
+    pub fn with_holders_from(mut self, other: Self) -> Self {
+        self.holders.extend(other.holders);
+        self
     }
 }
 
@@ -386,7 +439,7 @@ fn commits_only_in(repository: &git2::Repository, now: git2::Oid, was: git2::Oid
 }
 
 /// What a branch gained since a commit the reviewer last saw it at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NewSince {
     count: usize,
     rewritten: bool,
@@ -404,6 +457,16 @@ impl NewSince {
     #[must_use]
     pub fn rewritten(&self) -> bool {
         self.rewritten
+    }
+
+    /// The same answer with its count held to at most `most`.
+    ///
+    /// A count read from a peer is only a number it made up, and the menu sums
+    /// it over branches: it is bounded before it is shown.
+    #[must_use]
+    pub fn with_count_at_most(mut self, most: usize) -> Self {
+        self.count = self.count.min(most);
+        self
     }
 }
 
@@ -628,6 +691,85 @@ mod tests {
             plain.mode(),
         );
         assert_ne!(plain, other_head);
+    }
+
+    /// A pair of branches, as a history page or a menu names them.
+    fn tip(name: &str) -> crate::RefTip {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "kind": "LocalBranch", "oid": "a".repeat(40),
+        }))
+        .expect("a branch tip")
+    }
+
+    fn holding() -> CommitHolding {
+        serde_json::from_value(serde_json::json!({
+            "first_parent": "b".repeat(40),
+            "on_default": false,
+            "holders": [
+                {"name": "refs/heads/main", "merge_base": null,
+                 "to_tip": 999_999_999, "up_to_here": 3, "whole": null},
+                {"name": "refs/heads/topic", "merge_base": null,
+                 "to_tip": null, "up_to_here": null, "whole": 999_999_999},
+            ],
+        }))
+        .expect("a holding")
+    }
+
+    /// A peer's answer is cut to the branches that were asked about, and its
+    /// counts are bounded before the menu sizes anything with them.
+    #[test]
+    fn a_holding_is_cut_to_the_branches_that_were_asked_about() {
+        let tips = [tip("refs/heads/topic"), tip("refs/heads/other")];
+        let cut = holding().holders_among(&tips).with_counts_at_most(10);
+        assert_eq!(
+            cut.holders()
+                .iter()
+                .map(BranchHolding::name)
+                .collect::<Vec<_>>(),
+            ["refs/heads/topic"],
+            "a branch nobody asked about is dropped"
+        );
+        assert_eq!(cut.holders()[0].whole(), Some(10), "its count is bounded");
+        assert_eq!(cut.first_parent(), Some("b".repeat(40).as_str()));
+        assert!(!cut.on_default());
+
+        let repeated = holding()
+            .with_holders_from(holding())
+            .holders_among(&[tip("refs/heads/main"), tip("refs/heads/main")]);
+        assert_eq!(
+            repeated.holders().len(),
+            1,
+            "a branch asked twice is reported once"
+        );
+        assert_eq!(repeated.holders()[0].name(), "refs/heads/main");
+        assert_eq!(repeated.holders()[0].to_tip(), Some(999_999_999));
+
+        let tips = [tip("refs/heads/topic"), tip("refs/heads/main")];
+        let ordered = holding().with_holders_from(holding()).holders_among(&tips);
+        assert_eq!(
+            ordered
+                .holders()
+                .iter()
+                .map(BranchHolding::name)
+                .collect::<Vec<_>>(),
+            ["refs/heads/topic", "refs/heads/main"],
+            "the order asked is the order answered"
+        );
+        assert!(
+            holding().holders_among(&[]).holders().is_empty(),
+            "nothing asked about means no holder"
+        );
+    }
+
+    /// A count a peer made up is bounded wherever it is shown.
+    #[test]
+    fn a_new_since_count_is_bounded() {
+        let newer: NewSince = serde_json::from_value(serde_json::json!({
+            "count": usize::MAX, "rewritten": false,
+        }))
+        .expect("a count");
+        assert_eq!(newer.clone().with_count_at_most(10).count(), 10);
+        assert_eq!(newer.with_count_at_most(usize::MAX).count(), usize::MAX);
     }
 
     /// A request carries what names it through a change of mode.

@@ -6,7 +6,7 @@
 //! review, never part of what the review is.
 
 /// The preset a branch review was started from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ReviewPreset {
     /// One commit: its first parent to the commit.
     Commit,
@@ -52,7 +52,7 @@ impl ReviewPreset {
 
 /// How a branch review was started: the preset, and what the revisions do not
 /// say.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ReviewShape {
     pub preset: ReviewPreset,
     /// For a range, the full id of its oldest commit: the base is that
