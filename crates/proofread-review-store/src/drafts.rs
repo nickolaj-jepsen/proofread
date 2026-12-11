@@ -151,6 +151,12 @@ impl DraftStore {
             unsaved: document.unsaved,
             ..Choices::default()
         });
+        draft.restore_handed_off(
+            choices
+                .handed_off
+                .into_iter()
+                .map(|(id, at)| (FindingId::new(id), at)),
+        );
         draft.restore_unsaved(
             choices
                 .unsaved
@@ -244,6 +250,10 @@ struct Choices {
     /// The findings left out of each destination, by destination token.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     left_out: BTreeMap<String, Vec<String>>,
+    /// When each finding was last handed off (seconds since the epoch), by
+    /// finding id. Absent until a handoff is copied.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    handed_off: BTreeMap<String, u64>,
     /// The verdict chosen for the forge's review, by token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verdict: Option<String>,
@@ -268,6 +278,10 @@ impl Choices {
                     )
                 })
                 .collect(),
+            handed_off: draft
+                .saved_handed_off()
+                .map(|(id, at)| (id.as_str().to_owned(), at))
+                .collect(),
             verdict: draft.verdict().map(|verdict| verdict.token().to_owned()),
             unsaved: draft
                 .unsaved_places()
@@ -279,7 +293,7 @@ impl Choices {
     }
 
     fn is_empty(&self) -> bool {
-        self.left_out.is_empty() && self.verdict.is_none() && self.unsaved.is_empty()
+        self.left_out.is_empty() && self.handed_off.is_empty() && self.verdict.is_none() && self.unsaved.is_empty()
     }
 }
 
@@ -1841,6 +1855,41 @@ mod tests {
         let tolerant = store.load(&saved.key());
         assert_eq!(tolerant.selected(Destination::Forge, &none).len(), 2);
         assert_eq!(tolerant.selected(Destination::Handoff, &none).len(), 2);
+    }
+
+    #[test]
+    fn when_findings_were_handed_off_survives_and_a_draft_without_it_loads() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let first = saved.findings()[0].id().clone();
+        let none = Delivered::none();
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let before = std::fs::read_to_string(store.file(&saved.key())).unwrap();
+        assert!(store.load(&saved.key()).selected(Destination::Handoff, &none).len() == 3);
+
+        saved.mark_handed_off(std::slice::from_ref(&first), 1_700_000_000);
+        store.save(&saved).unwrap();
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved);
+        assert_eq!(loaded.handed_off_at(&first), Some(1_700_000_000));
+        assert_eq!(loaded.selected(Destination::Handoff, &none).len(), 2);
+        // The draft file itself is what an earlier build reads, with
+        // unknown keys refused: it is unchanged, and the record is kept beside.
+        let after = std::fs::read_to_string(store.file(&saved.key())).unwrap();
+        assert_eq!(before, after);
+        assert!(
+            std::fs::read_to_string(store.choices_file(&saved.key()))
+                .unwrap()
+                .contains("handed_off")
+        );
+        // A record for a finding the draft does not hold is dropped.
+        let path = store.choices_file(&saved.key());
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["handed_off"]["finding-99"] = 5.into();
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert_eq!(store.load(&saved.key()).saved_handed_off().count(), 1);
     }
 
     #[test]

@@ -579,6 +579,11 @@ pub struct ReviewDraft {
     /// The held findings the reviewer put into the forge's selection on
     /// purpose. Not saved: a restart asks again before a second copy is sent.
     send_again: BTreeSet<FindingId>,
+    /// When each finding was last handed off (seconds since the epoch). A
+    /// handed-off finding is out of the handoff's selection by default.
+    handed_off: BTreeMap<FindingId, u64>,
+    /// The handed-off findings the reviewer ticked again on purpose. Not saved.
+    hand_again: BTreeSet<FindingId>,
     /// The summary the reviewer is writing for each destination.
     summaries: BTreeMap<Destination, String>,
     /// The verdict the reviewer chose for the forge's review, if any.
@@ -609,6 +614,8 @@ impl ReviewDraft {
             next: 1,
             left_out: BTreeMap::new(),
             send_again: BTreeSet::new(),
+            handed_off: BTreeMap::new(),
+            hand_again: BTreeSet::new(),
             summaries: BTreeMap::new(),
             verdict: None,
             next_run: 1,
@@ -918,7 +925,9 @@ impl ReviewDraft {
         Ok(id)
     }
 
-    /// Replaces a finding's words. What it was written against is kept.
+    /// Replaces a finding's words. What it was written against is kept. New
+    /// words were not handed off, so a finding reworded after a handoff is new
+    /// to the next one.
     pub fn edit(&mut self, id: &FindingId, text: impl Into<String>) -> Result<(), DraftError> {
         let text = checked_text(text.into())?;
         let finding = self
@@ -926,8 +935,11 @@ impl ReviewDraft {
             .iter_mut()
             .find(|finding| finding.id() == id)
             .ok_or(DraftError::Missing)?;
-        if finding.origin.is_some() && finding.text != text {
-            finding.edited_by_reviewer = true;
+        if finding.text != text {
+            if finding.origin.is_some() {
+                finding.edited_by_reviewer = true;
+            }
+            self.handed_off.remove(id);
         }
         finding.text = text;
         Ok(())
@@ -943,6 +955,8 @@ impl ReviewDraft {
             left.remove(id);
         }
         self.send_again.remove(id);
+        self.handed_off.remove(id);
+        self.hand_again.remove(id);
         self.unsaved
             .retain(|(place, _)| place != &ComposerPlace::Finding(id.clone()));
         Some(self.findings.remove(index))
@@ -965,6 +979,12 @@ impl ReviewDraft {
             .left_out
             .get(&destination)
             .is_some_and(|left| left.contains(id))
+        {
+            return Some(Inclusion::LeftOut);
+        }
+        if destination == Destination::Handoff
+            && self.handed_off.contains_key(id)
+            && !self.hand_again.contains(id)
         {
             return Some(Inclusion::LeftOut);
         }
@@ -1000,6 +1020,7 @@ impl ReviewDraft {
     ) -> Result<(), DraftError> {
         self.finding(id).ok_or(DraftError::Missing)?;
         self.send_again.remove(id);
+        self.hand_again.remove(id);
         self.left_out
             .entry(destination)
             .or_default()
@@ -1027,7 +1048,41 @@ impl ReviewDraft {
         if destination == Destination::Forge && held.of(id).is_some() {
             self.send_again.insert(id.clone());
         }
+        if destination == Destination::Handoff && self.handed_off.contains_key(id) {
+            self.hand_again.insert(id.clone());
+        }
         Ok(())
+    }
+
+    /// Record that these findings were handed off at `at` (seconds since the
+    /// epoch). They are out of the handoff's selection by default from now on;
+    /// ticking one again hands it off again. A finding the draft does not hold
+    /// is ignored.
+    pub fn mark_handed_off(&mut self, ids: &[FindingId], at: u64) {
+        for id in ids {
+            if self.finding(id).is_some() {
+                self.handed_off.insert(id.clone(), at);
+                self.hand_again.remove(id);
+            }
+        }
+    }
+
+    /// When the finding was last handed off, if it was.
+    pub fn handed_off_at(&self, id: &FindingId) -> Option<u64> {
+        self.handed_off.get(id).copied()
+    }
+
+    /// What was handed off and when, for writing the draft down.
+    pub fn saved_handed_off(&self) -> impl Iterator<Item = (&FindingId, u64)> {
+        self.handed_off.iter().map(|(id, at)| (id, *at))
+    }
+
+    /// Bring back when findings were handed off. Only findings the draft holds
+    /// are kept.
+    pub fn restore_handed_off(&mut self, handed: impl IntoIterator<Item = (FindingId, u64)>) {
+        for (id, at) in handed {
+            self.mark_handed_off(std::slice::from_ref(&id), at);
+        }
     }
 
     /// Forget that these findings were put in to be sent again, as after a
@@ -1705,6 +1760,41 @@ mod tests {
             draft.put_in(Destination::Forge, &out, &none),
             Err(DraftError::Missing)
         );
+    }
+
+    #[test]
+    fn a_handed_off_finding_is_out_of_the_handoff_selection_until_put_in_on_purpose() {
+        let mut draft = draft();
+        let given = written(&mut draft, "given");
+        let fresh = written(&mut draft, "fresh");
+        let none = Delivered::none();
+        draft.mark_handed_off(std::slice::from_ref(&given), 1_700_000_000);
+        assert_eq!(draft.handed_off_at(&given), Some(1_700_000_000));
+        assert_eq!(draft.handed_off_at(&fresh), None);
+        assert_eq!(
+            ids(draft.selected(Destination::Handoff, &none)),
+            [fresh.as_str()]
+        );
+        assert!(
+            draft.is_selected(Destination::Forge, &given, &none),
+            "the forge's selection does not care what an agent was given"
+        );
+        // Ticking it again hands it off again; handing it off settles that.
+        draft.put_in(Destination::Handoff, &given, &none).unwrap();
+        assert!(draft.is_selected(Destination::Handoff, &given, &none));
+        draft.mark_handed_off(std::slice::from_ref(&given), 1_700_000_100);
+        assert!(!draft.is_selected(Destination::Handoff, &given, &none));
+        assert_eq!(draft.handed_off_at(&given), Some(1_700_000_100));
+        // The same words keep the record; new words are new to the next handoff.
+        draft.edit(&given, "given").unwrap();
+        assert_eq!(draft.handed_off_at(&given), Some(1_700_000_100));
+        draft.edit(&given, "given, reworded").unwrap();
+        assert_eq!(draft.handed_off_at(&given), None);
+        assert!(draft.is_selected(Destination::Handoff, &given, &none));
+        draft.mark_handed_off(std::slice::from_ref(&given), 1_700_000_200);
+        // Removing the finding forgets the record.
+        draft.remove(&given);
+        assert_eq!(draft.saved_handed_off().count(), 0);
     }
 
     #[test]
