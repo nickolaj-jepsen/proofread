@@ -13,7 +13,8 @@
 # crate `proofread-github-standin`, on 127.0.0.1 with its made-up token); remote
 # (a generated repository opened as `ssh://localhost/<path>`, read through this
 # checkout's helper `proofread-remote`, started by scripts/ssh-loopback.sh in
-# place of ssh).
+# place of ssh); remote-install (as remote, with the static helper from `nix build
+# .#proofread-remote`, installed by the app into the session's empty home).
 #
 # One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
 # sway's runtime folder, the app's throwaway home, state, config and data folders,
@@ -90,6 +91,26 @@ open_remote() {
     sleep 0.5
   done
   die "the remote repository's history did not show ($session/app.log)"
+}
+
+# As `remote`, but the helper is the static one Nix builds (`nix build
+# .#proofread-remote`), and the app installs it into the session's empty home,
+# under ~/.cache/proofread/remote/, through the loopback stand-in and fish as the
+# login shell when the dev shell has it.
+prepare_remote-install() {
+  local repo=$session/repo helper
+  "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
+  nix build "$worktree#proofread-remote" -o "$session/static-helper" || die "the static helper did not build"
+  helper=$(readlink -f "$session/static-helper")/bin/proofread-remote
+  [ -x "$helper" ] || die "no static helper at $helper"
+  [ ! -e "$session/home/.cache" ] || die "the session's home already has a cache"
+  app_env=(PROOFREAD_SSH="$worktree/scripts/ssh-loopback.sh" PROOFREAD_REMOTE_HELPER="$helper"
+    SHELL="$(command -v fish || echo /bin/sh)")
+  app_args=("ssh://localhost$repo")
+}
+open_remote-install() {
+  open_remote
+  echo "installed: $(ls "$session/home/.cache/proofread/remote/")"
 }
 
 # The stand-in GitHub on a free port of 127.0.0.1, its made-up token kept as the
