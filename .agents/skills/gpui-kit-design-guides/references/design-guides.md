@@ -140,7 +140,10 @@ Read colors from `cx.theme()` and use them by semantic role:
 - `group_box`, `popover`, `sidebar`, and their foreground tokens for their
   named surfaces;
 - `muted` and `muted_foreground` for supporting information;
-- `primary` for the principal action or selection emphasis;
+- `primary` for the principal action, not for selection or focus: a brand
+  primary can read as danger or as an action;
+- `list_active` (the selection surface) for a selected row or item, and
+  `ring` (the focus role) for the item or pane that holds the keyboard;
 - `danger`, `warning`, `success`, and `info` only for their meanings;
 - `border`, `input`, and focus-ring tokens for structure and interaction.
 
@@ -582,6 +585,20 @@ leading-edge bar or one-sided border as the selection marker. It is a web
 template habit, not a desktop convention; it breaks the item's rounded
 silhouette and adds a second, competing edge to a column that already aligns
 on its text.
+
+A range is not a selection, so the ban above does not cover its indicator.
+When a list includes a run of rows as one unit, such as a range of commits
+reviewed as one comparison, give the run's other rows a range fill of their
+own, or span the run with a bracket in the gutter; the selected row keeps the
+selected fill. A highlighted menu item that acts on rows may preview them with
+the same range fill. Selected, range, and hover fills must stay apart in both
+themes; measure the distance in a perceptual space such as OKLab rather than
+judging one theme by eye.
+
+Keyboard focus is not selection. In a dense list or a pane layout, where an
+outward ring would be clipped or overlap a neighbour, mark the row or pane that
+holds the keyboard with a 1 px inset `ring` that follows its silhouette; in a
+list, put it on the selected row, beside its fill, not instead of it.
 
 For destructive actions, distinguish between reversible and irreversible work.
 Prefer undo or a temporary notification for reversible changes. Use an
