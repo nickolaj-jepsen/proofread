@@ -949,10 +949,14 @@ impl Document {
                     && entry.host.as_deref().is_none_or(bounded)
             })
             .map(|entry| {
-                let saved = SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree))
-                    .with_hidden_refs(entry.hidden_refs)
-                    .with_hidden_prefixes(entry.hidden_prefixes)
-                    .with_closed_folders(entry.closed_folders);
+                let saved = SavedRepository::new(
+                    entry.repository,
+                    entry.name,
+                    PathBuf::from(entry.worktree),
+                )
+                .with_hidden_refs(entry.hidden_refs)
+                .with_hidden_prefixes(entry.hidden_prefixes)
+                .with_closed_folders(entry.closed_folders);
                 match entry.host {
                     Some(host) => saved.on_host(host),
                     None => saved,
@@ -1740,8 +1744,13 @@ mod tests {
         let store = WorkspaceStore::at(directory.path().join("workspace.json"));
         let remote = SavedWorkspace::new(
             vec![
-                SavedRepository::new("ssh://dev/srv/app/.git", "app", "/srv/app").on_host("dev"),
+                SavedRepository::new("ssh://dev/srv/app/.git", "app", "/srv/app")
+                    .on_host("dev")
+                    .with_hidden_refs(["refs/heads/topic".to_owned()])
+                    .with_closed_folders(["refs/heads/feature/".to_owned()]),
                 SavedRepository::new("/work/project/.git", "project", "/work/project"),
+                SavedRepository::new("ssh://stage/srv/app/.git", "app", "/srv/app")
+                    .on_host("stage"),
             ],
             Some(SavedWorktree::new("ssh://dev/srv/app/.git", "/srv/app").on_host("dev")),
             None,
@@ -1753,6 +1762,12 @@ mod tests {
         assert_eq!(loaded, remote);
         assert_eq!(loaded.active_host(), Some("dev"));
         assert_eq!(loaded.recents()[1].host(), None, "the local entry has none");
+        let stage = &loaded.recents()[2];
+        assert_eq!(stage.host(), Some("stage"));
+        assert!(
+            stage.hidden_refs().is_empty() && stage.closed_folders().is_empty(),
+            "two hosts with the same checkout path do not share sidebar state"
+        );
 
         store.save(&saved()).expect("save");
         let text = std::fs::read_to_string(store.path()).expect("the file");
