@@ -2525,7 +2525,9 @@ fn revealing_a_hidden_ref_shows_it_again_with_a_note(cx: &mut TestAppContext) {
             Some("Hide topic")
         );
         assert_eq!(
-            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            window
+                .find("proofread-sidebar-ref/refs/heads/topic")
+                .label(),
             Some("topic \u{b7} showing again"),
             "the note sits on the row that was shown again"
         );
@@ -2546,7 +2548,9 @@ fn a_hidden_branch_that_its_remote_twin_keeps_in_the_graph_says_so(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            window
+                .find("proofread-sidebar-ref/refs/heads/topic")
+                .label(),
             Some("topic"),
             "a shown branch says nothing of its twin"
         );
@@ -2559,7 +2563,9 @@ fn a_hidden_branch_that_its_remote_twin_keeps_in_the_graph_says_so(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            window
+                .find("proofread-sidebar-ref/refs/heads/topic")
+                .label(),
             Some("topic \u{b7} shown by origin/topic")
         );
         assert_eq!(

@@ -173,6 +173,12 @@ pub(super) enum Action {
         branch: String,
         since: proofread_workspace_store::SavedSince,
     },
+    /// Hide the branch from the graph, or show it again (the eye's own work).
+    ToggleHidden(String),
+    /// Check the local branch out in the active checkout.
+    CheckOut(String),
+    /// Copy the branch's short name.
+    CopyName(String),
 }
 
 /// One item of the menu: what it does, or why it cannot.
@@ -206,6 +212,26 @@ pub(super) enum Entry {
     /// height as the pull request's row (two lines), so the rows below it
     /// stay where they are when the answer comes.
     Slot(String),
+    /// A command on the branch itself, as the sidebar's row offers it.
+    Command(BranchCommand),
+}
+
+/// A command of a branch row's menu: not a review, so its id is its own.
+#[derive(Clone, Debug)]
+pub(super) struct BranchCommand {
+    /// The tail of the item's id: `proofread-sidebar-branch-command/<part>`.
+    pub(super) part: &'static str,
+    pub(super) label: String,
+    /// The key that does the same from the keyboard, in the trailing slot.
+    pub(super) key: Option<String>,
+    /// What it does, or why it cannot.
+    pub(super) action: Result<Action, String>,
+}
+
+impl BranchCommand {
+    fn id(&self) -> String {
+        format!("proofread-sidebar-branch-command/{}", self.part)
+    }
 }
 
 impl MenuItem {
@@ -648,13 +674,7 @@ fn alone(
 /// items under the pointer, and a long name is cut in its row.
 const MENU_WIDTH_REMS: f32 = 26.;
 
-/// Fill `menu` with `entries`: the one place entries become menu items, for
-/// the header's dropdown and for every context menu.
-pub(super) fn fill_menu(menu: PopupMenu, entries: &[Entry], view: &Entity<Proofread>) -> PopupMenu {
-    fill_tracked(menu, entries, view, None)
-}
-
-/// [`fill_menu`], with the rows telling `highlight` where the pointer goes.
+/// Fill `menu` with `entries`, with the rows telling `highlight` where the pointer goes.
 fn fill_tracked(
     menu: PopupMenu,
     entries: &[Entry],
@@ -704,6 +724,19 @@ fn fill_tracked(
                 },
             },
             &preset.action,
+            view,
+            highlight,
+        ),
+        Entry::Command(command) => choice(
+            menu,
+            Row {
+                id: command.id(),
+                part: format!("command/{}", command.part),
+                label: command.label.clone(),
+                count: command.key.clone(),
+                note: command.action.as_ref().err().cloned(),
+            },
+            &command.action,
             view,
             highlight,
         ),
@@ -1002,6 +1035,7 @@ impl Highlight {
             .filter_map(|entry| match entry {
                 Entry::Item(item) => item.action.is_ok().then(|| item.id()),
                 Entry::Pull(_) => Some("proofread-review-preset/pull".to_owned()),
+                Entry::Command(command) => command.action.is_ok().then(|| command.id()),
                 Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
@@ -1093,6 +1127,25 @@ fn watch_keys(highlight: &Highlight, cx: &mut Context<PopupMenu>) {
         highlight.key(event.keystroke.key.as_str());
     })
     .detach();
+}
+
+/// A sidebar branch row's menu, kept up to date like a commit's while it waits
+/// for an answer.
+pub(super) fn branch_row_menu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    view: &Entity<Proofread>,
+    commit: String,
+    name: String,
+) -> PopupMenu {
+    let entries: EntriesFor = {
+        let view = view.clone();
+        Rc::new(move |cx: &mut App| {
+            view.update(cx, |this, cx| this.branch_row_entries(&commit, &name, cx))
+        })
+    };
+    live_menu(menu, window, cx, view, entries)
 }
 
 /// A button that opens the menu for `commit`, which is built when it opens.
@@ -1368,6 +1421,63 @@ impl Proofread {
         Ok((chosen.len() == 1).then(|| chosen[0].display.clone()))
     }
 
+    /// The entries of a sidebar branch row's menu: the branch's reviews, then
+    /// its own commands (hide, check out, copy its name).
+    pub(super) fn branch_row_entries(
+        &mut self,
+        commit: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<Entry> {
+        let mut entries = self.menu_entries(commit, Some(name), cx);
+        let tip = self
+            .local
+            .read(cx)
+            .ref_tips()
+            .iter()
+            .find(|tip| tip.name() == name)
+            .cloned();
+        let hidden = self.local.read(cx).hidden_refs().contains(name);
+        let display = tip
+            .as_ref()
+            .map_or_else(|| name.to_owned(), RefTip::display);
+        let local = tip
+            .as_ref()
+            .is_some_and(|tip| tip.kind() == RefKind::LocalBranch);
+        let checked_out = self.checked_out_ref(cx).as_deref() == Some(name);
+        entries.push(Entry::Separator);
+        entries.push(Entry::Command(BranchCommand {
+            part: "hide",
+            label: if hidden {
+                "Show in graph"
+            } else {
+                "Hide from graph"
+            }
+            .to_owned(),
+            key: proofread_keys::key_text(&crate::SidebarToggleEye, cx),
+            action: Ok(Action::ToggleHidden(name.to_owned())),
+        }));
+        entries.push(Entry::Command(BranchCommand {
+            part: "check-out",
+            label: "Check out".to_owned(),
+            key: None,
+            action: if !local {
+                Err("Only a local branch can be checked out".to_owned())
+            } else if checked_out {
+                Err("It is already checked out".to_owned())
+            } else {
+                Ok(Action::CheckOut(name.to_owned()))
+            },
+        }));
+        entries.push(Entry::Command(BranchCommand {
+            part: "copy",
+            label: "Copy branch name".to_owned(),
+            key: None,
+            action: Ok(Action::CopyName(display)),
+        }));
+        entries
+    }
+
     /// The entries of the menu for `commit`, after making sure its branches
     /// are being read. With `only`, the menu is for that branch alone.
     pub(super) fn menu_entries(
@@ -1517,7 +1627,11 @@ impl Proofread {
             .find_map(|entry| match entry {
                 Entry::Item(item) => item.action.ok(),
                 Entry::Pull(pull) => Some(Action::Pull(pull.url)),
-                Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
+                Entry::Note(_)
+                | Entry::Slot(_)
+                | Entry::Command(_)
+                | Entry::Separator
+                | Entry::Heading(_) => None,
             });
         let Some(Action::Branch(name)) = first else {
             return false;
@@ -1690,10 +1804,34 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A branch's own commands leave the review and the range alone.
+        match action {
+            Action::ToggleHidden(name) => self.toggle_branch_hidden(&name, cx),
+            Action::CopyName(name) => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(name));
+            }
+            Action::CheckOut(name) => {
+                let tip = self
+                    .local
+                    .read(cx)
+                    .ref_tips()
+                    .iter()
+                    .find(|tip| tip.name() == name)
+                    .cloned();
+                if let Some(tip) = tip {
+                    self.choose_checkout(tip, cx);
+                }
+            }
+            action => self.start_review_action(action, window, cx),
+        }
+    }
+
+    fn start_review_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
         self.range_anchor = None;
         self.leave_resume(cx);
         match action {
+            Action::ToggleHidden(_) | Action::CopyName(_) | Action::CheckOut(_) => {}
             Action::Start(request) => self.show_branch(request, cx),
             Action::Pull(address) => self.submit_pull_request(address, window, cx),
             Action::NewSince { branch, since } => self.review_new_since(&branch, since, window, cx),

@@ -185,6 +185,23 @@ fn folder_of(ref_name: &str) -> Option<(&str, &str)> {
     Some((&ref_name[..end], rest))
 }
 
+/// The shown remote-tracking branch that stands at the same commit as the
+/// local branch `tip` and carries its name (`origin/topic` for `topic`).
+fn shown_twin(tip: &RefTip, refs: &[RefTip], hidden: &HiddenRefs) -> Option<String> {
+    let short = tip.name().strip_prefix("refs/heads/")?;
+    refs.iter()
+        .filter(|other| other.kind() == RefKind::RemoteTracking)
+        .filter(|other| other.oid() == tip.oid() && !hidden.contains(other.name()))
+        .find(|other| {
+            other
+                .name()
+                .strip_prefix("refs/remotes/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(_, name)| name == short)
+        })
+        .map(RefTip::display)
+}
+
 /// What choosing a row does.
 #[derive(Clone)]
 pub(super) enum RowAction {
@@ -212,6 +229,8 @@ pub(super) struct Row {
     /// What the branch gained since the last review of it that holds work:
     /// "3 new".
     pub(super) new: Option<String>,
+    /// Whether the row is drawn as a section heading that folds, as Tags is.
+    pub(super) heading: bool,
     /// The row's eye, for a row whose refs can be hidden.
     pub(super) eye: Option<Eye>,
 }
@@ -371,6 +390,7 @@ impl Proofread {
                 expanded: None,
                 second_line: None,
                 new: None,
+                heading: false,
                 eye: Some(Eye::new(
                     tip.name(),
                     tip.display(),
@@ -394,6 +414,7 @@ impl Proofread {
                 expanded: Some(open),
                 second_line: None,
                 new: None,
+                heading: false,
                 eye: Some(
                     Eye::new(
                         prefix,
@@ -421,6 +442,7 @@ impl Proofread {
                     expanded: None,
                     second_line: None,
                     new: None,
+                    heading: false,
                     eye: Some(Eye::new(
                         tip.name(),
                         tip.display(),
@@ -479,16 +501,14 @@ impl Proofread {
             entries.push(Entry::Row(Row {
                 id: Group::Remote(remote.clone()).row_id(),
                 label: remote.clone(),
-                detail: Some(match tips.len() {
-                    1 => "1 branch".to_owned(),
-                    count => format!("{count} branches"),
-                }),
+                detail: Some(tips.len().to_string()),
                 selected: false,
                 indent: false,
                 parent: None,
                 expanded: Some(open),
                 second_line: None,
                 new: None,
+                heading: false,
                 eye: Some(
                     Eye::new(
                         format!("refs/remotes/{remote}/"),
@@ -516,6 +536,7 @@ impl Proofread {
                         expanded: None,
                         second_line: None,
                         new: None,
+                        heading: false,
                         eye: Some(Eye::new(
                             tip.name(),
                             name.clone(),
@@ -547,6 +568,7 @@ impl Proofread {
                 expanded: Some(open),
                 second_line: None,
                 new: None,
+                heading: true,
                 eye: Some(
                     Eye::new(
                         "tags",
@@ -570,6 +592,7 @@ impl Proofread {
                         expanded: None,
                         second_line: None,
                         new: None,
+                        heading: false,
                         eye: Some(Eye::new(
                             tip.name(),
                             tip.display(),
@@ -612,12 +635,33 @@ impl Proofread {
                 expanded: None,
                 second_line: None,
                 new: None,
+                heading: false,
                 eye: None,
                 action: RowAction::Worktree {
                     path: entry.path().to_path_buf(),
                     name: entry.name().to_owned(),
                 },
             }));
+        }
+        for entry in &mut entries {
+            if let Entry::Row(row) = entry
+                && let RowAction::Branch(tip) = &row.action
+            {
+                // A hidden branch that a shown remote twin at the same commit
+                // still walks from stays in the graph: the row says by what.
+                if tip.kind() == RefKind::LocalBranch
+                    && hidden.contains(tip.name())
+                    && let Some(twin) = shown_twin(tip, catalog.refs(), hidden)
+                {
+                    row.second_line = Some(format!("shown by {twin}"));
+                }
+                // The note that a reveal turned its eye back on, on its row.
+                if let Some((name, note)) = &self.eye_note
+                    && name == tip.name()
+                {
+                    row.second_line = Some(note.clone());
+                }
+            }
         }
         for entry in &mut entries {
             if let Entry::Row(row) = entry
@@ -680,6 +724,7 @@ impl Proofread {
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 this.set_sidebar_hover(&hover_id, *hovered, cx)
                             }))
+                            .role(Role::Heading)
                             .test_support()
                             .aria_label(match count {
                                 Some(count) => format!("{title} · {count}"),
@@ -688,7 +733,10 @@ impl Proofread {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .px_3()
+                            .mx_1()
+                            .px_2()
+                            .border_1()
+                            .border_color(gpui_kit::transparent_black())
                             .pt_3()
                             .pb_1()
                             .text_size(proofread_theme::SMALL)
@@ -866,6 +914,9 @@ impl Proofread {
             }
             _ => None,
         };
+        if row.heading {
+            return self.render_heading_row(row, label, is_cursor, drawn, cx);
+        }
         let two_lines = row.second_line.is_some();
         let action = row.action.clone();
         let id = row.id.clone();
@@ -981,10 +1032,76 @@ impl Proofread {
         row.when(is_cursor, |this| this.track_focus(&menu_focus))
             .context_menu(move |menu, window, cx| {
                 super::review_menu::track_open(&view, window, cx, None);
-                let entries =
-                    view.update(cx, |this, cx| this.menu_entries(&commit, Some(&name), cx));
-                super::review_menu::fill_menu(menu, &entries, &view)
+                super::review_menu::branch_row_menu(
+                    menu,
+                    window,
+                    cx,
+                    &view,
+                    commit.clone(),
+                    name.clone(),
+                )
             })
+            .into_any_element()
+    }
+
+    /// A row drawn as a section heading that folds (Tags): the same look,
+    /// level and role as the headings above it, with its chevron after the
+    /// count, and the row's click, cursor and eye.
+    fn render_heading_row(
+        &self,
+        row: Row,
+        label: String,
+        is_cursor: bool,
+        drawn: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let eye = row.eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
+        let theme = cx.theme();
+        let (id, action) = (row.id.clone(), row.action.clone());
+        let hover_id = row.id.clone();
+        div()
+            .id(row.id.clone())
+            .role(Role::Heading)
+            .test_support()
+            .aria_label(label)
+            .when_some(row.expanded, |this, open| this.aria_expanded(open))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_sidebar_hover(&hover_id, *hovered, cx)
+            }))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .mx_1()
+            .px_2()
+            .pt_3()
+            .pb_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(proofread_theme::focus_outline(is_cursor, theme))
+            .text_size(proofread_theme::SMALL)
+            .font_medium()
+            .text_color(theme.muted_foreground)
+            .child(div().child(row.label))
+            .when_some(row.detail, |this, detail| {
+                this.child(div().font_normal().child(detail))
+            })
+            .when_some(row.expanded, |this, open| {
+                this.child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size_3(),
+                )
+            })
+            .child(div().flex_1())
+            .children(eye)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.sidebar.cursor = Some(id.clone());
+                this.apply_sidebar_action(&action, cx);
+            }))
             .into_any_element()
     }
 
@@ -1189,7 +1306,7 @@ impl Proofread {
                 .collect();
             hidden.show_name(tip.name(), known.iter().map(String::as_str));
             self.set_hidden_refs(hidden, cx);
-            self.eye_note = Some(format!("Showing {} again", tip.display()));
+            self.eye_note = Some((tip.name().to_owned(), "showing again".to_owned()));
         }
         // The row chosen is marked even when it is the checked-out branch.
         self.sidebar_reveal = Some(tip.name().to_owned());
@@ -1278,6 +1395,32 @@ impl Proofread {
         self.local
             .update(cx, |local, cx| local.set_hidden_refs(hidden, cx));
         self.persist_workspace(cx);
+    }
+
+    /// Hide one ref from the graph, or show it again, as its eye does.
+    pub(super) fn toggle_branch_hidden(&mut self, name: &str, cx: &mut Context<Self>) {
+        let display = self
+            .local
+            .read(cx)
+            .ref_tips()
+            .iter()
+            .find(|tip| tip.name() == name)
+            .map_or_else(|| name.to_owned(), RefTip::display);
+        let eye = Eye::new(
+            name,
+            display,
+            vec![name.to_owned()],
+            self.local.read(cx).hidden_refs(),
+        );
+        self.toggle_eye(&eye, cx);
+    }
+
+    /// The full name of the branch this window's checkout stands on.
+    pub(super) fn checked_out_ref(&self, cx: &gpui_kit::App) -> Option<String> {
+        match self.local.read(cx).summary()?.head() {
+            HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
+            _ => None,
+        }
     }
 
     /// The eye of the row under the keyboard cursor, toggled.

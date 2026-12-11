@@ -3318,15 +3318,13 @@ fn a_right_click_on_a_sidebar_branch_offers_only_that_branches_reviews(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn the_branch_rows_menu_offers_hide_check_out_and_copy_after_its_reviews(
-    cx: &mut TestAppContext,
-) {
+fn the_branch_rows_menu_offers_hide_check_out_and_copy_after_its_reviews(cx: &mut TestAppContext) {
     let fixture = branched();
     let handle = open_branched(cx, &fixture);
     open_until_listing(
         cx,
         handle,
-        "proofread-sidebar-branch-command/hide",
+        "proofread-review-preset/branch",
         |window, cx| window.right_click(TOPIC_ROW, cx),
     );
     cx.update_window(handle, |_, window, _| {

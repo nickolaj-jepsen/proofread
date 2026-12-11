@@ -529,8 +529,9 @@ pub struct Proofread {
     pending_head_reveal: bool,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
-    /// A quiet note that revealing a hidden ref turned its eye back on.
-    eye_note: Option<String>,
+    /// A quiet note that revealing a hidden ref turned its eye back on: the
+    /// ref's full name and the words its sidebar row shows.
+    eye_note: Option<(String, String)>,
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
@@ -5132,69 +5133,53 @@ impl Proofread {
                 local.checkout_notice().map(str::to_owned),
             )
         };
-        let eye_note = self.eye_note.clone();
-        let trailing = (notice.is_some()
-            || eye_note.is_some()
-            || checkout_busy.is_some()
-            || checkout_notice.is_some())
-        .then(|| {
-            div()
-                .flex_shrink_0()
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .when_some(eye_note, |this, note| {
-                    this.child(
-                        div()
-                            .id("proofread-history-eye-note")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(note.clone())
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.muted_foreground)
-                            .child(note),
-                    )
-                })
-                .when_some(notice, |this, notice| {
-                    this.child(
-                        div()
-                            .id("proofread-navigation-problem")
-                            .role(Role::Alert)
-                            .test_support()
-                            .aria_label(notice.clone())
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.danger)
-                            .child(notice),
-                    )
-                })
-                .when_some(checkout_busy, |this, branch| {
-                    this.child(
-                        div()
-                            .id("proofread-checkout-busy")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(format!("Checking out {branch}…"))
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Checking out {branch}…")),
-                    )
-                })
-                .when_some(checkout_notice, |this, notice| {
-                    this.child(
-                        div()
-                            .id("proofread-checkout-notice")
-                            .role(Role::Alert)
-                            .test_support()
-                            .aria_label(notice.clone())
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.danger)
-                            .child(notice),
-                    )
-                })
-                .into_any_element()
-        });
+        let trailing = (notice.is_some() || checkout_busy.is_some() || checkout_notice.is_some())
+            .then(|| {
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(notice, |this, notice| {
+                        this.child(
+                            div()
+                                .id("proofread-navigation-problem")
+                                .role(Role::Alert)
+                                .test_support()
+                                .aria_label(notice.clone())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.danger)
+                                .child(notice),
+                        )
+                    })
+                    .when_some(checkout_busy, |this, branch| {
+                        this.child(
+                            div()
+                                .id("proofread-checkout-busy")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(format!("Checking out {branch}…"))
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(format!("Checking out {branch}…")),
+                        )
+                    })
+                    .when_some(checkout_notice, |this, notice| {
+                        this.child(
+                            div()
+                                .id("proofread-checkout-notice")
+                                .role(Role::Alert)
+                                .test_support()
+                                .aria_label(notice.clone())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.danger)
+                                .child(notice),
+                        )
+                    })
+                    .into_any_element()
+            });
         div()
             .id("proofread-history-body")
             .flex()
