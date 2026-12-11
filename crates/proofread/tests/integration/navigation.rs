@@ -3496,9 +3496,7 @@ fn select_first_commit(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     })
     .expect("select a commit");
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-commit-subject")
-            .is_some()
+        window.try_find("proofread-commit-subject").is_some()
     });
 }
 
@@ -3538,9 +3536,7 @@ fn the_palette_has_a_command_for_each_review_preset_and_says_why_one_cannot_run(
 }
 
 #[gpui_kit::test]
-fn the_palette_ranks_the_commands_that_can_run_above_those_that_cannot(
-    cx: &mut TestAppContext,
-) {
+fn the_palette_ranks_the_commands_that_can_run_above_those_that_cannot(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         support::run_command(window, cx, "open sample review");

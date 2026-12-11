@@ -831,6 +831,15 @@ impl Proofread {
             .bg(theme.sidebar)
             .font_family(theme.font_family.clone())
             .text_color(theme.foreground)
+            .when(has_keyboard, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(theme.ring),
+                )
+            })
             .on_action(cx.listener(|this, _: &crate::SidebarPrevious, window, cx| {
                 this.move_sidebar_cursor(-1, window, cx)
             }))

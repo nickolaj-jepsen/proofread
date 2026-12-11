@@ -2194,6 +2194,57 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
     .expect("tab through the window");
 }
 
+#[gpui_kit::test]
+fn after_tab_the_region_holding_the_keyboard_shows_a_one_pixel_ring(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-list-column-header", cx);
+        let mut ringed = std::collections::BTreeSet::new();
+        for step in 0..60 {
+            window.press("tab", cx);
+            window.render_frame(cx);
+            for element in window.elements().into_iter().filter(|element| {
+                element.focused() == Some(true) && element.role() == Some(Role::Region)
+            }) {
+                let name = element.label().unwrap_or_default().to_owned();
+                let shown = painted::outlines_around(window, element.bounds(), 1.5)
+                    .iter()
+                    .any(|outline| {
+                        outline.thickness >= 1.
+                            && painted::contrast(outline.color, outline.backdrop)
+                                >= FOCUS_MIN_CONTRAST
+                    });
+                // The list column shows it on its selected row.
+                let in_list = matches!(
+                    element.path().last(),
+                    Some(gpui_kit::ElementId::Name(id)) if id == "proofread-list-column"
+                );
+                assert!(
+                    shown
+                        || (in_list
+                            && (!has_selected_row(window) || selected_row_shows_keyboard(window))),
+                    "step {step}: the region {name:?} has the keyboard but no ring"
+                );
+                ringed.insert(name);
+            }
+        }
+        assert!(
+            ringed.len() >= 2,
+            "the list column and the main area each took the keyboard: {ringed:?}"
+        );
+    })
+    .expect("tab through the regions");
+}
+
+/// Whether a row of the list is selected and on screen.
+fn has_selected_row(window: &Window) -> bool {
+    window
+        .find_all_by_role(Role::ListItem)
+        .iter()
+        .any(|row| row.selected() == Some(true) && row.visible())
+}
+
 /// Whether the selected row shows the keyboard as a ring: a hairline of the
 /// focus role round the whole row, in enough contrast with what is behind it,
 /// and no bar down its leading edge.

@@ -30,8 +30,8 @@ use gpui_kit::{
 
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::OpenCommandPalette;
-use proofread_comparison::ReviewPreset;
 use crate::close_guard;
+use proofread_comparison::ReviewPreset;
 use proofread_keys::bound_key;
 use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
 

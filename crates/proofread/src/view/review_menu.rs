@@ -1917,8 +1917,7 @@ impl Proofread {
         if preset == ReviewPreset::Range {
             return match self.range_menu_item(cx) {
                 Some((_, item)) => item.action,
-                None => Err("Select two or more commits first: Shift+Up or Shift+Down."
-                    .to_owned()),
+                None => Err("Select two or more commits first: Shift+Up or Shift+Down.".to_owned()),
             };
         }
         let Some(description) = self.local_description.as_ref() else {
@@ -1958,7 +1957,11 @@ impl Proofread {
     }
 
     /// Why the palette cannot start the review `preset` now, when it cannot.
-    pub(super) fn review_preset_unavailable(&self, preset: ReviewPreset, cx: &App) -> Option<String> {
+    pub(super) fn review_preset_unavailable(
+        &self,
+        preset: ReviewPreset,
+        cx: &App,
+    ) -> Option<String> {
         self.review_preset_action(preset, cx).err()
     }
 
