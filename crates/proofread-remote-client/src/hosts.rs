@@ -8,8 +8,7 @@ use std::time::Instant;
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
-    FileHistoryPath, HistoryPage, NavigationCatalog, Problem, RemoteAddress,
-    RepositoryOpen,
+    FileHistoryPath, HistoryPage, NavigationCatalog, Problem, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
