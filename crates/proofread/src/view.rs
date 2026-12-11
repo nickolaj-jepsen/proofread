@@ -5962,10 +5962,8 @@ impl Render for Proofread {
         let history = self.reading_a_commit();
         let room = self.main_area_fits_split(window, listed);
         let narrow = self.narrow_bar(window, cx);
-        let compact = self.diff_bar_compact(window, listed);
         self.detail.update(cx, |detail, _| {
             detail.set_narrow(narrow);
-            detail.set_compact_bar(compact);
             detail.set_files_listed(listed);
             detail.set_history(history);
             detail.set_room_for_split(room);

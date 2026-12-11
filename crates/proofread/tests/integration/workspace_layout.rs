@@ -624,6 +624,69 @@ fn at_1000_by_700_the_diff_bar_keeps_its_controls_on_one_row(cx: &mut TestAppCon
     .expect("render the branch review");
 }
 
+/// Resizing changes where choices live, not which ones the reviewer made.
+#[gpui_kit::test]
+fn the_diff_switches_stay_inline_until_the_bar_needs_the_view_menu(cx: &mut TestAppContext) {
+    let fixture = topic_repository();
+    let normal = size(px(1260.), px(675.));
+    let handle = open_topic_repository(cx, &fixture, normal);
+    review_topic(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        if !region_shown(window, "proofread-sidebar") {
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        }
+        assert!(region_shown(window, "proofread-sidebar"));
+        assert!(window.try_find("proofread-diff-view-menu").is_none());
+        window.click("proofread-files-view-single", cx);
+        assert_eq!(
+            window.find("proofread-files-view-single").checked(),
+            Some(true)
+        );
+        assert_diff_bar_on_one_row(window, "the default window");
+        // Keep the file list beside the diff; a hidden list has its own More menu.
+        window.press("ctrl-b", cx);
+        window.simulate_next_frame(cx);
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(handle, size(px(880.), px(700.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.simulate_next_frame(cx) > 0,
+            "folding must schedule its own redraw"
+        );
+        window.render_frame(cx);
+        assert_diff_bar_on_one_row(window, "the narrower pane");
+        assert!(support::is_chosen(window, "proofread-files-view-single"));
+        assert!(window.try_find("proofread-files-view-single").is_none());
+        window.click("proofread-diff-view-menu", cx);
+        assert!(window.find_by_label("How files are shown · O").visible());
+        assert!(window.find_by_label("Diff layout · V").visible());
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_window_resize(handle, normal);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.simulate_next_frame(cx) > 0,
+            "expanding must schedule its own redraw"
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-files-view-continuous").checked(),
+            Some(true)
+        );
+        assert!(window.try_find("proofread-diff-view-menu").is_none());
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn below_1100_px_the_repository_view_collapses_its_sidebar(cx: &mut TestAppContext) {
     let fixture = topic_repository();

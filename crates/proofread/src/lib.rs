@@ -312,15 +312,6 @@ const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 /// other region.
 pub const DIFF_USEFUL_WIDTH: Rems = rems(36.);
 
-/// The narrowest main area whose diff bar holds a review's totals, its file,
-/// its change steps, the Finding menu and both switches on one row; narrower,
-/// the switches go into the bar's View menu.
-pub const DIFF_BAR_FULL_WIDTH: Rems = rems(74.);
-
-/// The same for a commit's diff bar, which also holds the file picker and the
-/// file steps.
-pub const COMMIT_BAR_FULL_WIDTH: Rems = rems(80.);
-
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
 
