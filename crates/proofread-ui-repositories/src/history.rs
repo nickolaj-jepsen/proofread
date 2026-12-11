@@ -29,7 +29,7 @@ use proofread_comparison::ComparisonId;
 use proofread_git::{CommitRef, HistoryEntry, RefKind};
 use proofread_theme::Look;
 
-use crate::graph::GraphRow;
+use crate::graph::{GraphRow, ref_colour};
 use crate::identity;
 
 /// The height one commit row occupies, in rems.
@@ -628,13 +628,30 @@ fn pill_names(pill: &Pill) -> Vec<String> {
     }
 }
 
+/// The colour one pill is tinted with: a branch's own, by its name, so two
+/// branches naming one commit — or a named tip another branch's line runs
+/// into — are told apart by colour as well as by name. A tag and a detached
+/// `HEAD` keep the commit's own colour: neither names a branch whose line
+/// could be followed away from it.
+fn pill_colour(pill: &Pill, node_colour: usize) -> usize {
+    match pill {
+        Pill::Ref { reference, .. } => match reference.kind() {
+            RefKind::Head | RefKind::Tag => node_colour,
+            // A branch, a remote-tracking branch, and a kind this version does
+            // not know, which is drawn as a branch is.
+            _ => ref_colour(reference.name()),
+        },
+        Pill::Tags(_) => node_colour,
+    }
+}
+
 /// The count that stands for the pills past the first two: the first one's
-/// symbol and "+N", tinted as they are, with every name they hold in its
-/// accessible name and its tooltip.
+/// symbol, colour and "+N", with every name they hold in its accessible name
+/// and its tooltip.
 fn more_pill(
     entry: &HistoryEntry,
     rest: &[Pill],
-    lane: Hsla,
+    colour: Hsla,
     theme: &gpui_kit::component::Theme,
     quiet: bool,
 ) -> AnyElement {
@@ -673,14 +690,14 @@ fn more_pill(
         .h(rems(16. / 12.))
         .px(rems(5. / 12.))
         .rounded(theme.radius)
-        .bg(lane.opacity(proofread_theme::REF_TINT))
+        .bg(colour.opacity(proofread_theme::REF_TINT))
         .text_size(proofread_theme::SMALL)
         .text_color(theme.foreground)
         .child(
             Icon::new(icon)
                 .size(rems(10. / 12.))
                 .flex_shrink_0()
-                .text_color(lane),
+                .text_color(colour),
         )
         .child(format!("+{}", rest.len()))
         .into_any_element()
@@ -689,16 +706,16 @@ fn more_pill(
 /// The most tag names a tag pill's tooltip lists before it says how many more.
 const TOOLTIP_TAGS: usize = 12;
 
-/// One pill beside a commit: tinted with the commit's lane colour, with a
-/// symbol for its kind, so names can be told apart by shape as well as by the
-/// words. The checked-out branch (or a detached `HEAD`) is the one solid pill
+/// One pill beside a commit: tinted with the colour of what it names ([`pill_colour`]),
+/// with a symbol for its kind, so names can be told apart by shape as well as
+/// by the words. The checked-out branch (or a detached `HEAD`) is the one solid pill
 /// and never gives up its width, so where the checkout stands is found at a
 /// glance; the others shrink to a few letters at least and clip their own
 /// content, so a crowded row cuts names instead of drawing them over each other.
 fn ref_pill(
     entry: &HistoryEntry,
     pill: &Pill,
-    lane: Hsla,
+    colour: Hsla,
     theme: &gpui_kit::component::Theme,
     menus: &RowMenus,
     quiet: bool,
@@ -775,12 +792,12 @@ fn ref_pill(
         }
     };
     let (fill, text_colour, icon_colour) = if solid {
-        (lane, theme.background, theme.background)
+        (colour, theme.background, theme.background)
     } else {
         (
-            lane.opacity(proofread_theme::REF_TINT),
+            colour.opacity(proofread_theme::REF_TINT),
             theme.foreground,
-            lane,
+            colour,
         )
     };
     let symbol = |icon: IconName| {
@@ -939,7 +956,6 @@ pub fn commit_row(
         on_extend,
     } = selection;
     let look = proofread_theme::look(cx);
-    let lane = look.lane(graph.node_colour());
     let here = entry
         .refs()
         .iter()
@@ -955,19 +971,15 @@ pub fn commit_row(
         rem,
     );
     let all = pills(entry.refs(), checked_out);
+    let colour = |pill: &Pill| look.lane(pill_colour(pill, graph.node_colour()));
     let mut refs: Vec<AnyElement> = all
         .iter()
         .take(SHOWN_PILLS)
-        .map(|pill| ref_pill(entry, pill, lane, theme, menus, hints.quiet))
+        .map(|pill| ref_pill(entry, pill, colour(pill), theme, menus, hints.quiet))
         .collect();
     if all.len() > SHOWN_PILLS {
-        refs.push(more_pill(
-            entry,
-            &all[SHOWN_PILLS..],
-            lane,
-            theme,
-            hints.quiet,
-        ));
+        let rest = &all[SHOWN_PILLS..];
+        refs.push(more_pill(entry, rest, colour(&rest[0]), theme, hints.quiet));
     }
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());

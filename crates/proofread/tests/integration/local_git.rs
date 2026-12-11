@@ -7,12 +7,15 @@
 //! their durable state is compared before and after the workflow.
 
 use crate::support;
+use proofread_ui_repositories::graph::ref_colour;
 use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window, px};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Background, Bounds, Pixels, Role, TestAppContext, Window, px,
+};
 use tempfile::TempDir;
 
 /// A temporary real repository, created with libgit2.
@@ -4274,6 +4277,80 @@ fn past_two_pills_a_row_collapses_the_rest_into_one_count(cx: &mut TestAppContex
             more.bounds().left() >= alpha.right(),
             "the count follows the pills: {alpha:?} {:?}",
             more.bounds()
+        );
+    })
+    .expect("the row with three branches");
+}
+
+/// The background painted exactly over `target` in the last frame with its
+/// alpha kept: an element's own tint, not laid over the row it sits on.
+fn own_background(window: &Window, target: Bounds<Pixels>) -> Background {
+    let scale = window.scale_factor();
+    let want = [target.left(), target.top(), target.right(), target.bottom()].map(f32::from);
+    window
+        .painted_quads()
+        .iter()
+        .rev()
+        .find_map(|quad| {
+            let outer = [
+                quad.bounds.left().0 / scale,
+                quad.bounds.top().0 / scale,
+                quad.bounds.right().0 / scale,
+                quad.bounds.bottom().0 / scale,
+            ];
+            (0..4)
+                .all(|side| (outer[side] - want[side]).abs() <= 1.)
+                .then_some(quad.background)
+        })
+        .unwrap_or_else(|| panic!("nothing fills {target:?}"))
+}
+
+/// The pill a ref's row draws is tinted with that ref's own colour, so two
+/// branches naming one commit — or three, one of them folded into the count —
+/// are told apart by colour, not all painted in the row's line colour.
+#[gpui_kit::test]
+fn each_pill_is_painted_in_its_own_ref_colour(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    // Three branches on the older commit, which the checked-out branch's line
+    // reaches from above: the row's line takes none of their colours.
+    let (alpha, beta, delta) = ("refs/heads/alpha", "refs/heads/beta", "refs/heads/delta");
+    for name in [alpha, beta, delta] {
+        fixture.branch_at(name, commits[0]);
+    }
+    assert_ne!(ref_colour(alpha), ref_colour(beta), "two colours");
+    assert_ne!(ref_colour(beta), ref_colour(delta), "two colours");
+    assert_ne!(ref_colour(alpha), ref_colour(delta), "two colours");
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, cx| {
+        let id = proofread_git_comparison(&commits[0]);
+        let look = proofread_theme::look(cx);
+        let tint = |name: &str| {
+            Background::from(
+                look.lane(ref_colour(name))
+                    .opacity(proofread_theme::REF_TINT),
+            )
+        };
+        let fill = |name: &str| {
+            own_background(
+                window,
+                window.find(history_identity::ref_chip(&id, name)).bounds(),
+            )
+        };
+        for name in [alpha, beta] {
+            assert_eq!(
+                fill(name),
+                tint(name),
+                "{name} is tinted with its own branch"
+            );
+        }
+        let count = own_background(
+            window,
+            window.find(history_identity::ref_overflow(&id)).bounds(),
+        );
+        assert_eq!(
+            count,
+            tint(delta),
+            "the count is tinted as the first pill it stands for"
         );
     })
     .expect("the row with three branches");

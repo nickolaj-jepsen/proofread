@@ -525,4 +525,54 @@ mod tests {
         assert_eq!(middle.node_colour(), tip.node_colour());
         assert_eq!(root.node_colour(), tip.node_colour());
     }
+
+    /// Two branches naming one commit: the one line the row draws takes one
+    /// name's colour, while each name keeps a colour of its own, so the pills
+    /// the row draws beside it are told apart.
+    #[test]
+    fn two_branches_on_one_commit_keep_a_colour_each() {
+        let (alpha, beta) = ("refs/heads/alpha", "refs/heads/beta");
+        let mut lanes = GraphLanes::new();
+        let row = lanes.push_refs("c", &parents(&["r"]), &[alpha, beta]);
+        assert_eq!(
+            row.node_colour(),
+            ref_colour(alpha),
+            "the one line takes one of the names' colours"
+        );
+        assert_ne!(
+            ref_colour(alpha),
+            ref_colour(beta),
+            "the other branch's pill is a colour of its own"
+        );
+    }
+
+    /// A named tip another branch's line runs into: the line keeps the colour
+    /// of the commit that reached it, so the named tip does not repaint it, and
+    /// the named ref's own colour is the same whether or not that child is
+    /// read.
+    #[test]
+    fn a_named_tip_keeps_the_colour_of_the_line_that_reaches_it() {
+        let (child, named) = ("refs/heads/child", "refs/heads/named");
+        let mut lanes = GraphLanes::new();
+        lanes.push_refs("c", &parents(&["tip"]), &[child]);
+        let reached = lanes.push_refs("tip", &parents(&["r"]), &[named]);
+        assert_eq!(
+            reached.node_colour(),
+            ref_colour(child),
+            "the line from above keeps its colour through the named tip"
+        );
+        assert!(reached.joins().contains(&reached.node_lane()));
+
+        // The same tip with the child hidden starts its own line, and the
+        // branch's colour is still the one its name hashes to.
+        let mut alone = GraphLanes::new();
+        let tip = alone.push_refs("tip", &parents(&["r"]), &[named]);
+        assert!(tip.joins().is_empty(), "nothing reaches it now");
+        assert_eq!(tip.node_colour(), ref_colour(named));
+        assert_ne!(
+            ref_colour(named),
+            ref_colour(child),
+            "the name keeps one colour either way"
+        );
+    }
 }
