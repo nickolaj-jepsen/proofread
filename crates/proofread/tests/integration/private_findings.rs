@@ -3769,6 +3769,29 @@ mod findings_tab {
     }
 
     #[gpui_kit::test]
+    fn choosing_a_paused_draft_keeps_the_other_composers_words(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        press(cx, handle, "shift-c");
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, "A file question");
+        press(cx, handle, "escape");
+        finding_menu(cx, handle, 2);
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, "A review question");
+        show_findings(cx, handle);
+        for (row, words) in [
+            ("file:src/lib.rs", "A file question"),
+            ("change", "A review question"),
+        ] {
+            click(cx, handle, &format!("proofread-finding-writing/{row}"));
+            settle_until(cx, handle, |window, _| {
+                finding_input(window).is_some_and(|input| input.value() == Some(words))
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn an_unmatched_finding_whose_file_left_the_review_is_listed_with_its_three_ways_out(
         cx: &mut TestAppContext,
     ) {
