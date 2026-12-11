@@ -306,7 +306,6 @@ impl Proofread {
             } else {
                 IconName::PanelLeftClose
             }))
-            .small()
             .ghost()
             .flex_shrink_0()
             .accessibility_label(name)

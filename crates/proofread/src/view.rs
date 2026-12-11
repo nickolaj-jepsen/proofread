@@ -3537,9 +3537,8 @@ impl Proofread {
         };
         let reviewing = self.reviewing(cx);
         let name = Button::new("proofread-titlebar-repository")
-            .small()
             .ghost()
-            .font_semibold()
+            .icon(IconName::Folder)
             // Never squeezed out of the band: long names truncate, the
             // control keeps a usable width.
             .min_w(rems(2.))
@@ -4508,7 +4507,7 @@ impl Proofread {
         }
     }
 
-    fn render_chrome(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_local = self.active == Some(ActiveSource::Local);
         // A folder being read before it opens takes the repository's place,
         // whatever the window still shows below.
@@ -4533,7 +4532,7 @@ impl Proofread {
         // wordmark beside their context.
         let show_title = !is_local;
         let sidebar_toggle = self.render_sidebar_toggle(cx);
-        let commands = self.render_commands_control(cx);
+        let commands = self.render_commands_control(window, cx);
         let switcher = self.render_review_switcher(cx);
         // With nothing open, "No repository" is followed by the chevron to the
         // repositories visited, as a repository's own name is.
@@ -4542,21 +4541,6 @@ impl Proofread {
             && !self.local.read(cx).repositories().is_empty())
         .then(|| self.repository_switch_button(cx));
         let theme = cx.theme();
-        // The repository, then the review in it: a path read left to right,
-        // each place reached by its name.
-        let mut places: Vec<AnyElement> = local_context.into_iter().collect();
-        if let Some(switcher) = switcher {
-            if !places.is_empty() {
-                places.push(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(theme.muted_foreground)
-                        .child("›")
-                        .into_any_element(),
-                );
-            }
-            places.push(switcher);
-        }
         let (context, provenance) = self.source_identity(cx);
         // A pull request that is open is named by the review switcher and its
         // own header. The source's name and "Extension data" are leftovers of
@@ -4588,6 +4572,7 @@ impl Proofread {
             .border_color(theme.border)
             .font_family(theme.font_family.clone())
             .child(sidebar_toggle)
+            .child(titlebar_divider(cx))
             .when(show_title, |this| {
                 this.child(
                     div()
@@ -4601,7 +4586,8 @@ impl Proofread {
                         .child(APP_NAME),
                 )
             })
-            .children(places)
+            .children(local_context)
+            .child(switcher)
             .when(!is_local && !in_forge_review && opening.is_none(), |this| {
                 this.child(
                     gpui_kit::base::h_flex()
@@ -6881,12 +6867,12 @@ fn display_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// A place in the title bar, drawn as one outlined control: its name goes to
-/// the place, and only its chevron opens a list to choose another.
-///
-/// The two halves stay plain ghost buttons inside the outline, so each keeps
-/// its own role, name and tooltip; the name is drawn selected while the window
-/// shows that place.
+fn titlebar_divider(cx: &App) -> impl IntoElement {
+    div().w_px().h_4().flex_shrink_0().bg(cx.theme().border)
+}
+
+/// The name navigates; the separate chevron opens the picker. Only the name
+/// of the place on screen has a selection fill.
 fn place_control(
     id: &'static str,
     name: &'static str,
@@ -6895,7 +6881,11 @@ fn place_control(
     shrink: f32,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
+    // Keep the text metrics fixed when switching places so neither picker moves.
+    let selected = go.is_selected();
+    let go = go.font_semibold().when(!selected, |button| {
+        button.text_color(cx.theme().muted_foreground)
+    });
     div()
         .id(id)
         .role(Role::Group)
@@ -6904,12 +6894,9 @@ fn place_control(
         .flex()
         .items_center()
         .min_w_0()
-        .overflow_hidden()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
+        .gap_1()
         .child(go.min_w_0().flex_shrink(1.))
-        .child(div().w(px(1.)).h_full().flex_shrink_0().bg(theme.border)) // house-lint: allow raw-px a one-pixel divider line
+        .child(titlebar_divider(cx))
         .child(choose.flex_shrink_0())
         .flex_shrink(shrink)
         .into_any_element()

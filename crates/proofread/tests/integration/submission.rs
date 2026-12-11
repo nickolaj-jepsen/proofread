@@ -4376,8 +4376,7 @@ mod decisive_journey {
         open_repository_at(cx, handle, &repository);
         // The title bar says one asks for the reviewer once the list is read.
         settle_until(cx, handle, |window| {
-            label_of(window, "proofread-review-switch").as_deref()
-                == Some("Switch review · 1 needs you")
+            label_of(window, "proofread-review-switch").as_deref() == Some("Reviews · 1 needs you")
         });
         click(cx, handle, "proofread-review-switch");
         cx.update_window(handle, |_, window, _| {

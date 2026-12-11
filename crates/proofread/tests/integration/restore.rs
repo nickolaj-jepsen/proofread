@@ -4121,18 +4121,20 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW);
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review topic into main"),
-            "the review, and no count of marked files, in the review view"
-        );
-        assert!(
-            window.try_find("proofread-sidebar").is_none(),
-            "opening a review collapses the sidebar"
-        );
-    })
-    .expect("the review view");
+    let review_picker_bounds = cx
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, TITLE_BAR_REVIEW).as_deref(),
+                Some("Review topic into main"),
+                "the review, and no count of marked files, in the review view"
+            );
+            assert!(
+                window.try_find("proofread-sidebar").is_none(),
+                "opening a review collapses the sidebar"
+            );
+            window.find("proofread-review-switch").bounds()
+        })
+        .expect("the review view");
 
     // Back on the repository: the sidebar is shown again and the title bar
     // still names the review.
@@ -4146,6 +4148,11 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
             Some("Review topic into main"),
             "the review is named in the repository view too"
+        );
+        assert_eq!(
+            window.find("proofread-review-switch").bounds(),
+            review_picker_bounds,
+            "switching places does not move the picker"
         );
     })
     .expect("the repository view");

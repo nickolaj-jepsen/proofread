@@ -4649,7 +4649,7 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
         // The title bar says how many ask for the reviewer.
         assert_eq!(
             window.find("proofread-review-switch").label(),
-            Some("Switch review · 2 need you")
+            Some("Reviews · 2 need you")
         );
         open_review_picker(window, cx);
         assert_eq!(waiting_numbers(window), ["12", "13"]);

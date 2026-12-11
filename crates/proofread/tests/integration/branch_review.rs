@@ -1710,30 +1710,52 @@ fn a_commit_review_with_a_very_long_subject_keeps_the_title_bar_in_one_row(
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-review").is_some()
     });
+    let wide_commands = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let band = window.find("proofread-titlebar").bounds();
+            let name = window.find("proofread-titlebar-review");
+            assert!(name.visible(), "the review's name stays visible");
+            let bounds = name.bounds();
+            assert!(
+                bounds.left() >= band.left() && bounds.right() <= window.viewport_size().width,
+                "the name stays inside the window: {bounds:?} in {band:?}"
+            );
+            assert!(
+                bounds.size.width <= gpui_kit::px(320.),
+                "the name is bounded, leaving room for the other places: {bounds:?}"
+            );
+            assert!(
+                bounds.size.height < band.size.height,
+                "the title bar keeps one row: {bounds:?} in {band:?}"
+            );
+            assert!(
+                name.label().is_some_and(|label| label.contains(&subject)),
+                "the full subject is still its accessible name"
+            );
+            window.find("proofread-commands").bounds().size.width
+        })
+        .expect("the title bar");
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(684.), gpui_kit::px(500.)),
+    );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let band = window.find("proofread-titlebar").bounds();
-        let name = window.find("proofread-titlebar-review");
-        assert!(name.visible(), "the review's name stays visible");
-        let bounds = name.bounds();
+        let commands = window.find("proofread-commands");
+        assert_eq!(commands.label(), Some("Commands"));
         assert!(
-            bounds.left() >= band.left() && bounds.right() <= window.viewport_size().width,
-            "the name stays inside the window: {bounds:?} in {band:?}"
+            commands.bounds().size.width < wide_commands,
+            "the shortcut hint gives way at narrow widths"
         );
         assert!(
-            bounds.size.width <= gpui_kit::px(320.),
-            "the name is bounded, leaving room for the other places: {bounds:?}"
+            window.find("proofread-review-switch").bounds().right() <= commands.bounds().left()
         );
-        assert!(
-            bounds.size.height < band.size.height,
-            "the title bar keeps one row: {bounds:?} in {band:?}"
-        );
-        assert!(
-            name.label().is_some_and(|label| label.contains(&subject)),
-            "the full subject is still its accessible name"
-        );
+        assert!(window.find("proofread-titlebar-review").visible());
+        window.click("proofread-commands", cx);
+        assert!(window.find("proofread-picker").visible());
     })
-    .expect("the title bar");
+    .expect("the narrow title bar");
 }
 
 #[gpui_kit::test]

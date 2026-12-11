@@ -19,9 +19,9 @@
 //! The palette is where an unavailable command is shown with its reason.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Global, InteractiveElement,
     IntoElement, Keystroke, ParentElement as _, Styled as _, WeakEntity, Window, div,
@@ -581,10 +581,17 @@ impl Proofread {
 
     /// The title bar's one command control: it names the palette, shows the
     /// key the keymap binds to it, and opens it.
-    pub(super) fn render_commands_control(&self, cx: &mut Context<Self>) -> AnyElement {
-        let key = bound_key(&OpenCommandPalette, cx);
+    pub(super) fn render_commands_control(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Near the minimum width, spend the shortcut's space on the place names.
+        // The tooltip still gives the bound key at every width.
+        let show_key =
+            window.viewport_size().width >= gpui_kit::rems(60.).to_pixels(window.rem_size());
+        let key = bound_key(&OpenCommandPalette, cx).filter(|_| show_key);
         Button::new("proofread-commands")
-            .small()
             .ghost()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Search))

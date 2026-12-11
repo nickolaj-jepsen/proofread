@@ -764,7 +764,7 @@ impl Proofread {
     ///
     /// It names the review and nothing else: how many files carry a mark is the
     /// file list's business, not the way around the application's.
-    pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let named = self.named_review().map(review_index::short_name);
         // With no review named, the picker still lists the ways to start one
         // (a pull request needs no repository), so the chevron is always there.
@@ -781,29 +781,35 @@ impl Proofread {
             None
         };
         let choose = Button::new("proofread-review-switch")
-            .small()
             .ghost()
-            .icon(Icon::new(IconName::ChevronDown))
-            .when_some(status.clone(), |this, status| this.label(status))
-            .accessibility_label(match &status {
-                Some(status) => format!("Switch review · {status}"),
-                None => "Switch review".to_owned(),
-            })
             .tooltip("Switch review")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.run_command("switch-review", window, cx);
             }));
         let Some(name) = named else {
-            return Some(choose.flex_shrink_0().into_any_element());
+            return choose
+                .label(status.map_or_else(|| "Reviews".to_owned(), |s| format!("Reviews · {s}")))
+                .dropdown_caret(true)
+                .flex_shrink_0()
+                .into_any_element();
+        };
+        let choose = match status {
+            Some(status) => choose
+                .accessibility_label(format!("Switch review · {status}"))
+                .label(status)
+                .dropdown_caret(true),
+            None => choose
+                .icon(Icon::new(IconName::ChevronDown))
+                .accessibility_label("Switch review"),
         };
         let reviewing = self.reviewing(cx);
         let go = Button::new("proofread-titlebar-review")
-            .small()
             .ghost()
+            .icon(IconName::FileText)
             // A commit's subject names its review and is not bounded: it
             // truncates, and the tooltip and accessible name keep all of it.
             .min_w(rems(2.))
-            .max_w(rems(16.))
+            .max_w(rems(20.))
             .label(name.clone())
             .accessibility_label(format!("Review {name}"))
             .selected(reviewing)
@@ -815,14 +821,7 @@ impl Proofread {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.return_to_named_review(window, cx);
             }));
-        Some(place_control(
-            "proofread-review-switcher",
-            "Review",
-            go,
-            choose,
-            2.,
-            cx,
-        ))
+        place_control("proofread-review-switcher", "Review", go, choose, 2., cx)
     }
 }
 

@@ -111,7 +111,7 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 "Remote repository…".to_owned(),
                 // The title bar's review picker, where a pull request is
                 // reviewed by its address and two branches are compared.
-                "Switch review".to_owned(),
+                "Reviews".to_owned(),
             ],
             "the empty workspace offers a repository, the review picker, the sample review in its empty state, and the palette"
         );

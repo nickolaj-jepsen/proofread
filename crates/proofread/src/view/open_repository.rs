@@ -209,7 +209,6 @@ impl Proofread {
     /// The chevron that opens the repository picker.
     pub(super) fn repository_switch_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("proofread-repository-switch")
-            .small()
             .ghost()
             .icon(gpui_kit::component::Icon::new(IconName::ChevronDown))
             .accessibility_label("Switch repository")
