@@ -3928,7 +3928,7 @@ impl Proofread {
         // The rows are built again whenever the query changes (`on_query`
         // refreshes the window), so each marks the text typed so far.
         let query = command.read(cx).query(cx).trim().to_owned();
-        let match_colour = cx.theme().list_highlight_foreground;
+        let match_colour = cx.theme().foreground;
         let items = rows
             .iter()
             .map(|row| {
@@ -6935,6 +6935,7 @@ fn place_control(
 fn highlight_query(text: &str, query: &str, colour: gpui_kit::Hsla) -> gpui_kit::StyledText {
     let style = gpui_kit::HighlightStyle {
         color: Some(colour),
+        font_weight: Some(gpui_kit::FontWeight::SEMIBOLD),
         ..Default::default()
     };
     let highlights = match_ranges(text, query)

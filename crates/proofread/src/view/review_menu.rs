@@ -1907,6 +1907,73 @@ impl Proofread {
         window.dispatch_action(Box::new(ShowContextMenu), cx);
     }
 
+    /// The action the Review menu of the selected commit offers for `preset`,
+    /// or why it offers none: the palette's Review commands start the same
+    /// thing the menu's items do.
+    fn review_preset_action(&self, preset: ReviewPreset, cx: &App) -> Result<Action, String> {
+        if let Some(reason) = super::commands::needs_a_selected_commit(self, cx) {
+            return Err(reason);
+        }
+        if preset == ReviewPreset::Range {
+            return match self.range_menu_item(cx) {
+                Some((_, item)) => item.action,
+                None => Err("Select two or more commits first: Shift+Up or Shift+Down."
+                    .to_owned()),
+            };
+        }
+        let Some(description) = self.local_description.as_ref() else {
+            return Err("Select a commit in the history first.".to_owned());
+        };
+        let state = self.review_menu_state(description.metadata().id(), cx);
+        if state.holding.is_none() && preset != ReviewPreset::Commit {
+            return Err("Still looking for the branches that hold this commit.".to_owned());
+        }
+        let mut reason = None;
+        for entry in review_items(&state, None) {
+            match entry {
+                Entry::Item(item) if item.kind == preset => match item.action {
+                    Ok(action) => return Ok(action),
+                    Err(why) => {
+                        reason.get_or_insert(why);
+                    }
+                },
+                Entry::Pull(pull) if preset == ReviewPreset::Branch => {
+                    return Ok(Action::Pull(pull.url));
+                }
+                _ => {}
+            }
+        }
+        Err(reason.unwrap_or_else(|| {
+            match preset {
+                ReviewPreset::Since => {
+                    "No branch holding this commit has new commits since a review of it."
+                }
+                ReviewPreset::Branch => {
+                    "The branch holding this commit has no other branch to compare against."
+                }
+                _ => "The commit's menu does not offer this review.",
+            }
+            .to_owned()
+        }))
+    }
+
+    /// Why the palette cannot start the review `preset` now, when it cannot.
+    pub(super) fn review_preset_unavailable(&self, preset: ReviewPreset, cx: &App) -> Option<String> {
+        self.review_preset_action(preset, cx).err()
+    }
+
+    /// Start the review `preset` of the selected commit, as its menu item does.
+    pub(super) fn run_review_preset(
+        &mut self,
+        preset: ReviewPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(action) = self.review_preset_action(preset, cx) {
+            self.start_menu_review(action, window, cx);
+        }
+    }
+
     /// Start working out which branches hold `commit`, unless that is known
     /// or under way. The graph is read on the background executor; the menu
     /// shows the commit's own item meanwhile.

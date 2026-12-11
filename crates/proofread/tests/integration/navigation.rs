@@ -3473,3 +3473,111 @@ fn a_commit_hidden_from_the_graph_says_so_and_show_brings_it_back(cx: &mut TestA
             && window.try_find("proofread-commit-hidden").is_none()
     });
 }
+
+// ---------------------------------------------------------------------------
+// The palette's Review commands, their keys and their order
+// ---------------------------------------------------------------------------
+
+/// Select the first commit row of the history, so the commit's own commands can run.
+fn select_first_commit(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        let row = window
+            .find_all_by_role(Role::ListItem)
+            .iter()
+            .find_map(|row| match row.path().last() {
+                Some(gpui_kit::ElementId::Name(id)) if id.starts_with("proofread-commit-row/") => {
+                    Some(id.to_string())
+                }
+                _ => None,
+            })
+            .expect("a commit row");
+        window.click(row, cx);
+        window.render_frame(cx);
+    })
+    .expect("select a commit");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-commit-subject")
+            .is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_shows_enter_for_reviewing_the_selected_commit(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+    select_first_commit(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let label =
+            support::command_label(window, cx, "review the selected", "review-selected-commit")
+                .expect("the palette lists the command");
+        assert!(label.ends_with("· Enter"), "{label}");
+    })
+    .expect("the palette row's key");
+}
+
+#[gpui_kit::test]
+fn the_palette_has_a_command_for_each_review_preset_and_says_why_one_cannot_run(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_proofread(cx);
+    for (id, query) in [
+        ("review-new-since", "Review: new since"),
+        ("review-whole-branch", "Review: whole branch"),
+        ("review-this-commit-only", "Review: this commit only"),
+        ("review-selected-commits", "Review: the selected commits"),
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            let label = support::command_label(window, cx, query, id)
+                .unwrap_or_else(|| panic!("the palette lists {id}"));
+            assert!(label.starts_with(query), "{label}");
+            assert!(label.contains("Unavailable: "), "{id}: {label}");
+        })
+        .expect("a preset command without a repository");
+    }
+}
+
+#[gpui_kit::test]
+fn the_palette_ranks_the_commands_that_can_run_above_those_that_cannot(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "open sample review");
+        window.render_frame(cx);
+    })
+    .expect("open the sample");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("review", cx);
+        window.render_frame(cx);
+        let rows: Vec<(bool, f32)> = window
+            .elements()
+            .iter()
+            .filter_map(|element| {
+                let Some(gpui_kit::ElementId::Name(id)) = element.path().last() else {
+                    return None;
+                };
+                id.starts_with("proofread-command/").then(|| {
+                    let unavailable = element.label().is_some_and(|l| l.contains("Unavailable: "));
+                    (unavailable, f32::from(element.bounds().origin.y))
+                })
+            })
+            .collect();
+        assert!(rows.iter().any(|(unavailable, _)| *unavailable), "{rows:?}");
+        assert!(rows.iter().any(|(unavailable, _)| !unavailable), "{rows:?}");
+        let last_available = rows
+            .iter()
+            .filter(|(unavailable, _)| !unavailable)
+            .map(|(_, y)| *y)
+            .fold(f32::MIN, f32::max);
+        let first_unavailable = rows
+            .iter()
+            .filter(|(unavailable, _)| *unavailable)
+            .map(|(_, y)| *y)
+            .fold(f32::MAX, f32::min);
+        assert!(last_available < first_unavailable, "{rows:?}");
+    })
+    .expect("list the palette");
+}

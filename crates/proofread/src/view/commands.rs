@@ -30,6 +30,7 @@ use gpui_kit::{
 
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::OpenCommandPalette;
+use proofread_comparison::ReviewPreset;
 use crate::close_guard;
 use proofread_keys::bound_key;
 use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
@@ -347,7 +348,7 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
 
 /// The selected commit's menu opens from its row: the repository's own
 /// history has to be on screen, with a commit selected and described.
-fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
+pub(super) fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
     if this.active == Some(ActiveSource::Local)
         && (!this.reading_a_commit() || this.follow.is_some())
     {
@@ -355,6 +356,22 @@ fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
     }
     (!this.reading_a_commit() || this.selected.is_none() || this.local_description.is_none())
         .then(|| "Select a commit in the history first.".to_owned())
+}
+
+fn preset_new_since(this: &Proofread, cx: &App) -> Option<String> {
+    this.review_preset_unavailable(ReviewPreset::Since, cx)
+}
+
+fn preset_whole_branch(this: &Proofread, cx: &App) -> Option<String> {
+    this.review_preset_unavailable(ReviewPreset::Branch, cx)
+}
+
+fn preset_this_commit(this: &Proofread, cx: &App) -> Option<String> {
+    this.review_preset_unavailable(ReviewPreset::Commit, cx)
+}
+
+fn preset_selected_commits(this: &Proofread, cx: &App) -> Option<String> {
+    this.review_preset_unavailable(ReviewPreset::Range, cx)
 }
 
 commands! {
@@ -395,8 +412,16 @@ commands! {
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
     "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,
         |this, window, cx| this.back_to_repository(window, cx);
-    "review-selected-commit", "Review the selected commit…", [OpenReviewMenu], needs_a_selected_commit,
+    "review-selected-commit", "Review the selected commit…", [ReviewSelection external], needs_a_selected_commit,
         |this, window, cx| this.open_review_menu(window, cx);
+    "review-new-since", "Review: new since last review", [], preset_new_since,
+        |this, window, cx| this.run_review_preset(ReviewPreset::Since, window, cx);
+    "review-whole-branch", "Review: whole branch", [], preset_whole_branch,
+        |this, window, cx| this.run_review_preset(ReviewPreset::Branch, window, cx);
+    "review-this-commit-only", "Review: this commit only", [], preset_this_commit,
+        |this, window, cx| this.run_review_preset(ReviewPreset::Commit, window, cx);
+    "review-selected-commits", "Review: the selected commits", [], preset_selected_commits,
+        |this, window, cx| this.run_review_preset(ReviewPreset::Range, window, cx);
     "continue-review", "Continue the review of this commit's branch", [], continues_a_review,
         |this, window, cx| this.continue_review(window, cx);
     "load-more-history", "Load more history", [LoadMoreHistory], more_history,
@@ -609,6 +634,9 @@ impl Proofread {
                 )
             })
             .collect();
+        // What can run is listed before what cannot, each in the registry's
+        // order, so the first match of a query is one that does something.
+        choices.sort_by_key(|(_, choice)| choice.unavailable.is_some());
         let providers = self.extensions.read(cx).forge_providers();
         for provider in &providers {
             choices.push((
@@ -836,6 +864,7 @@ mod tests {
             ("toggle-sidebar", "Ctrl+B"),
             ("send-review", "Ctrl+Shift+Enter"),
             ("update-review", "Ctrl+Shift+U"),
+            ("review-selected-commit", "Enter"),
         ];
         let wrong: Vec<String> = cx.update(|cx| {
             table
