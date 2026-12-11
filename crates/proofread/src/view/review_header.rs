@@ -11,6 +11,11 @@
 
 use super::*;
 
+// The review and the commit that opens into it share their leading edge and
+// title/action row. The prose below a commit is content, not another toolbar.
+pub(super) const HEADER_INSET: Rems = rems(10. / 12.);
+pub(super) const TITLE_ROW_HEIGHT: Rems = rems(30. / 12.);
+
 impl Proofread {
     /// The header of the review on screen, or nothing when the window shows no
     /// single review.
@@ -105,7 +110,7 @@ impl Proofread {
             .aria_label("Review header")
             .flex_shrink_0()
             .flex()
-            .px(rems(10. / 12.))
+            .px(HEADER_INSET)
             .min_h(rems(40. / 12.))
             .py_1()
             .overflow_hidden()
@@ -124,7 +129,7 @@ impl Proofread {
                         .flex()
                         .items_center()
                         // Fixed, so a chip appearing in the line moves nothing.
-                        .h(rems(30. / 12.))
+                        .h(TITLE_ROW_HEIGHT)
                         .gap_3()
                         .min_w_0()
                         .child(title)

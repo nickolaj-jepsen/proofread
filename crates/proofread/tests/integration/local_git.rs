@@ -6067,6 +6067,80 @@ fn the_commit_header_is_two_lines_with_the_time_relative_and_the_date_in_its_nam
 }
 
 #[gpui_kit::test]
+fn the_commit_message_fits_its_text_then_scrolls_without_moving_the_comparison(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::empty();
+    // One source line can wrap onto many more lines than a hard-wrapped body.
+    let long = fixture.commit(
+        &format!(
+            "Long paragraph\n\n{}",
+            "Some context for this change. ".repeat(300)
+        ),
+        &[("note", "before")],
+    );
+    fixture.commit(
+        "Explain the change\n\nFirst line\nSecond line\nThird line\nFourth line\nLast line",
+        &[("note", "after")],
+    );
+    let handle = open_proofread(cx);
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1120.), px(760.)));
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path())
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-commit-message").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let viewport = window.find("proofread-commit-message-region").bounds();
+        let text = window.find("proofread-commit-message").bounds();
+        assert_eq!(text.top(), viewport.top());
+        assert_eq!(text.bottom(), viewport.bottom(), "five lines fit exactly");
+        assert_eq!(
+            text.left(),
+            window.find("proofread-commit-subject").bounds().left()
+        );
+        assert_eq!(
+            viewport.right(),
+            window.find("proofread-commit-metadata").bounds().right()
+        );
+        window.click(
+            history_identity::commit_row(&proofread_git_comparison(&long)),
+            cx,
+        );
+    })
+    .expect("select the long message");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Long paragraph")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let region = "proofread-commit-message-region";
+        let viewport = window.find(region).bounds();
+        let text = window.find("proofread-commit-message").bounds();
+        let diff = window.find("proofread-comparison-region").bounds();
+        assert!(text.size.height > viewport.size.height);
+        assert!(
+            diff.size.height > viewport.size.height
+                && diff.bottom() <= window.viewport_size().height
+        );
+        window.scroll(
+            region,
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -text.size.height)),
+            cx,
+        );
+        window.render_frame(cx);
+        let end = window.find("proofread-commit-message").bounds();
+        assert!(
+            end.top() < text.top() && (end.bottom() - viewport.bottom()).abs() <= px(2.),
+            "the end of the paragraph can be read: {end:?} in {viewport:?}"
+        );
+        assert_eq!(window.find("proofread-comparison-region").bounds(), diff);
+    })
+    .expect("read to the end of the message");
+}
+
+#[gpui_kit::test]
 fn a_merges_review_item_names_the_parent_it_compares_against(cx: &mut TestAppContext) {
     let (fixture, merged) = merge_fixture();
     let handle = open_proofread(cx);

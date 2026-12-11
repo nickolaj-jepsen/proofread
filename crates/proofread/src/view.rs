@@ -6580,52 +6580,8 @@ fn render_commit_metadata(
             metadata.short_id()
         ),
     };
-    let body = metadata.body().to_owned();
+    let body = metadata.body();
     let copy_id = metadata.id().to_owned();
-    // A short message is laid out at its natural height. A long one gets a
-    // region of its own with a definite height, so it scrolls instead of
-    // growing the band: the line naming the comparison's baseline below it must
-    // keep its own line, and the comparison keeps the surplus height.
-    let message_region = if body.lines().count() <= 2 {
-        div()
-            .id("proofread-commit-message-region")
-            .test_support()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("proofread-commit-message")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(body.clone())
-                    .whitespace_normal()
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(theme.muted_foreground)
-                    .child(body.clone()),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .id("proofread-commit-message-region")
-            .test_support()
-            .flex_shrink_0()
-            .h_16()
-            .overflow_y_scrollbar()
-            .child(
-                div()
-                    .id("proofread-commit-message")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(body.clone())
-                    .whitespace_normal()
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(theme.muted_foreground)
-                    .child(body.clone()),
-            )
-            .into_any_element()
-    };
-    // Every line of this band keeps its own height: the band never shrinks its
-    // children, so neither the attribution nor the comparison's baseline can be
-    // clipped to a few glyph pixels when the detail pane is short.
     let mut band = div()
         .id("proofread-commit-metadata")
         .role(Role::Group)
@@ -6635,14 +6591,18 @@ fn render_commit_metadata(
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
-        .py_2()
+        .py_1()
+        // Grow with the wrapped text, not the number of newlines in the
+        // source. Only the message gives way when the diff needs the space.
+        .when(!body.is_empty(), |band| band.max_h(gpui_kit::relative(0.4)))
         .border_b_1()
         .border_color(theme.border)
         .child(
             // The subject, then the id and the way to copy it. The end of this
             // row is left free for the commands that belong to the commit.
             div()
+                .px(review_header::HEADER_INSET)
+                .h(review_header::TITLE_ROW_HEIGHT)
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -6731,6 +6691,7 @@ fn render_commit_metadata(
             // The absolute date is in the time's tooltip and name.
             div()
                 .id("proofread-commit-facts")
+                .px(review_header::HEADER_INSET)
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -6796,7 +6757,35 @@ fn render_commit_metadata(
                 }),
         );
     if !body.is_empty() {
-        band = band.child(message_region);
+        band = band.child(
+            div()
+                .id("proofread-commit-message-region")
+                .test_support()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .mt_1()
+                .child(
+                    div()
+                        .h_auto()
+                        .w_full()
+                        .px(review_header::HEADER_INSET)
+                        .child(
+                            div()
+                                .id("proofread-commit-message")
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(body.to_owned())
+                                .max_w(rems(60.))
+                                .whitespace_normal()
+                                .text_base()
+                                .text_color(cx.theme().foreground)
+                                .child(body.to_owned()),
+                        )
+                        .overflow_y_scrollbar()
+                        .id(format!("commit-message-scroll/{}", metadata.id())),
+                ),
+        );
     }
     if description.parents().len() > 1 {
         band = band.child(render_parent_choices(description, state, cx));
@@ -6887,6 +6876,7 @@ fn render_parent_choices(
         .role(Role::Group)
         .test_support()
         .aria_label("Comparison parent")
+        .px(review_header::HEADER_INSET)
         .flex_shrink_0()
         .flex()
         .items_center()
