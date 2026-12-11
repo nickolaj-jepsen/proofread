@@ -95,6 +95,9 @@ pub(super) struct MenuState {
     /// The first parent when it is already known (from the commit on screen);
     /// the outer `None` says it is not.
     pub(super) first_parent: Option<Option<String>>,
+    /// For a merge on screen: the parent its header compares it against, which
+    /// the item for the commit alone follows.
+    pub(super) merge_parent: Option<ComparisonParent>,
     /// The branches that hold the commit, `None` while they are being read.
     pub(super) holding: Option<Holding>,
     /// The full name of the ref last revealed from the sidebar.
@@ -333,6 +336,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         entries.push(Entry::Item(alone(
             commit,
             &first_parent,
+            state.merge_parent.as_ref(),
             None,
             "looking for its parent",
         )));
@@ -495,6 +499,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         entries.push(Entry::Item(alone(
             commit,
             &first_parent,
+            state.merge_parent.as_ref(),
             on,
             "its parent could not be read",
         )));
@@ -650,10 +655,14 @@ fn head_name(branch: &Branch) -> &str {
 fn alone(
     commit: &str,
     first_parent: &Option<Option<String>>,
+    merge_parent: Option<&ComparisonParent>,
     on: Option<&str>,
     unknown: &str,
 ) -> MenuItem {
     let pin = |id: &str| PinnedRevision::new(id, id);
+    // A merge is read against the parent its header has chosen.
+    let chosen = merge_parent.map(|parent| Some(Some(parent.oid().to_owned())));
+    let first_parent = chosen.as_ref().unwrap_or(first_parent);
     let action = match first_parent {
         Some(Some(parent)) => Ok(Action::Start(
             BranchRequest::new(pin(parent), pin(commit), BranchComparisonMode::MergeBase)
@@ -666,7 +675,11 @@ fn alone(
         None => Err(unknown.to_owned()),
     };
     let count = action.is_ok().then_some(1);
-    MenuItem::new(ReviewPreset::Commit, "This commit only".to_owned(), action).counted(count)
+    let label = match merge_parent {
+        Some(parent) => format!("This merge against parent {}", parent.position()),
+        None => "This commit only".to_owned(),
+    };
+    MenuItem::new(ReviewPreset::Commit, label, action).counted(count)
 }
 
 /// The menu's width, in rems. It is fixed, so an answer that arrives while the
@@ -1305,6 +1318,28 @@ impl Proofread {
         }
     }
 
+    /// The branches that hold `commit` when each of them is hidden, so the
+    /// graph does not show it. `None` when it is shown, or when no branch is
+    /// known to hold it.
+    pub(super) fn hiding_refs(&self, commit: &str, cx: &App) -> Option<Vec<String>> {
+        let hidden = self.local.read(cx).hidden_refs();
+        let holding = self
+            .holding
+            .iter()
+            .rev()
+            .find(|read| read.key.commit == commit)?
+            .result
+            .as_ref()?
+            .as_ref()
+            .ok()?;
+        let names: Vec<String> = holding
+            .holders()
+            .iter()
+            .map(|held| held.name().to_owned())
+            .collect();
+        (!names.is_empty() && names.iter().all(|name| hidden.contains(name))).then_some(names)
+    }
+
     /// The menu for `commit`, from the state as it is now.
     ///
     /// It needs only the commit's id, so a row of the history can ask for it
@@ -1376,8 +1411,19 @@ impl Proofread {
                 branches: Vec::new(),
             },
         });
+        let merge_parent = self
+            .local_description
+            .as_ref()
+            .filter(|description| {
+                description.metadata().id() == commit && description.parents().len() > 1
+            })
+            .and_then(|_| match self.band_state(cx) {
+                LocalBandState::Ready(parent) | LocalBandState::Unavailable(parent) => parent,
+                LocalBandState::Preparing(parent) => Some(parent),
+            });
         MenuState {
             commit: commit.to_owned(),
+            merge_parent,
             first_parent: described,
             range: None,
             pull: PullLook::Unasked,
@@ -1874,6 +1920,7 @@ mod tests {
         let state = MenuState {
             commit: "c".repeat(40),
             first_parent: None,
+            merge_parent: None,
             holding: Some(Holding {
                 first_parent: None,
                 on_default: false,

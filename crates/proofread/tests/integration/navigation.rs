@@ -3428,3 +3428,48 @@ fn a_closed_folder_stays_closed_after_a_restart(cx: &mut TestAppContext) {
     assert!(saved.contains("closed_folders"), "{saved}");
     assert!(saved.contains("refs/heads/claude/"), "{saved}");
 }
+
+#[gpui_kit::test]
+fn a_commit_hidden_from_the_graph_says_so_and_show_brings_it_back(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| row_count(window) == 4);
+    let row =
+        history_identity::commit_row(&proofread_review::ComparisonId::new(format!("git/{own}")));
+    cx.update_window(handle, |_, window, cx| window.click(row.clone(), cx))
+        .expect("select the commit only topic reaches");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-commit-subject")
+            .and_then(|s| s.label().map(str::to_owned))
+            == Some("Only on topic".to_owned())
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-commit-hidden").is_none(),
+            "a commit in the graph says nothing about being hidden"
+        );
+    })
+    .expect("a visible commit");
+
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 3 && window.try_find("proofread-commit-hidden").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-commit-hidden").label(),
+            Some("Hidden from the graph")
+        );
+        assert_eq!(window.find("proofread-commit-show").label(), Some("Show"));
+    })
+    .expect("the hidden note");
+
+    click(cx, handle, "proofread-commit-show");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 4
+            && commit_listed(window, own)
+            && window.try_find("proofread-commit-hidden").is_none()
+    });
+}

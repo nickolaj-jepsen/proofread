@@ -1928,9 +1928,17 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
             window.find("proofread-commit-subject").label(),
             Some("Add the diff region")
         );
-        assert_eq!(
-            window.find("proofread-commit-attribution").label(),
-            Some("Ada Lovelace · 2024-03-04 10:12")
+        // The time is relative to now, which this test does not hold still; the
+        // date it was authored on is in the name.
+        let attribution = window
+            .find("proofread-commit-attribution")
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        assert!(
+            attribution.starts_with("Ada Lovelace · ")
+                && attribution.ends_with(" ago · authored 2024-03-04 10:12"),
+            "{attribution}"
         );
         assert_eq!(
             window.find("proofread-comparison-target").label(),
@@ -5884,4 +5892,110 @@ fn a_menu_with_a_long_branch_name_stays_in_the_window(cx: &mut TestAppContext) {
         );
     })
     .expect("the tooltip");
+}
+
+#[gpui_kit::test]
+fn the_commit_header_is_two_lines_with_the_time_relative_and_the_date_in_its_name(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            history_identity::commit_row(&proofread_git_comparison(&commits[0])),
+            cx,
+        );
+    })
+    .expect("select the older commit");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Change 0")
+            && window.try_find("proofread-commit-totals").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let attribution = window.find("proofread-commit-attribution");
+        let label = attribution.label().expect("the attribution is named");
+        assert!(
+            label.starts_with("Ada Lovelace · 5 minutes ago"),
+            "the time is relative: {label}"
+        );
+        assert!(
+            label.contains("2027-01-15 08:55"),
+            "the absolute date is in its name: {label}"
+        );
+        let subject = window.find("proofread-commit-subject").bounds();
+        let attribution = attribution.bounds();
+        let target = window.find("proofread-comparison-target").bounds();
+        let totals = window.find("proofread-commit-totals").bounds();
+        assert!(
+            attribution.top() >= subject.bottom() - px(1.),
+            "the facts are on a second line: {attribution:?} under {subject:?}"
+        );
+        for (name, line) in [("target", target), ("totals", totals)] {
+            assert!(
+                (line.top() - attribution.top()).abs() < px(6.),
+                "{name} shares the second line: {line:?} vs {attribution:?}"
+            );
+        }
+        let header = window.find("proofread-commit-metadata").bounds();
+        assert!(
+            header.bottom() - subject.top() < subject.size.height * 3.5,
+            "the header is two text lines tall: {header:?}"
+        );
+    })
+    .expect("the header");
+}
+
+#[gpui_kit::test]
+fn a_merges_review_item_names_the_parent_it_compares_against(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    let row = proofread_git_comparison(&merged.merge);
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find(proofread::identity::parent_choice(
+                &row,
+                &merged.parents()[0].to_string(),
+            ))
+            .is_some()
+    });
+    for (index, parent) in merged.parents().iter().enumerate().take(2) {
+        if index > 0 {
+            cx.update_window(handle, |_, window, cx| {
+                window.click(
+                    proofread::identity::parent_choice(&row, &parent.to_string()),
+                    cx,
+                );
+            })
+            .expect("choose the parent");
+            settle_until(cx, handle, |window, _| {
+                window
+                    .find(proofread::identity::parent_choice(
+                        &row,
+                        &parent.to_string(),
+                    ))
+                    .checked()
+                    == Some(true)
+            });
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-menu", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("proofread-review-preset/commit").label(),
+                Some(format!("This merge against parent {}", index + 1).as_str())
+            );
+        })
+        .expect("the Review menu");
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("close the menu");
+    }
 }

@@ -5612,6 +5612,7 @@ impl Proofread {
                     && !self.menu_default_is_the_continued_review(cx);
                 let commit = description.metadata().id();
                 let review = review_menu::review_menu_button(commit.to_owned(), cx.entity());
+                let hidden_in = self.hiding_refs(commit, cx);
                 render_commit_metadata(
                     description,
                     &state,
@@ -5620,6 +5621,7 @@ impl Proofread {
                         copied,
                         continues,
                         review,
+                        hidden_in,
                     },
                     cx,
                 )
@@ -6500,6 +6502,9 @@ struct CommitCommands {
     continues: bool,
     /// The Review menu's button.
     review: AnyElement,
+    /// The refs that hold the commit when every one of them is hidden from the
+    /// graph: the commit says so, and Show brings them back.
+    hidden_in: Option<Vec<String>>,
 }
 
 /// The metadata band for a commit read from a repository.
@@ -6524,8 +6529,13 @@ fn render_commit_metadata(
         copied,
         continues,
         review,
+        hidden_in,
     } = commands;
     let metadata = description.metadata();
+    let now = proofread_clock::Clock::now(cx);
+    let age = proofread_clock::relative(now, metadata.authored_seconds());
+    let attribution = format!("{} · {age}", metadata.author());
+    let attribution_name = format!("{attribution} · authored {}", metadata.authored_at());
     let theme = cx.theme();
     let target = match state {
         LocalBandState::Ready(baseline) => format!(
@@ -6622,6 +6632,14 @@ fn render_commit_metadata(
                         .min_w_0()
                         .flex_shrink_1()
                         .aria_label(metadata.subject().to_owned())
+                        .truncate()
+                        .tooltip({
+                            let full = metadata.subject().to_owned();
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                    .build(window, cx)
+                            }
+                        })
                         .text_base()
                         .font_medium()
                         .text_color(theme.foreground)
@@ -6685,45 +6703,79 @@ fn render_commit_metadata(
                 }),
         )
         .child(
+            // The facts: who, when, what it is compared against, how much.
+            // The absolute date is in the time's tooltip and name.
             div()
-                .id("proofread-commit-attribution")
-                .test_support()
+                .id("proofread-commit-facts")
+                .flex()
                 .flex_shrink_0()
+                .items_center()
+                .gap_2()
                 .min_w_0()
-                .truncate()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
-                .aria_label(format!(
-                    "{} · {}",
-                    metadata.author(),
-                    metadata.authored_at()
-                ))
-                .child(format!(
-                    "{} · {}",
-                    metadata.author(),
-                    metadata.authored_at()
-                )),
+                .child(
+                    div()
+                        .id("proofread-commit-attribution")
+                        .test_support()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .truncate()
+                        .aria_label(attribution_name.clone())
+                        .tooltip({
+                            let date = format!("Authored {}", metadata.authored_at());
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(date.clone())
+                                    .build(window, cx)
+                            }
+                        })
+                        .child(attribution),
+                )
+                .child(div().flex_shrink_0().child("·"))
+                .child(
+                    div()
+                        .id("proofread-comparison-target")
+                        .role(Role::Label)
+                        .test_support()
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .aria_label(target.clone())
+                        .truncate()
+                        .child(target),
+                )
+                .when_some(totals, |this, totals| {
+                    this.child(div().flex_shrink_0().child("·"))
+                        .child(render_change_totals(totals, cx))
+                })
+                .when_some(hidden_in, |this, refs| {
+                    this.child(div().flex_shrink_0().child("·"))
+                        .child(
+                            div()
+                                .id("proofread-commit-hidden")
+                                .role(Role::Status)
+                                .test_support()
+                                .flex_shrink_0()
+                                .aria_label("Hidden from the graph")
+                                .child("Hidden from the graph"),
+                        )
+                        .child(
+                            Button::new("proofread-commit-show")
+                                .xsmall()
+                                .ghost()
+                                .flex_shrink_0()
+                                .label("Show")
+                                .tooltip("Show the refs that hold this commit in the graph again")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.show_refs(&refs, cx);
+                                })),
+                        )
+                }),
         );
     if !body.is_empty() {
         band = band.child(message_region);
     }
-    band = band.child(
-        div()
-            .id("proofread-comparison-target")
-            .role(Role::Label)
-            .test_support()
-            .flex_shrink_0()
-            .aria_label(target.clone())
-            .truncate()
-            .text_size(proofread_theme::SMALL)
-            .text_color(theme.muted_foreground)
-            .child(target),
-    );
     if description.parents().len() > 1 {
         band = band.child(render_parent_choices(description, state, cx));
-    }
-    if let Some(totals) = totals {
-        band = band.child(render_change_totals(totals, cx));
     }
     band.into_any_element()
 }

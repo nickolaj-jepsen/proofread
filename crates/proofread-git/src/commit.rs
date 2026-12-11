@@ -33,6 +33,7 @@ pub struct CommitMetadata {
     short_id: String,
     author: String,
     authored_at: String,
+    authored_seconds: i64,
     subject: String,
     body: String,
 }
@@ -79,6 +80,12 @@ impl CommitMetadata {
     /// When the commit was authored, in its own timezone.
     pub fn authored_at(&self) -> &str {
         &self.authored_at
+    }
+
+    /// When the commit was authored, in seconds since the Unix epoch, for
+    /// reading its age.
+    pub fn authored_seconds(&self) -> i64 {
+        self.authored_seconds
     }
 
     /// The commit's first message line.
@@ -510,6 +517,7 @@ fn metadata_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> CommitMetadata {
         short_id: short(&oid.to_string()),
         author: author.name().unwrap_or("unknown author").to_owned(),
         authored_at: format_timestamp(when.seconds(), when.offset_minutes()),
+        authored_seconds: when.seconds(),
         subject: message_subject,
         body,
     }

@@ -1336,6 +1336,24 @@ impl Proofread {
         }
     }
 
+    /// Show these hidden refs in the graph again.
+    pub(super) fn show_refs(&mut self, refs: &[String], cx: &mut Context<Self>) {
+        let mut hidden = self.local.read(cx).hidden_refs().clone();
+        let known: Vec<String> = self
+            .local
+            .read(cx)
+            .ref_tips()
+            .iter()
+            .map(|tip| tip.name().to_owned())
+            .collect();
+        for name in refs {
+            hidden.show_name(name, known.iter().map(String::as_str));
+        }
+        self.eye_note = None;
+        self.set_hidden_refs(hidden, cx);
+        cx.notify();
+    }
+
     /// Hide an eye's refs, or show them all again when some or all are hidden. A group
     /// eye records its prefix; one ref's eye records its name.
     pub(super) fn toggle_eye(&mut self, eye: &Eye, cx: &mut Context<Self>) {
