@@ -565,6 +565,9 @@ pub fn open_with_repository(
 /// Open the production window as [`open_with_state`] does, reaching other
 /// hosts through `connector`: a restart brings back a review on another host
 /// through it.
+///
+/// A seam for tests, which pass a connector that runs the helper in process;
+/// the product passes the system's `ssh` through [`launch`].
 pub fn open_with_connector(
     sources: ExtensionSources,
     state: Option<StateStore>,
@@ -577,6 +580,8 @@ pub fn open_with_connector(
 /// Open the production window on the repository at `location`, reaching other
 /// hosts through `connector`, as `proofread ssh://<host>/<path>` does through
 /// the system's `ssh`.
+///
+/// A seam for tests, like [`open_with_connector`].
 pub fn open_with_location(
     sources: ExtensionSources,
     state: Option<StateStore>,

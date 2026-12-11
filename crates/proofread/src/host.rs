@@ -116,6 +116,8 @@ impl RepositoryHost {
         matches!(self, Self::Remote { .. })
     }
 
+    /// `proofread_git::open` of `path` on this host, named as this machine
+    /// knows it (a remote repository's identity carries its host).
     pub(crate) fn open(&self, path: &Path) -> RepositoryOpen {
         self.open_reporting(path, &Setup::quiet())
     }
@@ -131,27 +133,49 @@ impl RepositoryHost {
         }
     }
 
-    /// Open `path` on a thread of its own, saying through the returned
-    /// mailbox when the host is being set up, then how the open went.
+    /// Open `path` on a thread of its own, and wait for how it went.
     ///
     /// Not on the background executor: the first connect to a host, or the
     /// first after an update, installs the helper and holds its thread for as
     /// long as the upload takes, while the executor's threads serve every
-    /// other read.
-    pub(crate) fn open_on_thread(&self, path: PathBuf) -> Mailbox<OpenProgress> {
-        let (sender, mailbox) = mailbox();
+    /// other read. `setting_up` is called when the host is being set up
+    /// first; when it returns false the wait is abandoned and the answer is
+    /// none. A thread that ends without answering, as a panic does, comes to
+    /// [`Self::open_without_answer`].
+    pub(crate) async fn open_on_thread(
+        &self,
+        path: PathBuf,
+        mut setting_up: impl FnMut() -> bool,
+    ) -> Option<RepositoryOpen> {
+        let (sender, progress) = mailbox();
         let host = self.clone();
-        std::thread::spawn(move || {
-            let setting_up = || sender.send(OpenProgress::SettingUp);
-            let opened = host.open_reporting(&path, &Setup::new(&setting_up));
-            sender.send(OpenProgress::Opened(opened));
-        });
-        mailbox
+        let read = path.clone();
+        let started = std::thread::Builder::new()
+            .name("proofread-open-remote".to_owned())
+            .spawn(move || {
+                let setting_up = || sender.send(OpenProgress::SettingUp);
+                let opened = host.open_reporting(&read, &Setup::new(&setting_up));
+                sender.send(OpenProgress::Opened(opened));
+            });
+        // A thread that could not start dropped its sender: the mailbox is
+        // closed, and the open comes to no answer.
+        drop(started);
+        while let Some(message) = progress.next().await {
+            match message {
+                OpenProgress::SettingUp => {
+                    if !setting_up() {
+                        return None;
+                    }
+                }
+                OpenProgress::Opened(opened) => return Some(opened),
+            }
+        }
+        Some(self.open_without_answer(&path))
     }
 
     /// What an open on a thread of its own comes to when the thread ends
     /// without answering, as a panic does.
-    pub(crate) fn open_without_answer(&self, path: &Path) -> proofread_git::RepositoryOpen {
+    fn open_without_answer(&self, path: &Path) -> proofread_git::RepositoryOpen {
         let host = self
             .alias()
             .map_or_else(|| "the host".to_owned(), ToString::to_string);

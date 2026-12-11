@@ -48,7 +48,7 @@ use proofread_review::{ComparisonId, ComparisonTools};
 use proofread_remote_client::{Alias, RemoteHosts};
 use proofread_ui_reader::presentation::ComparisonPresentation;
 
-use crate::host::{OpenProgress, RepositoryHost, RepositoryLocation};
+use crate::host::{RepositoryHost, RepositoryLocation};
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
 
 /// The session's decisions over the Git adapter's own identity and summary.
@@ -440,35 +440,20 @@ impl LocalGit {
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         if host.is_remote() {
-            let ended = host.open_without_answer(&path);
-            let progress = host.open_on_thread(path);
             self.open_task = Some(cx.spawn(async move |this, cx| {
-                while let Some(message) = progress.next().await {
-                    let opened = match message {
-                        OpenProgress::SettingUp => {
-                            let shown = this.update(cx, |this, cx| {
-                                this.setting_up = true;
-                                cx.notify();
-                            });
-                            if shown.is_err() {
-                                return;
-                            }
-                            continue;
-                        }
-                        OpenProgress::Opened(opened) => opened,
-                    };
-                    this.update(cx, |this, cx| {
-                        this.setting_up = false;
-                        this.finish_open(generation, summary_version, opened, None, cx)
+                let opened = host
+                    .open_on_thread(path, || {
+                        this.update(cx, |this, cx| {
+                            this.setting_up = true;
+                            cx.notify();
+                        })
+                        .is_ok()
                     })
-                    .ok();
-                    return;
-                }
-                // The thread ended without an answer, as a panic does: the
-                // status line must not stay.
+                    .await;
+                let Some(opened) = opened else { return };
                 this.update(cx, |this, cx| {
                     this.setting_up = false;
-                    this.finish_open(generation, summary_version, ended, None, cx)
+                    this.finish_open(generation, summary_version, opened, None, cx)
                 })
                 .ok();
             }));
@@ -672,13 +657,13 @@ impl LocalGit {
         Ok(())
     }
 
-    /// Record why a checkout could not even be started, and return the reason.
     /// Say, beside the checkout on screen, that a repository on another host
     /// cannot be checked out yet, and return the reason.
     pub(crate) fn refuse_remote_checkout(&mut self, cx: &mut Context<Self>) -> String {
         self.refuse(crate::host::CHECKOUT_NOT_REMOTE.to_owned(), cx)
     }
 
+    /// Record why a checkout could not even be started, and return the reason.
     fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
         self.session.record_refusal(&reason, shown(&self.state));
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
@@ -1417,7 +1402,7 @@ impl LocalGit {
     ///
     /// It is the identity a catalog read is validated against: two ref scopes of
     /// one checkout share it, so changing scope never invalidates the catalog.
-    fn repository_key(&self) -> Option<String> {
+    fn catalog_key(&self) -> Option<String> {
         self.summary()
             .map(|summary| format!("{}|{}", summary.id(), summary.path().display()))
     }
@@ -1457,7 +1442,7 @@ impl LocalGit {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
             return;
         };
-        let Some(context) = self.repository_key() else {
+        let Some(context) = self.catalog_key() else {
             return;
         };
         if self.catalog_task.is_some() {
@@ -1483,7 +1468,7 @@ impl LocalGit {
         // A read may only describe the repository and checkout still shown. The
         // ref scope is deliberately not part of this check.
         if self.catalog_context.as_deref() != Some(context.as_str())
-            || self.repository_key().as_deref() != Some(context.as_str())
+            || self.catalog_key().as_deref() != Some(context.as_str())
         {
             return;
         }
