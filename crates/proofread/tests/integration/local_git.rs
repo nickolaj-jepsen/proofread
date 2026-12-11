@@ -5385,6 +5385,40 @@ fn the_list_taking_the_keyboard_rings_the_selected_row_and_no_other(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_right_click_on_a_sidebar_row_keeps_the_commit_range(cx: &mut TestAppContext) {
+    let (fixture, commits) = range_fixture();
+    let [_, one, two, three, _] = commits;
+    let handle = open_and_settle(cx, &fixture, 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(range_row(&three), cx);
+        window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
+    })
+    .expect("select a range");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits).len() == 3
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click("proofread-sidebar-ref/refs/heads/main", cx);
+        window.render_frame(cx);
+    })
+    .expect("right-click a sidebar row");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            selected_among(window, &commits),
+            [one, two, three],
+            "the range is still selected"
+        );
+        assert!(
+            window.try_find("proofread-range-review").is_some(),
+            "and its summary is still up"
+        );
+    })
+    .expect("the range outlives the sidebar's menu");
+}
+
+#[gpui_kit::test]
 fn shift_arrows_extend_the_range_and_esc_or_a_plain_click_clears_it(cx: &mut TestAppContext) {
     let (fixture, commits) = range_fixture();
     let [_, one, two, three, four] = commits;

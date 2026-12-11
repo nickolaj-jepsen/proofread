@@ -378,8 +378,8 @@ fn the_sidebar_lists_the_histories_the_repository_can_show(cx: &mut TestAppConte
         );
         assert_eq!(
             window.find("proofread-sidebar-remote/origin").label(),
-            Some("origin · 1 branch"),
-            "a remote is listed with how many branches it holds"
+            Some("origin · 1"),
+            "a remote is listed with how many branches it holds, as a numeral"
         );
         assert!(
             window
@@ -2525,11 +2525,50 @@ fn revealing_a_hidden_ref_shows_it_again_with_a_note(cx: &mut TestAppContext) {
             Some("Hide topic")
         );
         assert_eq!(
-            window.find("proofread-history-eye-note").label(),
-            Some("Showing topic again")
+            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            Some("topic \u{b7} showing again"),
+            "the note sits on the row that was shown again"
+        );
+        assert!(
+            window.try_find("proofread-history-eye-note").is_none(),
+            "no note under the list"
         );
     })
     .expect("the hidden branch is shown again and revealed");
+}
+
+#[gpui_kit::test]
+fn a_hidden_branch_that_its_remote_twin_keeps_in_the_graph_says_so(cx: &mut TestAppContext) {
+    let (fixture, own) = eye_fixture();
+    fixture.cache_remote_ref("topic", own);
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            Some("topic"),
+            "a shown branch says nothing of its twin"
+        );
+    })
+    .expect("topic is shown");
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| {
+        eye_label(window, "refs/heads/topic").as_deref() == Some("Show topic")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-sidebar-ref/refs/heads/topic").label(),
+            Some("topic \u{b7} shown by origin/topic")
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-ref/refs/heads/main").label(),
+            Some("main \u{b7} checked out"),
+            "a branch that is shown has no hint"
+        );
+    })
+    .expect("the hint");
 }
 
 /// Whether an eye is drawn: a hidden eye is still in the tree, for the keyboard
@@ -3118,6 +3157,32 @@ fn tags_are_a_section_with_a_count_an_eye_and_rows_that_reveal(cx: &mut TestAppC
     settle_until(cx, handle, |window| {
         support::is_inspecting(window, "refs/tags/v1") && commit_selected(window, root)
     });
+}
+
+#[gpui_kit::test]
+fn tags_is_a_heading_of_the_same_role_and_level_as_branches(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let branches = window.find("proofread-sidebar-section/branches");
+        let tags = window.find("proofread-sidebar-section/tags");
+        assert_eq!(branches.role(), Some(gpui_kit::Role::Heading));
+        assert_eq!(
+            tags.role(),
+            branches.role(),
+            "Tags is a heading like Branches, not a row that reads as a remote"
+        );
+        assert_eq!(
+            tags.bounds().left(),
+            branches.bounds().left(),
+            "Tags is at the level of Branches, not under a remote"
+        );
+        assert_eq!(tags.bounds().size.width, branches.bounds().size.width);
+        assert_eq!(tags.label(), Some("Tags \u{b7} 1"));
+    })
+    .expect("the headings");
 }
 
 #[gpui_kit::test]

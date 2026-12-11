@@ -3308,6 +3308,48 @@ fn a_right_click_on_a_sidebar_branch_offers_only_that_branches_reviews(cx: &mut 
         ids.iter().any(|id| id == "proofread-review-preset/branch"),
         "{ids:?}"
     );
+    assert!(
+        !ids.iter().any(|id| {
+            id.starts_with("proofread-review-preset/up-to-here")
+                || id.starts_with("proofread-review-preset/to-tip")
+        }),
+        "no \"here\" in a menu that is about a branch: {ids:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_branch_rows_menu_offers_hide_check_out_and_copy_after_its_reviews(
+    cx: &mut TestAppContext,
+) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_until_listing(
+        cx,
+        handle,
+        "proofread-sidebar-branch-command/hide",
+        |window, cx| window.right_click(TOPIC_ROW, cx),
+    );
+    cx.update_window(handle, |_, window, _| {
+        let label = |id: &str| window.find(id.to_owned()).label().map(str::to_owned);
+        assert_eq!(
+            label("proofread-sidebar-branch-command/hide").as_deref(),
+            Some("Hide from graph")
+        );
+        assert_eq!(
+            label("proofread-sidebar-branch-command/check-out").as_deref(),
+            Some("Check out")
+        );
+        assert_eq!(
+            label("proofread-sidebar-branch-command/copy").as_deref(),
+            Some("Copy branch name")
+        );
+        let top = |id: &str| window.find(id.to_owned()).bounds().top();
+        assert!(
+            top("proofread-review-preset/branch") < top("proofread-sidebar-branch-command/hide"),
+            "the reviews come first"
+        );
+    })
+    .expect("the branch commands");
 }
 
 #[gpui_kit::test]
