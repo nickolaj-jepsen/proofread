@@ -5080,6 +5080,11 @@ impl Proofread {
                 let keyboard = this.row_menu_focus.clone();
                 let quiet = this.open_menu.is_some();
                 let menu_target = this.open_menu.as_ref().and_then(|open| open.target.clone());
+                let preview = this
+                    .open_menu
+                    .as_ref()
+                    .map(|open| open.preview.clone())
+                    .unwrap_or_default();
                 let column = this
                     .split
                     .read(cx)
@@ -5107,6 +5112,7 @@ impl Proofread {
                                 .as_ref()
                                 .is_some_and(|chosen| chosen.tints(entry.oid())),
                             menu_target: menu_target.as_deref() == Some(entry.oid()),
+                            previewed: preview.contains(entry.oid()),
                             list_has_keyboard,
                             pulse: pulse.as_ref() == Some(&entry.comparison_id()),
                             on_select: on_select.clone(),

@@ -3132,6 +3132,53 @@ fn saved_review(root: &Path) -> serde_json::Value {
     document["review"].take()
 }
 
+/// Highlighting *New since* tints the commits it would review, and only those.
+#[gpui_kit::test]
+fn highlighting_new_since_tints_the_new_commits(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_writing(cx, handle, &fixture, Some(0));
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t4);
+    let cx = &mut restarted;
+    open_menu_listing(
+        cx,
+        handle,
+        &t4,
+        "Topic four",
+        "proofread-review-preset/since",
+    );
+    let commits = [fixture.t1, fixture.t2, t3];
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("proofread-review-preset/since", cx);
+        window.render_frame(cx);
+    })
+    .expect("highlight New since");
+    cx.run_until_parked();
+    let filled = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            commits
+                .iter()
+                .copied()
+                .filter(|oid| {
+                    let bounds = window.find(commit_row(oid)).bounds();
+                    support::painted::own_fill_of(window, bounds, 1.).is_some()
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("the rows' fills");
+    assert_eq!(filled, [t3], "only the commits after the last review");
+}
+
 /// A branch that was rewritten since the last review has no "on top of": the
 /// scope compares the old head with the tip as they stand, and says why.
 #[gpui_kit::test]

@@ -27,10 +27,12 @@
 //! [`review_menu_button`] draws the header's button over those entries; the
 //! other ways of opening the menu call the same two steps.
 
+use std::collections::HashSet;
+
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
 use proofread_comparison::{ReviewPreset, ReviewShape};
 use proofread_extensions::ForgeBranchPull;
-use proofread_git::{CommitHolding, RefKind, RefTip};
+use proofread_git::{CommitHolding, HistoryEntry, RefKind, RefTip};
 use proofread_ui_repositories::history::RowMenus;
 use proofread_workspace_store::SavedSubject;
 
@@ -131,6 +133,9 @@ pub(super) struct PullFound {
     pub(super) note: PullNote,
     /// The name of the forge that holds it: "GitHub".
     pub(super) provider: String,
+    /// The base and head the row would cover: the branch's fork and the
+    /// pull request's head (the local tip when it did not say).
+    span: Option<(String, String)>,
 }
 
 /// What the menu says of a pull request whose head may not be the local tip.
@@ -197,6 +202,9 @@ pub(super) struct MenuItem {
     /// A muted second line for an item that works but needs a word.
     pub(super) note: Option<String>,
     pub(super) action: Result<Action, String>,
+    /// The base and the head of the commits the item covers when its action
+    /// is not a [`Action::Start`] that says so itself.
+    span: Option<(String, String)>,
 }
 
 /// One entry of the menu.
@@ -247,6 +255,7 @@ impl MenuItem {
             count: None,
             note: None,
             action,
+            span: None,
         }
     }
 
@@ -407,6 +416,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                 count: None,
                 note: None,
                 action: Ok(Action::Branch(branch.name.clone())),
+                span: branch.fork.clone().map(|fork| (fork, branch.tip.clone())),
             }
             .counted(branch.counts.whole);
             if let Some(existing) = existing {
@@ -415,7 +425,16 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             body.push(Entry::Item(whole));
         }
         match pull {
-            PullLook::Found(found) => body.push(Entry::Pull(found.clone())),
+            PullLook::Found(found) => {
+                let mut found = found.clone();
+                found.span = branch.fork.clone().map(|fork| {
+                    (
+                        fork,
+                        found.head.clone().unwrap_or_else(|| branch.tip.clone()),
+                    )
+                });
+                body.push(Entry::Pull(found));
+            }
             PullLook::Looking => body.push(Entry::Slot(LOOKING_FOR_PULL.to_owned())),
             // The slot stays, quiet, so the rows below do not move up when
             // the answer is that there is none.
@@ -559,6 +578,7 @@ fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuIt
         .counted(Some(since.count))
     };
     item.section = section;
+    item.span = Some((since.head.clone(), branch.tip.clone()));
     item
 }
 
@@ -887,9 +907,9 @@ fn choice(
             let row_id = row.id.clone();
             div()
                 .id(gpui_kit::ElementId::Name(row.id.clone().into()))
-                .on_hover(move |hovered, window, _| {
+                .on_hover(move |hovered, window, cx| {
                     if let Some(highlight) = &tracked {
-                        highlight.hover(&row_id, *hovered, window);
+                        highlight.hover(&row_id, *hovered, window, cx);
                     }
                 })
                 .role(Role::MenuItem)
@@ -952,12 +972,13 @@ fn live_menu(
     entries_for: EntriesFor,
     target: Option<String>,
 ) -> PopupMenu {
-    track_open(view, window, cx, target);
+    let generation = track_open(view, window, cx, target);
     // A menu opening asks again where the last look failed; the rebuilds
     // below never do, so a failure is not asked for in a loop.
     view.update(cx, |this, cx| this.forget_failed_pull(cx));
     let entries = entries_for(cx);
     let highlight = Highlight::new(&entries);
+    highlight.owned_by(view, generation);
     watch_keys(&highlight, cx);
     // Whatever the pointer did as the menu opened, the default is what is
     // highlighted: the menu is filled again once it is up, which clears it.
@@ -966,6 +987,7 @@ fn live_menu(
         cx.defer_in(window, move |menu, window, cx| {
             let entries = entries_for(cx);
             highlight.entries(&entries);
+            highlight.preview(cx);
             menu.rebuild(window, cx, |menu, window, _| {
                 sized(
                     fill_tracked(menu, &entries, &view, Some(&highlight)),
@@ -986,6 +1008,7 @@ fn live_menu(
             let entries = entries_for(cx);
             done.set(!waiting_for_answer(&entries));
             highlight.entries(&entries);
+            highlight.preview(cx);
             let view = target.clone();
             let tracked = highlight.clone();
             menu.rebuild(window, cx, move |menu, window, _| {
@@ -1026,6 +1049,11 @@ struct HighlightState {
     /// Whether the keys being heard are the menu's own, putting the highlight
     /// back.
     pressing: bool,
+    /// For each row that reviews a range of commits, its base and head.
+    spans: HashMap<String, (String, String)>,
+    /// The window and the menu this highlight belongs to, so the commits the
+    /// highlighted row covers can be told to the history list.
+    owner: Option<(Entity<Proofread>, u64)>,
 }
 
 impl Highlight {
@@ -1035,6 +1063,8 @@ impl Highlight {
             at: None,
             moved: false,
             pressing: false,
+            spans: HashMap::new(),
+            owner: None,
         })));
         this.entries(entries);
         this
@@ -1052,26 +1082,92 @@ impl Highlight {
                 Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
+        state.spans = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => match &item.action {
+                    Ok(Action::Start(request)) => Some((
+                        item.id(),
+                        (
+                            request.base().id().to_owned(),
+                            request.head().id().to_owned(),
+                        ),
+                    )),
+                    Ok(_) => item.span.clone().map(|span| (item.id(), span)),
+                    Err(_) => None,
+                },
+                Entry::Pull(pull) => pull
+                    .span
+                    .clone()
+                    .map(|span| ("proofread-review-preset/pull".to_owned(), span)),
+                _ => None,
+            })
+            .collect();
         if !state.moved {
             state.at = state.ids.first().cloned();
         }
     }
 
+    /// Say whose menu this is, once it has been opened.
+    fn owned_by(&self, view: &Entity<Proofread>, generation: u64) {
+        self.0.borrow_mut().owner = Some((view.clone(), generation));
+    }
+
     /// The pointer entered or left the row `id`.
-    fn hover(&self, id: &str, hovered: bool, window: &Window) {
-        let mut state = self.0.borrow_mut();
-        if hovered {
-            state.at = Some(id.to_owned());
-            state.moved = true;
-        } else if state.at.as_deref() == Some(id) && !window.last_input_was_keyboard() {
-            state.at = None;
-            state.moved = true;
+    fn hover(&self, id: &str, hovered: bool, window: &Window, cx: &mut App) {
+        {
+            let mut state = self.0.borrow_mut();
+            if hovered {
+                state.at = Some(id.to_owned());
+                state.moved = true;
+            } else if state.at.as_deref() == Some(id) && !window.last_input_was_keyboard() {
+                state.at = None;
+                state.moved = true;
+            }
         }
+        self.preview(cx);
+    }
+
+    /// Tell the history list which commits the highlighted row would review,
+    /// so they take the range's tint while the row is highlighted.
+    fn preview(&self, cx: &mut App) {
+        let (owner, span) = {
+            let state = self.0.borrow();
+            let span = state
+                .at
+                .as_ref()
+                .and_then(|id| state.spans.get(id))
+                .cloned();
+            (state.owner.clone(), span)
+        };
+        let Some((view, generation)) = owner else {
+            return;
+        };
+        view.update(cx, |this, cx| {
+            let covered = span.map_or_else(HashSet::new, |(base, head)| {
+                covered(this.local.read(cx).history_entries(), &base, &head)
+            });
+            if let Some(open) = this
+                .open_menu
+                .as_mut()
+                .filter(|open| open.generation == generation && open.preview != covered)
+            {
+                open.preview = covered;
+                cx.notify();
+            }
+        });
     }
 
     /// An arrow key moved the highlight, as the Kit moves it: down and up,
     /// and round at the ends.
-    fn key(&self, key: &str) {
+    fn key(&self, key: &str, cx: &mut App) {
+        {
+            self.move_by(key);
+        }
+        self.preview(cx);
+    }
+
+    fn move_by(&self, key: &str) {
         let mut state = self.0.borrow_mut();
         let count = state.ids.len();
         if state.pressing || count == 0 || !matches!(key, "up" | "down") {
@@ -1136,8 +1232,8 @@ impl Highlight {
 /// Let `highlight` hear the arrow keys while the menu lives.
 fn watch_keys(highlight: &Highlight, cx: &mut Context<PopupMenu>) {
     let highlight = highlight.clone();
-    cx.observe_keystrokes(move |_, event, _, _| {
-        highlight.key(event.keystroke.key.as_str());
+    cx.observe_keystrokes(move |_, event, _, cx| {
+        highlight.key(event.keystroke.key.as_str(), cx);
     })
     .detach();
 }
@@ -1233,6 +1329,9 @@ pub(super) struct OpenMenu {
     generation: u64,
     /// The commit the menu is about, marked while it is open.
     pub(super) target: Option<String>,
+    /// The full ids of the commits the highlighted item would review: the
+    /// rows that take the range's tint while it is highlighted.
+    pub(super) preview: HashSet<String>,
 }
 
 /// Note that `menu` is open for `target`, and that it is not once it
@@ -1242,11 +1341,15 @@ pub(super) fn track_open(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
     target: Option<String>,
-) {
+) -> u64 {
     let generation = view.update(cx, |this, cx| {
         this.menu_generation += 1;
         let generation = this.menu_generation;
-        this.open_menu = Some(OpenMenu { generation, target });
+        this.open_menu = Some(OpenMenu {
+            generation,
+            target,
+            preview: HashSet::new(),
+        });
         cx.notify();
         generation
     });
@@ -1269,6 +1372,33 @@ pub(super) fn track_open(
             },
         )
         .detach();
+    generation
+}
+
+/// The commits a review from `base` to `head` holds, as far as the history
+/// read shows them: what `head` reaches through its parents that `base`
+/// does not. Read from the rows already loaded, never from the repository.
+pub(super) fn covered(rows: &[HistoryEntry], base: &str, head: &str) -> HashSet<String> {
+    let parents: HashMap<&str, &[String]> =
+        rows.iter().map(|row| (row.oid(), row.parents())).collect();
+    let reach = |from: &str, hidden: &HashSet<String>| {
+        let mut seen = HashSet::new();
+        let mut stack = vec![from.to_owned()];
+        while let Some(oid) = stack.pop() {
+            if hidden.contains(&oid) || !seen.insert(oid.clone()) {
+                continue;
+            }
+            stack.extend(
+                parents
+                    .get(oid.as_str())
+                    .into_iter()
+                    .flat_map(|p| p.iter().cloned()),
+            );
+        }
+        seen
+    };
+    let hidden = reach(base, &HashSet::new());
+    reach(head, &hidden)
 }
 
 /// What was read about one commit, and what it was read from: a different
@@ -1747,6 +1877,7 @@ impl Proofread {
                         head: found.head().map(str::to_owned),
                         note: PullNote::None,
                         provider: String::new(),
+                        span: None,
                     })
                 })
                 .unwrap_or(PullLook::Missing),

@@ -5999,3 +5999,118 @@ fn a_merges_review_item_names_the_parent_it_compares_against(cx: &mut TestAppCon
         .expect("close the menu");
     }
 }
+
+/// `main` with a commit of its own, and `topic` forked from the root with
+/// three commits: the root, `main`'s commit, then `[one, two, three]`.
+fn preview_fixture() -> (Fixture, [git2::Oid; 5]) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Open", &[("base.txt", "base\n")], 1_709_543_520);
+    let main = fixture.commit_on_at("HEAD", "Main moves", &[("m.txt", "m\n")], 1_709_543_580);
+    fixture.branch_at("refs/heads/topic", root);
+    let one = fixture.commit_on_at(
+        "refs/heads/topic",
+        "Topic one",
+        &[("one.txt", "1\n")],
+        1_709_543_640,
+    );
+    let two = fixture.commit_on_at(
+        "refs/heads/topic",
+        "Topic two",
+        &[("two.txt", "2\n")],
+        1_709_543_700,
+    );
+    let three = fixture.commit_on_at(
+        "refs/heads/topic",
+        "Topic three",
+        &[("three.txt", "3\n")],
+        1_709_543_760,
+    );
+    (fixture, [root, main, one, two, three])
+}
+
+/// The rows, among `oids`, that paint a fill of their own.
+fn filled_among(window: &Window, oids: &[git2::Oid]) -> Vec<git2::Oid> {
+    oids.iter()
+        .copied()
+        .filter(|oid| {
+            let bounds = window.find(range_row(oid)).bounds();
+            support::painted::own_fill_of(window, bounds, 1.).is_some()
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_highlighted_menu_item_tints_the_rows_it_would_review_until_the_menu_closes(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, commits) = preview_fixture();
+    let [root, main, one, two, three] = commits;
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 5
+    });
+    // The commit on screen is one the menu does not list, so its own fill is
+    // not mistaken for a tint.
+    cx.update_window(handle, |_, window, cx| window.click(range_row(&root), cx))
+        .expect("show the root");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &[root]) == [root]
+    });
+    // The menu of `two`, once the branch holding it is read.
+    for _ in 0..200 {
+        open_row_menu(cx, handle, range_row(&two));
+        let listed = cx
+            .update_window(handle, |_, window, _| {
+                window
+                    .try_find("proofread-review-preset/up-to-here")
+                    .is_some()
+            })
+            .expect("look at the menu");
+        if listed {
+            break;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close the menu");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let highlight = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.hover(id, cx);
+            window.render_frame(cx);
+        })
+        .expect("highlight the item");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // The menu's own row is marked as the selection; the others that
+            // paint a fill are the item's.
+            filled_among(window, &[main, one, three])
+        })
+        .expect("the rows' fills")
+    };
+    assert_eq!(
+        highlight(cx, "proofread-review-preset/up-to-here"),
+        [one],
+        "up to this commit holds the commit before the one the menu is on"
+    );
+    assert_eq!(
+        highlight(cx, "proofread-review-preset/to-tip"),
+        [three],
+        "this commit to the tip holds the commits after it"
+    );
+    assert_eq!(
+        highlight(cx, "proofread-review-preset/branch"),
+        [one, three],
+        "the whole branch holds its own commits, not the default branch's"
+    );
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("close the menu");
+    settle_until(cx, handle, |window, _| {
+        !menu_open(window) && filled_among(window, &[main, one, three]).is_empty()
+    });
+}

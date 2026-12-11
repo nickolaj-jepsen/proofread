@@ -110,6 +110,9 @@ pub struct RowSelection {
     /// A menu is open on the row: it is marked as the selection is, so the
     /// reviewer sees what the menu is about, until the menu closes.
     pub menu_target: bool,
+    /// The item highlighted in an open menu would review the commit: it takes
+    /// the range's tint, and falls back when the menu closes.
+    pub previewed: bool,
     /// The history list, or a row in it, holds the keyboard: the selected row
     /// then shows the keyboard's place.
     pub list_has_keyboard: bool,
@@ -854,6 +857,7 @@ pub fn commit_row(
         selected,
         in_range,
         menu_target,
+        previewed,
         list_has_keyboard,
         pulse,
         on_select,
@@ -867,7 +871,14 @@ pub fn commit_row(
         .any(|reference| checked_out == Some(reference.name()));
     // A range's nodes are filled as the checkout's is, so the commits it
     // holds read down the graph as well as across the rows.
-    let cell = graph_cell(entry, graph, gutter_lanes, here || in_range, cx, rem);
+    let cell = graph_cell(
+        entry,
+        graph,
+        gutter_lanes,
+        here || in_range || previewed,
+        cx,
+        rem,
+    );
     let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
         .iter()
         .map(|pill| ref_pill(entry, pill, lane, theme, menus, hints.quiet))
@@ -928,12 +939,14 @@ pub fn commit_row(
                     this.border_color(theme.ring)
                 })
         })
-        .when(in_range && !selected && !menu_target, |this| {
-            this.bg(look.range_fill)
-        })
-        .when(!selected && !in_range && !menu_target, |this| {
-            this.hover(|style| style.bg(theme.list_hover))
-        })
+        .when(
+            (in_range || previewed) && !selected && !menu_target,
+            |this| this.bg(look.range_fill),
+        )
+        .when(
+            !selected && !in_range && !previewed && !menu_target,
+            |this| this.hover(|style| style.bg(theme.list_hover)),
+        )
         .relative()
         .when(pulse, |this| {
             this.child(reveal_pulse(theme.ring, &id, cx.reduce_motion()))
