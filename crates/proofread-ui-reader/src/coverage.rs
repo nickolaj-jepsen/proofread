@@ -129,6 +129,32 @@ fn tally(count: &SourceCount) -> String {
     }
 }
 
+/// Feedback for a coverage operation. File-specific feedback travels with its
+/// destination, even when the reader changes selection without a new snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoverageNotice {
+    Review(String),
+    File {
+        file: FileId,
+        message: String,
+        first_unreviewed: Option<FileId>,
+    },
+}
+
+impl CoverageNotice {
+    pub(crate) fn for_file(&self, selected: &FileId) -> Option<(&str, Option<&FileId>)> {
+        match self {
+            Self::Review(message) => Some((message, None)),
+            Self::File {
+                file,
+                message,
+                first_unreviewed,
+            } if file == selected => Some((message, first_unreviewed.as_ref())),
+            Self::File { .. } => None,
+        }
+    }
+}
+
 /// Everything the detail region draws about coverage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoverageView {
@@ -139,7 +165,7 @@ pub struct CoverageView {
     /// very change, so analyzers will not mark them until allowed.
     pub held: HashSet<FileId>,
     pub progress: Option<Progress>,
-    pub notice: Option<String>,
+    pub notice: Option<CoverageNotice>,
     /// The review whose marks these are.
     pub review: Option<ReviewKey>,
 }

@@ -680,9 +680,7 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
         assert_eq!(selected_row(window).as_deref(), Some(&*reviewed(LIB)));
         let notice = label_of(window, "proofread-coverage-notice").unwrap_or_default();
         assert!(
-            notice.contains("No file follows that is not reviewed")
-                && notice.contains("2 earlier files are not reviewed yet")
-                && notice.contains("does not wrap"),
+            notice.contains("2 earlier files are still unreviewed"),
             "{notice}"
         );
         assert!(
@@ -691,6 +689,15 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
         );
     })
     .expect("the end of the list is stated");
+    click_id(cx, handle, "proofread-first-unreviewed");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(selected_row(window).as_deref(), Some(BINARY));
+        assert!(window.try_find("proofread-coverage-notice").is_none());
+        assert!(window.try_find("proofread-first-unreviewed").is_none());
+        assert_eq!(total(window).as_deref(), Some("1 of 3 reviewed · 1 by you"));
+    })
+    .expect("the shortcut goes to the first unreviewed file without moving the old notice");
 }
 
 #[gpui_kit::test]

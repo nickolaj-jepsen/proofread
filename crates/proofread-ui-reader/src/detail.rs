@@ -2733,6 +2733,7 @@ struct HeaderCoverage {
     held: bool,
     /// What the reviewer was last told about this file.
     notice: Option<String>,
+    first_unreviewed: Option<FileId>,
 }
 
 /// One file's header in the diff: its path, what kind of change it is, its
@@ -3068,6 +3069,19 @@ fn coverage_notes(
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.foreground)
                 .child(notice.clone())
+                .into_any_element(),
+        );
+    }
+    if let Some(first) = coverage.first_unreviewed.clone() {
+        let reader = detail.clone();
+        notes.push(
+            Button::new("proofread-first-unreviewed")
+                .xsmall()
+                .outline()
+                .label("Go to first unreviewed file")
+                .on_click(move |_, _, cx| {
+                    reader.update(cx, |detail, cx| detail.select_file(&first, cx));
+                })
                 .into_any_element(),
         );
     }
@@ -3444,12 +3458,24 @@ impl ReviewDetail {
         let view = self.coverage.as_ref().filter(|view| view.mode.is_shown())?;
         let mark = view.marks.get(&file.file)?.clone();
         let selected = index == self.scroll.file();
+        let notice = view
+            .notice
+            .as_ref()
+            .filter(|_| selected)
+            .and_then(|notice| notice.for_file(&file.file));
         Some(HeaderCoverage {
             rule: (selected && view.mode == CoverageMode::Automatic && !mark.is_reviewed())
                 .then(|| self.automatic_rule_note())
                 .flatten(),
             held: view.held.contains(&file.file) && !mark.is_reviewed(),
-            notice: selected.then(|| view.notice.clone()).flatten(),
+            notice: notice.map(|(message, _)| message.to_owned()),
+            first_unreviewed: notice
+                .and_then(|(_, first)| first)
+                .filter(|id| {
+                    self.lists_file(id)
+                        && view.marks.get(id).is_some_and(|mark| !mark.is_reviewed())
+                })
+                .cloned(),
             mark,
         })
     }

@@ -44,8 +44,7 @@ impl Proofread {
     }
 
     fn push_coverage(&mut self, cx: &mut Context<Self>) {
-        let selected = self.detail.read(cx).selected_file_id();
-        let view = self.review.coverage.view(selected.as_ref());
+        let view = self.review.coverage.view();
         self.detail
             .update(cx, |detail, cx| detail.set_coverage(view, cx));
         self.keep_review_record(cx);
@@ -144,7 +143,8 @@ impl Proofread {
             .find(|at| listed[*at] && !is_reviewed(&self.review.coverage, &ids[*at]));
         let earlier = (0..index.min(ids.len()))
             .filter(|at| listed[*at] && !is_reviewed(&self.review.coverage, &ids[*at]))
-            .count();
+            .map(|at| &ids[at])
+            .collect::<Vec<_>>();
         let hidden_unreviewed = (0..ids.len())
             .filter(|at| !listed[*at] && !is_reviewed(&self.review.coverage, &ids[*at]))
             .count();
@@ -167,23 +167,17 @@ impl Proofread {
             None => file.clone(),
         };
         let hidden_note = crate::filters::hidden_unreviewed_phrase(hidden_unreviewed);
-        let text = match earlier {
+        let text = match earlier.len() {
             0 if hidden_unreviewed > 0 => {
                 format!("{lead} No listed file follows that is not reviewed.{hidden_note}")
             }
-            0 => format!(
-                "{lead} No file follows that is not reviewed, and every file is now reviewed."
-            ),
-            1 => format!(
-                "{lead} No file follows that is not reviewed. 1 earlier file is not reviewed yet; \
-                 the list does not wrap.{hidden_note}"
-            ),
-            count => format!(
-                "{lead} No file follows that is not reviewed. {count} earlier files are not \
-                 reviewed yet; the list does not wrap.{hidden_note}"
-            ),
+            0 => "All files reviewed.".to_owned(),
+            1 => format!("1 earlier file is still unreviewed.{hidden_note}"),
+            count => format!("{count} earlier files are still unreviewed.{hidden_note}"),
         };
-        self.review.coverage.say_about(target, text);
+        self.review
+            .coverage
+            .say_at_end(target, text, earlier.first().copied().cloned());
         self.push_coverage(cx);
     }
 

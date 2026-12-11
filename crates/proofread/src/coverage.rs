@@ -22,7 +22,7 @@ use proofread_coverage::{
 };
 use proofread_review::{ComparisonId, FileId, ReviewKey};
 use proofread_review_store::CoverageStore as MarkStore;
-use proofread_ui_reader::coverage::{CoverageView, FileMark, Progress};
+use proofread_ui_reader::coverage::{CoverageNotice, CoverageView, FileMark, Progress};
 use serde::Deserialize;
 
 use crate::review_files;
@@ -116,7 +116,7 @@ pub(crate) struct Coverage {
     /// What the reviewer was last told, and the file it is about: said about a
     /// file it stops being shown once another file is selected, while a
     /// problem with keeping (no file) stays until the next change.
-    notice: Option<(Option<FileId>, String)>,
+    notice: Option<CoverageNotice>,
 }
 
 impl Default for Coverage {
@@ -151,18 +151,22 @@ impl Coverage {
         self.mode
     }
 
-    /// What to tell the reviewer now, given the file they are on.
-    pub(crate) fn notice_for(&self, selected: Option<&FileId>) -> Option<&str> {
-        let (about, text) = self.notice.as_ref()?;
-        about
-            .as_ref()
-            .is_none_or(|file| Some(file) == selected)
-            .then_some(text.as_str())
-    }
-
     /// Say something about `file`, until another file is selected.
     pub(crate) fn say_about(&mut self, file: FileId, notice: impl Into<String>) {
-        self.notice = Some((Some(file), notice.into()));
+        self.say_at_end(file, notice, None);
+    }
+
+    pub(crate) fn say_at_end(
+        &mut self,
+        file: FileId,
+        notice: impl Into<String>,
+        first_unreviewed: Option<FileId>,
+    ) {
+        self.notice = Some(CoverageNotice::File {
+            file,
+            message: notice.into(),
+            first_unreviewed,
+        });
     }
 
     pub(crate) fn scope(&self) -> Option<&ReviewScope> {
@@ -227,8 +231,8 @@ impl Coverage {
         self.mode.is_shown() && self.has_review()
     }
 
-    /// What the detail region should draw, with `selected` being read.
-    pub(crate) fn view(&self, selected: Option<&FileId>) -> Option<CoverageView> {
+    /// What the detail region should draw for the current review.
+    pub(crate) fn view(&self) -> Option<CoverageView> {
         if !self.has_review() {
             return None;
         }
@@ -253,7 +257,7 @@ impl Coverage {
             marks,
             held,
             progress: self.progress(),
-            notice: self.notice_for(selected).map(str::to_owned),
+            notice: self.notice.clone(),
             review: self.scope.as_ref().map(|scope| scope.key.clone()),
         })
     }
@@ -570,8 +574,7 @@ impl Coverage {
         match store.save(record) {
             Ok(()) => true,
             Err(_) => {
-                self.notice = Some((
-                    None,
+                self.notice = Some(CoverageNotice::Review(
                     "Coverage could not be saved on this device, so nothing was changed. \
                      Try again."
                         .to_owned(),
