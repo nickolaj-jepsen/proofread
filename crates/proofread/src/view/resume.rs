@@ -134,6 +134,14 @@ impl Proofread {
         self.review.resume.is_some()
     }
 
+    /// Whether the review being brought back is a pull request's.
+    pub(super) fn is_resuming_pull_request(&self) -> bool {
+        self.review
+            .resume
+            .as_ref()
+            .is_some_and(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
+    }
+
     /// The review on screen as the state file records it.
     ///
     /// While a resumed review has not been shown, the record it was resumed

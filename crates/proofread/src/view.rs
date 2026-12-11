@@ -1012,7 +1012,12 @@ impl Proofread {
     /// review being brought back when there is one, so it reopens with it.
     fn retry_repository(&mut self, cx: &mut Context<Self>) {
         self.remote_sides.forget();
-        if self.is_resuming() {
+        let resuming_pull_request = self.is_resuming_pull_request();
+        let open_failed = matches!(
+            self.local.read(cx).state(),
+            LocalRepositoryState::Failed { .. }
+        );
+        if retries_the_resume(self.is_resuming(), resuming_pull_request, open_failed) {
             self.retry_resume(cx);
         } else {
             self.local.update(cx, |local, cx| local.retry_open(cx));
@@ -6493,5 +6498,26 @@ mod tests {
         assert_eq!(match_ranges("Go to file", "files"), NONE);
         // Byte ranges stay on character boundaries past a wide character.
         assert_eq!(match_ranges("Æble · file", "file"), vec![9..13usize]);
+    }
+}
+
+/// Whether Retry under a repository that could not be opened asks for the
+/// review being brought back rather than the repository: a branch review
+/// reopens its checkout itself, but a pull request's is read from its forge,
+/// so a checkout that failed under one is opened again by itself.
+fn retries_the_resume(resuming: bool, pull_request: bool, open_failed: bool) -> bool {
+    resuming && !(pull_request && open_failed)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retries_the_resume;
+
+    #[test]
+    fn retry_under_a_failed_checkout_of_a_pull_request_opens_the_checkout_again() {
+        assert!(!retries_the_resume(true, true, true));
+        assert!(retries_the_resume(true, true, false), "the forge is asked again");
+        assert!(retries_the_resume(true, false, true), "a branch review reopens it");
+        assert!(!retries_the_resume(false, false, true));
     }
 }
