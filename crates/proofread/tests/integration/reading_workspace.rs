@@ -379,23 +379,56 @@ fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppCo
     .expect("the file list");
 }
 
-/// Open the column's "more" menu and choose its first entry, Commits.
-fn choose_commits_under_more(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+/// Choose Commits on the strip of a branch review.
+fn choose_commits_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("proofread-list-more", cx);
-        window.render_frame(cx);
-        window.within("popup-menu").click(0usize, cx);
+        support::open_list_tab(window, cx, 3);
         window.render_frame(cx);
     })
-    .expect("choose Commits under more");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("popup-menu").is_none()
-    });
+    .expect("choose the Commits tab");
 }
 
 #[gpui_kit::test]
-fn the_features_commits_are_under_more_and_open_on_their_own(cx: &mut TestAppContext) {
+fn a_branch_review_lists_commits_as_a_tab_with_its_count(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .find_all_by_label("Commits · 1")
+                .iter()
+                .any(|tab| tab.visible()),
+            "the strip has Commits with the one commit the feature adds"
+        );
+        assert_eq!(
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: plugin runs"),
+            "Commits has left the more menu"
+        );
+    })
+    .expect("the strip of a branch review");
+}
+
+#[gpui_kit::test]
+fn the_selected_file_row_has_no_bar_beside_it_in_either_state(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        click_selected_row(window, cx);
+        assert!(
+            !selected_row_has_focus_bar(window),
+            "the keyboard is the ring, not a bar down the row's edge"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!selected_row_has_focus_bar(window));
+    })
+    .expect("look beside the selected row");
+}
+
+#[gpui_kit::test]
+fn the_features_commits_are_a_tab_and_open_on_their_own(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     let commit_row = format!(
@@ -406,8 +439,8 @@ fn the_features_commits_are_under_more_and_open_on_their_own(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits, plugin runs"),
-            "the commits and the plugin runs are offered by name under more"
+            Some("More: plugin runs"),
+            "the plugin runs are offered by name under more; the commits are a tab"
         );
         assert!(
             window.try_find("proofread-branch-commits-toggle").is_none(),
@@ -420,7 +453,7 @@ fn the_features_commits_are_under_more_and_open_on_their_own(cx: &mut TestAppCon
     })
     .expect("the column offers Commits");
 
-    choose_commits_under_more(cx, handle);
+    choose_commits_tab(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         assert!(
             window
@@ -2077,13 +2110,13 @@ fn no_region_is_framed_and_the_keyboard_shows_where_it_is_inside_the_region(
             "no frame round the diff"
         );
         assert!(
-            selected_row_has_focus_bar(window),
+            selected_row_shows_keyboard(window),
             "the list with the keyboard shows it on its selected row"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(
-            !selected_row_has_focus_bar(window),
+            !selected_row_shows_keyboard(window),
             "Enter takes the keyboard from the list's row"
         );
         assert!(!framed(window, "proofread-main-area"));
@@ -2092,7 +2125,7 @@ fn no_region_is_framed_and_the_keyboard_shows_where_it_is_inside_the_region(
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
-            selected_row_has_focus_bar(window),
+            selected_row_shows_keyboard(window),
             "Esc gives it back to the list"
         );
         assert!(!framed(window, "proofread-list-column"));
@@ -2161,6 +2194,25 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
     .expect("tab through the window");
 }
 
+/// Whether the selected row shows the keyboard as a ring: a hairline of the
+/// focus role round the whole row, in enough contrast with what is behind it,
+/// and no bar down its leading edge.
+fn selected_row_shows_keyboard(window: &Window) -> bool {
+    let row = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .find(|row| row.selected() == Some(true) && row.visible())
+        .expect("a selected row")
+        .bounds();
+    painted::outlines_around(window, row, 1.5)
+        .iter()
+        .any(|outline| {
+            outline.thickness >= 1.
+                && painted::contrast(outline.color, outline.backdrop) >= FOCUS_MIN_CONTRAST
+        })
+        && !selected_row_has_focus_bar(window)
+}
+
 /// Whether the selected row carries a solid bar down its leading edge, at
 /// least 3px wide, in strong contrast with the row's own surface.
 fn selected_row_has_focus_bar(window: &Window) -> bool {
@@ -2208,13 +2260,13 @@ fn the_selected_file_looks_different_when_the_list_has_the_keyboard_than_when_it
     cx.update_window(handle, |_, window, cx| {
         click_selected_row(window, cx);
         assert!(
-            selected_row_has_focus_bar(window),
-            "with the keyboard in the list the selected row carries a bar"
+            selected_row_shows_keyboard(window),
+            "with the keyboard in the list the selected row carries a ring"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(
-            !selected_row_has_focus_bar(window),
+            !selected_row_shows_keyboard(window),
             "with the keyboard in the diff the same row shows no bar: it is selected, not live"
         );
         assert_eq!(
@@ -2326,7 +2378,7 @@ fn a_dialog_is_edged_by_a_hairline_and_the_keyboard_goes_back_when_it_closes(
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_none());
         assert!(
-            selected_row_has_focus_bar(window),
+            selected_row_shows_keyboard(window),
             "closing it returns the keyboard to the list's selected row"
         );
     })

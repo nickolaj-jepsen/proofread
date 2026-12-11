@@ -32,7 +32,7 @@ use crate::identity;
 /// The virtualized list is told this height for every row, and the row is
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.5;
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
 
 /// The height of a row with nothing to say beyond its name, in rems.
 pub(crate) const ROW_PLAIN_HEIGHT_REMS: f32 = 1.75;
@@ -568,18 +568,13 @@ pub fn file_row(
                 .text_color(theme.foreground)
         })
         // The selected row is the one the keys act on only while the list has
-        // the keyboard, and then it says so with a solid bar down its leading
-        // edge and a bolder name; otherwise it is only the file on show.
+        // the keyboard, and then it says so with a one-pixel inset in the focus
+        // role and a bolder name; otherwise it is only the file on show. The
+        // inset is reserved on every row, so taking the keys moves nothing.
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
         .when(selected && keyboard, |this| {
-            this.font_semibold().child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w_1()
-                    .bg(theme.ring),
-            )
+            this.font_semibold().border_color(theme.ring)
         })
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
@@ -622,6 +617,8 @@ pub fn file_row(
                                 "proofread-file-note/{}",
                                 entry.id.as_str()
                             )))
+                            // The extra-small gap between the two lines.
+                            .mt(rems(2. / 12.))
                             .role(Role::Label)
                             .test_support()
                             .aria_label(note.clone())
@@ -663,7 +660,13 @@ pub fn file_row(
                     .aria_label(name)
                     .flex_shrink_0()
                     .text_size(proofread_theme::SMALL)
-                    .text_color(theme.primary)
+                    // Only what needs another look is drawn in the attention
+                    // colour; a plain change is neutral.
+                    .text_color(if matches!(mark, Some(FileMark::Earlier { .. })) {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
                     .child(text),
             )
         })

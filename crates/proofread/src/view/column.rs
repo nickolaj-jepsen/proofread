@@ -29,7 +29,8 @@ pub(super) enum ColumnTab {
     Findings,
     /// The forge's threads on the review.
     Threads,
-    /// The review's description and commits, under "more".
+    /// The review's description and commits: a tab of a local branch review,
+    /// and under "more" for the rest.
     Commits,
     /// The analyzers the loaded plugins provide and the runs kept with the
     /// review, under "more".
@@ -134,8 +135,10 @@ pub(super) struct MoreEntry {
 impl Proofread {
     /// The column's tabs as the review on screen has them.
     fn tab_entries(&self, cx: &App) -> Vec<TabEntry> {
+        let commits = self.commits_on_strip();
         ColumnTab::STRIP
             .into_iter()
+            .chain(commits.then_some(ColumnTab::Commits))
             .map(|tab| TabEntry {
                 tab,
                 count: self.tab_count_of(tab, cx),
@@ -160,20 +163,33 @@ impl Proofread {
                 // A review with no forge has no threads.
                 None => Some(0),
             },
-            ColumnTab::Commits | ColumnTab::PluginRuns => None,
+            ColumnTab::Commits => self
+                .review
+                .branch
+                .as_ref()
+                .and_then(|branch| branch.ready_comparison())
+                .map(|ready| ready.commits().len()),
+            ColumnTab::PluginRuns => None,
         }
+    }
+
+    /// Whether Commits is a tab of the strip: in a local branch review it is,
+    /// and a pull request keeps it under "more".
+    fn commits_on_strip(&self) -> bool {
+        self.review.branch.is_some()
     }
 
     /// The views the "more" menu opens in the column.
     pub(super) fn more_entries(&self) -> Vec<MoreEntry> {
-        vec![
-            MoreEntry {
-                tab: ColumnTab::Commits,
-            },
-            MoreEntry {
+        let commits = (!self.commits_on_strip()).then_some(MoreEntry {
+            tab: ColumnTab::Commits,
+        });
+        commits
+            .into_iter()
+            .chain([MoreEntry {
                 tab: ColumnTab::PluginRuns,
-            },
-        ]
+            }])
+            .collect()
     }
 
     /// Open one view in the column, and say so to the state file.

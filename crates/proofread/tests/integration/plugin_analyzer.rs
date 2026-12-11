@@ -931,7 +931,7 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits, plugin runs. 1 plugin run running"),
+            Some("More: plugin runs. 1 plugin run running"),
             "the menu shows from the Files tab that a run is going"
         );
     })
@@ -3602,7 +3602,7 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits, plugin runs")
+            Some("More: plugin runs")
         );
         assert!(window.try_find("proofread-list-more-mark").is_none());
     })
@@ -3614,7 +3614,7 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits, plugin runs. 1 plugin run running"),
+            Some("More: plugin runs. 1 plugin run running"),
             "the menu says in words that a run is going"
         );
         assert_eq!(
@@ -3632,7 +3632,7 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
     toggle_hold(cx, handle);
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-list-more").as_deref()
-            == Some("More: commits, plugin runs. 1 plugin run result not seen")
+            == Some("More: plugin runs. 1 plugin run result not seen")
     });
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
@@ -3663,7 +3663,7 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
         );
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits, plugin runs")
+            Some("More: plugin runs")
         );
         assert!(window.try_find("proofread-list-more-mark").is_none());
     })
@@ -3679,7 +3679,7 @@ fn the_more_menu_opens_the_view_and_a_failure_in_it_is_an_alert(cx: &mut TestApp
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-more", cx);
         window.render_frame(cx);
-        window.within("popup-menu").click(1usize, cx);
+        window.within("popup-menu").click(0usize, cx);
         window.render_frame(cx);
     })
     .unwrap();

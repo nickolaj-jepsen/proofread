@@ -257,7 +257,14 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             "the description is within reach, not in the default view"
         );
         // The description and the commits are Commits under the column's more
-        // menu.
+        // menu; only a local branch review has them as a tab.
+        assert!(
+            window
+                .find_all_by_label("Commits")
+                .iter()
+                .all(|tab| !tab.visible()),
+            "a pull request's strip has no Commits tab"
+        );
         window.click("proofread-list-more", cx);
         window.render_frame(cx);
         window.within("popup-menu").click(0usize, cx);
