@@ -2380,6 +2380,20 @@ fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     let id = id.to_owned();
     cx.update_window(handle, move |_, window, cx| {
         window.render_frame(cx);
+        // An eye is drawn while its row is under the pointer: move there first.
+        if let Some(key) = id.strip_prefix("proofread-sidebar-eye/") {
+            let row = if matches!(key, "branches" | "remotes" | "tags") {
+                format!("proofread-sidebar-section/{key}")
+            } else if key.ends_with('/') && key.starts_with("refs/heads/") {
+                format!("proofread-sidebar-folder/{key}")
+            } else {
+                format!("proofread-sidebar-ref/{key}")
+            };
+            if window.try_find(row.clone()).is_some() {
+                window.hover(row, cx);
+                window.render_frame(cx);
+            }
+        }
         window.click(id.clone(), cx);
     })
     .expect("click");
@@ -2516,6 +2530,199 @@ fn revealing_a_hidden_ref_shows_it_again_with_a_note(cx: &mut TestAppContext) {
         );
     })
     .expect("the hidden branch is shown again and revealed");
+}
+
+/// Whether an eye is drawn: a hidden eye is still in the tree, for the keyboard
+/// and for assistive tools, but not painted.
+fn eye_drawn(window: &gpui_kit::Window, key: &str) -> bool {
+    window
+        .try_find(format!("proofread-sidebar-eye/{key}"))
+        .is_some_and(|eye| eye.visible())
+}
+
+fn hover(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    let id = id.to_owned();
+    cx.update_window(handle, move |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(id.clone(), cx);
+        window.render_frame(cx);
+    })
+    .expect("hover");
+}
+
+#[gpui_kit::test]
+fn a_shown_ref_has_its_eye_drawn_only_while_its_row_is_hovered_or_focused(cx: &mut TestAppContext) {
+    let (fixture, _own) = eye_fixture();
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| row_count(window) == 4);
+    cx.update_window(handle, |_, window, _| {
+        for key in ["refs/heads/topic", "refs/heads/main", "branches", "remotes"] {
+            assert!(
+                !eye_drawn(window, key),
+                "{key}: a shown ref's eye is not drawn at rest"
+            );
+        }
+    })
+    .expect("no eye at rest");
+
+    hover(cx, handle, "proofread-sidebar-ref/refs/heads/topic");
+    cx.update_window(handle, |_, window, _| {
+        assert!(eye_drawn(window, "refs/heads/topic"), "hover draws the eye");
+        assert!(
+            !eye_drawn(window, "refs/heads/main"),
+            "only the hovered row's eye is drawn"
+        );
+    })
+    .expect("hovered eye");
+
+    hover(cx, handle, "proofread-sidebar-ref/refs/heads/main");
+    cx.update_window(handle, |_, window, _| {
+        assert!(!eye_drawn(window, "refs/heads/topic"), "leaving hides it");
+        assert!(eye_drawn(window, "refs/heads/main"));
+    })
+    .expect("the eye follows the pointer");
+
+    // The keyboard cursor draws it too: Shift-Tab to the sidebar, Down to the
+    // second row (topic).
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("proofread-titlebar-repository", cx);
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert!(
+            eye_drawn(window, "refs/heads/topic"),
+            "the row under the keyboard cursor draws its eye"
+        );
+    })
+    .expect("focused eye");
+
+    // A hidden ref keeps its eye drawn, so what is hidden can be seen.
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    hover(cx, handle, "proofread-sidebar-ref/refs/heads/main");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            eye_drawn(window, "refs/heads/topic"),
+            "a hidden ref's eye is always drawn"
+        );
+    })
+    .expect("hidden eye stays");
+}
+
+#[gpui_kit::test]
+fn a_heading_whose_refs_are_some_hidden_reads_mixed_and_a_click_shows_all(cx: &mut TestAppContext) {
+    let (fixture, _own) = eye_fixture();
+    {
+        let commit = fixture
+            .repository
+            .revparse_single("refs/heads/main")
+            .expect("main")
+            .peel_to_commit()
+            .expect("a commit");
+        for name in ["b1", "b2", "b3", "b4", "b5"] {
+            fixture
+                .repository
+                .branch(name, &commit, false)
+                .expect("a branch");
+        }
+    }
+    let handle = open_proofread(cx);
+    open_eye_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/b5")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let eye = window.find("proofread-sidebar-eye/branches");
+        assert_eq!(eye.checked(), Some(true), "every branch is shown");
+        assert_eq!(eye.indeterminate(), Some(false));
+    })
+    .expect("all shown");
+
+    for name in ["topic", "b1", "b2", "b3", "b4", "b5"] {
+        hover(
+            cx,
+            handle,
+            &format!("proofread-sidebar-ref/refs/heads/{name}"),
+        );
+        click(
+            cx,
+            handle,
+            &format!("proofread-sidebar-eye/refs/heads/{name}"),
+        );
+    }
+    settle_until(cx, handle, |window| {
+        eye_label(window, "refs/heads/b5").as_deref() == Some("Show b5")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let eye = window.find("proofread-sidebar-eye/branches");
+        assert_eq!(eye.indeterminate(), Some(true), "6 of 7 hidden is mixed");
+        assert_eq!(eye.checked(), Some(false));
+        assert!(eye_drawn(window, "branches"), "a mixed eye is always drawn");
+    })
+    .expect("mixed");
+
+    hover(cx, handle, "proofread-sidebar-section/branches");
+    click(cx, handle, "proofread-sidebar-eye/branches");
+    settle_until(cx, handle, |window| {
+        eye_label(window, "refs/heads/b5").as_deref() == Some("Hide b5")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let eye = window.find("proofread-sidebar-eye/branches");
+        assert_eq!(eye.checked(), Some(true), "one click shows all");
+        assert_eq!(eye.indeterminate(), Some(false));
+    })
+    .expect("all shown again");
+}
+
+/// The sidebar never paints a selection fill: the commit list holds the one
+/// selected row, and the sidebar says where it came from in text alone.
+#[gpui_kit::test]
+fn the_revealed_row_and_this_window_carry_no_selection_fill_in_both_themes(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+    click(cx, handle, "proofread-sidebar-ref/refs/heads/topic");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/heads/topic")
+    });
+    let this_window = format!("proofread-sidebar-worktree/{}", fixture.display_name());
+    for dark in [false, true] {
+        cx.update(|cx| {
+            let appearance = if dark {
+                gpui_kit::WindowAppearance::Dark
+            } else {
+                gpui_kit::WindowAppearance::Light
+            };
+            gpui_kit::component::Theme::change(appearance, None, cx);
+        });
+        hover(cx, handle, "proofread-titlebar-repository");
+        cx.update_window(handle, |_, window, cx| {
+            let theme = if dark { "dark" } else { "light" };
+            let active = gpui_kit::component::Theme::global(cx).list_active;
+            for id in [
+                "proofread-sidebar-ref/refs/heads/topic".to_owned(),
+                this_window.clone(),
+            ] {
+                let row = window.find(id.clone());
+                assert_eq!(row.selected(), Some(true), "{id} is still named selected");
+                let bounds = row.bounds();
+                let painted = support::painted::own_fill_of(window, bounds, 1.5);
+                if let Some(fill) = painted {
+                    let distance = support::painted::oklab_distance(fill, active);
+                    assert!(
+                        distance > 0.05,
+                        "{theme}: {id} paints the selection fill {fill:?} ({active:?})"
+                    );
+                }
+            }
+        })
+        .expect("paint the sidebar");
+    }
 }
 
 /// The application state of one test: the workspace file and the plugin
@@ -2717,6 +2924,9 @@ fn an_eye_toggled_while_a_reveal_is_paging_keeps_the_reveal_on_the_new_graph(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("proofread-sidebar-ref/refs/heads/legacy", cx);
+        // The eye is drawn while its row has the pointer.
+        window.hover("proofread-sidebar-ref/refs/heads/topic", cx);
+        window.render_frame(cx);
         window.click("proofread-sidebar-eye/refs/heads/topic", cx);
     })
     .expect("reveal, then hide topic");

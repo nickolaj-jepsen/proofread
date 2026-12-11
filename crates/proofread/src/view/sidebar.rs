@@ -61,6 +61,8 @@ pub(super) struct SidebarState {
     pub(super) focus: FocusHandle,
     /// The row the keyboard cursor is on, by id.
     cursor: Option<String>,
+    /// The row or heading under the pointer, by id: its eye is drawn.
+    hovered: Option<String>,
     /// Held by the cursor's branch row, so the menu key can put the keyboard
     /// in the row and open its Review menu there.
     menu_focus: FocusHandle,
@@ -80,6 +82,7 @@ impl SidebarState {
             width_rem: crate::SIDEBAR_INITIAL_WIDTH.0,
             focus,
             cursor: None,
+            hovered: None,
             menu_focus,
             opened_remotes: BTreeSet::new(),
             closed_folders: BTreeMap::new(),
@@ -102,6 +105,9 @@ pub(super) struct Eye {
     pub(super) group: Option<String>,
     /// Whether any of them is shown.
     pub(super) open: bool,
+    /// How many of them are hidden while others are shown: the eye is neither
+    /// open nor closed, and a click shows them all.
+    pub(super) mixed: Option<usize>,
 }
 
 impl Eye {
@@ -112,12 +118,14 @@ impl Eye {
         hidden: &HiddenRefs,
     ) -> Self {
         let open = refs.iter().any(|name| !hidden.contains(name));
+        let hidden_count = refs.iter().filter(|name| hidden.contains(name)).count();
         Self {
             key: key.into(),
             names: names.into(),
             refs,
             group: None,
             open,
+            mixed: (open && hidden_count > 0).then_some(hidden_count),
         }
     }
 
@@ -128,7 +136,14 @@ impl Eye {
     }
 
     fn label(&self) -> String {
-        format!("{} {}", if self.open { "Hide" } else { "Show" }, self.names)
+        let shows = self.mixed.is_some() || !self.open;
+        format!("{} {}", if shows { "Show" } else { "Hide" }, self.names)
+    }
+
+    /// Whether the eye is drawn without the pointer or the keyboard on its row:
+    /// what is hidden, wholly or in part, can always be seen and undone.
+    fn always_drawn(&self) -> bool {
+        !self.open || self.mixed.is_some()
     }
 }
 
@@ -653,13 +668,18 @@ impl Proofread {
             list = match entry {
                 Entry::Heading(title, count, eye) => {
                     let is_repository = title == "Repository";
-                    let eye = eye.map(|eye| self.render_eye(eye, cx));
+                    let section_id = format!("proofread-sidebar-section/{}", title.to_lowercase());
+                    let drawn = eye.as_ref().is_some_and(|eye| {
+                        eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
+                    });
+                    let eye = eye.map(|eye| self.render_eye(eye, drawn, cx));
+                    let hover_id = section_id.clone();
                     list.child(
                         div()
-                            .id(format!(
-                                "proofread-sidebar-section/{}",
-                                title.to_lowercase()
-                            ))
+                            .id(section_id)
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                this.set_sidebar_hover(&hover_id, *hovered, cx)
+                            }))
                             .test_support()
                             .aria_label(match count {
                                 Some(count) => format!("{title} · {count}"),
@@ -689,7 +709,7 @@ impl Proofread {
                                             .min_w_0()
                                             .truncate()
                                             .font_normal()
-                                            .child(head),
+                                            .child(head.replacen("branch ", "", 1)),
                                     )
                                 })
                             })
@@ -766,34 +786,65 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// An eye: always drawn, so what is hidden can be seen and undone, and the
-    /// row's own key (H) does the same from the keyboard.
-    fn render_eye(&self, eye: Eye, cx: &mut Context<Self>) -> AnyElement {
+    /// An eye. One that hides something is always drawn, so what is hidden can
+    /// be seen and undone; one on a shown ref is drawn while its row has the
+    /// pointer or the keyboard, and keeps its place in between. The row's own
+    /// key (H) does the same from the keyboard.
+    fn render_eye(&self, eye: Eye, drawn: bool, cx: &mut Context<Self>) -> AnyElement {
         let label = eye.label();
         let target = eye.clone();
-        Button::new(format!("proofread-sidebar-eye/{}", eye.key))
-            .icon(Icon::new(if eye.open {
-                IconName::Eye
-            } else {
-                IconName::EyeOff
-            }))
-            .xsmall()
-            .ghost()
+        let toggled = match eye.mixed {
+            Some(_) => gpui_kit::Toggled::Mixed,
+            None if eye.open => gpui_kit::Toggled::True,
+            None => gpui_kit::Toggled::False,
+        };
+        let tooltip = match eye.mixed {
+            Some(hidden) => format!("{label} · {hidden} hidden"),
+            None => label.clone(),
+        };
+        // The wrapper is the eye for assistive tools, since a Button can say
+        // pressed or not but not mixed; the button inside is its look, its
+        // tooltip and its click.
+        div()
+            .id(format!("proofread-sidebar-eye/{}", eye.key))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_toggled(toggled)
             .flex_shrink_0()
-            .tab_stop(false)
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                // The eye is not the row: it never reveals.
-                cx.stop_propagation();
-                this.toggle_eye(&target, cx);
-            }))
+            .when(!drawn, |this| this.invisible())
+            .child(
+                Button::new(format!("proofread-sidebar-eye-button/{}", eye.key))
+                    .icon(Icon::new(if eye.open {
+                        IconName::Eye
+                    } else {
+                        IconName::EyeOff
+                    }))
+                    .when_some(eye.mixed, |this, hidden| {
+                        this.label(format!("{hidden} hidden"))
+                    })
+                    .xsmall()
+                    .ghost()
+                    .tab_stop(false)
+                    .when(!drawn, |this| this.invisible())
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // The eye is not the row: it never reveals.
+                        cx.stop_propagation();
+                        this.toggle_eye(&target, cx);
+                    })),
+            )
             .into_any_element()
     }
 
     fn render_sidebar_row(&self, row: Row, is_cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let shown = row.eye.as_ref().is_none_or(|eye| eye.open);
-        let eye = row.eye.clone().map(|eye| self.render_eye(eye, cx));
+        let drawn = row.eye.as_ref().is_some_and(|eye| {
+            eye.always_drawn()
+                || is_cursor
+                || self.sidebar.hovered.as_deref() == Some(row.id.as_str())
+        });
+        let eye = row.eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
         let theme = cx.theme();
         let selected = row.selected;
         let label = match (&row.detail, &row.second_line) {
@@ -818,6 +869,7 @@ impl Proofread {
         let two_lines = row.second_line.is_some();
         let action = row.action.clone();
         let id = row.id.clone();
+        let id_for_hover = row.id.clone();
         let menu_focus = self.sidebar.menu_focus.clone();
         let row = div()
             .id(row.id.clone())
@@ -843,10 +895,9 @@ impl Proofread {
             } else {
                 theme.muted_foreground
             })
-            .when(selected, |this| this.bg(theme.list_active))
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(theme.list_hover))
-            })
+            // The sidebar names where the commit list is looking in text alone
+            // (a semibold label): the one selection fill is the commit row's.
+            .hover(|style| style.bg(theme.list_hover))
             .when_some(row.expanded, |this, open| {
                 this.child(
                     Icon::new(if open {
@@ -869,7 +920,7 @@ impl Proofread {
                             .min_w_0()
                             .truncate()
                             .text_base()
-                            .when(selected, |this| this.font_medium())
+                            .when(selected, |this| this.font_semibold())
                             .child(row.label),
                     )
                     .when_some(row.second_line, |this, second| {
@@ -907,25 +958,33 @@ impl Proofread {
                 this.sidebar.cursor = Some(id.clone());
                 this.apply_sidebar_action(&action, cx);
             }));
+        let view = cx.entity();
+        let hover_id = id_for_hover;
+        let hover = (
+            view.clone(),
+            menu.as_ref().map(|(commit, _)| commit.clone()),
+        );
+        let row = row.on_hover(
+            move |hovered: &bool, _: &mut Window, cx: &mut gpui_kit::App| {
+                let (view, commit) = hover.clone();
+                view.update(cx, |this, cx| {
+                    this.set_sidebar_hover(&hover_id, *hovered, cx);
+                    if let Some(commit) = commit.filter(|_| *hovered) {
+                        this.prepare_review_menu(&commit, cx);
+                    }
+                });
+            },
+        );
         let Some((commit, name)) = menu else {
             return row.into_any_element();
         };
-        let view = cx.entity();
-        let hover = (view.clone(), commit.clone());
-        row.on_hover(
-            move |hovered: &bool, _: &mut Window, cx: &mut gpui_kit::App| {
-                if *hovered {
-                    let (view, commit) = hover.clone();
-                    view.update(cx, |this, cx| this.prepare_review_menu(&commit, cx));
-                }
-            },
-        )
-        .when(is_cursor, |this| this.track_focus(&menu_focus))
-        .context_menu(move |menu, _, cx| {
-            let entries = view.update(cx, |this, cx| this.menu_entries(&commit, Some(&name), cx));
-            super::review_menu::fill_menu(menu, &entries, &view)
-        })
-        .into_any_element()
+        row.when(is_cursor, |this| this.track_focus(&menu_focus))
+            .context_menu(move |menu, _, cx| {
+                let entries =
+                    view.update(cx, |this, cx| this.menu_entries(&commit, Some(&name), cx));
+                super::review_menu::fill_menu(menu, &entries, &view)
+            })
+            .into_any_element()
     }
 
     fn sidebar_rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
@@ -1151,11 +1210,21 @@ impl Proofread {
         self.inspect_ref_tip(tip, cx);
     }
 
-    /// Hide an eye's refs, or show them all again when all are hidden. A group
+    /// Note which row or heading has the pointer, so only its eye is drawn.
+    fn set_sidebar_hover(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
+        let now = hovered.then(|| id.to_owned());
+        if (hovered || self.sidebar.hovered.as_deref() == Some(id)) && self.sidebar.hovered != now {
+            self.sidebar.hovered = now;
+            cx.notify();
+        }
+    }
+
+    /// Hide an eye's refs, or show them all again when some or all are hidden. A group
     /// eye records its prefix; one ref's eye records its name.
     pub(super) fn toggle_eye(&mut self, eye: &Eye, cx: &mut Context<Self>) {
         let mut hidden = self.local.read(cx).hidden_refs().clone();
-        if eye.refs.iter().any(|name| !hidden.contains(name)) {
+        // A mixed eye shows what is hidden; one that is wholly open hides all.
+        if eye.mixed.is_none() && eye.refs.iter().any(|name| !hidden.contains(name)) {
             match &eye.group {
                 Some(prefix) => hidden.hide_prefix(prefix),
                 None => eye.refs.iter().for_each(|name| hidden.hide_name(name)),
