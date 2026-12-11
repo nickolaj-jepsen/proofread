@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_git::{
@@ -12,7 +13,8 @@ use proofread_git::{
 };
 use proofread_remote_protocol::{Answer, Request};
 
-use crate::{Alias, Connection, Connector};
+use crate::connection::CallFailure;
+use crate::{Alias, Connection, Connector, Deadlines};
 
 /// The most commits a host may claim its history holds: the total sizes a
 /// list, so a peer's made-up count must not size it.
@@ -20,38 +22,64 @@ const MAX_HISTORY_TOTAL: usize = 10_000_000;
 
 /// One connection per host, started on the first read and shared by every
 /// read after it. A connection that has closed is started again by the next
-/// read.
+/// read, and a read that finds its connection lost on the way is asked once
+/// more on a new one: every read is safe to repeat.
 ///
-/// Each read blocks its thread until the helper answers, so callers make them
-/// off the UI thread, as they make local reads.
+/// Each host is connected under its own lock, so a host that hangs while
+/// connecting holds up only its own reads.
+///
+/// Each read blocks its thread until the helper answers or its deadline
+/// passes, so callers make them off the UI thread, as they make local reads.
 pub struct RemoteHosts {
     connector: Arc<dyn Connector>,
-    connections: Mutex<HashMap<Alias, Arc<Connection>>>,
+    deadlines: Deadlines,
+    connections: Mutex<HashMap<Alias, Arc<Slot>>>,
 }
 
+/// One host's connection, while it has one.
+type Slot = Mutex<Option<Arc<Connection>>>;
+
 impl RemoteHosts {
-    /// Reach hosts through `connector`.
+    /// Reach hosts through `connector`, with the default [`Deadlines`].
     pub fn new(connector: Arc<dyn Connector>) -> Self {
         Self {
             connector,
+            deadlines: Deadlines::default(),
             connections: Mutex::new(HashMap::new()),
         }
     }
 
+    /// Wait for each host and each answer within `deadlines` instead.
+    pub fn with_deadlines(mut self, deadlines: Deadlines) -> Self {
+        self.deadlines = deadlines;
+        self
+    }
+
     /// The open connection to `alias`, started if there is none.
     pub fn connection(&self, alias: &Alias) -> Result<Arc<Connection>, Problem> {
-        // Held while connecting, so two reads never start two helpers.
-        let mut connections = self
-            .connections
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(connection) = connections.get(alias)
+        let slot = Arc::clone(
+            self.connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .entry(alias.clone())
+                .or_default(),
+        );
+        // Held while connecting, so two reads never start two helpers for one
+        // host; other hosts have their own.
+        let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(connection) = slot.as_ref()
             && !connection.is_closed()
         {
             return Ok(Arc::clone(connection));
         }
-        let connection = Arc::new(Connection::open(self.connector.as_ref(), alias)?);
-        connections.insert(alias.clone(), Arc::clone(&connection));
+        // A closed connection is let go first: its process is already reaped.
+        *slot = None;
+        let connection = Arc::new(Connection::open_within(
+            self.connector.as_ref(),
+            alias,
+            self.deadlines,
+        )?);
+        *slot = Some(Arc::clone(&connection));
         Ok(connection)
     }
 
@@ -232,20 +260,31 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_remotes` on `alias`; none when the host cannot be
-    /// asked, as a local repository with no readable remotes has none.
-    pub fn read_remotes(&self, alias: &Alias, path: &Path) -> Vec<RemoteAddress> {
+    /// `proofread_git::read_remotes` on `alias`, or why the host could not
+    /// be asked: a host that fails is not a repository without remotes.
+    pub fn read_remotes(&self, alias: &Alias, path: &Path) -> Result<Vec<RemoteAddress>, Problem> {
         let request = Request::ReadRemotes {
             path: path.to_path_buf(),
         };
-        match self.call(alias, request) {
-            Ok(Answer::Remotes(remotes)) => remotes,
-            _ => Vec::new(),
+        match self.call(alias, request)? {
+            Answer::Remotes(remotes) => Ok(remotes),
+            other => Err(unexpected(alias, other)),
         }
     }
 
+    /// Ask `request` of `alias`. A connection that was open before the read
+    /// began may have dropped since without anyone noticing; when it turns out
+    /// lost, the read is asked once more on a new one.
     fn call(&self, alias: &Alias, request: Request) -> Result<Answer, Problem> {
-        self.connection(alias)?.call(request)
+        let began = Instant::now();
+        let connection = self.connection(alias)?;
+        match connection.exchange(request.clone()) {
+            Err(CallFailure::Lost(_)) if connection.opened() < began => self
+                .connection(alias)?
+                .exchange(request)
+                .map_err(CallFailure::into_problem),
+            answered => answered.map_err(CallFailure::into_problem),
+        }
     }
 }
 

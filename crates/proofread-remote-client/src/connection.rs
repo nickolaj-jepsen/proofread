@@ -1,11 +1,12 @@
 //! One started helper: the handshake, then requests answered in any order.
 
 use std::collections::HashMap;
-use std::io::{BufReader, Write};
-use std::process::Child;
+use std::io::{BufReader, Read, Write};
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use proofread_git::Problem;
 use proofread_remote_protocol::{
@@ -13,9 +14,38 @@ use proofread_remote_protocol::{
     read_line, write_frame,
 };
 
+use crate::connector::ErrorOutput;
 use crate::{Alias, Channel, Connector};
 
 type Reply = mpsc::Sender<Result<Answer, Problem>>;
+
+/// How long a helper has after its output ends to exit and finish its error
+/// output, before what it said is read without the rest.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// How long a connection waits: for the helper's hello, and for each answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deadlines {
+    connect: Duration,
+    call: Duration,
+}
+
+impl Deadlines {
+    /// Wait `connect` for the helper to start and greet, and `call` for each
+    /// answer.
+    pub fn new(connect: Duration, call: Duration) -> Self {
+        Self { connect, call }
+    }
+}
+
+impl Default for Deadlines {
+    /// Half a minute to connect, past ssh's own `ConnectTimeout`, and two
+    /// minutes for an answer: a large branch comparison over a slow link still
+    /// arrives, and a helper that hangs is given up on.
+    fn default() -> Self {
+        Self::new(Duration::from_secs(30), Duration::from_secs(120))
+    }
+}
 
 /// The requests waiting for an answer, or why none will come.
 enum Pending {
@@ -23,113 +53,120 @@ enum Pending {
     Closed(String),
 }
 
+/// Why a call has no answer.
+pub(crate) enum CallFailure {
+    /// The connection ended before the answer came: the request may be asked
+    /// again on a new one.
+    Lost(Problem),
+    /// The helper answered with something unreadable, or not in time.
+    Failed(Problem),
+}
+
+impl CallFailure {
+    pub(crate) fn into_problem(self) -> Problem {
+        match self {
+            Self::Lost(problem) | Self::Failed(problem) => problem,
+        }
+    }
+}
+
 /// A helper that has answered the handshake, and the requests in flight on it.
 ///
-/// [`Self::call`] blocks the calling thread until its answer arrives; callers
-/// on several threads share one connection. When the helper's output ends,
-/// every waiting call fails at once with the reason.
+/// [`Self::call`] blocks the calling thread until its answer arrives or its
+/// deadline passes; callers on several threads share one connection. When the
+/// helper's output ends, every waiting call fails at once with the reason, and
+/// the helper's process is reaped.
 pub struct Connection {
     alias: Alias,
     input: Mutex<Box<dyn Write + Send>>,
     pending: Arc<Mutex<Pending>>,
     next_id: AtomicU64,
-    process: Mutex<Option<Child>>,
+    process: Arc<Mutex<Option<Child>>>,
+    call_deadline: Duration,
+    opened: Instant,
 }
 
 impl Connection {
-    /// Start a helper for `alias` through `connector` and exchange hellos.
+    /// Start a helper for `alias` through `connector` and exchange hellos,
+    /// with the default [`Deadlines`].
     pub fn open(connector: &dyn Connector, alias: &Alias) -> Result<Self, Problem> {
+        Self::open_within(connector, alias, Deadlines::default())
+    }
+
+    /// Start a helper for `alias` through `connector` and exchange hellos
+    /// within `deadlines`.
+    pub fn open_within(
+        connector: &dyn Connector,
+        alias: &Alias,
+        deadlines: Deadlines,
+    ) -> Result<Self, Problem> {
         let Channel {
             output,
             mut input,
             process,
             stderr,
         } = connector.connect(alias)?;
-        let mut process = process;
-        let explain = |reason: String| {
-            let said = stderr
-                .as_ref()
-                .map(|kept| {
-                    kept.lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .trim()
-                        .to_owned()
-                })
-                .unwrap_or_default();
-            let reason = if said.is_empty() {
-                reason
-            } else {
-                format!("{reason} {said}")
-            };
-            Problem::new(format!("Can't reach {alias}: {reason}"))
-        };
-        let mut output = BufReader::new(output);
+        let process = Arc::new(Mutex::new(process));
+        let pending = Arc::new(Mutex::new(Pending::Open(HashMap::new())));
+        let (greeted, greeting) = mpsc::channel();
+        read_answers(
+            alias.clone(),
+            output,
+            greeted,
+            Arc::clone(&pending),
+            Arc::clone(&process),
+        );
         // The hello goes first both ways; a helper that refuses this build
         // still sends its own, so the problem can name both.
         let sent = write_frame(&mut input, &Hello::current());
-        let hello = match read_frame::<Hello>(&mut output) {
-            Ok(Some(hello)) => hello,
-            failed => {
-                stop(&mut process);
-                let reason = match failed {
-                    Err(error) => format!("the helper did not start: {error}."),
-                    _ => "the helper did not start.".to_owned(),
-                };
-                return Err(explain(reason));
+        let hello = match greeting.recv_timeout(deadlines.connect) {
+            Ok(Ok(Some(hello))) => hello,
+            Ok(Ok(None)) => {
+                return Err(explain(
+                    alias,
+                    &process,
+                    stderr,
+                    "the helper did not start.".to_owned(),
+                ));
+            }
+            Ok(Err(error)) => {
+                return Err(explain(
+                    alias,
+                    &process,
+                    stderr,
+                    format!("the helper did not start: {error}."),
+                ));
+            }
+            Err(_) => {
+                stop(&process);
+                return Err(Problem::new(format!(
+                    "Can't reach {alias}: no answer within {} seconds.",
+                    deadlines.connect.as_secs_f32().ceil()
+                )));
             }
         };
         if let Err(mismatch) = hello.check() {
-            stop(&mut process);
+            stop(&process);
             return Err(Problem::new(format!(
                 "The helper on {alias} is another version. {mismatch}"
             )));
         }
         if let Err(error) = sent {
-            stop(&mut process);
-            return Err(explain(format!(
-                "the helper could not be written to: {error}."
-            )));
+            return Err(explain(
+                alias,
+                &process,
+                stderr,
+                format!("the helper could not be written to: {error}."),
+            ));
         }
-        let pending = Arc::new(Mutex::new(Pending::Open(HashMap::new())));
-        let reading = Arc::clone(&pending);
-        let host = alias.clone();
-        std::thread::spawn(move || {
-            let reason = loop {
-                let line = match read_line(&mut output) {
-                    Ok(Some(line)) => line,
-                    Ok(None) => break "the connection closed.".to_owned(),
-                    Err(error) => break format!("{error}."),
-                };
-                let (id, answer) = match serde_json::from_slice::<AnswerFrame>(&line) {
-                    Ok(AnswerFrame { id, answer }) => (id, Ok(answer)),
-                    Err(error) => match serde_json::from_slice::<FrameId>(&line) {
-                        Ok(FrameId { id }) => (
-                            id,
-                            Err(Problem::new(format!(
-                                "The answer from {host} could not be read: {}",
-                                FrameError::Malformed(error)
-                            ))),
-                        ),
-                        Err(_) => break FrameError::Malformed(error).to_string(),
-                    },
-                };
-                let reply = match &mut *lock(&reading) {
-                    Pending::Open(waiting) => waiting.remove(&id),
-                    Pending::Closed(_) => None,
-                };
-                if let Some(reply) = reply {
-                    reply.send(answer).ok();
-                }
-            };
-            // Dropping every waiting reply wakes its caller with the reason.
-            *lock(&reading) = Pending::Closed(format!("Lost the connection to {host}: {reason}"));
-        });
         Ok(Self {
             alias: alias.clone(),
             input: Mutex::new(input),
             pending,
             next_id: AtomicU64::new(1),
-            process: Mutex::new(process),
+            process,
+            call_deadline: deadlines.call,
+            opened: Instant::now(),
         })
     }
 
@@ -143,15 +180,28 @@ impl Connection {
         matches!(*lock(&self.pending), Pending::Closed(_))
     }
 
+    /// When the handshake finished.
+    pub(crate) fn opened(&self) -> Instant {
+        self.opened
+    }
+
     /// Send `request` and wait for its answer.
     pub fn call(&self, request: Request) -> Result<Answer, Problem> {
+        self.exchange(request).map_err(CallFailure::into_problem)
+    }
+
+    /// Send `request` and wait for its answer, saying whether a failure lost
+    /// the connection.
+    pub(crate) fn exchange(&self, request: Request) -> Result<Answer, CallFailure> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = mpsc::channel();
         match &mut *lock(&self.pending) {
             Pending::Open(waiting) => {
                 waiting.insert(id, reply);
             }
-            Pending::Closed(reason) => return Err(Problem::new(reason.clone())),
+            Pending::Closed(reason) => {
+                return Err(CallFailure::Lost(Problem::new(reason.clone())));
+            }
         }
         let sent = {
             let mut input = self
@@ -161,20 +211,30 @@ impl Connection {
             write_frame(&mut *input, &RequestFrame { id, request })
         };
         if let Err(error) = sent {
-            if let Pending::Open(waiting) = &mut *lock(&self.pending) {
-                waiting.remove(&id);
-            }
-            return Err(Problem::new(format!(
-                "Lost the connection to {}: {error}.",
-                self.alias
-            )));
+            let reason = format!("Lost the connection to {}: {error}.", self.alias);
+            // Nothing more can be sent, so no call waits on this connection.
+            *lock(&self.pending) = Pending::Closed(reason.clone());
+            return Err(CallFailure::Lost(Problem::new(reason)));
         }
-        answer.recv().unwrap_or_else(|_| {
-            Err(Problem::new(match &*lock(&self.pending) {
-                Pending::Closed(reason) => reason.clone(),
-                Pending::Open(_) => format!("Lost the connection to {}.", self.alias),
-            }))
-        })
+        match answer.recv_timeout(self.call_deadline) {
+            Ok(answer) => answer.map_err(CallFailure::Failed),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Pending::Open(waiting) = &mut *lock(&self.pending) {
+                    waiting.remove(&id);
+                }
+                Err(CallFailure::Failed(Problem::new(format!(
+                    "{} did not answer within {} seconds.",
+                    self.alias,
+                    self.call_deadline.as_secs_f32().ceil()
+                ))))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure::Lost(Problem::new(
+                match &*lock(&self.pending) {
+                    Pending::Closed(reason) => reason.clone(),
+                    Pending::Open(_) => format!("Lost the connection to {}.", self.alias),
+                },
+            ))),
+        }
     }
 }
 
@@ -189,16 +249,142 @@ impl Drop for Connection {
             Box::new(std::io::sink()),
         );
         drop(input);
-        stop(
-            self.process
-                .get_mut()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
+        stop(&self.process);
     }
 }
 
-fn stop(process: &mut Option<Child>) {
-    if let Some(mut child) = process.take() {
+/// Read the helper's hello, handing it to `greeted`, then its answers, each
+/// to the call waiting for it. When the output ends every waiting call fails
+/// with the reason, and the helper's process is reaped.
+fn read_answers(
+    host: Alias,
+    output: Box<dyn Read + Send>,
+    greeted: mpsc::Sender<Result<Option<Hello>, FrameError>>,
+    reading: Arc<Mutex<Pending>>,
+    process: Arc<Mutex<Option<Child>>>,
+) {
+    std::thread::spawn(move || {
+        let mut output = BufReader::new(output);
+        let hello = read_frame::<Hello>(&mut output);
+        let greeted_well = matches!(hello, Ok(Some(_)));
+        greeted.send(hello).ok();
+        if !greeted_well {
+            // The opener explains the failure from the process's exit and
+            // error output, and stops it.
+            return;
+        }
+        let reason = loop {
+            let line = match read_line(&mut output) {
+                Ok(Some(line)) => line,
+                Ok(None) => break "the connection closed.".to_owned(),
+                Err(error) => break format!("{error}."),
+            };
+            let (id, answer) = match serde_json::from_slice::<AnswerFrame>(&line) {
+                Ok(AnswerFrame { id, answer }) => (id, Ok(answer)),
+                Err(error) => match serde_json::from_slice::<FrameId>(&line) {
+                    Ok(FrameId { id }) => (
+                        id,
+                        Err(Problem::new(format!(
+                            "The answer from {host} could not be read: {}",
+                            FrameError::Malformed(error)
+                        ))),
+                    ),
+                    Err(_) => break FrameError::Malformed(error).to_string(),
+                },
+            };
+            let reply = match &mut *lock(&reading) {
+                Pending::Open(waiting) => waiting.remove(&id),
+                Pending::Closed(_) => None,
+            };
+            if let Some(reply) = reply {
+                reply.send(answer).ok();
+            }
+        };
+        // Dropping every waiting reply wakes its caller with the reason.
+        *lock(&reading) = Pending::Closed(format!("Lost the connection to {host}: {reason}"));
+        drop(output);
+        stop(&process);
+    });
+}
+
+/// The problem for a helper that ended before its hello: from what ssh said
+/// and how it exited, when it ran in a process. The process is stopped.
+fn explain(
+    alias: &Alias,
+    process: &Mutex<Option<Child>>,
+    stderr: Option<ErrorOutput>,
+    reason: String,
+) -> Problem {
+    let status = exit_within(process, EXIT_GRACE);
+    stop(process);
+    let said = stderr
+        .map(|stderr| stderr.read_within(EXIT_GRACE))
+        .unwrap_or_default();
+    classify(alias, status, said.trim(), &reason)
+}
+
+/// Which of the plain failures a helper that did not start is.
+fn classify(alias: &Alias, status: Option<ExitStatus>, said: &str, reason: &str) -> Problem {
+    let lower = said.to_ascii_lowercase();
+    let confirmation = [
+        "permission denied",
+        "host key verification failed",
+        "remote host identification has changed",
+        "no more authentication methods",
+        "passphrase",
+        "password",
+    ];
+    if confirmation.iter().any(|sign| lower.contains(sign)) {
+        return Problem::new(format!(
+            "{alias} needs a password or confirmation: connect once with `ssh {alias}` in a \
+             terminal, then Retry."
+        ));
+    }
+    // A shell exits 127 for a command it cannot find, 126 for one it cannot
+    // run; ssh's own failures exit 255.
+    if matches!(status.and_then(|status| status.code()), Some(126 | 127)) {
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" {said}")
+        };
+        return Problem::new(format!("Proofread's helper is missing on {alias}.{said}"));
+    }
+    if said.is_empty() {
+        Problem::new(format!("Can't reach {alias}: {reason}"))
+    } else {
+        Problem::new(format!("Can't reach {alias}: {said}"))
+    }
+}
+
+/// How the process exited, when it does within `grace`.
+fn exit_within(process: &Mutex<Option<Child>>, grace: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        {
+            let mut process = process
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match process.as_mut().map(Child::try_wait) {
+                None | Some(Err(_)) => return None,
+                Some(Ok(Some(status))) => return Some(status),
+                Some(Ok(None)) => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Stop the helper's process, if it runs in one, and reap it.
+fn stop(process: &Mutex<Option<Child>>) {
+    let child = process
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(mut child) = child {
         child.kill().ok();
         child.wait().ok();
     }

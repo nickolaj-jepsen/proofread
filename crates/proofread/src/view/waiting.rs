@@ -23,10 +23,10 @@ use proofread_remote_client::Alias;
 use super::*;
 
 /// What the section remembers: the remotes of the repository it was last read
-/// for, so a render never reads configuration.
+/// for, or why they could not be read, so a render never reads configuration.
 #[derive(Default)]
 pub(super) struct WaitingState {
-    remotes: Option<(RepositoryKey, Vec<RemoteAddress>)>,
+    remotes: Option<(RepositoryKey, Result<Vec<RemoteAddress>, String>)>,
     /// The read of the remotes that is under way, and whose repository it is.
     reading: Option<(RepositoryKey, Task<()>)>,
 }
@@ -42,7 +42,17 @@ impl WaitingState {
         self.remotes
             .as_ref()
             .filter(|(known, _)| known == key)
-            .map(|(_, remotes)| remotes.as_slice())
+            .and_then(|(_, remotes)| remotes.as_deref().ok())
+    }
+
+    /// Why the repository `key`'s remotes could not be read, when its last
+    /// read failed.
+    pub(super) fn remotes_problem(&self, key: &RepositoryKey) -> Option<&str> {
+        self.remotes
+            .as_ref()
+            .filter(|(known, _)| known == key)
+            .and_then(|(_, remotes)| remotes.as_ref().err())
+            .map(String::as_str)
     }
 }
 
@@ -50,6 +60,8 @@ impl WaitingState {
 enum Target {
     /// No remote of the repository is on a host a provider opens links from.
     NoForgeRemote,
+    /// The repository's remotes could not be read, and why: its host failed.
+    Unreadable(String),
     /// A provider owns the remote's host but does not declare `list`.
     NotListed { title: String },
     /// A provider that lists, and the repository's web address.
@@ -65,6 +77,10 @@ impl Proofread {
     /// as its web address. A remote called `origin` is the one asked first.
     fn waiting_target(&self, cx: &App) -> Option<Target> {
         let (_, remotes) = self.waiting.remotes.as_ref()?;
+        let remotes = match remotes {
+            Ok(remotes) => remotes,
+            Err(problem) => return Some(Target::Unreadable(problem.clone())),
+        };
         let providers = self.extensions.read(cx).forge_providers();
         let mut ordered: Vec<&RemoteAddress> = remotes.iter().collect();
         ordered.sort_by_key(|remote| remote.name != "origin");
@@ -236,6 +252,9 @@ impl Proofread {
             Some(Target::NotListed { title }) => Some(format!(
                 "{title} does not list the pull requests waiting for your review."
             )),
+            Some(Target::Unreadable(problem)) => Some(format!(
+                "The repository's remotes could not be read. {problem}"
+            )),
             _ => Some("This repository has no remote on a forge.".to_owned()),
         }
     }
@@ -264,6 +283,15 @@ impl Proofread {
         };
         let (provider, title) = match self.waiting_target(cx)? {
             Target::NoForgeRemote | Target::NotListed { .. } => return None,
+            Target::Unreadable(problem) => {
+                return Some(row(
+                    format!(
+                        "Could not read the repository's remotes, so nothing waiting for your \
+                         review can be listed: {problem} Try again"
+                    ),
+                    PickerChoice::Run("refresh-waiting"),
+                ));
+            }
             Target::Provider { id, title, .. } => (id, title),
         };
         let read = self.extensions.read(cx).forge_waiting();

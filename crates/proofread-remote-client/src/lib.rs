@@ -16,7 +16,7 @@ mod connector;
 mod hosts;
 mod location;
 
-pub use connection::Connection;
+pub use connection::{Connection, Deadlines};
 pub use connector::{Channel, Connector, SshConnector};
 pub use hosts::RemoteHosts;
 pub use location::{AddressProblem, Alias, RemoteLocation};

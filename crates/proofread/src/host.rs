@@ -209,12 +209,15 @@ impl RepositoryHost {
         }
     }
 
-    /// The repository's remotes. This waits on the other host for a remote
-    /// repository, so it is made on the background executor.
-    pub(crate) fn read_remotes(&self, path: &Path) -> Vec<RemoteAddress> {
+    /// The repository's remotes, or why its host could not be asked. This
+    /// waits on the other host for a remote repository, so it is made on the
+    /// background executor.
+    pub(crate) fn read_remotes(&self, path: &Path) -> Result<Vec<RemoteAddress>, String> {
         match self {
-            Self::Local => proofread_git::read_remotes(path),
-            Self::Remote { hosts, alias } => hosts.read_remotes(alias, path),
+            Self::Local => Ok(proofread_git::read_remotes(path)),
+            Self::Remote { hosts, alias } => hosts
+                .read_remotes(alias, path)
+                .map_err(|problem| problem.message().to_owned()),
         }
     }
 }

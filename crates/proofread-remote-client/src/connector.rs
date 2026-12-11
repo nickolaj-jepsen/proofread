@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use proofread_git::Problem;
 
@@ -33,7 +34,28 @@ pub struct Channel {
     pub(crate) output: Box<dyn Read + Send>,
     pub(crate) input: Box<dyn Write + Send>,
     pub(crate) process: Option<Child>,
-    pub(crate) stderr: Option<Arc<Mutex<String>>>,
+    pub(crate) stderr: Option<ErrorOutput>,
+}
+
+/// What a started process says on its error output, kept to explain a
+/// failure.
+pub(crate) struct ErrorOutput {
+    text: Arc<Mutex<String>>,
+    /// Disconnected once the process's error output has ended.
+    ended: mpsc::Receiver<()>,
+}
+
+impl ErrorOutput {
+    /// What was said, once the output ends or `grace` has passed: a process
+    /// that leaves its error output to a child (ssh's ControlPersist master)
+    /// never ends it.
+    pub(crate) fn read_within(self, grace: Duration) -> String {
+        self.ended.recv_timeout(grace).ok();
+        self.text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 impl Channel {
@@ -65,9 +87,11 @@ impl Channel {
                 "`{program}` has no standard streams."
             )));
         };
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let kept = Arc::clone(&stderr);
+        let text = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&text);
+        let (ending, ended) = mpsc::channel::<()>();
         std::thread::spawn(move || {
+            let _ending = ending;
             let mut buffer = [0_u8; 1024];
             while let Ok(read) = errors.read(&mut buffer) {
                 if read == 0 {
@@ -83,13 +107,16 @@ impl Channel {
             output: Box::new(output),
             input: Box::new(input),
             process: Some(child),
-            stderr: Some(stderr),
+            stderr: Some(ErrorOutput { text, ended }),
         })
     }
 }
 
 /// Starts the helper with the system's `ssh`, non-interactively:
-/// `ssh -o BatchMode=yes -T -- <alias> <helper>`.
+/// `ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15
+/// -o ServerAliveCountMax=3 -T -- <alias> <helper>`. A host that does not
+/// answer is given up on after 15 seconds, and a link that goes quiet ends the
+/// connection within 45, so no read waits on a dead one.
 ///
 /// The alias comes after `--`, and the helper's command is the only text the
 /// remote shell reads. It is checked to hold nothing a shell treats specially,
@@ -133,12 +160,26 @@ impl Connector for SshConnector {
         }
         let mut command = Command::new(&self.ssh);
         command
-            .args(["-o", "BatchMode=yes", "-T", "--"])
+            .args(SSH_OPTIONS)
+            .args(["-T", "--"])
             .arg(alias.as_str())
             .arg(&self.helper);
         Channel::spawn(command)
     }
 }
+
+/// ssh's options: never prompt, and give up on a host or a link that does not
+/// answer.
+const SSH_OPTIONS: [&str; 8] = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=15",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+];
 
 /// Whether `command` reads the same in every shell: one word, of letters,
 /// digits and `._/=-`.
