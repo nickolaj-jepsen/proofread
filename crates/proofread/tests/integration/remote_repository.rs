@@ -1818,3 +1818,116 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
             .expect("read the window")
     );
 }
+
+/// Press the control named `name` that is drawn, as a pointer does.
+fn click_named(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let control = support::find_all_by_name(window, name)
+            .into_iter()
+            .find(|element| element.visible())
+            .unwrap_or_else(|| panic!("{name} is drawn"));
+        // The diff names each file's controls alike, under the file's own
+        // element: the control is pressed within it.
+        let path = control.path().to_vec();
+        let id = path.last().expect("an identified control").clone();
+        let file = path
+            .iter()
+            .rev()
+            .find(|part| matches!(part, gpui_kit::ElementId::NamedInteger(name, _) if name == "diff-file"))
+            .expect("a control of one file")
+            .clone();
+        window.within(file).click(id, cx);
+        window.render_frame(cx);
+    })
+    .expect("press the control");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_side_read_later_arrives_where_the_reviewer_is_without_reopening_what_was_collapsed(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes"]);
+    // Each file's text is 14 encoded bytes; the helper keeps 30, so the third
+    // file's text is read later.
+    branch_with_files(
+        &root.path().join("repo"),
+        "topic",
+        &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")],
+    );
+    let state = TempDir::new().expect("a temporary state folder");
+    let drop_sides = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let connector = dropping_side_reads(root.path(), 30, Arc::clone(&drop_sides));
+    let handle = open_remote(cx, &state, Path::new("/remote-only/repo"), connector);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
+    );
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    compare_with_files(cx, handle);
+    assert!(
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-file-retry/c.txt").is_some()
+                && shows(window, "Collapse b.txt")
+        }),
+        "the third file could not be read yet, and the second is open"
+    );
+    click_named(cx, handle, "Collapse b.txt");
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Expand b.txt")),
+        "the second file is collapsed"
+    );
+    drop_sides.store(false, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-file-retry/c.txt", cx)
+    })
+    .expect("retry");
+    assert!(
+        settle_until(cx, handle, |window| {
+            file_rows(window).iter().any(|row| row == "Added: c.txt")
+        }),
+        "the third file's text arrives"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            shows(window, "Expand b.txt"),
+            "what the reviewer collapsed stays collapsed when a side arrives"
+        );
+    })
+    .expect("read the window");
+}
+
+/// Compare `main` with `topic` through the target picker, and wait for its
+/// three files.
+fn compare_with_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        assert!(
+            settle_until(cx, handle, |window| window.try_find(row).is_some()),
+            "{row} is offered"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
+        }),
+        "the branch review lists the three files"
+    );
+}
