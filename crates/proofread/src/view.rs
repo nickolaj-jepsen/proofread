@@ -5959,7 +5959,9 @@ impl Render for Proofread {
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);
         let history = self.reading_a_commit();
-        let room = self.main_area_fits_split(window, listed);
+        // The Finish review panel takes its width out of the reader while it is
+        // open, so the diff's room for two sides is measured beside it.
+        let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.narrow_bar(window, cx);
         self.detail.update(cx, |detail, _| {
             detail.set_narrow(narrow);

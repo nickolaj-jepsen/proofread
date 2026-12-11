@@ -3606,6 +3606,11 @@ mod continuous_scroll {
                 2,
                 "side by side, a context line is drawn twice"
             );
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "two sides are drawn: the bar has no fallback to explain"
+            );
         })
         .expect("split");
         // The list column keeps its place beside the diff, but each side of a
@@ -3626,6 +3631,20 @@ mod continuous_scroll {
                 support::is_chosen(window, "proofread-diff-layout-split"),
                 "the reviewer's choice is not changed by the window"
             );
+            let note = label_of(window, "proofread-diff-layout-note")
+                .expect("the bar says why the chosen Split is not drawn");
+            assert!(
+                note.starts_with("Split needs a wider window"),
+                "the note names the reason: {note}"
+            );
+            assert!(
+                note.contains("showing Unified"),
+                "the note names the mode on screen: {note}"
+            );
+            assert!(
+                note.contains("Widen the window"),
+                "the note says what brings the two sides back: {note}"
+            );
         })
         .expect("too narrow for two sides");
         // A window the list column and the diff cannot share side by side.
@@ -3637,11 +3656,20 @@ mod continuous_scroll {
                 support::is_chosen(window, "proofread-diff-layout-split"),
                 "the reviewer's choice is not changed by the window"
             );
+            assert!(
+                label_of(window, "proofread-diff-layout-note").is_some(),
+                "still no room for two sides: the fallback is still explained"
+            );
         })
         .expect("narrow");
         wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert_eq!(lines(window), 2, "wide again: split, as chosen");
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "the two sides come back: the note goes"
+            );
         })
         .expect("wide again");
     }
@@ -4485,6 +4513,15 @@ mod narrow_window {
                 1,
                 "narrow: unified, even where two columns would fit"
             );
+            // The list column is gone and the diff still has no room: the bar
+            // says which mode is drawn, so the chosen Split is not mistaken for
+            // the column on screen.
+            let note = label_of(window, "proofread-diff-layout-note")
+                .expect("the narrow bar explains the chosen Split it cannot draw");
+            assert!(
+                note.starts_with("Split needs a wider window") && note.contains("showing Unified"),
+                "the note names the reason and the mode: {note}"
+            );
         })
         .expect("narrow");
         // The `v` key still flips the remembered choice, which the menu shows.
@@ -4501,6 +4538,170 @@ mod narrow_window {
             assert_eq!(lines(window), 2, "wide again: split, as chosen");
         })
         .expect("wide again");
+    }
+
+    /// Where the diff draws a fragment of code: the left edge of its text and
+    /// the vertical centre of the row it sits on. A fragment is named by the
+    /// words it shows, as the Kit names a diff line.
+    fn fragment(window: &Window, words: &str) -> (gpui_kit::Pixels, gpui_kit::Pixels) {
+        let body = window.find("proofread-comparison-region").bounds();
+        let line = support::find_all_by_name(window, words)
+            .into_iter()
+            .find(|line| {
+                let bounds = line.bounds();
+                line.visible()
+                    && line.role() == Some(Role::Label)
+                    && bounds.top() >= body.top()
+                    && bounds.bottom() <= body.bottom()
+            })
+            .unwrap_or_else(|| panic!("the diff draws `{words}` on screen"));
+        (line.bounds().left(), line.bounds().center().y)
+    }
+
+    /// A laptop window, the size a reviewer read a branch review at, with the
+    /// file list beside the diff. Split there has to draw the two sides: the
+    /// original fragment in a column of its own, the modified one in the column
+    /// beside it, whichever way the files are read.
+    #[gpui_kit::test]
+    fn split_draws_the_old_and_new_fragments_in_columns_of_their_own(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        cx.simulate_window_resize(handle, size(px(1260.), px(675.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window.try_find("proofread-narrow-overflow").is_none(),
+                "the file list keeps its column, so this is the diff's own width"
+            );
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                support::find_all_by_name(window, "line 1")
+                    .iter()
+                    .filter(|line| line.visible())
+                    .count(),
+                2,
+                "Continuous and Split: a context line is drawn on each side"
+            );
+            assert_two_columns(window, "Continuous");
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "both sides are drawn: the bar has no fallback to explain"
+            );
+        })
+        .expect("continuous and split");
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx)
+        })
+        .expect("one file at a time");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_two_columns(window, "Single file");
+        })
+        .expect("single file and split");
+        // Unified draws the same two fragments one above the other, in one
+        // column: the shape a reviewer has to be able to tell apart from the
+        // two sides.
+        cx.update_window(handle, |_, window, cx| {
+            support::choose_reading(window, cx, "proofread-diff-layout-unified");
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let rem = window.rem_size();
+            let (old_left, old_row) = fragment(window, "line 3");
+            let (new_left, new_row) = fragment(window, "line 3 edited");
+            assert!(
+                (new_left - old_left).abs() <= px(1.),
+                "Unified: both fragments keep one column's left edge: {old_left:?} then \
+                 {new_left:?}"
+            );
+            assert!(
+                new_row - old_row >= rem,
+                "Unified: the added line is drawn under the removed one: {old_row:?} then \
+                 {new_row:?}"
+            );
+        })
+        .expect("unified");
+    }
+
+    /// The Finish review panel takes its width out of the reader while it is
+    /// open. Two sides are drawn only while the diff still has their room, and
+    /// where it has not, the bar says which mode is left.
+    #[gpui_kit::test]
+    fn the_finish_panel_takes_the_split_and_gives_it_back(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        wide_for_split(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_two_columns(window, "the panel closed");
+        })
+        .expect("split");
+        cx.update_window(handle, |_, window, cx| window.press("s", cx))
+            .expect("open Finish review");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-finish").is_some()
+        });
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let rem = window.rem_size();
+            let pane = window.find("proofread-main-area").bounds();
+            assert!(
+                pane.size.width < px(1260.),
+                "the panel has taken its width from the reader: {pane:?}"
+            );
+            let (old_left, old_row) = fragment(window, "line 3");
+            let (new_left, new_row) = fragment(window, "line 3 edited");
+            assert!(
+                (new_left - old_left).abs() <= px(1.),
+                "no room for two sides beside the panel: one column, not two cramped ones: \
+                 {old_left:?} then {new_left:?}"
+            );
+            assert!(
+                new_row - old_row >= rem,
+                "and the added line is drawn under the removed one: {old_row:?} then {new_row:?}"
+            );
+            assert!(
+                label_of(window, "proofread-diff-layout-note").is_some(),
+                "the bar says which mode is drawn while Split is chosen"
+            );
+        })
+        .expect("the panel's width");
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close Finish review");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-finish").is_none()
+        });
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_two_columns(window, "the panel closed again");
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "the two sides are back: the note goes"
+            );
+        })
+        .expect("the two sides are back");
+    }
+
+    /// The two fragments of one replacement are drawn in columns of their own,
+    /// on one row: the original left, the modified right.
+    fn assert_two_columns(window: &Window, when: &str) {
+        let rem = window.rem_size();
+        let (old_left, old_row) = fragment(window, "line 3");
+        let (new_left, new_row) = fragment(window, "line 3 edited");
+        assert!(
+            new_left - old_left >= rem * 10.,
+            "{when}: the modified fragment is drawn in the column beside the original, not \
+             under it: the original starts at {old_left:?} and the modified at {new_left:?}"
+        );
+        assert!(
+            (old_row - new_row).abs() <= rem,
+            "{when}: the two sides of a replacement share a row: {old_row:?} and {new_row:?}"
+        );
     }
 }
 

@@ -10,10 +10,13 @@ use gpui_kit::{Rems, rems};
 use proofread_review::FileId;
 
 /// The narrowest main area that keeps both sides of a split diff readable:
-/// each side keeps its own gutters and nearly sixty columns of code at the code
-/// font, a little more than a unified diff of
-/// [`DIFF_USEFUL_WIDTH`](crate::DIFF_USEFUL_WIDTH) holds.
-const SPLIT_MIN_WIDTH: Rems = rems(80.);
+/// two columns, each holding the code of a unified diff of
+/// [`DIFF_USEFUL_WIDTH`](crate::DIFF_USEFUL_WIDTH).
+///
+/// A side of a split spends one line-number gutter fewer than a unified diff
+/// does — each column numbers its own side only — so a column this wide shows
+/// more code than a unified diff of the same width does.
+const SPLIT_MIN_WIDTH: Rems = rems(2. * crate::DIFF_USEFUL_WIDTH.0);
 
 use super::*;
 
@@ -60,12 +63,28 @@ impl Proofread {
     }
 
     /// Whether the diff can be drawn split: the window keeps the list column
-    /// beside it, and the main area is wide enough for each side to keep the
-    /// width of a readable column. Where it is not, in particular in a narrow
-    /// window, the diff is drawn unified and the reviewer's choice is left as it
-    /// was.
-    pub(super) fn main_area_fits_split(&self, window: &Window, files_navigator: bool) -> bool {
+    /// beside it, and the main area is wide enough for a readable column a side.
+    /// Where it is not, in particular in a narrow window, the diff is drawn
+    /// unified and the reviewer's choice is left as it was; the diff's bar says
+    /// which mode is drawn and what brings the two sides back.
+    ///
+    /// While the Finish review panel is open it is the last region, and the
+    /// reader is what it leaves: the panel's width comes out of the diff's room
+    /// here too, so the two sides are never promised a width the reader does not
+    /// have.
+    pub(super) fn main_area_fits_split(
+        &self,
+        window: &Window,
+        files_navigator: bool,
+        finish_open: bool,
+    ) -> bool {
         if files_navigator && !self.list_column_fits(window) {
+            return false;
+        }
+        // A window too narrow for the panel beside the list column and a diff of
+        // its own minimum gives the whole window to the panel: there is no
+        // reader to draw two sides in.
+        if finish_open && !self.finish_fits(window) {
             return false;
         }
         let sidebar = if self.sidebar_shown() {
@@ -73,10 +92,26 @@ impl Proofread {
         } else {
             gpui_kit::Pixels::ZERO
         };
+        // The layout's own floors: the panel takes its width from a diff that
+        // keeps its minimum, so the list column is measured against that floor.
+        let floor = if finish_open {
+            crate::DETAIL_MIN_WIDTH
+        } else {
+            Self::main_area_floor(files_navigator)
+        };
         let column = self
-            .effective_history_width(window, Self::main_area_floor(files_navigator))
+            .effective_history_width(window, floor)
             .to_pixels(window.rem_size());
-        window.viewport_size().width - sidebar - column
+        // The panel's own width, which is all of it in a window that has the
+        // room for it: a narrower window clamps the panel down, so this is the
+        // most it takes, and the two sides are asked for less room than they may
+        // have rather than more.
+        let finish = if finish_open {
+            crate::FINISH_INITIAL_WIDTH.to_pixels(window.rem_size())
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
+        window.viewport_size().width - sidebar - column - finish
             >= SPLIT_MIN_WIDTH.to_pixels(window.rem_size())
     }
 

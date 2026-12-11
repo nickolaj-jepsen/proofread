@@ -1088,7 +1088,8 @@ impl ReviewDetail {
     }
 
     /// Say whether the main area is wide enough for a split diff. A window too
-    /// narrow shows unified and leaves the reviewer's choice as it was.
+    /// narrow shows unified and leaves the reviewer's choice as it was; the bar
+    /// says which mode is drawn and what brings the two sides back.
     pub fn set_room_for_split(&mut self, room: bool) {
         self.room_for_split = room;
     }
@@ -1102,6 +1103,16 @@ impl ReviewDetail {
     /// Whether the diff is drawn side by side now.
     fn drawn_split(&self) -> bool {
         self.choices.split && self.room_for_split
+    }
+
+    /// What the bar says while Split is chosen and the window cannot draw it:
+    /// the mode on screen, why the choice is not it, and what brings the two
+    /// sides back. The choice itself is kept, so a wider window draws Split
+    /// without the reviewer choosing again.
+    fn split_note(&self) -> Option<&'static str> {
+        (self.choices.split && !self.drawn_split()).then_some(
+            "Split needs a wider window · showing Unified. Widen the window for both sides.",
+        )
     }
 
     /// Switch between every file in one scroll and one file at a time, and stay
@@ -2136,7 +2147,14 @@ impl ReviewDetail {
                                     first: ("proofread-diff-layout-unified", "Unified"),
                                     second: ("proofread-diff-layout-split", "Split"),
                                     second_chosen: self.choices.split,
-                                    tooltip: "One column, or the two sides side by side",
+                                    // The pointer learns what the switch will
+                                    // do before it is pressed, as the View
+                                    // menu's own entry words it.
+                                    tooltip: if self.room_for_split {
+                                        "One column, or the two sides side by side"
+                                    } else {
+                                        "Split needs a wider window: Unified is shown until there is room"
+                                    },
                                 },
                                 std::rc::Rc::new(cx.listener(|this, split: &bool, _, cx| {
                                     this.choose_diff_layout(*split, cx)
@@ -2205,6 +2223,21 @@ impl ReviewDetail {
                     .pb_1()
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.foreground)
+                    .child(note)
+            }))
+            // Which mode is actually on screen while the reviewer's Split is
+            // held back for the window's width: said here, under the switch
+            // that shows the choice, so the two never seem to disagree.
+            .children(self.split_note().map(|note| {
+                div()
+                    .id("proofread-diff-layout-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(note)
+                    .px_3()
+                    .pb_1()
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(theme.muted_foreground)
                     .child(note)
             }))
     }
