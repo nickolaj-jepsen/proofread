@@ -403,6 +403,14 @@ fn expand_home(typed: &str) -> PathBuf {
     }
 }
 
+/// Where a visited repository is, on this machine or the host it was visited
+/// on. An entry whose identity and host disagree is not offered.
+fn known_location(
+    entry: &proofread_repository_session::KnownRepository,
+) -> Option<RepositoryLocation> {
+    RepositoryLocation::saved(entry.repository(), entry.host(), entry.path())
+}
+
 #[cfg(test)]
 mod tests {
     use super::expand_home;
@@ -423,12 +431,4 @@ mod tests {
         assert_eq!(expand_home("~ada/repo").to_str(), Some("~ada/repo"));
         assert_eq!(expand_home("a/~/b").to_str(), Some("a/~/b"));
     }
-}
-
-/// Where a visited repository is, on this machine or the host it was visited
-/// on. An entry whose identity and host disagree is not offered.
-fn known_location(
-    entry: &proofread_repository_session::KnownRepository,
-) -> Option<RepositoryLocation> {
-    RepositoryLocation::saved(entry.repository(), entry.host(), entry.path())
 }
