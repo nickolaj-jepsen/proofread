@@ -17,7 +17,8 @@ impl Proofread {
     /// comparison tools with the one selected, and the files whose content is
     /// being read or could not be read.
     pub(super) fn push_reader_plugin_inputs(&mut self, cx: &mut Context<Self>) {
-        push_reader_plugin_inputs(&self.detail, &self.extensions, cx);
+        let remote = self.remote_sides.notes();
+        push_reader_plugin_inputs(&self.detail, &self.extensions, remote, cx);
     }
 }
 
@@ -53,10 +54,12 @@ fn apply_plugin_intent(extensions: &Entity<ExtensionHost>, intent: PluginIntent,
 /// Push what `extensions` offers and knows into `detail`; the window does it
 /// once it has both, whenever the host changes, and before it draws the
 /// region, so a frame drawn before the host's observers run still shows what
-/// the host offers now.
+/// the host offers now. `remote` is what the window knows of a remote
+/// review's sides being read.
 pub(super) fn push_reader_plugin_inputs(
     detail: &Entity<ReviewDetail>,
     extensions: &Entity<ExtensionHost>,
+    remote: FileNotes,
     cx: &mut App,
 ) {
     let (tools, selected, notes) = {
@@ -73,7 +76,9 @@ pub(super) fn push_reader_plugin_inputs(
             .comparison_selection()
             .contribution()
             .map(str::to_owned);
-        (tools, selected, file_notes(host))
+        let mut notes = file_notes(host);
+        notes.extend(remote);
+        (tools, selected, notes)
     };
     detail.update(cx, |detail, cx| {
         detail.set_tool_choices(tools, selected, cx);

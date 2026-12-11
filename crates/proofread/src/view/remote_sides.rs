@@ -4,24 +4,76 @@
 //! frame; the sides after that arrive unloaded with a `ReadLater`. When the
 //! reviewer is at such a file, or it is painted, this asks the helper for the
 //! side by itself (`Request::ReadSide`) and shows the review again with the
-//! text in it, where the reviewer is. A side that cannot be read stays as it
-//! was, and is not asked for again.
+//! text in it, where the reviewer is. A side that cannot be read says why
+//! where its content would be, with Retry, and is not asked for again until
+//! the reviewer retries or the repository is opened again. An answer for a
+//! comparison that is no longer on screen is dropped: the side is asked for
+//! again when its comparison is shown again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use proofread_comparison::{ComparisonId, Content, FileId};
 use proofread_remote_client::{ReviewSide, SideReview};
+use proofread_ui_reader::detail::{FileNote, FileNotes};
 
 use super::*;
 
 /// One side of one file of the comparison on screen.
 type SideKey = (ComparisonId, FileId, ReviewSide);
 
-/// The reads that are running, and the ones that failed.
+/// The reads that are running, and the ones that failed with why.
 #[derive(Default)]
 pub(super) struct RemoteSides {
     reading: HashMap<SideKey, Task<()>>,
-    failed: HashSet<SideKey>,
+    failed: HashMap<SideKey, String>,
+}
+
+impl RemoteSides {
+    /// What the reader says of the files whose sides are being read or failed.
+    pub(super) fn notes(&self) -> FileNotes {
+        let mut notes = FileNotes::default();
+        for (comparison, file, _) in self.reading.keys() {
+            notes.insert((comparison.clone(), file.clone()), FileNote::BeingRead);
+        }
+        for ((comparison, file, _), problem) in &self.failed {
+            notes.insert(
+                (comparison.clone(), file.clone()),
+                FileNote::Failed(problem.clone()),
+            );
+        }
+        notes
+    }
+
+    /// Forget every read and failure: the repository is opened again.
+    pub(super) fn forget(&mut self) {
+        self.reading.clear();
+        self.failed.clear();
+    }
+
+    /// Keep only the reads and failures of `shown`: a read for a comparison the
+    /// reviewer left gives its slot up, and is asked for again when that
+    /// comparison is shown again.
+    fn keep_only(&mut self, shown: Option<&ComparisonId>) {
+        self.reading
+            .retain(|(comparison, _, _), _| Some(comparison) == shown);
+        self.failed
+            .retain(|(comparison, _, _), _| Some(comparison) == shown);
+    }
+}
+
+/// Whether `side` is still waiting for its content to be read later.
+fn waits(side: &proofread_comparison::FileSide) -> bool {
+    side.version()
+        .and_then(|version| version.content().as_unloaded())
+        .is_some_and(|unloaded| unloaded.later().is_some())
+}
+
+/// Whether the helper's answer is itself content still left to read later: it
+/// could not read the side either, and asking again would only loop.
+fn read_nothing(content: &Content) -> bool {
+    content
+        .as_unloaded()
+        .is_some_and(|unloaded| unloaded.later().is_some())
 }
 
 /// The most sides read at once: scrolling fast through a long review asks for
@@ -59,6 +111,22 @@ impl Proofread {
 
     /// Read the sides of the files near the view that the helper left unloaded.
     pub(super) fn read_shown_remote_sides(&mut self, cx: &mut Context<Self>) {
+        let shown = self
+            .detail
+            .read(cx)
+            .comparison()
+            .map(|comparison| comparison.id().clone());
+        let before = self.remote_sides.reading.len() + self.remote_sides.failed.len();
+        self.remote_sides.keep_only(shown.as_ref());
+        let forgot = self.remote_sides.reading.len() + self.remote_sides.failed.len() != before;
+        self.ask_for_remote_sides(cx);
+        if forgot {
+            self.push_reader_plugin_inputs(cx);
+        }
+    }
+
+    /// Start reads for the waiting sides near the view, up to the slots free.
+    fn ask_for_remote_sides(&mut self, cx: &mut Context<Self>) {
         let host = self.local.read(cx).host().clone();
         if !host.is_remote() {
             return;
@@ -88,14 +156,10 @@ impl Proofread {
                     (ReviewSide::Original, changed.original()),
                     (ReviewSide::Modified, changed.modified()),
                 ] {
-                    let later = of
-                        .version()
-                        .and_then(|version| version.content().as_unloaded())
-                        .is_some_and(|unloaded| unloaded.later().is_some());
                     let key = (comparison.id().clone(), file.clone(), side);
-                    if later
+                    if waits(of)
                         && !self.remote_sides.reading.contains_key(&key)
-                        && !self.remote_sides.failed.contains(&key)
+                        && !self.remote_sides.failed.contains_key(&key)
                     {
                         waiting.push(key);
                     }
@@ -103,6 +167,7 @@ impl Proofread {
             }
             waiting
         };
+        let mut started = false;
         for key in waiting {
             if self.remote_sides.reading.len() >= READS_AT_ONCE {
                 break;
@@ -123,45 +188,88 @@ impl Proofread {
                 .ok();
             });
             self.remote_sides.reading.insert(key, task);
+            started = true;
+        }
+        if started {
+            self.push_reader_plugin_inputs(cx);
         }
     }
 
+    /// Ask again for every side that could not be read: the reviewer pressed
+    /// Retry.
+    pub(super) fn retry_remote_sides(&mut self, cx: &mut Context<Self>) {
+        self.remote_sides.failed.clear();
+        self.push_reader_plugin_inputs(cx);
+        self.ask_for_remote_sides(cx);
+    }
+
     /// Show the review again with the side the helper read, where the reviewer
-    /// is: the same file and change, and a visit to the file goes on.
+    /// is: the same file and change, and a visit to the file goes on. A side
+    /// that could not be read says why; the slot it held is given to the next
+    /// side waiting.
     fn finish_remote_side(
         &mut self,
         key: SideKey,
         content: Result<Content, String>,
         cx: &mut Context<Self>,
     ) {
-        self.remote_sides.reading.remove(&key);
+        // A read that was given up (its comparison left, or the repository
+        // opened again) is not this one's to finish.
+        if self.remote_sides.reading.remove(&key).is_none() {
+            return;
+        }
         let (comparison, file, side) = &key;
-        let updated = content.ok().and_then(|content| {
+        let still_waiting = {
             let detail = self.detail.read(cx);
-            let shown = detail
+            detail
                 .comparison()
-                .filter(|shown| shown.id() == comparison)?;
-            let changed = shown.file(file)?;
-            // A side that is no longer waiting, or that the helper could not
-            // read either, is left as it is.
-            let waiting = |of: &proofread_comparison::FileSide| {
-                of.version()
-                    .and_then(|version| version.content().as_unloaded())
-                    .is_some_and(|unloaded| unloaded.later().is_some())
+                .filter(|shown| shown.id() == comparison)
+                .and_then(|shown| shown.file(file))
+                .is_some_and(|changed| match side {
+                    ReviewSide::Original => waits(changed.original()),
+                    ReviewSide::Modified => waits(changed.modified()),
+                })
+        };
+        if still_waiting {
+            match content {
+                Err(problem) => {
+                    self.remote_sides.failed.insert(key, problem);
+                }
+                Ok(content) if read_nothing(&content) => {
+                    let host = self
+                        .local
+                        .read(cx)
+                        .host()
+                        .alias()
+                        .map_or_else(|| "The host".to_owned(), ToString::to_string);
+                    self.remote_sides
+                        .failed
+                        .insert(key, format!("{host} did not send this file's content."));
+                }
+                Ok(content) => self.show_remote_side(&key, content, cx),
+            }
+        }
+        self.push_reader_plugin_inputs(cx);
+        self.ask_for_remote_sides(cx);
+        cx.notify();
+    }
+
+    /// Put `content` in the side `key` names of the comparison on screen.
+    fn show_remote_side(&mut self, key: &SideKey, content: Content, cx: &mut Context<Self>) {
+        let (_, file, side) = key;
+        let updated = {
+            let detail = self.detail.read(cx);
+            let Some(shown) = detail.comparison() else {
+                return;
+            };
+            let Some(changed) = shown.file(file) else {
+                return;
             };
             let (original, modified) = match side {
-                ReviewSide::Original => (waiting(changed.original()).then_some(content), None),
-                ReviewSide::Modified => (None, waiting(changed.modified()).then_some(content)),
+                ReviewSide::Original => (Some(content), None),
+                ReviewSide::Modified => (None, Some(content)),
             };
-            if original.is_none() && modified.is_none() {
-                return None;
-            }
-            Some(shown.with_file(changed.with_content(original, modified)))
-        });
-        let Some(updated) = updated else {
-            self.remote_sides.failed.insert(key);
-            cx.notify();
-            return;
+            shown.with_file(changed.with_content(original, modified))
         };
         let position = self.detail.read(cx).position();
         self.detail.update(cx, |detail, cx| {
@@ -171,6 +279,41 @@ impl Proofread {
             detail.carry_visit_into(&updated);
             detail.show(&updated, cx);
         });
-        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_comparison::ReadLater;
+
+    #[test]
+    fn an_answer_still_left_to_read_later_ends_the_reads_of_its_side() {
+        let later = Content::unloaded_to_read_later(ReadLater::new("b.txt", None));
+        assert!(
+            read_nothing(&later),
+            "a side answered with nothing read is not asked for again"
+        );
+        assert!(!read_nothing(&Content::text("b\n")), "text is content");
+    }
+
+    #[test]
+    fn a_failure_of_a_comparison_left_is_forgotten_and_says_why_while_shown() {
+        let mut sides = RemoteSides::default();
+        let shown = ComparisonId::new("c/1");
+        let left = ComparisonId::new("c/2");
+        for comparison in [&shown, &left] {
+            sides.failed.insert(
+                (comparison.clone(), FileId::new("b.txt"), ReviewSide::Modified),
+                "Can't reach test: the link dropped.".to_owned(),
+            );
+        }
+        sides.keep_only(Some(&shown));
+        let notes = sides.notes();
+        assert_eq!(notes.len(), 1, "only the comparison on screen keeps its failure");
+        assert_eq!(
+            notes.get(&(shown, FileId::new("b.txt"))),
+            Some(&FileNote::Failed("Can't reach test: the link dropped.".to_owned()))
+        );
     }
 }

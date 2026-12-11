@@ -633,7 +633,7 @@ impl Proofread {
             let intents = reader_plugins::plugin_intents(&extensions);
             cx.new(|cx| ReviewDetail::new(tools, intents, cx))
         };
-        reader_plugins::push_reader_plugin_inputs(&detail, &extensions, cx);
+        reader_plugins::push_reader_plugin_inputs(&detail, &extensions, Default::default(), cx);
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             this.on_detail_event(event, window, cx);
         });
@@ -1011,6 +1011,7 @@ impl Proofread {
     /// Open the repository that could not be opened again: through the
     /// review being brought back when there is one, so it reopens with it.
     fn retry_repository(&mut self, cx: &mut Context<Self>) {
+        self.remote_sides.forget();
         if self.is_resuming() {
             self.retry_resume(cx);
         } else {

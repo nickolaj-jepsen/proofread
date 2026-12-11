@@ -1546,3 +1546,128 @@ fn a_failed_install_clears_the_status_line(cx: &mut TestAppContext) {
         "the status line clears once the open thread has ended"
     );
 }
+
+/// A connector to the helper reading `root` with a content `budget`, as
+/// [`in_process_with_budget`], whose connection ends as a dropped link does
+/// when a side read's answer arrives while `drop_sides` is set.
+fn dropping_side_reads(
+    root: &Path,
+    budget: usize,
+    drop_sides: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<dyn Connector> {
+    /// The app's end of the answers, which ends at a side's answer.
+    struct Dropping {
+        lines: std::io::BufReader<std::io::PipeReader>,
+        pending: Vec<u8>,
+        drop_sides: Arc<std::sync::atomic::AtomicBool>,
+        ended: bool,
+    }
+    impl std::io::Read for Dropping {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            use std::io::BufRead as _;
+            if self.pending.is_empty() && !self.ended {
+                let mut line = String::new();
+                if self.lines.read_line(&mut line)? == 0 {
+                    return Ok(0);
+                }
+                if line.contains("\"Side\"") && self.drop_sides.load(Ordering::SeqCst) {
+                    self.ended = true;
+                } else {
+                    self.pending = line.into_bytes();
+                }
+            }
+            if self.ended {
+                return Ok(0);
+            }
+            let taken = buffer.len().min(self.pending.len());
+            buffer[..taken].copy_from_slice(&self.pending[..taken]);
+            self.pending.drain(..taken);
+            Ok(taken)
+        }
+    }
+    let real = root.to_string_lossy().into_owned();
+    Arc::new(move |_: &Alias| {
+        let (answers, requests) = relayed_helper("/remote-only", &real, budget)?;
+        let answers = Dropping {
+            lines: std::io::BufReader::new(answers),
+            pending: Vec::new(),
+            drop_sides: Arc::clone(&drop_sides),
+            ended: false,
+        };
+        Ok(Channel::new(answers, requests))
+    })
+}
+
+#[gpui_kit::test]
+fn a_side_that_cannot_be_read_says_why_and_is_read_on_retry(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_files(
+        &root.path().join("repo"),
+        "topic",
+        &[("a.txt", "a\n"), ("b.txt", "b\n")],
+    );
+    let state = TempDir::new().expect("a temporary state folder");
+    let drop_sides = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let connector = dropping_side_reads(root.path(), 20, Arc::clone(&drop_sides));
+    let handle = open_remote(cx, &state, Path::new("/remote-only/repo"), connector);
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        assert!(
+            settle_until(cx, handle, |window| window.try_find(row).is_some()),
+            "{row} is offered"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+        }),
+        "the branch review lists both files"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("]", cx);
+    })
+    .expect("open the second file");
+    assert!(
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-file-retry/b.txt").is_some()
+        }),
+        "a side whose read failed offers Retry where its content would be"
+    );
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-file-reading/b.txt").unwrap_or_default();
+        assert!(said.contains("test"), "it says why, naming the host: {said}");
+    })
+    .expect("read the window");
+
+    drop_sides.store(false, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-file-retry/b.txt", cx)
+    })
+    .expect("retry");
+    assert!(
+        settle_until(cx, handle, |window| {
+            file_rows(window).iter().any(|row| row == "Added: b.txt")
+                && window.try_find("proofread-file-retry/b.txt").is_none()
+        }),
+        "Retry reads the side again: {:?}",
+        cx.update_window(handle, |_, window, _| file_rows(window))
+            .expect("read the window")
+    );
+}

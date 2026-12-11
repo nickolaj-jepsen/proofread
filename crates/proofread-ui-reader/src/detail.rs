@@ -74,6 +74,10 @@ const REMEMBERED_COMPARISONS: usize = 64;
 pub enum FileNote {
     /// The content could not be read, and this says why.
     Problem(String),
+    /// The content could not be read, this says why, and the reviewer can ask
+    /// for it again: the header offers Retry, which sends
+    /// [`DetailEvent::RetryRead`].
+    Failed(String),
     /// The content is being read now.
     BeingRead,
 }
@@ -131,6 +135,9 @@ pub enum DetailEvent {
     ReplyConnect(ThreadId),
     /// The reviewer allows analyzers to mark this file again.
     AllowAnalyzers(FileId),
+    /// The reviewer asked again for the content of a file that could not be
+    /// read ([`FileNote::Failed`]).
+    RetryRead(FileId),
     /// The reviewer chose how the diff is read: one file at a time or every file
     /// in one scroll, and unified or split. The choice is the reviewer's, not a
     /// review's, so the workspace remembers it.
@@ -2517,6 +2524,8 @@ struct HeaderInfo {
     /// What happened to reading its content, when it is being read or could not
     /// be.
     reading: Option<String>,
+    /// The file to ask for again, when its read failed and can be retried.
+    retry: Option<FileId>,
     /// What coverage says of the file, while coverage is shown.
     coverage: Option<HeaderCoverage>,
     /// Whether words for a finding on the whole file are waiting, with no
@@ -2715,6 +2724,22 @@ fn file_header(
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.foreground)
                     .child(reading.clone()),
+            );
+        }
+        if let Some(file) = info.retry.clone() {
+            let detail = detail.clone();
+            header = header.child(
+                div().child(
+                    Button::new(ElementId::Name(format!("proofread-file-retry/{path}").into()))
+                        .xsmall()
+                        .outline()
+                        .label("Retry")
+                        .accessibility_label(format!("Read {path} again"))
+                        .on_click(move |_, _, cx| {
+                            let file = file.clone();
+                            detail.update(cx, |_, cx| cx.emit(DetailEvent::RetryRead(file)));
+                        }),
+                ),
             );
         }
     }
@@ -3175,13 +3200,14 @@ impl ReviewDetail {
             return Default::default();
         };
         let selected = self.scroll.file();
-        let reading = |file: &FileId| -> Option<String> {
+        let file_note = |file: &FileId| -> Option<&FileNote> {
             let comparison = self.comparison.as_ref()?;
-            match self
-                .file_notes
-                .get(&(comparison.id().clone(), file.clone()))?
-            {
-                FileNote::Problem(problem) => Some(problem.clone()),
+            self.file_notes
+                .get(&(comparison.id().clone(), file.clone()))
+        };
+        let reading = |file: &FileId| -> Option<String> {
+            match file_note(file)? {
+                FileNote::Problem(problem) | FileNote::Failed(problem) => Some(problem.clone()),
                 FileNote::BeingRead => Some("Reading this file\u{2026}".to_owned()),
             }
         };
@@ -3209,6 +3235,9 @@ impl ReviewDetail {
                         .is_some()
                         .then(|| reading(&file.file))
                         .flatten(),
+                    retry: (file.unsupported.is_some()
+                        && matches!(file_note(&file.file), Some(FileNote::Failed(_))))
+                    .then(|| file.file.clone()),
                     coverage: self.header_coverage(index, file),
                     findings: self.findings_in(&file.path),
                     threads: self.thread_count(&file.path),
