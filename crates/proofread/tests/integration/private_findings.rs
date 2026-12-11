@@ -2696,7 +2696,9 @@ mod composer {
         let top = |cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window, _| {
                 window
-                    .try_find("proofread-file-path/src/big.rs")
+                    .find_all_by_label("Collapse src/big.rs")
+                    .into_iter()
+                    .find(|header| !support::in_pinned_header(header.path()))
                     .map(|header| header.bounds().origin.y)
             })
             .expect("the header")

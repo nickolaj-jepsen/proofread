@@ -3403,12 +3403,12 @@ impl ReviewDetail {
         // by then.
         let owner = self.owner.clone();
         let header_owner = owner.clone();
-        // Each file's header scrolls away with its file, as it did before the
-        // Kit pinned it: Proofread's scroll positions place a line at the top
-        // of the pane, where a pinned header would cover it.
+        // The header of the file at the top stays pinned over the diff, with
+        // its file's controls, so what is being read is always named. The
+        // Kit lands a line below it, not under it.
         let diff = Diff::new(&self.diff)
             .soft_wrap(true)
-            .sticky_header(false)
+            .sticky_header(true)
             .render_header(move |file, _, cx| {
                 file_header(
                     file,

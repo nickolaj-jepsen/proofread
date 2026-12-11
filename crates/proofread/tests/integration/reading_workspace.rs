@@ -1058,7 +1058,8 @@ fn file_row_top(window: &Window, index: usize) -> gpui_kit::Pixels {
 fn try_diff_header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> {
     window
         .find_all_by_label(&format!("Collapse {path}"))
-        .first()
+        .into_iter()
+        .find(|header| !support::in_pinned_header(header.path()))
         .map(|header| header.bounds().top())
 }
 

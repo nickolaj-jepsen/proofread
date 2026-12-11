@@ -73,6 +73,14 @@ pub fn name(element: &ElementSnapshot) -> Option<&str> {
 
 /// Every element whose accessible name is exactly `name`, drawn or not, in the
 /// order of `elements`: a control by its label, a diff line by its text.
+/// Whether an element, by its id path, is in the copy of a file's header the
+/// diff pins over the top of the viewport, rather than in the scroll.
+pub fn in_pinned_header(path: &[gpui_kit::ElementId]) -> bool {
+    path.iter().any(|id| {
+        matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name == "diff-pinned-header")
+    })
+}
+
 pub fn find_all_by_name(window: &Window, name: &str) -> Vec<ElementSnapshot> {
     window
         .elements()

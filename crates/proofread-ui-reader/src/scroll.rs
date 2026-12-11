@@ -605,13 +605,21 @@ pub(crate) struct Sentinels {
 
 impl Sentinels {
     /// The sentinel a file header carries. It reports where the header starts
-    /// whenever it is painted.
+    /// whenever it is painted in the scroll.
+    ///
+    /// The diff pins a copy of the header of the file at the top over the
+    /// viewport, clipped to the header's own height. That copy says nothing of
+    /// where the file is, so a header painted in a clip no taller than a few
+    /// headers is not reported.
     pub(crate) fn header_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         let path = path.to_owned();
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
+                if window.content_mask().bounds.size.height < bounds.size.height * 3. {
+                    return;
+                }
                 let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(window.content_mask().bounds.top());
                 frame.header_slack = header_slack(window);
@@ -769,19 +777,24 @@ pub(crate) fn end_marker(
         .id(end_marker_id(&path))
         .flex()
         .flex_col()
+        // Drawn as the gap between one file and the next, in the panel's
+        // colour, rather than as a line of words: a file ends where the space
+        // starts. The words stay its accessible name. It fills the padding the
+        // diff gives an annotation, so the gap runs edge to edge.
         .child(
             div()
                 .id(format!("proofread-diff-end-line/{path}"))
                 .role(Role::Label)
                 .test_support()
-                .aria_label(text.clone())
+                .aria_label(text)
                 .relative()
-                .px_3()
-                .py_1()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(sentinel)
-                .child(text),
+                .mx(gpui_kit::rems(-0.75))
+                .my(gpui_kit::rems(-0.75))
+                .h(gpui_kit::rems(1.5))
+                .bg(proofread_theme::look(cx).panel)
+                .border_t_1()
+                .border_color(theme.border)
+                .child(sentinel),
         )
         .children(space.map(|(height, words)| {
             div()
