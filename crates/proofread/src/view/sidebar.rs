@@ -673,6 +673,25 @@ impl Proofread {
                 row.new = Some(format!("{} new", since.count));
             }
         }
+        // A folder says what its branches gained, in all.
+        let mut folder_sums: BTreeMap<String, usize> = BTreeMap::new();
+        for entry in &entries {
+            if let Entry::Row(row) = entry
+                && let Some(parent @ Group::Folder(_)) = &row.parent
+                && let RowAction::Branch(tip) = &row.action
+                && let Some(since) = self.since_of(tip.name(), cx)
+            {
+                *folder_sums.entry(parent.row_id()).or_default() += since.count;
+            }
+        }
+        for entry in &mut entries {
+            if let Entry::Row(row) = entry
+                && matches!(row.action, RowAction::Group(Group::Folder(_)))
+                && let Some(sum) = folder_sums.get(&row.id).filter(|sum| **sum > 0)
+            {
+                row.new = Some(format!("{sum} new"));
+            }
+        }
         entries
     }
 
@@ -717,6 +736,11 @@ impl Proofread {
                         eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
                     });
                     let eye = eye.map(|eye| self.render_eye(eye, drawn, cx));
+                    // Branches sums what its branches gained, as a folder does.
+                    let branches_new = (title == "Branches")
+                        .then(|| self.updated_total(cx))
+                        .filter(|total| *total > 0)
+                        .map(|total| format!("{total} new"));
                     let hover_id = section_id.clone();
                     list.child(
                         div()
@@ -726,9 +750,10 @@ impl Proofread {
                             }))
                             .role(Role::Heading)
                             .test_support()
-                            .aria_label(match count {
-                                Some(count) => format!("{title} · {count}"),
-                                None => title.to_owned(),
+                            .aria_label(match (count, &branches_new) {
+                                (Some(count), Some(new)) => format!("{title} · {count} · {new}"),
+                                (Some(count), None) => format!("{title} · {count}"),
+                                (None, _) => title.to_owned(),
                             })
                             .flex()
                             .items_center()
@@ -745,6 +770,9 @@ impl Proofread {
                             .child(div().child(title))
                             .when_some(count, |this, count| {
                                 this.child(div().font_normal().child(count.to_string()))
+                            })
+                            .when_some(branches_new, |this, new| {
+                                this.child(div().font_normal().child(new))
                             })
                             .when(is_repository, |this| {
                                 this.when_some(head.clone(), |this, head| {
@@ -815,9 +843,9 @@ impl Proofread {
             .on_action(cx.listener(|this, _: &crate::SidebarLast, window, cx| {
                 this.move_sidebar_cursor(isize::MAX, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::SidebarChoose, _, cx| this.choose_sidebar_cursor(cx)),
-            )
+            .on_action(cx.listener(|this, _: &crate::SidebarChoose, window, cx| {
+                this.choose_sidebar_cursor(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &crate::SidebarExpand, _, cx| {
                 this.open_sidebar_remote(true, cx)
             }))
@@ -918,6 +946,10 @@ impl Proofread {
             return self.render_heading_row(row, label, is_cursor, drawn, cx);
         }
         let two_lines = row.second_line.is_some();
+        let badge_of = match &row.action {
+            RowAction::Branch(tip) if row.new.is_some() => Some(tip.name().to_owned()),
+            _ => None,
+        };
         let action = row.action.clone();
         let id = row.id.clone();
         let id_for_hover = row.id.clone();
@@ -995,14 +1027,37 @@ impl Proofread {
                         .child(detail),
                 )
             })
-            .when_some(row.new, |this, new| {
-                this.child(
+            .when_some(row.new, |this, new| match &badge_of {
+                // A branch's count is a control: it opens what is new.
+                Some(branch) => {
+                    let branch = branch.clone();
+                    this.child(
+                        div()
+                            .id(format!("proofread-sidebar-new/{branch}"))
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label(new.clone())
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(theme.secondary_foreground)
+                            .hover(|style| style.bg(theme.list_hover))
+                            .child(new)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.review_whats_new_of(&branch, window, cx);
+                            })),
+                    )
+                }
+                None => this.child(
                     div()
                         .flex_shrink_0()
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(new),
-                )
+                ),
             })
             .children(eye)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1155,13 +1210,21 @@ impl Proofread {
         cx.notify();
     }
 
-    fn choose_sidebar_cursor(&mut self, cx: &mut Context<Self>) {
+    fn choose_sidebar_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.sidebar_rows(cx);
         let entries = self.sidebar_entries(cx);
         let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
             return;
         };
         if let Some(row) = rows.iter().find(|row| row.id == id) {
+            // Enter on a branch with new commits reviews what is new, as its
+            // badge does.
+            if let (RowAction::Branch(tip), Some(_)) = (&row.action, &row.new) {
+                let branch = tip.name().to_owned();
+                if self.review_whats_new_of(&branch, window, cx) {
+                    return;
+                }
+            }
             let action = row.action.clone();
             self.apply_sidebar_action(&action, cx);
         }

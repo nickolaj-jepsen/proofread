@@ -189,6 +189,9 @@ gpui_kit::actions!(
         ShowNextThread,
         /// Replace the review with the newer revision a check found.
         UpdateReview,
+        /// Open the review of the branch with new commits that was reviewed
+        /// last, scoped to what is new.
+        ReviewWhatsNew,
         /// Open Finish review: the panel that sends the findings ticked for
         /// GitHub, with a verdict, as a review.
         SubmitReview,
@@ -517,6 +520,7 @@ pub fn init(cx: &mut App) {
         // Keeping up with a branch or pull request that moved is a workspace
         // command: it acts on the review on screen, whichever pane has focus.
         KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-n", ReviewWhatsNew, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 }
 

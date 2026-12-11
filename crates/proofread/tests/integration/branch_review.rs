@@ -3629,3 +3629,151 @@ fn a_branch_reviews_comparison_holds_the_merge_base_the_ids_and_the_base_switch(
     })
     .expect("the branch's comparison");
 }
+
+// ---------------------------------------------------------------------------
+// "N new": the badge, the folder's sum and Review what's new
+// ---------------------------------------------------------------------------
+
+const AGENT_ROW: &str = "proofread-sidebar-ref/refs/heads/agent/topic";
+const AGENT_BADGE: &str = "proofread-sidebar-new/refs/heads/agent/topic";
+const AGENT_FOLDER: &str = "proofread-sidebar-folder/refs/heads/agent/";
+
+/// A review of `agent/topic` with a finding, then two commits of an agent on
+/// it, with the application started again on what was saved.
+fn two_agent_commits(
+    cx: &mut TestAppContext,
+) -> (Branched, TempDir, TestAppContext, AnyWindowHandle) {
+    let fixture = branched();
+    fixture
+        .repository
+        .find_branch("topic", git2::BranchType::Local)
+        .expect("topic")
+        .rename("agent/topic", false)
+        .expect("move topic into a folder");
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/branch",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/branch", cx);
+    })
+    .expect("choose the whole branch");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some("agent/topic into main")
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    // A finding makes the review one that holds work.
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose where to write from the Finding menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Say why the feature is needed", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("write a finding");
+    settle_until(cx, handle, |window, _| {
+        visible_label(window, "Findings · 1")
+    });
+    cx.run_until_parked();
+    back_to_repository(cx, handle);
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/agent/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let t4 = push_commit(
+        &fixture,
+        "refs/heads/agent/topic",
+        t3,
+        "t4.txt",
+        "Topic four",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t4);
+    settle_until(&mut restarted, handle, |window, _| {
+        label_at(window, AGENT_ROW).is_some_and(|label| label.contains("2 new"))
+    });
+    (fixture, root, restarted, handle)
+}
+
+fn label_at(window: &gpui_kit::Window, id: &str) -> Option<String> {
+    window
+        .try_find(id.to_owned())
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+fn scoped_review_opened(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    settle_until(cx, handle, |window, _| {
+        scope_on(window).is_some_and(|(on, label)| on && label.contains("2 commits"))
+    });
+}
+
+/// After two agent commits the branch's row carries a "2 new" badge that is a
+/// control, its folder and the Branches heading carry the sum, the title bar
+/// says "2 updated", and a click on the badge opens the scoped review.
+#[gpui_kit::test]
+fn a_new_badge_sums_onto_its_folder_and_a_click_opens_the_scoped_review(cx: &mut TestAppContext) {
+    let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_at(window, AGENT_FOLDER).as_deref(),
+            Some("agent/ · 1 · 2 new")
+        );
+        assert!(
+            label_at(window, "proofread-sidebar-section/branches")
+                .is_some_and(|label| label.contains("2 new")),
+            "the heading: {:?}",
+            label_at(window, "proofread-sidebar-section/branches")
+        );
+        assert!(
+            label_at(window, "proofread-review-switch")
+                .is_some_and(|label| label.contains("2 updated")),
+            "the title bar: {:?}",
+            label_at(window, "proofread-review-switch")
+        );
+        assert_eq!(label_at(window, AGENT_BADGE).as_deref(), Some("2 new"));
+    })
+    .expect("the badges");
+    cx.update_window(handle, |_, window, cx| window.click(AGENT_BADGE, cx))
+        .expect("click the badge");
+    scoped_review_opened(&mut cx, handle);
+}
+
+/// Enter on the branch's row does what its badge does.
+#[gpui_kit::test]
+fn enter_on_a_branch_with_new_commits_opens_the_scoped_review(cx: &mut TestAppContext) {
+    let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);
+    cx.update_window(handle, |_, window, cx| {
+        // Shift-Tab reaches the sidebar: main, other, the agent/ folder, then
+        // its branch.
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .expect("press Enter on the row");
+    scoped_review_opened(&mut cx, handle);
+}
+
+/// Ctrl-Shift-N does the same from anywhere, and the palette lists it.
+#[gpui_kit::test]
+fn ctrl_shift_n_reviews_whats_new_and_the_palette_lists_it(cx: &mut TestAppContext) {
+    let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);
+    cx.update_window(handle, |_, window, cx| {
+        let label = support::command_label(window, cx, "review what", "review-whats-new")
+            .expect("the palette lists the command");
+        assert!(label.contains("Review what's new"), "{label}");
+        window.press("ctrl-shift-n", cx);
+    })
+    .expect("press the key");
+    scoped_review_opened(&mut cx, handle);
+}

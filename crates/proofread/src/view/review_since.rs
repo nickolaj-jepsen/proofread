@@ -38,6 +38,8 @@ pub(super) struct Since {
     pub(super) count: usize,
     /// Whether the head is no longer part of the branch.
     pub(super) rewritten: bool,
+    /// When that review was last touched, to tell the newest from the rest.
+    pub(super) touched: i64,
 }
 
 /// The review the comparison starts from.
@@ -102,6 +104,7 @@ impl SinceRead {
             reviewed_on: day(key.last.touched),
             count: found.count(),
             rewritten: found.rewritten(),
+            touched: key.last.touched,
         })
     }
 
@@ -368,6 +371,48 @@ impl Proofread {
     /// This is the count a branch row shows as "3 new".
     pub(super) fn since_of(&self, branch: &str, cx: &App) -> Option<Since> {
         self.since_read(branch, cx)?.since()
+    }
+
+    /// *Review what's new* on `branch`: what the branch's *New since your last
+    /// review* item does, from a row or a key. False when it gained nothing.
+    pub(super) fn review_whats_new_of(
+        &mut self,
+        branch: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(since) = self.since_of(branch, cx).filter(|since| since.count > 0) else {
+            return false;
+        };
+        self.picker = None;
+        self.range_anchor = None;
+        self.leave_resume(cx);
+        let saved = proofread_workspace_store::SavedSince {
+            from: since.head,
+            commits: since.count,
+            rewritten: since.rewritten,
+            shown: true,
+        };
+        self.review_new_since(branch, saved, window, cx);
+        true
+    }
+
+    /// The local branch with new commits whose review was touched last.
+    pub(super) fn newest_updated_branch(&self, cx: &App) -> Option<String> {
+        self.all_since(cx)
+            .into_iter()
+            .filter(|since| since.count > 0 && since.branch.starts_with("refs/heads/"))
+            .max_by_key(|since| since.touched)
+            .map(|since| since.branch)
+    }
+
+    /// The commits the local branches gained since their reviews, summed.
+    pub(super) fn updated_total(&self, cx: &App) -> usize {
+        self.all_since(cx)
+            .iter()
+            .filter(|since| since.branch.starts_with("refs/heads/"))
+            .map(|since| since.count)
+            .sum()
     }
 
     /// Every branch's [`Since`] of the open repository that is read for its

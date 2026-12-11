@@ -283,6 +283,12 @@ pub(super) fn update_review_unavailable(this: &Proofread, cx: &App) -> Option<St
     update_review(this, cx)
 }
 
+fn whats_new(this: &Proofread, cx: &App) -> Option<String> {
+    this.newest_updated_branch(cx)
+        .is_none()
+        .then(|| "No branch has new commits since a review of it that holds work.".to_owned())
+}
+
 fn check_for_revisions(this: &Proofread, cx: &App) -> Option<String> {
     if let Some(title) = this.revision_check_unsupported_by(cx) {
         return Some(format!(
@@ -461,6 +467,12 @@ commands! {
         |this, _, cx| this.refresh_discussion(cx);
     "update-review", "Update review…", [UpdateReview], update_review,
         |this, _, cx| this.update_review(cx);
+    "review-whats-new", "Review what's new", [ReviewWhatsNew], whats_new,
+        |this, window, cx| {
+            if let Some(branch) = this.newest_updated_branch(cx) {
+                this.review_whats_new_of(&branch, window, cx);
+            }
+        };
     "check-for-revisions", "Check for a newer revision", [], check_for_revisions,
         |this, _, cx| this.check_for_revisions(true, cx);
     "submit-review", "Finish review…", [SubmitReview], submit,

@@ -769,15 +769,25 @@ impl Proofread {
         // With no review named, the picker still lists the ways to start one
         // (a pull request needs no repository), so the chevron is always there.
         let waiting = self.needs_you_count(cx);
+        // Branches that moved past a review are "N updated" by the commits
+        // they gained; a pull request asking for the reviewer says it needs
+        // them.
+        let updated = self.updated_total(cx);
+        let status = if self.waiting_reviews(cx).is_empty() && updated > 0 {
+            Some(format!("{updated} updated"))
+        } else if waiting > 0 {
+            Some(needs_you(waiting))
+        } else {
+            None
+        };
         let choose = Button::new("proofread-review-switch")
             .small()
             .ghost()
             .icon(Icon::new(IconName::ChevronDown))
-            .when(waiting > 0, |this| this.label(needs_you(waiting)))
-            .accessibility_label(if waiting > 0 {
-                format!("Switch review · {}", needs_you(waiting))
-            } else {
-                "Switch review".to_owned()
+            .when_some(status.clone(), |this, status| this.label(status))
+            .accessibility_label(match &status {
+                Some(status) => format!("Switch review · {status}"),
+                None => "Switch review".to_owned(),
             })
             .tooltip("Switch review")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
