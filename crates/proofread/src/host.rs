@@ -6,8 +6,11 @@
 //! ([`proofread_remote_client`]). Either way the call blocks, so it is made on
 //! the background executor, as local reads always have been.
 
+use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
@@ -15,7 +18,7 @@ use proofread_git::{
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation, ReviewSide, SideReview};
+use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideReview};
 
 /// Why Check out is not offered for a repository on another host: those are
 /// read-only for now.
@@ -112,10 +115,36 @@ impl RepositoryHost {
     }
 
     pub(crate) fn open(&self, path: &Path) -> RepositoryOpen {
+        self.open_reporting(path, &Setup::quiet())
+    }
+
+    /// [`Self::open`], telling `setup` when the host is set up first, as when
+    /// its helper is installed.
+    fn open_reporting(&self, path: &Path, setup: &Setup<'_>) -> RepositoryOpen {
         match self {
             Self::Local => proofread_git::open(path),
-            Self::Remote { hosts, alias } => hosts.open(alias, path).on_host(alias.as_str()),
+            Self::Remote { hosts, alias } => hosts
+                .open_reporting(alias, path, setup)
+                .on_host(alias.as_str()),
         }
+    }
+
+    /// Open `path` on a thread of its own, saying through the returned
+    /// mailbox when the host is being set up, then how the open went.
+    ///
+    /// Not on the background executor: the first connect to a host, or the
+    /// first after an update, installs the helper and holds its thread for as
+    /// long as the upload takes, while the executor's threads serve every
+    /// other read.
+    pub(crate) fn open_on_thread(&self, path: PathBuf) -> Mailbox<OpenProgress> {
+        let (sender, mailbox) = mailbox();
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let setting_up = || sender.send(OpenProgress::SettingUp);
+            let opened = host.open_reporting(&path, &Setup::new(&setting_up));
+            sender.send(OpenProgress::Opened(opened));
+        });
+        mailbox
     }
 
     /// The repositories near a folder that is not one. Only asked on this
@@ -235,6 +264,96 @@ impl RepositoryHost {
             Self::Local => Err(Problem::new("This review has no content left to read.")),
             Self::Remote { hosts, alias } => hosts.read_side(alias, path, review, file, side),
         }
+    }
+}
+
+/// What an open made on its own thread says while it runs.
+pub(crate) enum OpenProgress {
+    /// The host is being set up: its helper is installed first.
+    SettingUp,
+    /// The open's outcome, the last message.
+    Opened(RepositoryOpen),
+}
+
+/// The receiving end of messages sent from another thread, read on the UI
+/// thread with [`Mailbox::next`].
+pub(crate) struct Mailbox<T> {
+    shared: Arc<Mutex<Shared<T>>>,
+}
+
+/// The sending end of a [`Mailbox`]; dropping it closes the mailbox.
+struct Sender<T> {
+    shared: Arc<Mutex<Shared<T>>>,
+}
+
+struct Shared<T> {
+    queue: VecDeque<T>,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+fn mailbox<T>() -> (Sender<T>, Mailbox<T>) {
+    let shared = Arc::new(Mutex::new(Shared {
+        queue: VecDeque::new(),
+        closed: false,
+        waker: None,
+    }));
+    (
+        Sender {
+            shared: Arc::clone(&shared),
+        },
+        Mailbox { shared },
+    )
+}
+
+fn lock<T>(shared: &Mutex<Shared<T>>) -> std::sync::MutexGuard<'_, Shared<T>> {
+    shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl<T> Sender<T> {
+    fn send(&self, message: T) {
+        let waker = {
+            let mut shared = lock(&self.shared);
+            shared.queue.push_back(message);
+            shared.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut shared = lock(&self.shared);
+            shared.closed = true;
+            shared.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl<T> Mailbox<T> {
+    /// The next message, or none once the sender is gone and every message
+    /// has been read.
+    pub(crate) async fn next(&self) -> Option<T> {
+        poll_fn(|context| {
+            let mut shared = lock(&self.shared);
+            if let Some(message) = shared.queue.pop_front() {
+                return Poll::Ready(Some(message));
+            }
+            if shared.closed {
+                return Poll::Ready(None);
+            }
+            shared.waker = Some(context.waker().clone());
+            Poll::Pending
+        })
+        .await
     }
 }
 

@@ -45,10 +45,10 @@ use proofread_repository_session::{
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
-use proofread_remote_client::RemoteHosts;
+use proofread_remote_client::{Alias, RemoteHosts};
 use proofread_ui_reader::presentation::ComparisonPresentation;
 
-use crate::host::{RepositoryHost, RepositoryLocation};
+use crate::host::{OpenProgress, RepositoryHost, RepositoryLocation};
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
 
 /// The session's decisions over the Git adapter's own identity and summary.
@@ -299,6 +299,8 @@ pub(crate) struct LocalGit {
     location: Option<RepositoryLocation>,
     /// The connections to other hosts, shared by every remote repository.
     remote_hosts: Arc<RemoteHosts>,
+    /// Whether the host of the repository opening is being set up first.
+    setting_up: bool,
 }
 
 impl LocalGit {
@@ -337,6 +339,7 @@ impl LocalGit {
             branch_task: None,
             tips_task: None,
             catalog_task: None,
+            setting_up: false,
             host: RepositoryHost::Local,
             location: None,
             remote_hosts,
@@ -427,6 +430,7 @@ impl LocalGit {
         let generation = self.session.generation();
         let summary_version = self.session.summary_version();
         self.state = LocalRepositoryState::Opening { path: path.clone() };
+        self.setting_up = false;
         self.target = None;
         self.catalog = None;
         self.catalog_problem = None;
@@ -436,6 +440,33 @@ impl LocalGit {
         self.session.clear_checkout_notice();
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
+        if host.is_remote() {
+            let progress = host.open_on_thread(path);
+            self.open_task = Some(cx.spawn(async move |this, cx| {
+                while let Some(message) = progress.next().await {
+                    let opened = match message {
+                        OpenProgress::SettingUp => {
+                            let shown = this.update(cx, |this, cx| {
+                                this.setting_up = true;
+                                cx.notify();
+                            });
+                            if shown.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        OpenProgress::Opened(opened) => opened,
+                    };
+                    this.update(cx, |this, cx| {
+                        this.setting_up = false;
+                        this.finish_open(generation, summary_version, opened, None, cx)
+                    })
+                    .ok();
+                    return;
+                }
+            }));
+            return;
+        }
         self.open_task = Some(cx.spawn(async move |this, cx| {
             let opened = cx.background_spawn(async move { host.open(&path) }).await;
             this.update(cx, |this, cx| {
@@ -443,6 +474,15 @@ impl LocalGit {
             })
             .ok();
         }));
+    }
+
+    /// The host being set up before the repository opening on it can be
+    /// read, while that runs.
+    pub(crate) fn setting_up(&self) -> Option<&Alias> {
+        match self.state {
+            LocalRepositoryState::Opening { .. } if self.setting_up => self.host.alias(),
+            _ => None,
+        }
     }
 
     /// Open an existing worktree of the repository already shown.

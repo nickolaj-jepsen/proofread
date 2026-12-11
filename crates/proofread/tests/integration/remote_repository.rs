@@ -277,6 +277,7 @@ fn open_remote_with(
     connector: Arc<dyn Connector>,
 ) -> (AnyWindowHandle, gpui_kit::Entity<proofread::Proofread>) {
     cx.update(proofread::init);
+    allow_remote_threads(cx);
     let address = format!("ssh://test{}", path.display());
     let remote = RemoteLocation::parse(&address)
         .expect("a remote address")
@@ -296,14 +297,32 @@ fn open_remote_with(
     support::settle_opening(cx, opening)
 }
 
+/// A remote repository is opened on a thread of its own, which wakes the
+/// window's task when the host is being set up and when the open is done; the
+/// test scheduler accepts a wake from another thread only once parking is
+/// allowed, as for any test that mixes in real I/O.
+fn allow_remote_threads(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+}
+
 /// Run queued work until `done` holds, rendering a frame each time. The reads
 /// run on the helper's threads, so the bound is wall-clock.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
+    done: impl FnMut(&gpui_kit::Window) -> bool,
+) -> bool {
+    settle_until_within(cx, handle, std::time::Duration::from_secs(30), done)
+}
+
+/// [`settle_until`], giving up after `within`.
+fn settle_until_within(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    within: std::time::Duration,
     mut done: impl FnMut(&gpui_kit::Window) -> bool,
 ) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         let reached = cx
@@ -362,6 +381,7 @@ fn restart_remote(
     connector: Arc<dyn Connector>,
 ) -> AnyWindowHandle {
     cx.update(proofread::init);
+    allow_remote_threads(cx);
     let sources =
         proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
     let store = Some(proofread::StateStore::at(
@@ -496,6 +516,7 @@ fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &m
     let local_root = local.path().canonicalize().expect("the local folder");
     let state = TempDir::new().expect("a temporary state folder");
     cx.update(proofread::init);
+    allow_remote_threads(cx);
     let sources =
         proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
     let store = Some(proofread::StateStore::at(
@@ -623,6 +644,7 @@ fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
     let local_root = local.path().canonicalize().expect("the local folder");
     let state = TempDir::new().expect("a temporary state folder");
     cx.update(proofread::init);
+    allow_remote_threads(cx);
     let sources =
         proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
     let file = state.path().join("state/workspace.json");
@@ -1225,5 +1247,66 @@ fn a_commit_past_the_helpers_budget_reads_its_later_file_when_it_is_opened(
             label_of(window, "proofread-file-banner/a.txt")
         ))
         .expect("read the window")
+    );
+}
+
+/// A connector that sets its host up before starting the helper, as the ssh
+/// connector does when it installs it, and holds the setup open until the
+/// test releases it.
+struct Installing {
+    helper: Arc<dyn Connector>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Connector for Installing {
+    fn connect(&self, alias: &Alias) -> Result<Channel, proofread_git::Problem> {
+        self.helper.connect(alias)
+    }
+
+    fn connect_reporting(
+        &self,
+        alias: &Alias,
+        setup: &proofread_remote_client::Setup<'_>,
+    ) -> Result<Channel, proofread_git::Problem> {
+        setup.begin();
+        self.release
+            .lock()
+            .expect("the release")
+            .recv()
+            .expect("the test releases the install");
+        self.helper.connect(alias)
+    }
+}
+
+#[gpui_kit::test]
+fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes", "Install the helper"]);
+    let state = TempDir::new().expect("a temporary state folder");
+    let (asked, helper) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let (release, held) = std::sync::mpsc::channel();
+    let connector = Arc::new(Installing {
+        helper,
+        release: std::sync::Mutex::new(held),
+    });
+    let handle = open_remote(cx, &state, Path::new(&asked), connector);
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Setting up test…")),
+        "the history region says the host is being set up"
+    );
+    // Still installing: the status stays, and no history has come.
+    for _ in 0..20 {
+        assert!(
+            !settle_until_within(cx, handle, std::time::Duration::from_millis(10), |window| {
+                !shows(window, "Setting up test…") || shows(window, "Install the helper")
+            }),
+            "the status line stays while the install runs"
+        );
+    }
+    release.send(()).expect("release the install");
+    assert!(
+        settle_until(cx, handle, |window| {
+            shows(window, "Install the helper") && !shows(window, "Setting up test…")
+        }),
+        "once it is installed, the history replaces the status line"
     );
 }

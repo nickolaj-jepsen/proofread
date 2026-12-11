@@ -4304,6 +4304,18 @@ impl Proofread {
         if self.files_navigator(cx) {
             return self.column_body(window, cx);
         }
+        // The first connect to a host, or the first after an update, installs
+        // the helper there before anything can be read (U7). It says so where
+        // the history will be, whatever the window showed before.
+        if let Some(alias) = self.host_setting_up(cx) {
+            return history_message(
+                "proofread-repository-opening",
+                &format!("Setting up {alias}…"),
+                false,
+                false,
+                cx,
+            );
+        }
         match &self.active {
             None => render_empty_body_with(
                 EmptySpec {
