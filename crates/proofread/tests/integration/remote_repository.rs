@@ -559,7 +559,10 @@ fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
         "worktree": "/remote-only/repo",
         "host": "test",
     });
-    assert!(document.get("review").is_some(), "a review is saved: {document}");
+    assert!(
+        document.get("review").is_some(),
+        "a review is saved: {document}"
+    );
     std::fs::write(&file, document.to_string()).expect("craft the workspace");
 
     let other = remote_folder(&["Begin the notes"]);
