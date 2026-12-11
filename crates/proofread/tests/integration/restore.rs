@@ -4272,16 +4272,14 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
         .expect("no continuation");
     }
 
-    // The branch's own commit leads back into its review.
+    // The branch's own commit leads back into its review: on its tip the
+    // Review menu's default is that review, so the header has no second
+    // button for it; the palette's command and Enter, Enter still do.
     select_commit(cx, handle, "Propose changes");
-    cx.update_window(handle, |_, window, cx| {
-        let button = window
-            .try_find("proofread-continue-review")
-            .expect("Continue review is offered on the branch's commit");
-        assert_eq!(button.label(), Some("Continue review"));
-        window.click("proofread-continue-review", cx);
-    })
-    .expect("continue the review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-continue-review").is_none()
+    });
+    support::run_command_via(cx, handle, "continue the review of this commit");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-branch-feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
@@ -4295,6 +4293,42 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
         );
     })
     .expect("the review continues");
+}
+
+/// When the branch has moved on since the review, the Review menu's default is
+/// *New since your last review*, not the review itself: the header keeps its
+/// button back to that review.
+#[gpui_kit::test]
+fn a_commit_whose_menu_leads_with_new_since_still_offers_to_continue_the_review(
+    cx: &mut TestAppContext,
+) {
+    let mut reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW);
+    support::run_command_via(cx, handle, "back to the repository");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
+    });
+    // The branch gains a commit, as an agent pushing again does, and the
+    // window is opened anew on it.
+    reading.topic_tip = reading.commit_on("topic", "Propose more", &[("more.md", "more\n")]);
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    let cx = &mut restarted;
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
+            && label_of(window, "proofread-commit-subject").is_some()
+    });
+    select_commit(cx, handle, "Propose changes");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-continue-review").is_some()
+    });
 }
 
 /// Select the commit whose row names `subject`, as a reviewer clicks it.

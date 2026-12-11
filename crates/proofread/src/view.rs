@@ -495,6 +495,8 @@ pub struct Proofread {
     /// The pull request found for a branch this session, by provider,
     /// repository and branch.
     pull_answers: HashMap<(String, String, String), review_menu::PullLook>,
+    /// How pull requests' heads and local tips differ, by head and tip.
+    pull_ahead: HashMap<(String, String), review_menu::PullAhead>,
     /// Where a range of commits selected in the history starts; it ends at
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
@@ -861,6 +863,7 @@ impl Proofread {
             revealed_ref: None,
             holding: Vec::new(),
             pull_answers: HashMap::new(),
+            pull_ahead: HashMap::new(),
             range_anchor: None,
             range_diff: None,
             since: review_since::SinceReads::default(),
@@ -5614,7 +5617,8 @@ impl Proofread {
                 let state = self.band_state(cx);
                 let totals = self.detail.read(cx).change_totals();
                 let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
-                let continues = self.continuing_review(cx).is_some();
+                let continues = self.continuing_review(cx).is_some()
+                    && !self.menu_default_is_the_continued_review(cx);
                 let commit = description.metadata().id();
                 let review = review_menu::review_menu_button(commit.to_owned(), cx.entity());
                 render_commit_metadata(

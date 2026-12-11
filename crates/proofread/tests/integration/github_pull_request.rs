@@ -5892,6 +5892,7 @@ mod commit_menu {
 
     struct Fixture {
         dir: tempfile::TempDir,
+        root: git2::Oid,
         topic_tip: git2::Oid,
     }
 
@@ -5932,7 +5933,11 @@ mod commit_menu {
         repository.set_head("refs/heads/topic").expect("check out");
         repository.remote("origin", REMOTE).expect("a remote");
         drop(repository);
-        Fixture { dir, topic_tip }
+        Fixture {
+            dir,
+            root,
+            topic_tip,
+        }
     }
 
     fn on_topic() -> PullRequest {
@@ -5988,7 +5993,7 @@ mod commit_menu {
     }
 
     #[gpui_kit::test]
-    fn a_commit_on_a_branch_with_a_pull_request_offers_it_first_in_the_open_menu(
+    fn a_commit_on_a_branch_with_a_pull_request_offers_it_in_its_slot_of_the_open_menu(
         cx: &mut TestAppContext,
     ) {
         let github = GitHub::serving([on_topic()]);
@@ -6009,17 +6014,25 @@ mod commit_menu {
         });
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
-                menu_ids(window).first().map(String::as_str),
-                Some("proofread-review-preset/pull"),
-                "the pull request comes first: {:?}",
-                menu_ids(window)
+                menu_ids(window),
+                [
+                    "proofread-review-preset/branch",
+                    "proofread-review-preset/pull",
+                    "proofread-review-preset/commit"
+                ],
+                "the pull request follows the branch's own review, in its slot"
             );
-            assert!(
-                label_of(window, "proofread-review-preset/pull")
-                    .is_some_and(|label| label.contains("PR #12")),
+            assert_eq!(
+                label_of(window, "proofread-review-preset/pull").as_deref(),
+                Some("#12 Add the pull request reader"),
             );
             assert!(menu_ids(window).contains(&"proofread-review-preset/commit".to_owned()));
             assert!(!visible_label(window, "Looking for a pull request…"));
+            assert_eq!(
+                label_of(window, "proofread-review-count/pull").as_deref(),
+                Some("on GitHub"),
+                "the provider's name, not a fixed one"
+            );
         })
         .unwrap();
 
@@ -6031,6 +6044,258 @@ mod commit_menu {
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-review-title").as_deref()
                 == Some("Add the pull request reader")
+        });
+    }
+
+    /// The bounds of the menu item `id`, when it is on screen.
+    fn bounds_of(
+        window: &gpui_kit::Window,
+        id: &str,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        window
+            .try_find(id.to_owned())
+            .map(|element| element.bounds())
+    }
+
+    fn open_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-review-menu", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the Review menu");
+    }
+
+    /// Open the menu on the topic commit and watch it while the forge's answer
+    /// comes in: the item above the pull request's slot and the one below it
+    /// stay where they were at every step, until `done`.
+    fn watch_slot_fill(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        done: impl Fn(&gpui_kit::Window) -> bool,
+    ) {
+        open_menu(cx, handle);
+        let (above, below) = cx
+            .update_window(handle, |_, window, _| {
+                assert!(
+                    visible_label(window, "Looking for a pull request…"),
+                    "the slot is held while the forge is asked: {:?}",
+                    menu_ids(window)
+                );
+                (
+                    bounds_of(window, "proofread-review-preset/branch"),
+                    bounds_of(window, "proofread-review-preset/commit"),
+                )
+            })
+            .expect("the open menu");
+        assert!(above.is_some() && below.is_some());
+        settle_until(cx, handle, |window| {
+            assert_eq!(
+                bounds_of(window, "proofread-review-preset/branch"),
+                above,
+                "the item above the slot did not move"
+            );
+            assert_eq!(
+                bounds_of(window, "proofread-review-preset/commit"),
+                below,
+                "the item below the slot did not move"
+            );
+            done(window)
+        });
+    }
+
+    /// While the forge is asked, the pull request's slot says so; when the
+    /// answer is in, the pull request takes that slot and the items around it
+    /// stay where they were.
+    #[gpui_kit::test]
+    fn the_pull_request_fills_its_reserved_slot_without_moving_the_items_above(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([on_topic()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        let fixture = fixture();
+        open_commit(cx, handle, &fixture);
+        watch_slot_fill(cx, handle, |window| {
+            window.try_find("proofread-review-preset/pull").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            let (branch, pull) = (
+                bounds_of(window, "proofread-review-preset/branch").unwrap(),
+                bounds_of(window, "proofread-review-preset/pull").unwrap(),
+            );
+            assert!(pull.origin.y > branch.origin.y, "the slot is below it");
+        })
+        .unwrap();
+    }
+
+    /// The line that says how the head differs is held while it is counted:
+    /// its answer does not push the item below it down.
+    #[gpui_kit::test]
+    fn the_pull_requests_second_line_is_held_while_it_is_counted(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let head: &'static str = fixture.root.to_string().leak();
+        let github = GitHub::serving([PullRequest {
+            head_sha: head,
+            ..on_topic()
+        }]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        open_commit(cx, handle, &fixture);
+        let note = format!("#12 is at {}; local is 1 ahead", &head[..7]);
+        watch_slot_fill(cx, handle, |window| {
+            label_of(window, "proofread-review-reason/pull").as_deref() == Some(note.as_str())
+        });
+    }
+
+    /// A branch without a pull request keeps the slot, quiet, so the item
+    /// below does not move up when the answer is that there is none.
+    #[gpui_kit::test]
+    fn a_missing_pull_request_leaves_a_quiet_slot_in_place(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        let fixture = fixture();
+        open_commit(cx, handle, &fixture);
+        watch_slot_fill(cx, handle, |window| {
+            visible_label(window, "No pull request for topic")
+        });
+    }
+
+    /// The pull request replaces the whole-branch item when it is the same
+    /// diff: its head is the local tip.
+    #[gpui_kit::test]
+    fn a_pull_request_at_the_local_tip_replaces_the_whole_branch_item(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let head: &'static str = fixture.topic_tip.to_string().leak();
+        let github = GitHub::serving([PullRequest {
+            head_sha: head,
+            ..on_topic()
+        }]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        open_commit(cx, handle, &fixture);
+        open_menu(cx, handle);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-review-preset/pull").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                menu_ids(window),
+                [
+                    "proofread-review-preset/pull",
+                    "proofread-review-preset/commit"
+                ],
+                "the same diff once"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Open the menu, optionally move the highlight one item down, and check
+    /// that it is where it was once the pull request has joined the menu.
+    fn highlight_survives_the_fill(cx: &mut TestAppContext, moved: bool) {
+        let github = GitHub::serving([on_topic()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        let fixture = fixture();
+        open_commit(cx, handle, &fixture);
+        open_menu(cx, handle);
+        if moved {
+            settle_until(cx, handle, |window| {
+                support::highlighted_menu_row(window).is_some()
+            });
+            cx.update_window(handle, |_, window, cx| window.press("down", cx))
+                .expect("press down");
+        }
+        let mut want = String::new();
+        settle_until(cx, handle, |window| {
+            want = support::highlighted_menu_row(window).unwrap_or_default();
+            if moved {
+                !want.is_empty() && want != "proofread-review-preset/branch"
+            } else {
+                want == "proofread-review-preset/branch"
+            }
+        });
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-review-preset/pull").is_some()
+        });
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                support::highlighted_menu_row(window).as_deref(),
+                Some(want.as_str()),
+                "the highlight stayed (moved: {moved})"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_default_highlight_stays_when_the_pull_request_fills_its_slot(cx: &mut TestAppContext) {
+        highlight_survives_the_fill(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn a_moved_highlight_stays_when_the_pull_request_fills_its_slot(cx: &mut TestAppContext) {
+        highlight_survives_the_fill(cx, true);
+    }
+
+    /// A pull request's title is the forge's text: a long one stays one row.
+    #[gpui_kit::test]
+    fn a_long_pull_request_title_stays_one_truncated_row(cx: &mut TestAppContext) {
+        let long: &'static str = "word ".repeat(60).leak();
+        let fixture = fixture();
+        let head: &'static str = fixture.topic_tip.to_string().leak();
+        let github = GitHub::serving([PullRequest {
+            title: long,
+            head_sha: head,
+            ..on_topic()
+        }]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        open_commit(cx, handle, &fixture);
+        open_menu(cx, handle);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-review-preset/pull").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pull = bounds_of(window, "proofread-review-preset/pull").unwrap();
+            let commit = bounds_of(window, "proofread-review-preset/commit").unwrap();
+            assert_eq!(
+                pull.size.height,
+                commit.size.height * 2.,
+                "its title on one line, and the line under it"
+            );
+            assert!(
+                f32::from(pull.size.width) < 520.0,
+                "inside the menu's width: {:?}",
+                pull.size.width
+            );
+        })
+        .unwrap();
+    }
+
+    /// A pull request whose head is not the local tip says how they differ.
+    #[gpui_kit::test]
+    fn a_pull_request_behind_the_local_tip_says_local_is_ahead(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let head: &'static str = fixture.root.to_string().leak();
+        let github = GitHub::serving([PullRequest {
+            head_sha: head,
+            ..on_topic()
+        }]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        open_commit(cx, handle, &fixture);
+        open_menu(cx, handle);
+        let note = format!("#12 is at {}; local is 1 ahead", &head[..7]);
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-review-reason/pull").as_deref() == Some(note.as_str())
         });
     }
 

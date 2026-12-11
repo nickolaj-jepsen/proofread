@@ -198,6 +198,14 @@ impl Proofread {
         self.waiting.reading = Some((key, task));
     }
 
+    /// The name of the forge that offers the repository's pull requests.
+    pub(super) fn pull_provider_title(&self, cx: &App) -> Option<String> {
+        match self.forge_target(ForgeCapability::Pull, cx)? {
+            Target::Provider { title, .. } => Some(title),
+            _ => None,
+        }
+    }
+
     /// The provider and repository (a web address) to ask which pull request
     /// a branch has, when the repository's forge declares `pull`.
     pub(super) fn pull_target(&self, cx: &App) -> Option<(String, String)> {

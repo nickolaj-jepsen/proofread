@@ -519,6 +519,40 @@ impl Proofread {
         }
     }
 
+    /// "2 new commits": how far the branch of `known` is past the revision the
+    /// review was read at, when the branch only gained commits and the count is
+    /// read.
+    fn new_commits_of(&self, known: &KnownReview, cx: &App) -> Option<String> {
+        let SavedSubject::Branch(saved) = known.review.subject() else {
+            return None;
+        };
+        let local = self.local.read(cx);
+        if local.summary()?.id().as_str() != saved.repository {
+            return None;
+        }
+        let tip = local
+            .catalog()?
+            .refs()
+            .iter()
+            .find(|tip| tip.display() == saved.feature.name())?;
+        let since = self.since_of(tip.name(), cx)?;
+        (since.head == saved.feature.id()
+            && since.tip == tip.oid()
+            && !since.rewritten
+            && since.count > 0)
+            .then(|| {
+                format!(
+                    "{} new {}",
+                    since.count,
+                    if since.count == 1 {
+                        "commit"
+                    } else {
+                        "commits"
+                    }
+                )
+            })
+    }
+
     /// The review picker's rows: what asks for the reviewer first (a review
     /// whose branch moved, a pull request that asks for their review), then
     /// the reviews they started, then the repository's other branches by when
@@ -538,6 +572,19 @@ impl Proofread {
                 return None;
             }
             let state = entry.state.map(badge);
+            // A review whose branch moved says how far, first: "2 new
+            // commits · Updated · 1 finding".
+            let state = match (self.new_commits_of(&entry.known, cx), state) {
+                (Some(new), Some(state)) => Some(Badge {
+                    words: format!("{new} · {}", state.words),
+                    ..state
+                }),
+                (Some(new), None) => Some(Badge {
+                    words: new,
+                    loud: false,
+                }),
+                (None, state) => state,
+            };
             let Some(findings) = entry.findings() else {
                 return state;
             };

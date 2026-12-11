@@ -144,6 +144,26 @@ pub fn run_command_via(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &
         .expect("run a command from the palette");
 }
 
+/// The id of the Review menu's row the menu highlights, when one is.
+#[allow(dead_code)]
+pub fn highlighted_menu_row(window: &Window) -> Option<String> {
+    let elements = window.elements();
+    let selected: Vec<_> = elements
+        .iter()
+        .filter(|element| element.selected() == Some(true))
+        .collect();
+    elements.iter().find_map(|element| {
+        let Some(gpui_kit::ElementId::Name(id)) = element.path().last() else {
+            return None;
+        };
+        (id.starts_with("proofread-review-preset/")
+            && selected
+                .iter()
+                .any(|chosen| element.path().starts_with(chosen.path())))
+        .then(|| id.to_string())
+    })
+}
+
 pub fn assert_highlighted(window: &Window, destination: &str) {
     let item = window.find(destination.to_owned());
     let options = gpui_kit::test::TestQueryExt::find_all_by_role(window, Role::ListBoxOption);

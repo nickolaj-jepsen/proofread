@@ -32,6 +32,7 @@ use proofread_comparison::{ReviewPreset, ReviewShape};
 use proofread_extensions::ForgeBranchPull;
 use proofread_git::{CommitHolding, RefKind, RefTip};
 use proofread_ui_repositories::history::RowMenus;
+use proofread_workspace_store::SavedSubject;
 
 use super::review_since::Since;
 use super::*;
@@ -50,6 +51,30 @@ pub(super) struct Branch {
     pub(super) fork: Option<String>,
     /// Whether it is a local branch rather than a remote-tracking one.
     pub(super) local: bool,
+    /// How many commits each review of the commit on this branch covers.
+    pub(super) counts: Counts,
+}
+
+/// How many commits the reviews a commit can start cover, where that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    /// From the commit's first parent to the branch's tip.
+    pub(super) to_tip: Option<usize>,
+    /// From where the branch forked, up to the commit.
+    pub(super) up_to_here: Option<usize>,
+    /// The whole branch, from where it forked.
+    pub(super) whole: Option<usize>,
+}
+
+/// A review of a branch against the default branch that already exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Existing {
+    /// The short name of the branch.
+    pub(super) branch: String,
+    /// What the review is called.
+    pub(super) name: String,
+    /// Where it stands: "Drafting · 1 finding".
+    pub(super) status: String,
 }
 
 /// What the branches say about a commit, once they are read.
@@ -86,6 +111,8 @@ pub(super) struct MenuState {
     pub(super) since: Vec<Since>,
     /// What is known of the pull request of the branch the menu is about.
     pub(super) pull: PullLook,
+    /// The reviews of a whole branch that are already started.
+    pub(super) existing: Vec<Existing>,
 }
 
 /// A pull request the forge found for a branch.
@@ -95,6 +122,23 @@ pub(super) struct PullFound {
     pub(super) title: String,
     /// The address the waiting list opens it by.
     pub(super) url: String,
+    /// The full id of its head commit, when the provider said.
+    pub(super) head: Option<String>,
+    /// How the branch here differs from that head, once that is known.
+    pub(super) note: PullNote,
+    /// The name of the forge that holds it: "GitHub".
+    pub(super) provider: String,
+}
+
+/// What the menu says of a pull request whose head may not be the local tip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum PullNote {
+    /// Nothing to say: the head is the tip, or the provider did not name it.
+    #[default]
+    None,
+    /// The commits between them are being counted.
+    Reading,
+    Says(String),
 }
 
 /// Where the look for the branch's pull request stands. Nothing is offered
@@ -139,6 +183,10 @@ pub(super) struct MenuItem {
     /// section per branch.
     section: Option<String>,
     pub(super) label: String,
+    /// What the item covers, in the trailing slot: "3 commits".
+    pub(super) count: Option<String>,
+    /// A muted second line for an item that works but needs a word.
+    pub(super) note: Option<String>,
     pub(super) action: Result<Action, String>,
 }
 
@@ -147,10 +195,17 @@ pub(super) struct MenuItem {
 pub(super) enum Entry {
     Item(MenuItem),
     Separator,
-    /// A line that is not a choice.
+    /// A muted heading over the items of one branch.
+    Heading(String),
+    /// A row held for an answer that is on its way, in the place the answer
+    /// will fill.
     Note(String),
     /// The branch's pull request, as the waiting list offers it.
     Pull(PullFound),
+    /// A row held in the pull request's slot while it is not there: the same
+    /// height as the pull request's row (two lines), so the rows below it
+    /// stay where they are when the answer comes.
+    Slot(String),
 }
 
 impl MenuItem {
@@ -160,7 +215,28 @@ impl MenuItem {
             kind,
             section: None,
             label,
+            count: None,
+            note: None,
             action,
+        }
+    }
+
+    fn in_section(mut self, section: Option<String>) -> Self {
+        self.section = section;
+        self
+    }
+
+    fn counted(mut self, count: Option<usize>) -> Self {
+        self.count = count.map(commits);
+        self
+    }
+
+    /// The tail of the ids of the item's count and note: `<kind>`, with
+    /// `/<branch>` when the menu has a section per branch.
+    fn part(&self) -> String {
+        match &self.section {
+            Some(branch) => format!("{}/{branch}", self.kind.token()),
+            None => self.kind.token().to_owned(),
         }
     }
 
@@ -172,14 +248,11 @@ impl MenuItem {
             None => format!("proofread-review-preset/{}", self.kind.token()),
         }
     }
+}
 
-    /// What the item says: its name, or its name and why it is unavailable.
-    fn words(&self) -> String {
-        match &self.action {
-            Ok(_) => self.label.clone(),
-            Err(reason) => format!("{}: {reason}", self.label),
-        }
-    }
+/// "1 commit", "3 commits".
+pub(super) fn commits(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "commit" } else { "commits" })
 }
 
 /// The branches the commit's items are about, in the order the plan gives:
@@ -204,8 +277,11 @@ pub(super) fn chosen_branches<'a>(
     branches.iter().collect()
 }
 
-/// The entries of the menu for a commit. With `only`, the menu is for that
-/// branch alone (a branch pill): its items, and not the commit's own.
+/// The entries of the menu for a commit, in the order of intent (D2): what is
+/// new since the last review, the branch's own review (or the whole branch),
+/// its pull request, the partial ranges, then the commit alone. An item whose
+/// diff another one already covers is left out. With `only`, the menu is for
+/// that branch alone (a branch pill): its items, and not the commit's own.
 pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> {
     let commit = &state.commit;
     let pin = |id: &str| PinnedRevision::new(id, id);
@@ -215,7 +291,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             .as_ref()
             .and_then(|held| held.first_parent.clone())
     });
-    let shown_on = |branch: Option<&str>| branch.map(str::to_owned);
     let mut entries = Vec::new();
     // A range selected in the history is what the reviewer chose last: its
     // item leads the commit's own menu.
@@ -223,27 +298,22 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         entries.push(Entry::Item(range.clone()));
         entries.push(Entry::Separator);
     }
-
-    // The pull request of the branch comes first (D8); the local comparison
-    // stays below as the other choice.
-    if let PullLook::Found(pull) = &state.pull {
-        entries.push(Entry::Pull(pull.clone()));
-        entries.push(Entry::Separator);
-    }
-    let looking =
-        (state.pull == PullLook::Looking).then(|| Entry::Note(LOOKING_FOR_PULL.to_owned()));
+    let looking = |what: &str| Entry::Note(what.to_owned());
 
     let Some(holding) = &state.holding else {
         // The branches are still being read: the commit's own item is already
-        // right, the rest follow when the answer is in.
+        // right, the rest follow when the answer is in, in the rows held
+        // for them.
         entries.push(Entry::Item(alone(
             commit,
             &first_parent,
             None,
             "looking for its parent",
         )));
-        entries.push(Entry::Note("Looking for its branches…".to_owned()));
-        entries.extend(looking);
+        entries.push(looking(LOOKING_FOR_BRANCHES));
+        if state.pull == PullLook::Looking {
+            entries.push(Entry::Slot(LOOKING_FOR_PULL.to_owned()));
+        }
         return entries;
     };
 
@@ -262,7 +332,140 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                 .filter(|branch| branch.name == only || branch.display == only)
                 .collect();
         }
-    } else {
+    }
+    let several = sections.len() > 1;
+    let default = state.default.as_ref();
+    let mut body = Vec::new();
+    for (position, branch) in sections.iter().enumerate() {
+        if position > 0 {
+            body.push(Entry::Separator);
+        }
+        if several {
+            body.push(Entry::Heading(one_line(&branch.display)));
+        }
+        let section = section_of(several, branch);
+        let on_branch = Some(branch.display.clone());
+        let at_tip = branch.tip == *commit;
+        let since = state.since.iter().find(|since| since.branch == branch.name);
+        if let Some(since) = since {
+            body.push(Entry::Item(since_item(since, branch, section.clone())));
+        }
+        // On the default branch there is nothing to compare it against.
+        let against = default.filter(|default| !holding.on_default && default.name != branch.name);
+        let existing = state
+            .existing
+            .iter()
+            .find(|existing| existing.branch == branch.display);
+        // The pull request of the branch (when it is the one the menu is
+        // about) takes the slot after its own review, and replaces the plain
+        // whole-branch item when it is the same diff: its head is the tip.
+        let pull = if several {
+            &PullLook::Unasked
+        } else {
+            &state.pull
+        };
+        let pull_replaces_whole = existing.is_none()
+            && matches!(pull, PullLook::Found(found) if found.head.as_deref() == Some(branch.tip.as_str()));
+        if let (Some(default), false) = (against, pull_replaces_whole) {
+            let mut whole = MenuItem {
+                kind: ReviewPreset::Branch,
+                section: section.clone(),
+                label: match existing {
+                    Some(existing) => format!("Open \u{201c}{}\u{201d}", one_line(&existing.name)),
+                    None => format!("Whole branch into {}", one_line(&default.display)),
+                },
+                count: None,
+                note: None,
+                action: Ok(Action::Branch(branch.name.clone())),
+            }
+            .counted(branch.counts.whole);
+            if let Some(existing) = existing {
+                whole.count = Some(existing.status.clone());
+            }
+            body.push(Entry::Item(whole));
+        }
+        match pull {
+            PullLook::Found(found) => body.push(Entry::Pull(found.clone())),
+            PullLook::Looking => body.push(Entry::Slot(LOOKING_FOR_PULL.to_owned())),
+            // The slot stays, quiet, so the rows below do not move up when
+            // the answer is that there is none.
+            PullLook::Missing => body.push(Entry::Slot(format!(
+                "No pull request for {}",
+                one_line(&branch.display)
+            ))),
+            PullLook::Unasked => {}
+        }
+        let parent = first_parent.clone().flatten();
+        // A review that starts at the branch's fork is the whole branch (when
+        // the commit's parent is the fork), or the commit alone (up to it).
+        let parent_is_fork = parent.is_some() && parent.as_deref() == branch.fork.as_deref();
+        if !at_tip {
+            let to_tip = parent
+                .clone()
+                .map(|parent| {
+                    Action::Start(
+                        BranchRequest::new(
+                            pin(&parent),
+                            PinnedRevision::new(branch.display.clone(), branch.tip.clone()),
+                            BranchComparisonMode::MergeBase,
+                        )
+                        .with_on(on_branch.clone())
+                        .with_shape(Some(ReviewShape::new(ReviewPreset::ToTip))),
+                    )
+                })
+                .ok_or_else(|| "it has no parent to compare with".to_owned());
+            // From the fork to the tip is the whole branch, already offered.
+            if !(parent_is_fork && against.is_some()) {
+                body.push(Entry::Item(
+                    MenuItem::new(
+                        ReviewPreset::ToTip,
+                        "This commit to the tip".to_owned(),
+                        to_tip,
+                    )
+                    .in_section(section.clone())
+                    .counted(branch.counts.to_tip),
+                ));
+            }
+            // From the fork to the commit is the commit alone, offered last.
+            if let (Some(default), false) = (against, parent_is_fork) {
+                let up_to_here = branch
+                    .fork
+                    .as_deref()
+                    .map(|fork| {
+                        Action::Start(
+                            BranchRequest::new(
+                                pin(fork),
+                                pin(commit),
+                                BranchComparisonMode::MergeBase,
+                            )
+                            .with_on(on_branch.clone())
+                            .with_shape(Some(ReviewShape::new(ReviewPreset::UpToHere))),
+                        )
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{} shares no history with {}",
+                            one_line(&branch.display),
+                            one_line(&default.display)
+                        )
+                    });
+                body.push(Entry::Item(
+                    MenuItem::new(
+                        ReviewPreset::UpToHere,
+                        "Branch up to this commit".to_owned(),
+                        up_to_here,
+                    )
+                    .in_section(section)
+                    .counted(branch.counts.up_to_here),
+                ));
+            }
+        }
+    }
+    entries.extend(body.iter().cloned());
+    if only.is_none() {
+        if !body.is_empty() {
+            entries.push(Entry::Separator);
+        }
         entries.push(Entry::Item(alone(
             commit,
             &first_parent,
@@ -270,81 +473,19 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             "its parent could not be read",
         )));
     }
-    let several = sections.len() > 1;
-    let default = state.default.as_ref();
-    for (position, branch) in sections.iter().enumerate() {
-        if only.is_none() || position > 0 {
-            entries.push(Entry::Separator);
-        }
-        let section = section_of(several, branch);
-        let on = shown_on(Some(&branch.display));
-        let tip = PinnedRevision::new(branch.display.clone(), branch.tip.clone());
-        let to_tip = first_parent
-            .clone()
-            .flatten()
-            .map(|parent| {
-                Action::Start(
-                    BranchRequest::new(pin(&parent), tip.clone(), BranchComparisonMode::MergeBase)
-                        .with_on(on.clone())
-                        .with_shape(Some(ReviewShape::new(ReviewPreset::ToTip))),
-                )
-            })
-            .ok_or_else(|| "it has no parent to compare with".to_owned());
-        entries.push(Entry::Item(MenuItem {
-            kind: ReviewPreset::ToTip,
-            section: section.clone(),
-            label: format!("From here to {}'s tip", branch.display),
-            action: to_tip,
-        }));
-        // On the default branch there is nothing to compare it against.
-        let Some(default) =
-            default.filter(|default| !holding.on_default && default.name != branch.name)
-        else {
-            continue;
-        };
-        let up_to_here = branch
-            .fork
-            .as_deref()
-            .map(|fork| {
-                Action::Start(
-                    BranchRequest::new(pin(fork), pin(commit), BranchComparisonMode::MergeBase)
-                        .with_on(on.clone())
-                        .with_shape(Some(ReviewShape::new(ReviewPreset::UpToHere))),
-                )
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{} shares no history with {}",
-                    branch.display, default.display
-                )
-            });
-        entries.push(Entry::Item(MenuItem {
-            kind: ReviewPreset::UpToHere,
-            section: section.clone(),
-            label: format!("{} from where it forked, up to here", branch.display),
-            action: up_to_here,
-        }));
-        entries.push(Entry::Item(MenuItem {
-            kind: ReviewPreset::Branch,
-            section,
-            label: format!("All of {} into {}", branch.display, default.display),
-            action: Ok(Action::Branch(branch.name.clone())),
-        }));
-        let since = state.since.iter().find(|since| since.branch == branch.name);
-        if let Some(since) = since {
-            entries.push(Entry::Item(since_item(
-                since,
-                branch,
-                section_of(several, branch),
-            )));
-        }
-    }
-    entries.extend(looking);
     entries
 }
 
 fn section_of(several: bool, branch: &Branch) -> Option<String> {
     several.then(|| branch.display.clone())
+}
+
+/// A name that comes from the repository or the forge, on one line: no control
+/// character can start a second row or hide behind a first.
+pub(super) fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// *New since your last review*: the branch's own review, at its tip, with
@@ -361,39 +502,33 @@ fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuIt
             shown: true,
         },
     };
-    let (label, action) = if since.rewritten {
-        (
-            format!(
-                "Changes since your last review ({} was rewritten)",
-                branch.display
-            ),
+    let mut item = if since.rewritten {
+        let mut item = MenuItem::new(
+            ReviewPreset::Since,
+            "Changes since your last review".to_owned(),
             Ok(new_since()),
-        )
+        );
+        item.note = Some("The branch was rewritten".to_owned());
+        item
     } else if since.count == 0 {
-        (
+        MenuItem::new(
+            ReviewPreset::Since,
             "New since your last review".to_owned(),
             Err(format!(
                 "Nothing new since your review on {}",
-                since.reviewed_on
+                one_line(&since.reviewed_on)
             )),
         )
     } else {
-        let commits = if since.count == 1 {
-            "commit"
-        } else {
-            "commits"
-        };
-        (
-            format!("New since your last review ({} {commits})", since.count),
+        MenuItem::new(
+            ReviewPreset::Since,
+            "New since your last review".to_owned(),
             Ok(new_since()),
         )
+        .counted(Some(since.count))
     };
-    MenuItem {
-        kind: ReviewPreset::Since,
-        section,
-        label,
-        action,
-    }
+    item.section = section;
+    item
 }
 
 /// Whether `url` is the address of pull request `number` of `repository`
@@ -419,13 +554,29 @@ fn pull_is_in(url: &str, repository: &str, number: u64) -> bool {
 /// Why a range waits while the branch that names its review is read.
 const LOOKING_FOR_BRANCH: &str = "Looking for its branch…";
 
+/// What the menu says while the branches that hold the commit are read.
+const LOOKING_FOR_BRANCHES: &str = "Looking for this commit\u{2019}s branch…";
+
+/// A second line that says nothing, so a row has the height of one that does.
+const HELD_LINE: &str = "\u{a0}";
+
+/// What a pull request row says when its head is the local tip.
+const SAME_AS_LOCAL: &str = "Same as the local branch";
+
+/// The held second line of a pull request row whose head is being compared
+/// with the local tip.
+const COMPARING_WITH_LOCAL: &str = "Comparing with the local branch\u{2026}";
+
 /// What the menu says while the forge is asked for the pull request.
 const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
 
 /// Whether the entries still wait for an answer that will change them.
 fn waiting_for_answer(entries: &[Entry]) -> bool {
-    entries.iter().any(|entry| {
-        matches!(entry, Entry::Note(words) if words == LOOKING_FOR_PULL || words == "Looking for its branches…")
+    entries.iter().any(|entry| match entry {
+        Entry::Note(words) => words == LOOKING_FOR_BRANCHES,
+        Entry::Slot(words) => words == LOOKING_FOR_PULL,
+        Entry::Pull(pull) => pull.note == PullNote::Reading,
+        _ => false,
     })
 }
 
@@ -488,48 +639,182 @@ fn alone(
         // read failed.
         None => Err(unknown.to_owned()),
     };
-    MenuItem {
-        kind: ReviewPreset::Commit,
-        section: None,
-        label: "This commit alone".to_owned(),
-        action,
-    }
+    let count = action.is_ok().then_some(1);
+    MenuItem::new(ReviewPreset::Commit, "This commit only".to_owned(), action).counted(count)
 }
+
+/// The menu's width, in rems. It is fixed, so an answer that arrives while the
+/// menu is open (a pull request, a branch name from outside) never moves the
+/// items under the pointer, and a long name is cut in its row.
+const MENU_WIDTH_REMS: f32 = 26.;
 
 /// Fill `menu` with `entries`: the one place entries become menu items, for
 /// the header's dropdown and for every context menu.
 pub(super) fn fill_menu(menu: PopupMenu, entries: &[Entry], view: &Entity<Proofread>) -> PopupMenu {
+    fill_tracked(menu, entries, view, None)
+}
+
+/// [`fill_menu`], with the rows telling `highlight` where the pointer goes.
+fn fill_tracked(
+    menu: PopupMenu,
+    entries: &[Entry],
+    view: &Entity<Proofread>,
+    highlight: Option<&Highlight>,
+) -> PopupMenu {
     entries.iter().fold(menu, |menu, entry| match entry {
         Entry::Separator => menu.separator(),
-        Entry::Note(words) => menu.item(PopupMenuItem::label(words.clone())),
-        Entry::Item(preset) => choice(menu, preset.id(), preset.words(), &preset.action, view),
+        Entry::Heading(words) => menu.item(PopupMenuItem::label(words.clone())),
+        Entry::Slot(words) => choice(
+            menu,
+            Row {
+                id: "proofread-review-slot".to_owned(),
+                part: "slot".to_owned(),
+                label: words.clone(),
+                // Held, so the first line is as tall as a pull request's.
+                count: Some(HELD_LINE.to_owned()),
+                note: Some(HELD_LINE.to_owned()),
+            },
+            &Err(String::new()),
+            view,
+            highlight,
+        ),
+        Entry::Note(words) => choice(
+            menu,
+            Row {
+                id: "proofread-review-note".to_owned(),
+                part: "note".to_owned(),
+                label: words.clone(),
+                count: None,
+                note: None,
+            },
+            &Err(String::new()),
+            view,
+            highlight,
+        ),
+        Entry::Item(preset) => choice(
+            menu,
+            Row {
+                id: preset.id(),
+                part: preset.part(),
+                label: preset.label.clone(),
+                count: preset.count.clone(),
+                note: match &preset.action {
+                    Err(reason) => Some(reason.clone()),
+                    Ok(_) => preset.note.clone(),
+                },
+            },
+            &preset.action,
+            view,
+            highlight,
+        ),
         Entry::Pull(pull) => choice(
             menu,
-            "proofread-review-preset/pull".to_owned(),
-            format!("PR #{} {}", pull.number, pull.title),
+            Row {
+                id: "proofread-review-preset/pull".to_owned(),
+                part: "pull".to_owned(),
+                label: format!("#{} {}", pull.number, one_line(&pull.title)),
+                count: (!pull.provider.is_empty())
+                    .then(|| format!("on {}", one_line(&pull.provider))),
+                note: match &pull.note {
+                    PullNote::Says(words) => Some(words.clone()),
+                    // The second line is held while the difference is
+                    // counted, so the answer does not push the rows below it.
+                    PullNote::Reading => Some(COMPARING_WITH_LOCAL.to_owned()),
+                    PullNote::None if pull.head.is_some() => Some(SAME_AS_LOCAL.to_owned()),
+                    PullNote::None => Some(HELD_LINE.to_owned()),
+                },
+            },
             &Ok(Action::Pull(pull.url.clone())),
             view,
+            highlight,
         ),
     })
 }
 
-/// One choosable item: it does `action`, or is disabled when it cannot.
+/// What one menu row says.
+struct Row {
+    /// The row's element id.
+    id: String,
+    /// Its tail, for the ids of the count and the note: `commit`,
+    /// `to-tip/topic`.
+    part: String,
+    label: String,
+    /// In the trailing slot, muted.
+    count: Option<String>,
+    /// On a second muted line.
+    note: Option<String>,
+}
+
+/// One choosable item: it does `action`, or is disabled when it cannot. A row
+/// is a label that truncates, a muted count that does not, and a muted second
+/// line.
 fn choice(
     menu: PopupMenu,
-    id: String,
-    words: String,
+    row: Row,
     action: &Result<Action, String>,
     view: &Entity<Proofread>,
+    highlight: Option<&Highlight>,
 ) -> PopupMenu {
+    let words = match &row.note {
+        Some(note) if !note.is_empty() => format!("{}, {note}", row.label),
+        _ => row.label.clone(),
+    };
+    let highlight = highlight.cloned();
     let item = PopupMenuItem::element({
-        let words = words.clone();
-        move |_, _| {
+        move |window, cx| {
+            let muted = cx.theme().muted_foreground;
+            // The menu's width less its padding: the row's own text never
+            // decides how wide the row is.
+            let width = window.rem_size() * (MENU_WIDTH_REMS - 1.5);
+            let first = div()
+                .flex()
+                .gap_3()
+                .items_baseline()
+                .justify_between()
+                .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+                .children(row.count.clone().map(|count| {
+                    div()
+                        .id(gpui_kit::ElementId::Name(
+                            format!("proofread-review-count/{}", row.part).into(),
+                        ))
+                        .test_support()
+                        .aria_label(count.clone())
+                        .flex_shrink_0()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(muted)
+                        .child(count)
+                }));
+            let tracked = highlight.clone();
+            let row_id = row.id.clone();
             div()
-                .id(gpui_kit::ElementId::Name(id.clone().into()))
+                .id(gpui_kit::ElementId::Name(row.id.clone().into()))
+                .on_hover(move |hovered, window, _| {
+                    if let Some(highlight) = &tracked {
+                        highlight.hover(&row_id, *hovered, window);
+                    }
+                })
                 .role(Role::MenuItem)
                 .test_support()
-                .aria_label(words.clone())
-                .child(words.clone())
+                .aria_label(row.label.clone())
+                .w(width)
+                .child(first)
+                .children(
+                    row.note
+                        .clone()
+                        .filter(|note| !note.is_empty())
+                        .map(|note| {
+                            div()
+                                .id(gpui_kit::ElementId::Name(
+                                    format!("proofread-review-reason/{}", row.part).into(),
+                                ))
+                                .test_support()
+                                .aria_label(note.clone())
+                                .truncate()
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(muted)
+                                .child(note)
+                        }),
+                )
         }
     })
     .accessibility_label(words);
@@ -566,23 +851,188 @@ fn live_menu(
     // below never do, so a failure is not asked for in a loop.
     view.update(cx, |this, cx| this.forget_failed_pull(cx));
     let entries = entries_for(cx);
+    let highlight = Highlight::new(&entries);
+    watch_keys(&highlight, cx);
+    // Whatever the pointer did as the menu opened, the default is what is
+    // highlighted: the menu is filled again once it is up, which clears it.
+    {
+        let (highlight, view, entries_for) = (highlight.clone(), view.clone(), entries_for.clone());
+        cx.defer_in(window, move |menu, window, cx| {
+            let entries = entries_for(cx);
+            highlight.entries(&entries);
+            menu.rebuild(window, cx, |menu, window, _| {
+                sized(
+                    fill_tracked(menu, &entries, &view, Some(&highlight)),
+                    window,
+                )
+            });
+            highlight.apply(menu, window, cx);
+        });
+    }
     if waiting_for_answer(&entries) {
         let done = Rc::new(std::cell::Cell::new(false));
         let target = view.clone();
+        let highlight = highlight.clone();
         cx.observe_in(view, window, move |menu, _, window, cx| {
             if done.get() {
                 return;
             }
             let entries = entries_for(cx);
             done.set(!waiting_for_answer(&entries));
+            highlight.entries(&entries);
             let view = target.clone();
-            menu.rebuild(window, cx, move |menu, _, _| {
-                fill_menu(menu, &entries, &view)
+            let tracked = highlight.clone();
+            menu.rebuild(window, cx, move |menu, window, _| {
+                sized(fill_tracked(menu, &entries, &view, Some(&tracked)), window)
             });
+            // The rebuild clears the highlight: put it back where it was.
+            highlight.apply(menu, window, cx);
         })
         .detach();
     }
-    fill_menu(menu, &entries, view)
+    sized(
+        fill_tracked(menu, entries.as_slice(), view, Some(&highlight)),
+        window,
+    )
+}
+
+/// The menu has one width, whatever its rows say.
+fn sized(menu: PopupMenu, window: &Window) -> PopupMenu {
+    let width = window.rem_size() * MENU_WIDTH_REMS;
+    menu.min_w(width).max_w(width)
+}
+
+/// Where the highlight is, as far as the reviewer has moved it. The Kit
+/// keeps its own selection private and clears it when a menu is rebuilt, so
+/// this follows the pointer and the arrow keys to put it back: the first
+/// item that can be chosen until the reviewer moves it (D1), so Enter starts
+/// the most likely review.
+#[derive(Clone)]
+struct Highlight(Rc<std::cell::RefCell<HighlightState>>);
+
+struct HighlightState {
+    /// The ids of the rows that can be chosen, in order.
+    ids: Vec<String>,
+    /// The row highlighted; `None` after the pointer left it.
+    at: Option<String>,
+    /// Whether the reviewer has moved it from the default.
+    moved: bool,
+    /// Whether the keys being heard are the menu's own, putting the highlight
+    /// back.
+    pressing: bool,
+}
+
+impl Highlight {
+    fn new(entries: &[Entry]) -> Self {
+        let this = Self(Rc::new(std::cell::RefCell::new(HighlightState {
+            ids: Vec::new(),
+            at: None,
+            moved: false,
+            pressing: false,
+        })));
+        this.entries(entries);
+        this
+    }
+
+    /// The rows the menu now has.
+    fn entries(&self, entries: &[Entry]) {
+        let mut state = self.0.borrow_mut();
+        state.ids = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => item.action.is_ok().then(|| item.id()),
+                Entry::Pull(_) => Some("proofread-review-preset/pull".to_owned()),
+                Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
+            })
+            .collect();
+        if !state.moved {
+            state.at = state.ids.first().cloned();
+        }
+    }
+
+    /// The pointer entered or left the row `id`.
+    fn hover(&self, id: &str, hovered: bool, window: &Window) {
+        let mut state = self.0.borrow_mut();
+        if hovered {
+            state.at = Some(id.to_owned());
+            state.moved = true;
+        } else if state.at.as_deref() == Some(id) && !window.last_input_was_keyboard() {
+            state.at = None;
+            state.moved = true;
+        }
+    }
+
+    /// An arrow key moved the highlight, as the Kit moves it: down and up,
+    /// and round at the ends.
+    fn key(&self, key: &str) {
+        let mut state = self.0.borrow_mut();
+        let count = state.ids.len();
+        if state.pressing || count == 0 || !matches!(key, "up" | "down") {
+            return;
+        }
+        let at = state
+            .at
+            .as_ref()
+            .and_then(|id| state.ids.iter().position(|row| row == id));
+        let next = match (key, at) {
+            ("down", None) => 0,
+            ("down", Some(at)) => (at + 1) % count,
+            (_, None | Some(0)) => count - 1,
+            (_, Some(at)) => at - 1,
+        };
+        state.at = state.ids.get(next).cloned();
+        state.moved = true;
+    }
+
+    /// Highlight the row held, in a menu that has none, once the menu has
+    /// been drawn: an action finds the menu's own node in the frame last
+    /// drawn, and a menu that has just been built has none yet.
+    fn apply(&self, menu: &PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) {
+        let steps = {
+            let state = self.0.borrow();
+            state
+                .at
+                .as_ref()
+                .and_then(|id| state.ids.iter().position(|row| row == id))
+                .map_or(0, |at| at + 1)
+        };
+        let focus = gpui_kit::Focusable::focus_handle(menu, cx);
+        let highlight = self.clone();
+        // Twice deferred: any rebuild already queued has run by then, and
+        // would clear what is highlighted here.
+        cx.defer_in(window, move |_, window, cx| {
+            window.defer(cx, move |window, cx| {
+                // Only the menu that is up has the focus: a menu built for a
+                // trigger that was not the one chosen must not move its
+                // highlight.
+                if !focus.is_focused(window) {
+                    return;
+                }
+                // As keystrokes, not as actions: a key press makes the
+                // window's last input the keyboard's, and the Kit then keeps
+                // the highlight when the pointer, which lies over the menu
+                // as it opens, leaves the row it is on.
+                highlight.0.borrow_mut().pressing = true;
+                for _ in 0..steps {
+                    if let Some(down) =
+                        proofread_keys::bound_key(&gpui_kit::base::actions::SelectDown, cx)
+                    {
+                        window.dispatch_keystroke(down, cx);
+                    }
+                }
+                highlight.0.borrow_mut().pressing = false;
+            });
+        });
+    }
+}
+
+/// Let `highlight` hear the arrow keys while the menu lives.
+fn watch_keys(highlight: &Highlight, cx: &mut Context<PopupMenu>) {
+    let highlight = highlight.clone();
+    cx.observe_keystrokes(move |_, event, _, _| {
+        highlight.key(event.keystroke.key.as_str());
+    })
+    .detach();
 }
 
 /// A button that opens the menu for `commit`, which is built when it opens.
@@ -680,6 +1130,18 @@ const HOLDING_KEPT: usize = 16;
 /// How many branch pills' focus handles are kept before those of rows no
 /// longer read are let go.
 pub(super) const PILL_FOCUS_KEPT: usize = 512;
+
+/// How a pull request's head and the local tip differ: the commits each has
+/// that the other lacks, `None` when the head is not in the local repository.
+pub(super) enum PullAhead {
+    Reading { _task: Task<()> },
+    Known(Option<(usize, usize)>),
+}
+
+/// The first seven characters of a commit id.
+fn short_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
 
 /// The read of which branches hold one commit.
 pub(super) struct HoldingRead {
@@ -779,12 +1241,13 @@ impl Proofread {
                     .first_parent()
                     .map(|parent| parent.oid().to_owned())
             });
-        let branch = |tip: &RefTip, fork: Option<String>| Branch {
+        let branch = |tip: &RefTip, fork: Option<String>, counts: Counts| Branch {
             name: tip.name().to_owned(),
             display: tip.display(),
             tip: tip.oid().to_owned(),
             fork,
             local: tip.kind() == RefKind::LocalBranch,
+            counts,
         };
         let read = self
             .holding
@@ -801,7 +1264,15 @@ impl Proofread {
                     .iter()
                     .filter_map(|held| {
                         let tip = key.branches.iter().find(|tip| tip.name() == held.name())?;
-                        Some(branch(tip, held.merge_base().map(str::to_owned)))
+                        Some(branch(
+                            tip,
+                            held.merge_base().map(str::to_owned),
+                            Counts {
+                                to_tip: held.to_tip(),
+                                up_to_here: held.up_to_here(),
+                                whole: held.whole(),
+                            },
+                        ))
                     })
                     .collect(),
             },
@@ -827,8 +1298,9 @@ impl Proofread {
             default: local.catalog().and_then(|catalog| {
                 let name = catalog.default_branch()?;
                 let tip = catalog.refs().iter().find(|tip| tip.name() == name)?;
-                Some(branch(tip, None))
+                Some(branch(tip, None, Counts::default()))
             }),
+            existing: self.existing_reviews(cx),
         }
     }
 
@@ -869,9 +1341,156 @@ impl Proofread {
         let mut state = self.review_menu_state(commit, cx);
         if let Some(branch) = pull_branch(&state, only) {
             let head = head_name(branch).to_owned();
+            let tip = branch.tip.clone();
             state.pull = self.pull_look(&head, cx);
+            let provider = self.pull_provider_title(cx).unwrap_or_default();
+            if let PullLook::Found(pull) = &mut state.pull {
+                pull.note = self.pull_note(pull, &tip, cx);
+                pull.provider = provider;
+            }
         }
         review_items(&state, only)
+    }
+
+    /// What the menu says of a pull request whose head is not the local tip:
+    /// how many commits each has that the other lacks, counted off the
+    /// interface's thread and kept for the session.
+    fn pull_note(&mut self, pull: &PullFound, tip: &str, cx: &mut Context<Self>) -> PullNote {
+        let Some(head) = pull.head.as_deref().filter(|head| *head != tip) else {
+            return PullNote::None;
+        };
+        let key = (head.to_owned(), tip.to_owned());
+        let at = format!("#{} is at {}", pull.number, short_id(head));
+        match self.pull_ahead.get(&key) {
+            Some(PullAhead::Known(Some((ahead, behind)))) => {
+                return PullNote::Says(match (ahead, behind) {
+                    (0, 0) => return PullNote::None,
+                    (1.., 0) => format!("{at}; local is {ahead} ahead"),
+                    (0, 1..) => format!("{at}; local is {behind} behind"),
+                    _ => format!(
+                        "{at}; local and {head_short} have diverged",
+                        head_short = short_id(head)
+                    ),
+                });
+            }
+            Some(PullAhead::Known(None)) => {
+                return PullNote::Says(format!("{at}; local does not have it"));
+            }
+            Some(PullAhead::Reading { .. }) => return PullNote::Reading,
+            None => {}
+        }
+        let Some(path) = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.path().to_path_buf())
+        else {
+            return PullNote::None;
+        };
+        let asked = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let counts = cx
+                .background_spawn({
+                    let (head, tip) = asked.clone();
+                    async move {
+                        let ahead = proofread_git::commits_between(&path, &head, &tip).ok()?;
+                        let behind = proofread_git::commits_between(&path, &tip, &head).ok()?;
+                        Some((ahead, behind))
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.pull_ahead.insert(asked, PullAhead::Known(counts));
+                cx.notify();
+            })
+            .ok();
+        });
+        self.pull_ahead
+            .insert(key, PullAhead::Reading { _task: task });
+        PullNote::Reading
+    }
+
+    /// The reviews of a whole branch against the default branch that are
+    /// already started in the open repository, with where each stands.
+    fn existing_reviews(&self, cx: &App) -> Vec<Existing> {
+        let local = self.local.read(cx);
+        let Some(default) = local
+            .catalog()
+            .and_then(|catalog| {
+                let name = catalog.default_branch()?;
+                catalog.refs().iter().find(|tip| tip.name() == name)
+            })
+            .map(RefTip::display)
+        else {
+            return Vec::new();
+        };
+        let repository = local
+            .summary()
+            .map(|summary| summary.id().as_str().to_owned());
+        let mut found: Vec<(i64, Existing)> = Vec::new();
+        for entry in self.review_entries(cx) {
+            let SavedSubject::Branch(saved) = entry.known.review.subject() else {
+                continue;
+            };
+            let whole = saved
+                .shape
+                .as_ref()
+                .is_none_or(|shape| shape.preset == proofread_comparison::ReviewPreset::Branch);
+            if Some(&saved.repository) != repository.as_ref()
+                || !whole
+                || saved.target.name() != default
+                || entry.failure.is_some()
+            {
+                continue;
+            }
+            let status = match (entry.state.map(|state| state.words()), entry.findings()) {
+                (Some(state), Some(findings)) => format!("{state} \u{b7} {findings}"),
+                (Some(state), None) => state.to_owned(),
+                (None, Some(findings)) => findings,
+                (None, None) => "In progress".to_owned(),
+            };
+            found.push((
+                entry.known.touched,
+                Existing {
+                    branch: saved.feature.name().to_owned(),
+                    name: crate::review_index::name(&entry.known),
+                    status,
+                },
+            ));
+        }
+        found.sort_by_key(|(touched, _)| std::cmp::Reverse(*touched));
+        found.into_iter().map(|(_, existing)| existing).collect()
+    }
+
+    /// Whether the menu of the commit on screen would start the review
+    /// **Continue review** returns to, with Enter: then the button adds
+    /// nothing and is not shown.
+    pub(super) fn menu_default_is_the_continued_review(&self, cx: &App) -> bool {
+        let Some(entry) = self.continuing_review(cx) else {
+            return false;
+        };
+        let Some(SelectedEntry::Local(description)) = self.selected_entry(cx) else {
+            return false;
+        };
+        let state = self.review_menu_state(description.metadata().id(), cx);
+        let first = review_items(&state, None)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item(item) => item.action.ok(),
+                Entry::Pull(pull) => Some(Action::Pull(pull.url)),
+                Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
+            });
+        let Some(Action::Branch(name)) = first else {
+            return false;
+        };
+        let SavedSubject::Branch(saved) = entry.known.review.subject() else {
+            return false;
+        };
+        self.local
+            .read(cx)
+            .catalog()
+            .and_then(|catalog| catalog.refs().iter().find(|tip| tip.name() == name))
+            .is_some_and(|tip| tip.display() == saved.feature.name())
     }
 
     /// Let go of a look for a pull request that failed, so the next menu asks
@@ -926,6 +1545,9 @@ impl Proofread {
                         number: pull.number(),
                         title: pull.title().to_owned(),
                         url: pull.url().to_owned(),
+                        head: found.head().map(str::to_owned),
+                        note: PullNote::None,
+                        provider: String::new(),
                     })
                 })
                 .unwrap_or(PullLook::Missing),
@@ -1073,6 +1695,7 @@ mod tests {
             range: None,
             since: Vec::new(),
             pull: PullLook::Unasked,
+            existing: Vec::new(),
         };
         let entries = review_items(&state, None);
         let Some(Entry::Item(item)) = entries.first() else {
@@ -1120,6 +1743,7 @@ mod tests {
             tip: "f".repeat(40),
             fork: Some("a".repeat(40)),
             local,
+            counts: Counts::default(),
         }
     }
 
