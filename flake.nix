@@ -299,9 +299,11 @@
             ++ nativeLibraries pkgs;
 
           # The development session (`just ui-start`): a private headless sway,
-          # and grim for its pictures. Tools only, so the build environment and
-          # Cargo's fingerprints stay as they are.
+          # and grim for its pictures; and fish, one of the login shells the
+          # remote helper's install commands are tested under. Tools only, so
+          # the build environment and Cargo's fingerprints stay as they are.
           packages = with pkgs; [
+            fish
             grim
             sway
           ];

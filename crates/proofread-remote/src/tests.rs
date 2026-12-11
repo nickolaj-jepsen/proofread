@@ -221,7 +221,8 @@ fn a_history_request_answers_while_a_slow_branch_comparison_is_in_progress() {
     let (app_input, helper_output) = io::pipe().expect("a pipe");
     let mut app_input = BufReader::new(app_input);
     std::thread::scope(|scope| {
-        let serving = scope.spawn(|| serve_with(helper_input, helper_output, &slow));
+        let serving =
+            scope.spawn(|| serve_with(&Hello::current(), helper_input, helper_output, &slow));
         let pinned = PinnedRevision::new("main", oid.as_str());
         let branch = RequestFrame {
             id: 1,

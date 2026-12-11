@@ -15,7 +15,7 @@ use proofread_remote_protocol::{
 };
 
 use crate::connector::ErrorOutput;
-use crate::{Alias, Channel, Connector};
+use crate::{Alias, Channel, Connector, Setup};
 
 type Reply = mpsc::Sender<Result<Answer, Problem>>;
 
@@ -100,12 +100,24 @@ impl Connection {
         alias: &Alias,
         deadlines: Deadlines,
     ) -> Result<Self, Problem> {
+        Self::open_reporting(connector, alias, deadlines, &Setup::quiet())
+    }
+
+    /// [`Self::open_within`], telling `setup` when the host is set up first.
+    pub fn open_reporting(
+        connector: &dyn Connector,
+        alias: &Alias,
+        deadlines: Deadlines,
+        setup: &Setup<'_>,
+    ) -> Result<Self, Problem> {
         let Channel {
             output,
             mut input,
             process,
             stderr,
-        } = connector.connect(alias)?;
+            build,
+        } = connector.connect_reporting(alias, setup)?;
+        let ours = build.map_or_else(Hello::current, Hello::new);
         let process = Arc::new(Mutex::new(process));
         let pending = Arc::new(Mutex::new(Pending::Open(HashMap::new())));
         let (greeted, greeting) = mpsc::channel();
@@ -118,7 +130,7 @@ impl Connection {
         );
         // The hello goes first both ways; a helper that refuses this build
         // still sends its own, so the problem can name both.
-        let sent = write_frame(&mut input, &Hello::current());
+        let sent = write_frame(&mut input, &ours);
         let hello = match greeting.recv_timeout(deadlines.connect) {
             Ok(Ok(Some(hello))) => hello,
             Ok(Ok(None)) => {
@@ -145,7 +157,7 @@ impl Connection {
                 )));
             }
         };
-        if let Err(mismatch) = hello.check() {
+        if let Err(mismatch) = hello.check(&ours) {
             stop(&process);
             return Err(Problem::new(format!(
                 "The helper on {alias} is another version. {mismatch}"

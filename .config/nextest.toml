@@ -16,6 +16,9 @@ retries = 0
 # The two tests that depend on the 2 s script budget never run beside each other
 # nor, through `threads-required` below, beside any other test.
 script-budget = { max-threads = 1 }
+# The tests that install the remote helper over real ssh into this machine's own
+# `~/.cache/proofread/remote/` and remove that folder after: never two at once.
+real-ssh-cache = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -27,3 +30,10 @@ test-group = "script-budget"
 # Takes every thread, so the 2 s budget does not share the CPUs with seven other tests.
 threads-required = "num-test-threads"
 retries = 2
+
+[[profile.default.overrides]]
+filter = '''package(proofread-remote-client) & (
+    test(=real_ssh_opens_the_repository_and_reads_one_history_page)
+  | test(=install_over_real_ssh_writes_one_helper_then_cleans_it_away)
+)'''
+test-group = "real-ssh-cache"

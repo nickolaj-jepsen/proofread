@@ -50,24 +50,35 @@ pub fn serve_with_budget(
     output: impl Write + Send,
     budget: usize,
 ) -> io::Result<()> {
-    serve_with(input, output, &move |request| answer(request, budget))
+    serve_with(&Hello::current(), input, output, &move |request| {
+        answer(request, budget)
+    })
 }
 
-/// [`serve`], answering each request with `answer`.
+/// [`serve`], greeting with `hello` and serving only an app that expects
+/// that build: the binary greets with its own file's build id.
+pub fn serve_as(hello: &Hello, input: impl Read, output: impl Write + Send) -> io::Result<()> {
+    serve_with(hello, input, output, &|request| {
+        answer(request, CONTENT_BUDGET)
+    })
+}
+
+/// [`serve_as`], answering each request with `answer`.
 fn serve_with(
+    ours: &Hello,
     input: impl Read,
     output: impl Write + Send,
     answer: &(dyn Fn(Request) -> Answer + Sync),
 ) -> io::Result<()> {
     let mut input = BufReader::new(input);
     let output = Mutex::new(output);
-    send(&output, &Hello::current())?;
+    send(&output, ours)?;
     let hello: Hello = match read_frame(&mut input) {
         Ok(Some(hello)) => hello,
         Ok(None) => return Ok(()),
         Err(error) => return Err(io::Error::other(error.to_string())),
     };
-    hello.check().map_err(io::Error::other)?;
+    hello.check(ours).map_err(io::Error::other)?;
     std::thread::scope(|scope| {
         loop {
             let line = match read_line(&mut input) {

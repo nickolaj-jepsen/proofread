@@ -137,7 +137,7 @@ fn built_helper() -> PathBuf {
 }
 
 /// Over the system's `ssh` to `PROOFREAD_TEST_SSH_HOST` (only ever
-/// `localhost`, which shares this disk), with the helper run in place.
+/// `localhost`, which shares this disk), with the helper installed first.
 #[test]
 fn real_ssh_opens_the_repository_and_reads_one_history_page() {
     let Some(host) = std::env::var("PROOFREAD_TEST_SSH_HOST")
@@ -150,10 +150,18 @@ fn real_ssh_opens_the_repository_and_reads_one_history_page() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let path = repository(dir.path(), &["Over ssh, first", "Over ssh, second"]);
     let helper = built_helper();
-    let connector = SshConnector::new("ssh", helper.to_str().expect("a UTF-8 helper path"));
+    let connector = SshConnector::new("ssh", helper);
     let hosts = RemoteHosts::new(Arc::new(connector));
     let alias = Alias::new(&host).expect("an alias");
-    let read = subjects(&hosts, &alias, &path);
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        subjects(&hosts, &alias, &path)
+    }));
+    drop(hosts);
+    // The connector installed the helper into this machine's own cache (it is
+    // `localhost`); only that folder is removed (U12).
+    let home = std::env::var_os("HOME").expect("a home");
+    std::fs::remove_dir_all(Path::new(&home).join(".cache/proofread/remote")).ok();
+    let read = read.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     println!("history over ssh {host}: {read:?}");
     assert_eq!(read, ["Over ssh, second", "Over ssh, first"]);
 }

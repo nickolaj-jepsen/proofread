@@ -14,7 +14,7 @@ use proofread_git::{
 use proofread_remote_protocol::{Answer, Request, ReviewSide, SideReview};
 
 use crate::connection::CallFailure;
-use crate::{Alias, Connection, Connector, Deadlines};
+use crate::{Alias, Connection, Connector, Deadlines, Setup};
 
 /// The most commits a host may claim its history holds: the total sizes a
 /// list, so a peer's made-up count must not size it.
@@ -57,6 +57,16 @@ impl RemoteHosts {
 
     /// The open connection to `alias`, started if there is none.
     pub fn connection(&self, alias: &Alias) -> Result<Arc<Connection>, Problem> {
+        self.connection_reporting(alias, &Setup::quiet())
+    }
+
+    /// [`Self::connection`], telling `setup` when starting it sets the host
+    /// up first.
+    fn connection_reporting(
+        &self,
+        alias: &Alias,
+        setup: &Setup<'_>,
+    ) -> Result<Arc<Connection>, Problem> {
         let slot = Arc::clone(
             self.connections
                 .lock()
@@ -74,10 +84,11 @@ impl RemoteHosts {
         }
         // A closed connection is let go first: its process is already reaped.
         *slot = None;
-        let connection = Arc::new(Connection::open_within(
+        let connection = Arc::new(Connection::open_reporting(
             self.connector.as_ref(),
             alias,
             self.deadlines,
+            setup,
         )?);
         *slot = Some(Arc::clone(&connection));
         Ok(connection)
@@ -85,6 +96,12 @@ impl RemoteHosts {
 
     /// `proofread_git::open` of `path` on `alias`.
     pub fn open(&self, alias: &Alias, path: &Path) -> RepositoryOpen {
+        self.open_reporting(alias, path, &Setup::quiet())
+    }
+
+    /// [`Self::open`], telling `setup` when connecting sets the host up
+    /// first, as the first connect after an update does.
+    pub fn open_reporting(&self, alias: &Alias, path: &Path, setup: &Setup<'_>) -> RepositoryOpen {
         let request = Request::Open {
             path: path.to_path_buf(),
         };
@@ -92,7 +109,7 @@ impl RemoteHosts {
             path: path.to_path_buf(),
             problem,
         };
-        match self.call(alias, request) {
+        match self.call_reporting(alias, request, setup) {
             Ok(Answer::Open(opened)) => opened,
             Ok(other) => unusable(unexpected(alias, other).message().to_owned()),
             Err(problem) => unusable(problem.message().to_owned()),
@@ -298,11 +315,21 @@ impl RemoteHosts {
     /// began may have dropped since without anyone noticing; when it turns out
     /// lost, the read is asked once more on a new one.
     fn call(&self, alias: &Alias, request: Request) -> Result<Answer, Problem> {
+        self.call_reporting(alias, request, &Setup::quiet())
+    }
+
+    /// [`Self::call`], telling `setup` when connecting sets the host up.
+    fn call_reporting(
+        &self,
+        alias: &Alias,
+        request: Request,
+        setup: &Setup<'_>,
+    ) -> Result<Answer, Problem> {
         let began = Instant::now();
-        let connection = self.connection(alias)?;
+        let connection = self.connection_reporting(alias, setup)?;
         match connection.exchange(request.clone()) {
             Err(CallFailure::Lost(_)) if connection.opened() < began => self
-                .connection(alias)?
+                .connection_reporting(alias, setup)?
                 .exchange(request)
                 .map_err(CallFailure::into_problem),
             answered => answered.map_err(CallFailure::into_problem),

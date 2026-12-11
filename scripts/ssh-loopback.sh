@@ -5,7 +5,8 @@
 #
 # It takes ssh's command line, skips the options (`-o X`, `-oX`, `-T` and the
 # like), `--` and the host, and runs the remaining words as one command string
-# through the login shell, as sshd does.
+# through the login shell, as sshd does. Like sshd, it passes the shell only a
+# home, a path and the shell itself, not the caller's XDG folders.
 set -euo pipefail
 
 # ssh's options that take an argument as the next word.
@@ -21,4 +22,5 @@ done
 [ $# -gt 0 ] || { echo "ssh-loopback: no host given" >&2; exit 255; }
 shift
 [ $# -gt 0 ] || { echo "ssh-loopback: no command given" >&2; exit 255; }
-exec "${SHELL:-/bin/sh}" -c "$*"
+shell=${SHELL:-/bin/sh}
+exec env -i HOME="$HOME" PATH="$PATH" SHELL="$shell" ${USER:+USER="$USER"} "$shell" -c "$*"

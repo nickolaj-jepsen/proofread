@@ -30,8 +30,39 @@ use serde::{Deserialize, Serialize};
 /// The version of this protocol. A change to a message's shape raises it.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// The build both sides must come from: the package version and the protocol.
+/// The build of a helper that is not run from a file of its own, such as
+/// `proofread_remote::serve` on a thread in this process: the package version
+/// and the protocol. A helper run from a file names itself by [`build_id`]
+/// instead.
 pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p1");
+
+/// The build id of the helper binary read from `helper`: the package version
+/// and a 64-bit FNV-1a hash of the file's bytes, as `0.1.0-0123456789abcdef`.
+///
+/// Both sides compute it: the app of the file it installs, and the helper of
+/// its own executable, for its [`Hello`]. Two builds of one version, such as
+/// the static helper and a development one, so get different ids, and a host
+/// never keeps running a stale helper under a current name. The hash names a
+/// build; it is not a check against tampering: whoever can write the host's
+/// cache folder already runs as its user.
+pub fn build_id(mut helper: impl io::Read) -> io::Result<String> {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = match helper.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        for byte in &buffer[..read] {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    }
+    Ok(format!("{}-{hash:016x}", env!("CARGO_PKG_VERSION")))
+}
 
 /// The longest line either side reads, in bytes.
 ///
@@ -44,28 +75,33 @@ pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub struct Hello {
     /// [`PROTOCOL_VERSION`] of the side that sent it.
     pub protocol: u32,
-    /// [`BUILD_ID`] of the side that sent it.
+    /// The helper's build: [`build_id`] of its file, or [`BUILD_ID`].
     pub build: String,
 }
 
 impl Hello {
-    /// This build's hello.
+    /// The hello of a helper that is not run from a file: [`BUILD_ID`].
     pub fn current() -> Self {
+        Self::new(BUILD_ID)
+    }
+
+    /// The hello of the helper build `build`, at this protocol.
+    pub fn new(build: impl Into<String>) -> Self {
         Self {
             protocol: PROTOCOL_VERSION,
-            build: BUILD_ID.to_owned(),
+            build: build.into(),
         }
     }
 
-    /// Whether the peer that sent this hello speaks this build's protocol.
-    pub fn check(&self) -> Result<(), String> {
-        if self.protocol == PROTOCOL_VERSION && self.build == BUILD_ID {
+    /// Whether the peer that sent this hello is the build `ours` names: the
+    /// app sends the build it expects, and the helper its own.
+    pub fn check(&self, ours: &Hello) -> Result<(), String> {
+        if self == ours {
             return Ok(());
         }
         Err(format!(
-            "The helper is version {} (protocol {}), and Proofread is version {BUILD_ID} \
-             (protocol {PROTOCOL_VERSION}).",
-            self.build, self.protocol
+            "The helper is version {} (protocol {}), and Proofread expects {} (protocol {}).",
+            self.build, self.protocol, ours.build, ours.protocol
         ))
     }
 }
@@ -380,8 +416,28 @@ mod tests {
             protocol: PROTOCOL_VERSION + 1,
             build: "0.0.0-p9".to_owned(),
         };
-        let problem = other.check().expect_err("another protocol is refused");
+        let problem = other
+            .check(&Hello::current())
+            .expect_err("another protocol is refused");
         assert!(problem.contains("0.0.0-p9"), "{problem}");
-        assert_eq!(Hello::current().check(), Ok(()));
+        assert_eq!(Hello::current().check(&Hello::current()), Ok(()));
+        let installed = Hello::new("0.1.0-0123456789abcdef");
+        assert!(Hello::current().check(&installed).is_err());
+    }
+
+    #[test]
+    fn a_build_id_names_the_bytes_of_the_helper() {
+        let one = build_id(&b"one helper"[..]).expect("an id");
+        assert_eq!(one, build_id(&b"one helper"[..]).expect("an id"));
+        assert_ne!(one, build_id(&b"another helper"[..]).expect("an id"));
+        let (version, hash) = one.rsplit_once('-').expect("a version and a hash");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(hash.len(), 16);
+        // FNV-1a's own test vector: the empty input hashes to its offset.
+        assert!(
+            build_id(&b""[..])
+                .expect("an id")
+                .ends_with("-cbf29ce484222325")
+        );
     }
 }
