@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 use proofread::{RemoteLocation, RepositoryLocation};
 use proofread_remote_client::{Alias, Channel, Connector};
@@ -1308,5 +1308,204 @@ fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut
             shows(window, "Install the helper") && !shows(window, "Setting up test…")
         }),
         "once it is installed, the history replaces the status line"
+    );
+}
+
+/// Focus the field `id` by clicking it, and type `text`.
+fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let center = window.find(id).bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.input(text, cx);
+        window.render_frame(cx);
+    })
+    .expect("type into the field");
+}
+
+fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .expect("click");
+}
+
+/// A window with nothing open, whose connector counts its connections.
+fn nothing_open(
+    cx: &mut TestAppContext,
+    root: &TempDir,
+) -> (AnyWindowHandle, TempDir, Arc<AtomicUsize>) {
+    let state = TempDir::new().expect("a temporary state folder");
+    let started = Arc::new(AtomicUsize::new(0));
+    let (_, connector) = relayed(root.path(), Arc::clone(&started));
+    let handle = restart_remote(cx, &state, connector);
+    (handle, state, started)
+}
+
+fn titlebar_says(window: &gpui_kit::Window, words: &str) -> bool {
+    shows(window, words)
+}
+
+#[gpui_kit::test]
+fn the_remote_form_opens_a_repository_through_the_helper(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes", "Read the notes over ssh"]);
+    let (handle, _state, started) = nothing_open(cx, &root);
+    click(cx, handle, "proofread-empty-open-remote");
+    type_into(cx, handle, "proofread-remote-host", "test");
+    type_into(cx, handle, "proofread-remote-path", "/remote-only/repo");
+    click(cx, handle, "proofread-remote-open");
+    assert!(
+        settle_until(cx, handle, |window| shows(
+            window,
+            "Read the notes over ssh"
+        )),
+        "the history is read through the helper"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-remote").is_none(),
+            "the form closed"
+        );
+        assert!(titlebar_says(window, "repo"));
+    })
+    .expect("read the window");
+    assert!(started.load(Ordering::SeqCst) >= 1);
+}
+
+fn open_typed(cx: &mut TestAppContext, handle: AnyWindowHandle, typed: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-shift-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(typed, cx);
+    })
+    .expect("type the address");
+    // The picker hears the typed text before Enter, as with a real keyboard.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("press Enter");
+}
+
+#[gpui_kit::test]
+fn a_typed_ssh_address_opens_a_remote_repository(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes", "Read the notes over ssh"]);
+    let (handle, _state, _started) = nothing_open(cx, &root);
+    open_typed(cx, handle, "ssh://test/remote-only/repo");
+    assert!(
+        settle_until(cx, handle, |window| shows(
+            window,
+            "Read the notes over ssh"
+        )),
+        "ssh://… opens remotely"
+    );
+}
+
+#[gpui_kit::test]
+fn a_typed_alias_and_path_opens_a_remote_repository(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes", "Read the notes over ssh"]);
+    let (handle, _state, _started) = nothing_open(cx, &root);
+    open_typed(cx, handle, "test:/remote-only/repo");
+    assert!(
+        settle_until(cx, handle, |window| shows(
+            window,
+            "Read the notes over ssh"
+        )),
+        "<alias>:/… opens remotely"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bad_alias_or_relative_path_is_refused_and_opens_nothing(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    let (handle, _state, started) = nothing_open(cx, &root);
+
+    // The form.
+    for (host, path, said) in [
+        ("-oProxyCommand=x", "/remote-only/repo", "starts with `-`"),
+        ("test", "remote-only/repo", "not absolute"),
+    ] {
+        click(cx, handle, "proofread-empty-open-remote");
+        type_into(cx, handle, "proofread-remote-host", host);
+        type_into(cx, handle, "proofread-remote-path", path);
+        click(cx, handle, "proofread-remote-open");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let problem = label_of(window, "proofread-remote-problem").unwrap_or_default();
+            assert!(problem.contains(said), "{host} {path}: {problem}");
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("read the form");
+    }
+
+    // The typed field.
+    for (typed, said) in [
+        ("ssh://-oProxyCommand=x/remote-only/repo", "starts with `-`"),
+        ("test:remote-only/repo", "not absolute"),
+    ] {
+        open_typed(cx, handle, typed);
+        assert!(
+            settle_until(cx, handle, |window| {
+                label_of(window, "proofread-repository-problem")
+                    .is_some_and(|problem| problem.contains(said))
+            }),
+            "{typed} is refused with a message"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("close the picker");
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 0, "nothing was connected");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-history-empty").is_some());
+    })
+    .expect("read the window");
+}
+
+#[gpui_kit::test]
+fn the_empty_state_lists_a_visited_remote_repository_with_its_host(cx: &mut TestAppContext) {
+    use proofread_workspace_store::{SavedRepository, SavedWorkspace, WorkspaceStore};
+    let root = remote_folder(&["Begin the notes", "Read the notes over ssh"]);
+    let state = TempDir::new().expect("a temporary state folder");
+    WorkspaceStore::at(state.path().join("state/workspace.json"))
+        .save(&SavedWorkspace::new(
+            vec![
+                SavedRepository::new(
+                    "ssh://test/remote-only/repo/.git",
+                    "repo",
+                    "/remote-only/repo",
+                )
+                .on_host("test"),
+            ],
+            None,
+            None,
+        ))
+        .expect("write the workspace state");
+    let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = restart_remote(cx, &state, connector);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find("proofread-empty-visited/ssh://test/remote-only/repo");
+        assert_eq!(
+            row.label(),
+            Some("Open repo · test · ssh://test/remote-only/repo")
+        );
+        window.click("proofread-empty-visited/ssh://test/remote-only/repo", cx);
+    })
+    .expect("choose the visited row");
+    assert!(
+        settle_until(cx, handle, |window| shows(
+            window,
+            "Read the notes over ssh"
+        )),
+        "the visited row reopens it"
     );
 }

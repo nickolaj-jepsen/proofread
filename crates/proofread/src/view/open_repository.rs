@@ -19,6 +19,10 @@ const FOLDER_CHOOSER_UNAVAILABLE: &str =
 /// The picker's row that asks the system for a folder.
 const BROWSE_ACTION: &str = "Browse for a folder…";
 
+/// The picker's row, and the empty state's button, that ask for a host and a
+/// path on it.
+pub(super) const REMOTE_ACTION: &str = "Remote repository…";
+
 /// How many visited repositories the window with nothing open lists.
 const EMPTY_STATE_VISITED: usize = 5;
 
@@ -39,6 +43,8 @@ pub(super) enum OpenOrigin {
     Typed(String),
     /// Chosen somewhere the picker is not open: a visited row, the dialog.
     Chosen,
+    /// Entered in the remote repository form, which answers beside its fields.
+    Form,
 }
 
 impl Proofread {
@@ -109,7 +115,8 @@ impl Proofread {
                 selected: current.as_ref().is_some_and(|(path, alias)| {
                     path == entry.path() && alias.as_ref().map(|a| a.as_str()) == entry.host()
                 }),
-                hint: None,
+                // A repository on another host says where it is.
+                hint: entry.host().map(|_| location.display()),
                 group: visited,
                 badge: None,
                 choice: PickerChoice::Repository(location),
@@ -120,6 +127,15 @@ impl Proofread {
             .picker
             .as_ref()
             .is_some_and(|picker| picker.problem.as_deref() == Some(FOLDER_CHOOSER_UNAVAILABLE));
+        rows.push(PickerRow {
+            id: "proofread-repository-remote".to_owned(),
+            label: REMOTE_ACTION.to_owned(),
+            selected: false,
+            hint: None,
+            group: None,
+            badge: None,
+            choice: PickerChoice::Remote,
+        });
         if !chooser_failed {
             rows.push(PickerRow {
                 id: "proofread-repository-browse".to_owned(),
@@ -142,7 +158,15 @@ impl Proofread {
             .read(cx)
             .repositories()
             .iter()
-            .filter_map(|entry| Some((entry.name().to_owned(), known_location(entry)?)))
+            .filter_map(|entry| {
+                let location = known_location(entry)?;
+                // A repository on another host is told apart by its host.
+                let name = match entry.host() {
+                    Some(host) => format!("{} · {host}", entry.name()),
+                    None => entry.name().to_owned(),
+                };
+                Some((name, location))
+            })
             .take(EMPTY_STATE_VISITED)
             .collect();
         if visited.is_empty() {
@@ -230,6 +254,18 @@ impl Proofread {
         if typed.is_empty() {
             return;
         }
+        let remote = typed_remote(&typed);
+        // An address that cannot be used is answered at once, beside what was
+        // typed, and nothing is read.
+        if let Some(Err(problem)) = &remote {
+            if let Some(picker) = &mut self.picker {
+                picker.problem = Some(format!("Can't open {typed}: {problem}."));
+                picker.nearby = None;
+            }
+            window.refresh();
+            cx.notify();
+            return;
+        }
         if let Some(picker) = &mut self.picker {
             picker.problem = None;
             picker.nearby = None;
@@ -237,8 +273,16 @@ impl Proofread {
                 .command
                 .update(cx, |state, cx| state.set_loading(true, window, cx));
         }
-        let path = expand_home(&typed);
-        self.open_repository_at(path, OpenOrigin::Typed(typed), window, cx);
+        match remote {
+            Some(Ok(remote)) => {
+                let location = RepositoryLocation::Remote(remote);
+                self.open_location_at(location, OpenOrigin::Typed(typed), window, cx);
+            }
+            _ => {
+                let path = expand_home(&typed);
+                self.open_repository_at(path, OpenOrigin::Typed(typed), window, cx);
+            }
+        }
     }
 
     /// Read `path` on the background executor, and open it only if it is a
@@ -383,10 +427,17 @@ impl Proofread {
                     self.picker = None;
                     window.close_dialog(cx);
                 }
+                if self.remote.take().is_some() {
+                    window.close_dialog(cx);
+                }
                 self.choose_repository(opening.location, cx);
                 return;
             }
         };
+        if matches!(origin, OpenOrigin::Form) && self.remote.is_some() {
+            self.remote_form_failed(problem, window, cx);
+            return;
+        }
         if typed_picker.is_none() {
             self.open_picker(PickerKind::Repository, window, cx);
             if let (OpenOrigin::Typed(typed), Some(picker)) = (&origin, &self.picker) {
@@ -398,7 +449,7 @@ impl Proofread {
         }
         let typed = match origin {
             OpenOrigin::Typed(typed) => typed,
-            OpenOrigin::Chosen => String::new(),
+            OpenOrigin::Chosen | OpenOrigin::Form => String::new(),
         };
         if let Some(picker) = &mut self.picker {
             picker.problem = Some(problem);
@@ -442,6 +493,21 @@ fn nearby_row(
             typed: typed.to_owned(),
         },
     }
+}
+
+/// The remote address a typed path is, when it is one: `ssh://<alias>/<path>`
+/// always, and `<alias>:/<path>` unless a folder of that name is here. `None`
+/// for a local path. An address that cannot be used says why, so it is never
+/// read as a local path or handed on.
+fn typed_remote(
+    typed: &str,
+) -> Option<Result<proofread_remote_client::RemoteLocation, proofread_remote_client::AddressProblem>>
+{
+    let parsed = proofread_remote_client::RemoteLocation::parse(typed)?;
+    if !typed.starts_with("ssh://") && expand_home(typed).exists() {
+        return None;
+    }
+    Some(parsed)
 }
 
 /// The folder a typed path names, with a leading `~` read as the home folder.

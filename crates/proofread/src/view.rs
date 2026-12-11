@@ -83,6 +83,7 @@ mod finish_history;
 mod finish_panel;
 mod loading;
 mod narrow;
+mod open_remote;
 mod open_repository;
 mod open_review;
 mod plugin_runs;
@@ -303,6 +304,8 @@ enum PickerChoice {
     Repository(RepositoryLocation),
     /// Choose a folder in the system's dialog and open it.
     Browse,
+    /// Ask for a host and a path on it.
+    Remote,
     /// Open a repository offered for a folder that did not open; `typed` is
     /// the text that named the folder, which the row stays listed under.
     Nearby {
@@ -450,6 +453,8 @@ pub struct Proofread {
     opening_repository: Option<open_repository::OpeningRepository>,
     /// The "Connect account" dialog, while it is open.
     account: Option<AccountDialog>,
+    /// The "Remote repository" form, while it is open.
+    remote: Option<open_remote::RemoteForm>,
     /// The history list's retained scroll position. The virtualized list renders
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
@@ -802,6 +807,7 @@ impl Proofread {
             picker: None,
             opening_repository: None,
             account: None,
+            remote: None,
             sidebar: SidebarState::new(sidebar_focus),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
@@ -3476,6 +3482,7 @@ impl Proofread {
                 self.open_location_at(location, open_repository::OpenOrigin::Chosen, window, cx)
             }
             PickerChoice::Browse => self.browse_for_repository(window, cx),
+            PickerChoice::Remote => self.open_remote_form(window, cx),
             PickerChoice::Nearby { path, .. } => {
                 self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
             }
@@ -3618,6 +3625,7 @@ impl Proofread {
                     PickerChoice::WaitingPullRequest(address) => format!("{label} {address}"),
                     PickerChoice::Filter(_)
                     | PickerChoice::Browse
+                    | PickerChoice::Remote
                     | PickerChoice::Command(_)
                     | PickerChoice::Review(_)
                     | PickerChoice::Run(_)
@@ -4339,6 +4347,16 @@ impl Proofread {
                                 .label(OPEN_REPOSITORY_ACTION)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.browse_for_repository(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("proofread-empty-open-remote")
+                                .ghost()
+                                .small()
+                                .tab_stop(false)
+                                .label(open_repository::REMOTE_ACTION)
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_remote_form(window, cx);
                                 })),
                         )
                         .children(self.render_visited_repositories(cx))
