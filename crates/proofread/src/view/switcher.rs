@@ -27,6 +27,17 @@ const STARTED: &str = "Started";
 const OTHER_BRANCHES: &str = "Other branches, by last change";
 const START: &str = "Start a review";
 
+/// Said by the repository picker when a branch was chosen to review and there
+/// is no repository to review it in.
+const BRANCH_NEEDS_REPOSITORY: &str =
+    "Reviewing a branch needs a repository. Open one here, then choose the branch again.";
+
+/// Said by the repository picker when a branch was chosen to review and the
+/// open repository has no default branch to review it against.
+const BRANCH_NEEDS_A_DEFAULT_BRANCH: &str = "Reviewing a branch compares it with the \
+     repository's default branch, and this repository has none. Open the repository \
+     whose branches you mean here.";
+
 /// How long a review that was opened and holds nothing written stays listed:
 /// long enough to come back to, short enough that a glance is forgotten.
 const SEEN_KEPT_SECONDS: i64 = 14 * 24 * 60 * 60;
@@ -357,6 +368,13 @@ impl Proofread {
                 && known_location(&known).is_none()
         {
             return;
+        }
+        // A branch review is read in the repository, so choosing one while a
+        // pull request is on screen enters the repository first: the checkout
+        // opened below then reads the branch review in it, rather than asking a
+        // source that only lists pull requests for a comparison it cannot show.
+        if matches!(known.review.subject(), SavedSubject::Branch(_)) {
+            self.select_repository_source(window, cx);
         }
         let key = known.key();
         self.end_review_surfaces(window, cx);
@@ -724,24 +742,27 @@ impl Proofread {
     /// Review a branch against the repository's default branch: the review
     /// already started for that pair when there is one, else a new one read
     /// from the merge base, as Compare branches would.
+    ///
+    /// A branch is read in the repository, whatever review was on screen: a
+    /// pull request's review is left for the repository, as its own place in
+    /// the title bar leaves one, so that choosing a row under **Other
+    /// branches** always shows the comparison the row promises. A branch that
+    /// cannot be reviewed, because no repository is open to review it in, keeps
+    /// the picker up with the reason and the way to open one.
     pub(super) fn review_branch(
         &mut self,
         feature: proofread_git::RefTip,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = {
-            let local = self.local.read(cx);
-            let Some(catalog) = local.catalog() else {
+        let target = match self.branch_review_target(cx) {
+            Ok(target) => target,
+            Err(reason) => {
+                // Nothing was opened, so the picker stays: the repository is
+                // what has to be chosen first, and it says why.
+                self.open_picker_because(PickerKind::Repository, Some(reason), window, cx);
                 return;
-            };
-            let Some(target) = catalog
-                .default_branch()
-                .and_then(|name| catalog.refs().iter().find(|tip| tip.name() == name))
-            else {
-                return;
-            };
-            target.clone()
+            }
         };
         let existing = self.review_entries(cx).into_iter().find(|entry| {
             matches!(
@@ -755,8 +776,48 @@ impl Proofread {
             self.replace_review(entry.known, window, cx);
             return;
         }
+        self.enter_repository_for_review(window, cx);
         self.review.branch_target = Some(target);
         self.choose_branch_feature(feature, cx);
+    }
+
+    /// The default branch the open repository reviews a branch against, with
+    /// its tip, so what is compared is the branch as it is now; or why no
+    /// branch can be reviewed here.
+    fn branch_review_target(&self, cx: &App) -> Result<proofread_git::RefTip, &'static str> {
+        let local = self.local.read(cx);
+        let Some(catalog) = local.catalog() else {
+            return Err(BRANCH_NEEDS_REPOSITORY);
+        };
+        let Some(default) = catalog.default_branch() else {
+            return Err(BRANCH_NEEDS_A_DEFAULT_BRANCH);
+        };
+        catalog
+            .refs()
+            .iter()
+            .find(|tip| tip.name() == default)
+            .cloned()
+            .ok_or(BRANCH_NEEDS_A_DEFAULT_BRANCH)
+    }
+
+    /// Show the repository rather than the review on screen, so a branch
+    /// comparison can be read in it.
+    ///
+    /// A pull request is read in a source of its own: its surfaces, its draft
+    /// and its record on this device belong to it, not to the branch whose
+    /// comparison comes next. Leaving it is what the repository's own place in
+    /// the title bar does; the branch review itself is started by the caller.
+    fn enter_repository_for_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Local) {
+            return;
+        }
+        self.leave_resume(cx);
+        self.end_review_surfaces(window, cx);
+        self.review.replace(cx);
+        self.select_repository_source(window, cx);
+        // The detail region still holds the findings of the review that was
+        // left until it is told.
+        self.push_findings(cx);
     }
 
     /// The review's place in the title bar: its name returns to the review the

@@ -4952,6 +4952,67 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
     .expect("the review picker again");
 }
 
+/// A branch chosen under **Other branches** while a pull request is the review
+/// on screen opens that branch's review.
+///
+/// The review picker is the one way to switch reviews, and it lists the
+/// repository's other branches wherever the reviewer is: choosing one from a
+/// pull request's review must show the branch comparison the row promises, not
+/// close the picker on the pull request that was already there.
+#[gpui_kit::test]
+fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut TestAppContext) {
+    let reading = reading();
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    open_reading_repository(cx, handle, reading.path());
+    open_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let named = label_of(window, TITLE_BAR_REVIEW).unwrap_or_default();
+        assert!(
+            named.contains("#12") && window.try_find("proofread-branch-review").is_none(),
+            "the pull request is the review on screen: {named:?}"
+        );
+    })
+    .expect("the pull request");
+
+    open_review_picker(cx, handle);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-branch-choice/refs/heads/topic")
+                .is_some(),
+            "the repository's other branches are still offered"
+        );
+        window.click("proofread-branch-choice/refs/heads/topic", cx);
+    })
+    .expect("choose another branch");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature")
+                .is_some_and(|label| label.starts_with("Feature topic"))
+            && label_of(window, TITLE_BAR_REVIEW)
+                .is_some_and(|label| label.contains("topic into main"))
+    });
+
+    // The branch comparison is what the window shows, and the title bar names
+    // it: the pull request is no longer the review on screen.
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-branch-target")
+                .is_some_and(|label| label.starts_with("Target main")),
+            "the branch is reviewed against the default branch"
+        );
+        assert!(
+            label_of(window, "proofread-file-indicator").is_some(),
+            "the branch's files are read"
+        );
+    })
+    .expect("the branch review");
+}
+
 #[gpui_kit::test]
 fn a_saved_local_checkout_that_cannot_be_opened_is_not_saved_again(cx: &mut TestAppContext) {
     let (fixture, _) = history_fixture();
