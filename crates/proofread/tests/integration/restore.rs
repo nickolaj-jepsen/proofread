@@ -3909,8 +3909,27 @@ fn set_clock(cx: &mut TestAppContext, seconds: i64) {
     cx.update(|cx| cx.set_global(proofread_clock::Clock::fixed(seconds)));
 }
 
-fn in_progress_row(feature: &str) -> String {
-    format!("proofread-review-choice/git/branch/main..{feature}")
+/// The identity of the review picker's row for `main..feature`, as the picker
+/// itself names it. A review's row names the repository it was read in as well
+/// as its branches, so a test reads the identity off the screen.
+fn in_progress_row(window: &gpui_kit::Window, feature: &str) -> String {
+    support::review_row(window, &format!("{feature} into main · "))
+        .unwrap_or_else(|| panic!("the review picker lists {feature} into main"))
+}
+
+/// The identity of the review picker's row that says `words` of itself, when
+/// the picker lists it once: the rows of the same branch names read in two
+/// repositories are told apart by what each holds.
+fn row_saying(window: &gpui_kit::Window, words: &str) -> String {
+    let mut found = support::review_rows(window)
+        .into_iter()
+        .filter(|(_, label)| label.contains(words));
+    let row = found
+        .next()
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("a review row saying {words:?}"));
+    assert!(found.next().is_none(), "one review row says {words:?}");
+    row
 }
 
 /// Open the title bar's review picker, where the reviews in progress are listed.
@@ -3946,10 +3965,10 @@ fn the_review_picker_lists_the_reviews_in_progress_with_where_each_stands_most_r
 
     cx.update_window(handle, |_, window, _| {
         let topic = window
-            .try_find(in_progress_row("topic"))
+            .try_find(in_progress_row(window, "topic"))
             .expect("the first review is listed");
         let extra = window
-            .try_find(in_progress_row("extra"))
+            .try_find(in_progress_row(window, "extra"))
             .expect("the second review is listed");
         assert_eq!(topic.label(), Some("topic into main · Seen · 1 hour ago"));
         assert_eq!(
@@ -3962,6 +3981,127 @@ fn the_review_picker_lists_the_reviews_in_progress_with_where_each_stands_most_r
         );
     })
     .expect("the reviews in progress");
+}
+
+/// The review picker chooses between identical branch names in two
+/// repositories by the whole review: the source half of its identity decides
+/// which review a row opens, so the `main..topic` of one repository never stands
+/// in for the `main..topic` of another, however the list is ordered.
+#[gpui_kit::test]
+fn the_review_picker_chooses_between_the_same_branch_names_in_two_repositories(
+    cx: &mut TestAppContext,
+) {
+    let first = reading();
+    let second = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+
+    // The same branch names read in two repositories, each with findings of its
+    // own; the second was touched last, so it is listed first.
+    set_clock(cx, NOW - 3_600);
+    open_reading_repository(cx, handle, first.path());
+    compare(cx, handle, "main", "topic");
+    write_with_keys(cx, handle, "whole change", "The first repository's finding");
+    set_clock(cx, NOW - 600);
+    open_reading_repository(cx, handle, second.path());
+    compare(cx, handle, "main", "topic");
+    write_with_keys(
+        cx,
+        handle,
+        "whole change",
+        "The second repository's first finding",
+    );
+    write_with_keys(
+        cx,
+        handle,
+        "whole change",
+        "The second repository's second finding",
+    );
+    set_clock(cx, NOW);
+    cx.run_until_parked();
+
+    // Two rows, named the same way but for what each holds, and each its own
+    // row: the one with two findings is listed first, being the one touched
+    // last.
+    open_review_picker(cx, handle);
+    let (two, one, top) = cx
+        .update_window(handle, |_, window, _| {
+            let rows = support::review_rows(window);
+            assert_eq!(rows.len(), 2, "one row per review: {rows:?}");
+            let two = row_saying(window, "2 findings");
+            let one = row_saying(window, "1 finding");
+            assert_ne!(
+                one, two,
+                "the same branch names in two repositories are two rows"
+            );
+            (two, one, rows[0].0.clone())
+        })
+        .expect("the review picker");
+    assert_eq!(two, top, "the review touched last is listed first");
+
+    // Choosing the second repository's row opens its review, and not the same
+    // branch names of the first.
+    cx.update_window(handle, |_, window, cx| window.click(two.clone(), cx))
+        .expect("choose the review of the second repository");
+    cx.run_until_parked();
+    open_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees_part(window, "The second repository's first finding")
+                && sees_part(window, "The second repository's second finding"),
+            "the review of the second repository is open"
+        );
+        assert!(
+            !sees_part(window, "The first repository's finding"),
+            "the first repository's findings are not"
+        );
+        assert_eq!(
+            label_of(window, "proofread-titlebar-repository").as_deref(),
+            Some(second.fixture.display_name().as_str()),
+            "its repository is the one on screen"
+        );
+    })
+    .expect("the second repository's review");
+
+    // Choosing the other row puts that review first in the list, and the rows
+    // keep their identities: the one with two findings is the same row, and
+    // still opens the second repository's review.
+    set_clock(cx, NOW + 60);
+    open_review_picker(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click(one.clone(), cx))
+        .expect("choose the review of the first repository");
+    cx.run_until_parked();
+    open_draft(cx, handle);
+    settle_until(cx, handle, |window| {
+        sees_part(window, "The first repository's finding")
+    });
+    open_review_picker(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = support::review_rows(window);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].0, one, "the review chosen last is listed first");
+        assert_eq!(
+            row_saying(window, "2 findings"),
+            two,
+            "the second repository's row is the same row, wherever it is listed"
+        );
+    })
+    .expect("the reordered review picker");
+    cx.update_window(handle, |_, window, cx| window.click(two.clone(), cx))
+        .expect("choose the second repository's review again");
+    cx.run_until_parked();
+    open_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees_part(window, "The second repository's second finding"),
+            "the row still opens the review it names"
+        );
+        assert!(
+            !sees_part(window, "The first repository's finding"),
+            "and not the review that was chosen in between"
+        );
+    })
+    .expect("the second repository's review again");
 }
 
 #[gpui_kit::test]
@@ -3999,7 +4139,7 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
 
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.click(in_progress_row("topic"), cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
@@ -4070,7 +4210,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     set_clock(cx, NOW);
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.click(in_progress_row("topic"), cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
@@ -4093,8 +4233,8 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
         .update_window(handle, |_, window, cx| {
             window.click("proofread-review-switch", cx);
             window.render_frame(cx);
-            let topic = window.try_find(in_progress_row("topic"));
-            let extra = window.try_find(in_progress_row("extra"));
+            let topic = window.try_find(in_progress_row(window, "topic"));
+            let extra = window.try_find(in_progress_row(window, "extra"));
             let (Some(topic), Some(extra)) = (topic, extra) else {
                 panic!("both reviews are listed after the restart");
             };
@@ -4191,10 +4331,10 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
         let topic = window
-            .try_find("proofread-review-choice/git/branch/main..topic")
+            .try_find(in_progress_row(window, "topic"))
             .expect("the first review is offered");
         let extra = window
-            .try_find("proofread-review-choice/git/branch/main..extra")
+            .try_find(in_progress_row(window, "extra"))
             .expect("the second review is offered");
         assert_eq!(topic.label(), Some("topic into main · Seen · 1 hour ago"));
         assert!(
@@ -4206,7 +4346,7 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
             Some(true),
             "the review on screen is marked"
         );
-        window.click("proofread-review-choice/git/branch/main..topic", cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("open the switcher");
     settle_until(cx, handle, |window| {
@@ -4392,7 +4532,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
 
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.click(in_progress_row("topic"), cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the review whose branch is gone");
     settle_until(cx, handle, |window| {
@@ -4401,7 +4541,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = window
-            .try_find(in_progress_row("topic"))
+            .try_find(in_progress_row(window, "topic"))
             .expect("the review that cannot be reopened is still listed");
         let label = row.label().unwrap_or_default();
         assert!(
@@ -4425,7 +4565,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     // The revision is back: choosing it again from the picker opens the review.
     std::fs::rename(&aside, &object).expect("restore the commit");
     cx.update_window(handle, |_, window, cx| {
-        window.click(in_progress_row("topic"), cx)
+        support::click_review_row(window, cx, "topic into main · ")
     })
     .expect("try again");
     settle_until(cx, handle, |window| {
@@ -4437,7 +4577,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let label = window
-            .try_find(in_progress_row("topic"))
+            .try_find(in_progress_row(window, "topic"))
             .and_then(|row| row.label().map(str::to_owned))
             .unwrap_or_default();
         assert!(!label.contains("could not be reopened"), "{label}");
@@ -4470,7 +4610,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     // Choosing the pull request then says why it is not shown.
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.click(in_progress_row("topic"), cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the branch review");
     settle_until(cx, handle, |window| {
@@ -4651,7 +4791,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
-        window.click("proofread-review-choice/git/branch/main..topic", cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
@@ -4661,7 +4801,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
-        window.click("proofread-review-choice/git/branch/main..extra", cx);
+        support::click_review_row(window, cx, "extra into main · ");
     })
     .expect("choose the second review");
     settle_until(cx, handle, |window| {
@@ -4742,7 +4882,7 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
         .update_window(handle, |_, window, _| {
             for feature in ["topic", "extra"] {
                 let row = window
-                    .try_find(in_progress_row(feature))
+                    .try_find(in_progress_row(window, feature))
                     .unwrap_or_else(|| panic!("{feature} is listed"));
                 let label = row.label().unwrap_or_default();
                 assert!(
@@ -4775,7 +4915,7 @@ fn listed_row(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str) -
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window
-                .try_find(in_progress_row(feature))
+                .try_find(in_progress_row(window, feature))
                 .expect("the review picker lists the review")
                 .label()
                 .unwrap_or_default()
@@ -4811,7 +4951,7 @@ fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(cx: &m
     open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click(in_progress_row("topic"), cx);
+            support::click_review_row(window, cx, "topic into main · ");
         })
         .expect("choose the review");
     settle_until(&mut restarted, handle, |window| {
@@ -4858,7 +4998,7 @@ fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
     open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click(in_progress_row("topic"), cx);
+            support::click_review_row(window, cx, "topic into main · ");
         })
         .expect("choose the review");
     restarted.run_until_parked();
@@ -4939,7 +5079,7 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
             "a branch with a review is listed once"
         );
         let started = window
-            .try_find("proofread-review-choice/git/branch/main..topic")
+            .try_find(in_progress_row(window, "topic"))
             .expect("the review that was opened");
         assert!(
             started

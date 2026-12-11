@@ -178,6 +178,52 @@ pub fn assert_highlighted(window: &Window, destination: &str) {
     );
 }
 
+/// The review picker's rows of reviews started on this device, in the order
+/// they are drawn: each row's identity as the picker names it, and the row's
+/// accessible name.
+///
+/// A test reads a row off the screen rather than spelling out how the picker
+/// makes an identity, so the identity can name the whole review — the
+/// repository it was read in as well as its branches — without every test
+/// following it.
+pub fn review_rows(window: &Window) -> Vec<(String, String)> {
+    let mut rows: Vec<_> = window
+        .find_all_by_role(Role::Button)
+        .into_iter()
+        .filter(|row| row.visible())
+        .filter_map(|row| {
+            let id = row.path().last().map(ToString::to_string)?;
+            let label = row.label()?.to_owned();
+            Some((row.bounds().origin.y, id, label))
+        })
+        .filter(|(_, id, _)| id.starts_with("proofread-review-choice/"))
+        .collect();
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("a row's position"));
+    rows.into_iter().map(|(_, id, label)| (id, label)).collect()
+}
+
+/// The identity the review picker draws the one row whose accessible name
+/// starts with `words` under; `None` when it lists no such row.
+pub fn review_row(window: &Window, words: &str) -> Option<String> {
+    let mut named = review_rows(window)
+        .into_iter()
+        .filter(|(_, label)| label.starts_with(words));
+    let row = named.next().map(|(id, _)| id);
+    assert!(
+        named.next().is_none(),
+        "{words:?} names more than one row of the review picker"
+    );
+    row
+}
+
+/// Choose the review picker's row whose accessible name starts with `words`,
+/// as a reviewer does.
+pub fn click_review_row(window: &mut Window, cx: &mut App, words: &str) {
+    let row =
+        review_row(window, words).unwrap_or_else(|| panic!("the review picker lists {words:?}"));
+    window.click(row, cx);
+}
+
 pub fn picker_input(window: &mut Window) -> Option<ElementSnapshot> {
     window.try_find("proofread-picker")?;
     let mut inputs = window

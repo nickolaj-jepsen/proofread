@@ -45,7 +45,7 @@ use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileH
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
 };
-use proofread_review_id::{ReviewSource, SourceProvenance};
+use proofread_review_id::{ReviewKey, ReviewSource, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::branch::{self, BranchReview};
@@ -338,8 +338,8 @@ enum PickerChoice {
     Filter(Option<String>),
     /// Run a command of the palette.
     Command(commands::CommandChoice),
-    /// Replace the window's review with this one, by its identity.
-    Review(String),
+    /// Replace the window's review with this one.
+    Review(ReviewKey),
     /// Open the pull request at this address, which was waiting for a review.
     WaitingPullRequest(String),
     /// Review this local branch against the repository's default branch, or
@@ -3825,7 +3825,7 @@ impl Proofread {
             PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
             PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
             PickerChoice::Command(command) => self.run_command_choice(command.target, window, cx),
-            PickerChoice::Review(id) => self.switch_review(&id, window, cx),
+            PickerChoice::Review(key) => self.switch_review(&key, window, cx),
             PickerChoice::WaitingPullRequest(address) => {
                 self.submit_pull_request(address, window, cx)
             }

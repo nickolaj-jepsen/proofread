@@ -522,8 +522,11 @@ fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &m
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
         let row = window
-            .try_find("proofread-review-choice/git/branch/main..topic")
-            .expect("the review is listed in the review picker");
+            .try_find(
+                support::review_row(window, "topic into main · ")
+                    .expect("the review is listed in the review picker"),
+            )
+            .expect("the review's row");
         assert!(
             row.label()
                 .is_some_and(|label| label.starts_with("topic into main · Drafting")),
@@ -1800,7 +1803,7 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
-        window.click("proofread-review-choice/git/branch/main..topic", cx);
+        support::click_review_row(window, cx, "topic into main · ");
     })
     .expect("choose the first review");
     assert!(

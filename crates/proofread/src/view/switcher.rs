@@ -111,8 +111,10 @@ fn needs_you(count: usize) -> String {
 
 /// One review as the lists show it.
 pub(super) struct ReviewEntry {
-    /// The review's own identity, the tail of every element id.
-    pub(super) id: String,
+    /// The review itself: the source that supplied it and its identity there.
+    /// Both halves name its row, so two repositories' `main..topic` are two
+    /// reviews rather than one.
+    pub(super) key: ReviewKey,
     pub(super) known: KnownReview,
     /// Whether it is the review the window is showing, or bringing back.
     pub(super) on_screen: bool,
@@ -191,7 +193,7 @@ impl Proofread {
                 let failure = self.reviews.failures.get(&key).cloned();
                 let seen_lately = now - known.touched <= SEEN_KEPT_SECONDS;
                 (known.work || seen_lately || on_screen || failure.is_some()).then(|| ReviewEntry {
-                    id: key.review().as_str().to_owned(),
+                    key,
                     known: KnownReview {
                         covered: known.covered.clone().filter(|_| counted),
                         ..known.clone()
@@ -442,13 +444,20 @@ impl Proofread {
         self.local_outcome = None;
     }
 
-    /// Choose a review by its identity, as a list does.
-    pub(super) fn switch_review(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Choose a review by its identity, as a list does: the source it came from
+    /// as well as the review inside it, so choosing the `main..topic` of one
+    /// repository never opens the same branch names of another.
+    pub(super) fn switch_review(
+        &mut self,
+        key: &ReviewKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(known) = self
             .reviews
             .items
             .iter()
-            .find(|known| known.key().review().as_str() == id)
+            .find(|known| &known.key() == key)
             .cloned()
         else {
             return;
@@ -625,7 +634,7 @@ impl Proofread {
             })
         };
         let entry_row = |entry: &ReviewEntry| PickerRow {
-            id: format!("proofread-review-choice/{}", entry.id),
+            id: review_choice_id(&entry.key),
             label: review_index::name(&entry.known),
             selected: entry.on_screen,
             hint: Some(entry.detail(now)),
@@ -636,7 +645,7 @@ impl Proofread {
             }),
             // A review that cannot be reopened says why, not where it stood.
             badge: entry_badge(entry),
-            choice: PickerChoice::Review(entry.id.clone()),
+            choice: PickerChoice::Review(entry.key.clone()),
         };
         let mut needs: Vec<PickerRow> = self
             .waiting_status_row(cx)
@@ -895,6 +904,22 @@ impl Proofread {
     }
 }
 
+/// The identity of the review picker's row for `key`: both halves of the key,
+/// so the same branch names read in two repositories are two rows, each keeping
+/// its own identity however the list is ordered.
+///
+/// The source is length-prefixed, so the two halves are written one way only
+/// however either of them uses `/`: no two reviews can be spelled the same way.
+fn review_choice_id(key: &ReviewKey) -> String {
+    let source = key.source().as_str();
+    format!(
+        "proofread-review-choice/{}:{}/{}",
+        source.len(),
+        source,
+        key.review().as_str()
+    )
+}
+
 /// Where a known review's checkout is: on this machine, or on the host its
 /// record names. A record whose host and repository disagree has none, so its
 /// path is never opened on the wrong machine.
@@ -956,11 +981,39 @@ mod location_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_you;
+    use super::{needs_you, review_choice_id};
+    use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId, branch_draft_key};
 
     #[test]
     fn the_count_of_reviews_that_need_you_agrees_in_number() {
         assert_eq!(needs_you(1), "1 needs you");
         assert_eq!(needs_you(2), "2 need you");
+    }
+
+    /// The same branch names read in two repositories are two rows, and each row
+    /// keeps the review as the picker shows it.
+    #[test]
+    fn a_review_row_names_its_repository_as_well_as_its_branches() {
+        let one = review_choice_id(&branch_draft_key("/work/one/.git", "main", "topic"));
+        let two = review_choice_id(&branch_draft_key("/work/two/.git", "main", "topic"));
+        assert_eq!(
+            one,
+            "proofread-review-choice/18:git//work/one/.git/git/branch/main..topic"
+        );
+        assert_ne!(one, two, "two repositories are two rows");
+    }
+
+    /// A `/` in either half does not put the boundary elsewhere: each key is
+    /// written one way, and never another key's way.
+    #[test]
+    fn no_two_reviews_are_spelled_the_same_way() {
+        let of = |source: &str, review: &str| {
+            review_choice_id(&ReviewKey::new(
+                ReviewSourceId::new(source),
+                ReviewId::new(review),
+            ))
+        };
+        assert_ne!(of("git/a/b", "12"), of("git/a", "b/12"));
+        assert_ne!(of("git/a", "1/12"), of("git/a/1", "12"));
     }
 }
