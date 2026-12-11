@@ -80,7 +80,7 @@ impl Proofread {
     ///
     /// `explicit` is the reviewer's own command: it answers even when nothing
     /// is newer. A check never changes what is on screen.
-    pub(super) fn check_for_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+    pub(crate) fn check_for_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
         if !self.reviewing_a_moving_source(cx) || self.review.pending_update.is_some() {
             return;
         }

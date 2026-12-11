@@ -117,7 +117,6 @@ use discussion::DiscussionState;
 use open_review::OpenReview;
 use proofread_ui_reader::{DETAIL_KEY_CONTEXT, WORKSPACE_KEY_CONTEXT};
 use pull_request::AccountDialog;
-pub(crate) use review_header::ref_chip;
 use sidebar::SidebarState;
 use switcher::ReviewsState;
 

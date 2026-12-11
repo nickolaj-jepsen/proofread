@@ -402,6 +402,7 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             label_of(window, "proofread-branch-target").as_deref(),
             Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
@@ -477,6 +478,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
     });
 
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         window.click("proofread-branch-mode/tip-to-tip", cx);
     })
     .expect("choose tip to tip");
@@ -486,6 +488,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             window.find("proofread-branch-mode/tip-to-tip").checked(),
             Some(true)
@@ -521,6 +524,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
             list_names(window, "target-only.txt"),
             "what the target gained is listed as a difference between the tips"
         );
+        close_comparison(window, cx);
         window.press("]", cx);
         window.press("]", cx);
         window.render_frame(cx);
@@ -530,13 +534,15 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
         );
         assert!(!visible_label(window, "Collapse feature.txt"));
 
+        ensure_comparison(window, cx);
         window.click("proofread-branch-mode/merge-base", cx);
     })
     .expect("the tip-to-tip comparison");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             window.find("proofread-branch-mode/merge-base").checked(),
             Some(true),
@@ -613,6 +619,7 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
     });
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             window.find("proofread-branch-mode/tip-to-tip").checked(),
             Some(true)
@@ -716,6 +723,7 @@ fn unrelated_histories_explain_why_there_is_no_merge_base_and_tip_to_tip_still_w
             .is_some_and(|message| message.contains("no common ancestor"))
     });
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             window.find("proofread-branch-mode/merge-base").checked(),
             Some(true),
@@ -1140,6 +1148,7 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
     // read the update started is no longer wanted.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-revision-update", cx);
+        ensure_comparison(window, cx);
         window.click("proofread-branch-mode/tip-to-tip", cx);
     })
     .expect("both commands");
@@ -1150,6 +1159,7 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
     std::thread::sleep(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         window.render_frame(cx);
         assert_eq!(
             label_of(window, "proofread-branch-feature").as_deref(),
@@ -1260,6 +1270,7 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
     let fixture = diverged();
     let handle = reviewing_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         window.click("proofread-branch-mode/tip-to-tip", cx)
     })
     .expect("tip to tip");
@@ -1296,7 +1307,8 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
     });
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert_eq!(
             label_of(window, "proofread-comparison-target").as_deref(),
             Some(format!("main · {} → topic · {}", short(&main), short(&topic)).as_str()),
@@ -1391,6 +1403,42 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
 // The review's header
 // ---------------------------------------------------------------------------
 
+/// Open Comparison… from inside a window update, when it is not open.
+fn ensure_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    if window.try_find("proofread-branch-merge-base").is_none() {
+        window.render_frame(cx);
+        window.click("proofread-branch-comparison", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    }
+}
+
+/// Close Comparison…, as a reviewer does with Escape, so the keys that follow
+/// reach the diff.
+fn close_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    if window.try_find("proofread-branch-merge-base").is_some() {
+        window.press("escape", cx);
+        window.render_frame(cx);
+    }
+}
+
+/// Open the header's Comparison… popover, when it is not open.
+fn open_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
+        if window.try_find("proofread-branch-merge-base").is_none() {
+            window.click("proofread-branch-comparison", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        }
+        assert!(
+            window.try_find("proofread-branch-merge-base").is_some(),
+            "Comparison… opens"
+        );
+    })
+    .expect("open Comparison…");
+}
+
 fn header_center_y(window: &gpui_kit::Window, id: &'static str) -> f32 {
     window.find(id).bounds().center().y.as_f32()
 }
@@ -1421,19 +1469,27 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
         for id in [
             "proofread-branch-target",
             "proofread-branch-feature",
+            "proofread-branch-comparison",
             "proofread-revision-update",
             "proofread-finish-review",
         ] {
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
-                "{id} is in the header row"
+                "{id} is in the header"
             );
+        }
+        // Line 1 is the title and its actions; line 2 is the muted detail.
+        for id in ["proofread-revision-update", "proofread-finish-review"] {
             assert!(
                 (header_center_y(window, id) - line).abs() < 2.,
                 "{id} is on the title's line"
             );
         }
+        assert!(
+            header_center_y(window, "proofread-branch-feature") > line + 4.,
+            "the detail is the second line"
+        );
         // The regions start under the header, and the diff directly under its bar.
         assert!(
             window.find("proofread-main-area").bounds().origin.y >= header.bottom(),
@@ -1746,22 +1802,15 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
-            Some(
-                format!(
-                    "Feature {} · {}",
-                    short(&fixture.topic_tip),
-                    short(&fixture.topic_tip)
-                )
-                .as_str()
-            ),
+        assert!(
+            label_of(window, "proofread-review-detail")
+                .is_some_and(|line| line.contains(&short(&fixture.topic_tip))),
             "the head is the commit, pinned by its full id and shown shortened"
         );
-        assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
-            Some(format!("Target {} · {}", short(&fixture.root), short(&fixture.root)).as_str()),
-            "the base is its first parent, pinned by its full id and shown shortened"
+        assert!(
+            label_of(window, "proofread-comparison-target")
+                .is_some_and(|line| line.contains(&short(&fixture.root))),
+            "the base is its first parent"
         );
         // Only `topic` holds the commit, so it was chosen on that branch.
         assert_eq!(
@@ -1844,14 +1893,8 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     let handle = open_with_state(&mut restarted, root.path());
     settle_until(&mut restarted, handle, |window, _| {
         window.try_find("proofread-branch-review").is_some()
-            && label_of(window, "proofread-branch-feature").is_some_and(|label| {
-                label
-                    == format!(
-                        "Feature {} · {}",
-                        short(&fixture.topic_tip),
-                        short(&fixture.topic_tip)
-                    )
-            })
+            && label_of(window, "proofread-review-detail")
+                .is_some_and(|line| line.contains(&short(&fixture.topic_tip)))
             && visible_label(window, "Findings · 1")
     });
 
@@ -2035,14 +2078,30 @@ fn choose_and_expect(
         label_of(window, "proofread-branch-title").as_deref() == Some(title)
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
-            Some(target)
-        );
-        assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
-            Some(feature)
-        );
+        match label_of(window, "proofread-branch-feature") {
+            Some(label) => {
+                assert_eq!(label, feature);
+                assert_eq!(
+                    label_of(window, "proofread-branch-target").as_deref(),
+                    Some(target)
+                );
+            }
+            // A review pinned by id has no sides to read in the header: its
+            // line names the commit.
+            None => {
+                let id = feature.rsplit(" · ").next().unwrap_or_default();
+                assert!(
+                    [
+                        label_of(window, "proofread-review-detail"),
+                        label_of(window, "proofread-branch-title"),
+                    ]
+                    .iter()
+                    .flatten()
+                    .any(|line| line.contains(id)),
+                    "{feature}"
+                );
+            }
+        }
     })
     .expect("the review's sides");
 }
@@ -2689,6 +2748,17 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
         );
     })
     .expect("the scoped review");
+    // Comparison… describes the review's own comparison, not the scope's.
+    open_comparison(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
+        assert_eq!(
+            label_of(window, "proofread-branch-merge-base").as_deref(),
+            Some(format!("Merge base {}", short(&fixture.root)).as_str()),
+            "the review's merge base, not the head that was last read"
+        );
+    })
+    .expect("the comparison");
     let rows = picker_started_rows(cx, handle);
     assert_eq!(
         rows.iter().filter(|row| row.contains("topic")).count(),
@@ -3182,4 +3252,122 @@ fn a_branch_row_says_nothing_new_for_a_review_without_work(cx: &mut TestAppConte
             assert_eq!(label_of(window, TOPIC_ROW).as_deref(), Some("topic"));
         })
         .expect("the row");
+}
+
+/// Whether `text` holds a run of 40 hex characters: a whole commit id.
+fn holds_a_whole_id(text: &str) -> bool {
+    let mut run = 0;
+    for character in text.chars() {
+        run = if character.is_ascii_hexdigit() {
+            run + 1
+        } else {
+            0
+        };
+        if run >= 40 {
+            return true;
+        }
+    }
+    false
+}
+
+#[gpui_kit::test]
+fn a_commit_reviews_header_has_no_chips_whole_ids_or_update_and_comparison_holds_the_rest(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let root = state_root();
+    let handle = open_with_state(cx, root.path());
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.topic_tip,
+        "Propose the feature",
+        "proofread-review-preset/commit",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("choose This commit alone");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let header = window.find("proofread-review-header").bounds();
+        for id in ["proofread-branch-feature", "proofread-branch-target"] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} is no chip of the header"
+            );
+        }
+        assert!(
+            window.try_find("proofread-revision-update").is_none(),
+            "a commit never moves: no Update review"
+        );
+        for element in window.elements() {
+            let inside = element.bounds();
+            if inside.origin.y >= header.origin.y && inside.bottom() <= header.bottom() {
+                let label = element.label().unwrap_or_default();
+                assert!(
+                    !holds_a_whole_id(label),
+                    "a whole id in the header: {label}"
+                );
+            }
+        }
+        assert!(
+            label_of(window, "proofread-review-detail")
+                .is_some_and(|line| line.contains(&short(&fixture.topic_tip))),
+            "the detail line says which commit"
+        );
+    })
+    .expect("the commit review's header");
+    open_comparison(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-branch-copy-ids").is_some());
+        assert!(
+            window
+                .try_find("proofread-branch-mode/tip-to-tip")
+                .is_none(),
+            "a commit has no base to switch"
+        );
+    })
+    .expect("the commit's comparison");
+}
+
+#[gpui_kit::test]
+fn a_branch_reviews_comparison_holds_the_merge_base_the_ids_and_the_base_switch(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    render_settled(cx, handle);
+    open_comparison(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-merge-base").as_deref(),
+            Some(format!("Merge base {}", short(&fixture.root)).as_str())
+        );
+        assert!(window.try_find("proofread-branch-copy-ids").is_some());
+        assert!(
+            window
+                .try_find("proofread-branch-mode/merge-base")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("proofread-branch-mode/tip-to-tip")
+                .is_some()
+        );
+        assert!(window.try_find("proofread-revision-check").is_some());
+        assert!(window.try_find("proofread-revision-update").is_some());
+    })
+    .expect("the branch's comparison");
 }

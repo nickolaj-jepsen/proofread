@@ -22,10 +22,19 @@ impl Proofread {
         if !self.files_navigator(cx) {
             return None;
         }
+        let mut comparison = None;
+        let mut moves = true;
         let (title_id, title, facts) = match self.selected_entry(cx)? {
             SelectedEntry::Branch => {
                 let branch = self.review.branch.as_ref()?;
                 let (title, facts) = branch::header_identity(branch, cx);
+                // A review pinned by id never moves: nothing to update.
+                moves = !branch.pinned_by_id();
+                comparison = Some(branch::comparison_menu(
+                    branch,
+                    self.revision_check_unsupported_by(cx),
+                    cx,
+                ));
                 ("proofread-branch-title", title, facts)
             }
             SelectedEntry::Forge { review, .. } => {
@@ -35,7 +44,7 @@ impl Proofread {
             _ => return None,
         };
         let status = self.render_revision_status(cx);
-        let update = self.render_update_button(cx);
+        let update = moves.then(|| self.render_update_button(cx));
         // The one primary button is filled, and the Kit marks a filled button's
         // focus with a faint line inside it. The keyboard's place must be as
         // plain here as on every other control, so the ring is drawn around it.
@@ -47,7 +56,6 @@ impl Proofread {
         // While the Finish review panel is open its Send button is the screen's
         // one primary, as a composer's save button is.
         let composing = self.composer_open() || self.finish_is_open(cx);
-        let narrow = self.narrow_review(window, cx);
         let theme = cx.theme();
         let title = div()
             .id(title_id)
@@ -103,55 +111,42 @@ impl Proofread {
             .overflow_hidden()
             .border_b_1()
             .border_color(theme.border);
-        if narrow {
-            // Two rows, so that nothing is cut off or drawn over another control:
-            // what the review is and the one primary button, then where it stands.
-            return Some(
-                header
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("proofread-review-header-title")
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .child(title)
-                            .child(div().flex_1().min_w_0())
-                            .child(finish),
-                    )
-                    .child(
-                        div()
-                            .id("proofread-review-header-state")
-                            .test_support()
-                            .flex()
-                            // Wrapping, so the update chip is given its words
-                            // on a line of its own, not a stub of them.
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x_3()
-                            .gap_y_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .children(facts)
-                            .children(status)
-                            .child(update),
-                    )
-                    .into_any_element(),
-            );
-        }
+        // Two lines, so each fact is said once: what the review is and the one
+        // primary button, then one muted line of what it is made of.
         Some(
             header
-                .items_center()
-                .gap_3()
-                .child(title)
-                .children(facts)
-                .children(status)
-                .child(update)
-                .child(div().flex_1().min_w_0())
-                .child(finish)
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .id("proofread-review-header-title")
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        // Fixed, so a chip appearing in the line moves nothing.
+                        .h(rems(30. / 12.))
+                        .gap_3()
+                        .min_w_0()
+                        .child(title)
+                        .children(status)
+                        .children(update)
+                        .child(div().flex_1().min_w_0())
+                        .child(finish),
+                )
+                .child(
+                    div()
+                        .id("proofread-review-header-state")
+                        .test_support()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_3()
+                        .gap_y_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .children(facts)
+                        .children(comparison),
+                )
                 .into_any_element(),
         )
     }
