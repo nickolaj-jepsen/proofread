@@ -1,5 +1,21 @@
+set shell := ["bash", "scripts/dev-shell.sh", "-uc"]
+set script-interpreter := ["bash", "scripts/dev-shell.sh"]
+
 default:
     @just --list
+
+# Launch the checkout with bundled plugins; optionally open a repository: `just dev ~/dev/project`.
+[positional-arguments]
+dev *args:
+    PROOFREAD_BUNDLED_PLUGINS="{{ justfile_directory() }}/plugins" cargo run --locked -p proofread-app -- "$@"
+
+# Build all workspace crates using the development profile.
+build:
+    cargo build --locked --workspace
+
+# Format all Rust workspace sources in place.
+fmt:
+    cargo fmt --all
 
 # Check Rust formatting, lint all workspace targets and hold the crate boundaries.
 check: boundaries house-lints spelling unused-dependencies
@@ -26,8 +42,8 @@ unused-dependencies:
 
 # Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
 [positional-arguments]
+[script]
 test *filters:
-    #!/usr/bin/env bash
     trap 'scripts/dev-recipes.py warn' EXIT
     set -e
     cargo nextest run --locked --workspace --no-fail-fast "$@"
@@ -39,8 +55,8 @@ gate:
 
 # Test one crate: `just t proofread-theme [filter...]`. The seven small crates that link GPUI select the whole workspace and filter to the crate, so the GPUI stack is not rebuilt with other features (their doctest step covers the whole workspace); every other crate uses `-p`. A crate with no tests passes (a filter that matches nothing does not), and one with no library target has no doctest step.
 [positional-arguments]
+[script]
 t crate *filters:
-    #!/usr/bin/env bash
     trap 'scripts/dev-recipes.py warn' EXIT
     set -e
     crate="$1"
@@ -64,8 +80,8 @@ t crate *filters:
     fi
 
 # Run one module of the `proofread` integration tests, and only that module: `just ui-test coverage`.
+[script]
 ui-test module:
-    #!/usr/bin/env bash
     trap 'scripts/dev-recipes.py warn' EXIT
     set -e
     case "{{ module }}" in
@@ -90,11 +106,10 @@ ui +command:
     @scripts/ui-session.sh cmd "$@"
 
 # Take a picture of the session's app window with grim: `just ui-shot palette.png` (relative to where you run it).
-[no-cd]
 [no-exit-message]
 [positional-arguments]
 ui-shot file:
-    @{{ quote(justfile_directory()) }}/scripts/ui-session.sh shot "$1"
+    @cd {{ quote(invocation_directory()) }} && {{ quote(justfile_directory()) }}/scripts/ui-session.sh shot "$1"
 
 # Stop the session: the app and its sway, by the process ids it recorded. Also clears a session whose processes died.
 [no-exit-message]
