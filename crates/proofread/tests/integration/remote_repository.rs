@@ -56,6 +56,19 @@ fn repository(dir: &Path, subjects: &[&str]) {
 /// answers names `asked` back. A history can then
 /// only appear if it was read through the helper.
 fn in_process(started: Arc<AtomicUsize>, asked: String, real: String) -> Arc<dyn Connector> {
+    Arc::new(move |_: &Alias| {
+        started.fetch_add(1, Ordering::SeqCst);
+        let (app_input, app_output) = relayed_helper(&asked, &real)?;
+        Ok(Channel::new(app_input, app_output))
+    })
+}
+
+/// The helper on a thread behind the relays [`in_process`] describes: the
+/// app's end to read answers from, and its end to write requests to.
+fn relayed_helper(
+    asked: &str,
+    real: &str,
+) -> Result<(std::io::PipeReader, std::io::PipeWriter), proofread_git::Problem> {
     /// Copy lines from `from` to `to`, naming `to_name` where they say `from_name`.
     fn relay(
         from: impl std::io::Read + Send + 'static,
@@ -76,18 +89,78 @@ fn in_process(started: Arc<AtomicUsize>, asked: String, real: String) -> Arc<dyn
             }
         });
     }
-    Arc::new(move |_: &Alias| {
-        started.fetch_add(1, Ordering::SeqCst);
-        let pipe = |error: std::io::Error| proofread_git::Problem::new(error.to_string());
-        let (helper_input, relay_output) = std::io::pipe().map_err(pipe)?;
-        let (relay_input, app_output) = std::io::pipe().map_err(pipe)?;
-        let (answers_input, helper_output) = std::io::pipe().map_err(pipe)?;
-        let (app_input, answers_output) = std::io::pipe().map_err(pipe)?;
-        std::thread::spawn(move || proofread_remote::serve(helper_input, helper_output));
-        relay(relay_input, relay_output, asked.clone(), real.clone());
-        relay(answers_input, answers_output, real.clone(), asked.clone());
-        Ok(Channel::new(app_input, app_output))
-    })
+    let pipe = |error: std::io::Error| proofread_git::Problem::new(error.to_string());
+    let (helper_input, relay_output) = std::io::pipe().map_err(pipe)?;
+    let (relay_input, app_output) = std::io::pipe().map_err(pipe)?;
+    let (answers_input, helper_output) = std::io::pipe().map_err(pipe)?;
+    let (app_input, answers_output) = std::io::pipe().map_err(pipe)?;
+    std::thread::spawn(move || proofread_remote::serve(helper_input, helper_output));
+    relay(relay_input, relay_output, asked.to_owned(), real.to_owned());
+    relay(
+        answers_input,
+        answers_output,
+        real.to_owned(),
+        asked.to_owned(),
+    );
+    Ok((app_input, app_output))
+}
+
+/// A link to the host `test` that the test can take down, bring back, and cut
+/// without telling either end.
+#[derive(Clone, Default)]
+struct Link {
+    /// While set, ssh cannot reach the host: it exits before the helper starts.
+    down: Arc<std::sync::atomic::AtomicBool>,
+    /// How many helpers were started.
+    opened: Arc<AtomicUsize>,
+    /// Every connection up to this number has silently dropped: it reads as
+    /// ended at its next answer.
+    cut_through: Arc<AtomicUsize>,
+}
+
+impl Link {
+    /// Drop every connection made so far, as a link that went away while
+    /// nothing was being read.
+    fn cut(&self) {
+        self.cut_through
+            .store(self.opened.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    /// A connector over this link to the helper reading `root`, named
+    /// `/remote-only` to the window as in [`relayed`].
+    fn connector(&self, root: &Path) -> Arc<dyn Connector> {
+        /// The app's end of one connection, which ends once the link is cut.
+        struct Cuttable {
+            inner: std::io::PipeReader,
+            number: usize,
+            cut_through: Arc<AtomicUsize>,
+        }
+        impl std::io::Read for Cuttable {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let cut = |this: &Self| this.number <= this.cut_through.load(Ordering::SeqCst);
+                if cut(self) {
+                    return Ok(0);
+                }
+                let read = self.inner.read(buffer)?;
+                Ok(if cut(self) { 0 } else { read })
+            }
+        }
+        let link = self.clone();
+        let real = root.to_string_lossy().into_owned();
+        Arc::new(move |_: &Alias| {
+            if link.down.load(Ordering::SeqCst) {
+                return Ok(Channel::new(std::io::empty(), std::io::sink()));
+            }
+            let number = link.opened.fetch_add(1, Ordering::SeqCst) + 1;
+            let (answers, requests) = relayed_helper("/remote-only", &real)?;
+            let answers = Cuttable {
+                inner: answers,
+                number,
+                cut_through: Arc::clone(&link.cut_through),
+            };
+            Ok(Channel::new(answers, requests))
+        })
+    }
 }
 
 /// A connector whose helper reads the folder `root`, and the path the window
@@ -830,4 +903,149 @@ fn settle_until_picker(
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     false
+}
+
+/// Wait until `file` holds something other than `before`.
+fn wait_for_change(cx: &mut TestAppContext, file: &Path, before: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline
+        && std::fs::read_to_string(file).is_ok_and(|now| now == before)
+    {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A first run that reviews `topic` in a remote repository, with one finding
+/// and a reviewed mark, and leaves it on disk.
+fn reviewed_remotely(cx: &mut TestAppContext, state: &TempDir, root: &TempDir) {
+    let handle = opened(cx, state, root, "Begin the notes");
+    review_topic(cx, handle, "Name the topic");
+    cx.update_window(handle, |_, window, _| {
+        assert!(shows(window, "Findings · 1"), "the finding is written");
+    })
+    .expect("read the window");
+    wait_for_file(cx, &state.path().join("state/workspace.json"));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_restored_review_whose_host_is_unreachable_opens_with_its_finding_and_retries(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&root.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    reviewed_remotely(cx, &state, &root);
+
+    let link = Link::default();
+    link.down.store(true, Ordering::SeqCst);
+    let mut next = cx.new_app();
+    let handle = restart_remote(&mut next, &state, link.connector(root.path()));
+    assert!(
+        settle_until(&mut next, handle, |window| {
+            window.try_find("proofread-repository-retry").is_some()
+        }),
+        "the history region offers Retry"
+    );
+    next.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-repository-unusable").unwrap_or_default();
+        assert!(said.contains("Can't reach test"), "it says why: {said}");
+        let findings = label_of(window, "proofread-resume-findings").unwrap_or_default();
+        assert!(
+            findings.starts_with("1 finding"),
+            "the review's finding is there without its host: {findings:?}"
+        );
+    })
+    .expect("read the window");
+
+    link.down.store(false, Ordering::SeqCst);
+    next.update_window(handle, |_, window, cx| {
+        window.click("proofread-repository-retry", cx)
+    })
+    .expect("retry");
+    // The failed reopen showed the Findings tab, which stays.
+    assert!(
+        settle_until(&mut next, handle, |window| {
+            window.try_find("proofread-branch-review").is_some()
+                && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+                && shows(window, "Findings · 1")
+        }),
+        "the host is back: the review opens with its finding"
+    );
+}
+
+#[gpui_kit::test]
+fn a_review_saved_while_its_host_was_unreachable_comes_back_once_it_is_reachable(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&root.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    reviewed_remotely(cx, &state, &root);
+
+    // The next run cannot reach the host, and saves the workspace meanwhile.
+    let link = Link::default();
+    link.down.store(true, Ordering::SeqCst);
+    let mut offline = cx.new_app();
+    let handle = restart_remote(&mut offline, &state, link.connector(root.path()));
+    assert!(
+        settle_until(&mut offline, handle, |window| {
+            window.try_find("proofread-repository-unusable").is_some()
+        }),
+        "the host is unreachable"
+    );
+    let file = state.path().join("state/workspace.json");
+    let before = std::fs::read_to_string(&file).expect("the saved workspace");
+    press(&mut offline, handle, "ctrl-b");
+    wait_for_change(&mut offline, &file, &before);
+    offline.run_until_parked();
+
+    // The run after it reaches the host again.
+    let mut online = cx.new_app();
+    let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = restart_remote(&mut online, &state, connector);
+    assert!(
+        settle_until(&mut online, handle, |window| {
+            window.try_find("proofread-branch-review").is_some()
+                && label_of(window, "proofread-files-coverage").is_some()
+        }),
+        "the remote review is open again: {}",
+        std::fs::read_to_string(&file).unwrap_or_default()
+    );
+}
+
+#[gpui_kit::test]
+fn a_read_after_the_connection_dropped_reconnects_by_itself(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes", "Keep the notes short", "Trim the notes"]);
+    let state = TempDir::new().expect("a temporary state folder");
+    let link = Link::default();
+    let handle = open_remote(
+        cx,
+        &state,
+        Path::new("/remote-only/repo"),
+        link.connector(root.path()),
+    );
+    assert!(
+        settle_until(cx, handle, |window| window
+            .try_find("proofread-follow-file")
+            .is_some()),
+        "the commit is read and its file can be followed"
+    );
+    link.cut();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-follow-file", cx)
+    })
+    .expect("follow the file");
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-follow-summary").as_deref()
+                == Some("3 commits changed this file · newest first")
+        }),
+        "the read after the drop is answered on a new connection, without Retry"
+    );
+    assert!(
+        link.opened.load(Ordering::SeqCst) >= 2,
+        "a new helper was started"
+    );
 }

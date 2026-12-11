@@ -539,6 +539,9 @@ pub struct Proofread {
     /// The repository + checkout identity last written to the store, so a page
     /// of history arriving for the same context is not a new visit.
     committed_context: Option<String>,
+    /// The checkout the state file recorded as active at start, and where it
+    /// is, kept as the active one while it has not opened.
+    restored_active: Option<(RepositoryLocation, SavedWorktree)>,
     /// The newest state waiting for the write that is in flight.
     pending_state: Option<SavedWorkspace>,
     /// The one writer: writes are serialized so an older snapshot can never
@@ -821,6 +824,7 @@ impl Proofread {
             saved_history_width_rem: None,
             history_width_rem: HISTORY_INITIAL_WIDTH.0,
             committed_context: None,
+            restored_active: None,
             pending_state: None,
             state_write: None,
             close_guard: Some(close_guard),
@@ -927,6 +931,16 @@ impl Proofread {
             self.begin_resume(review, active.clone(), cx);
         }
         if let Some(location) = active {
+            if let (Some(repository), Some(worktree)) =
+                (saved.active_repository(), saved.active_worktree())
+            {
+                let kept = SavedWorktree::new(repository.to_owned(), worktree.to_path_buf());
+                let kept = match saved.active_host() {
+                    Some(host) => kept.on_host(host),
+                    None => kept,
+                };
+                self.restored_active = Some((location.clone(), kept));
+            }
             // Reopening the context the file already records is not a new
             // visit: only a context that differs from the saved one is written.
             self.committed_context = saved
@@ -983,6 +997,16 @@ impl Proofread {
         self.persist_workspace(cx);
     }
 
+    /// Open the repository that could not be opened again: through the
+    /// review being brought back when there is one, so it reopens with it.
+    fn retry_repository(&mut self, cx: &mut Context<Self>) {
+        if self.is_resuming() {
+            self.retry_resume(cx);
+        } else {
+            self.local.update(cx, |local, cx| local.retry_open(cx));
+        }
+    }
+
     /// Remember the repository context this workspace has committed to.
     ///
     /// A context the workspace merely attempted is not one: the summary is read
@@ -1034,16 +1058,26 @@ impl Proofread {
                 }
             })
             .collect();
-        let active = local.summary().map(|summary| {
-            let saved = SavedWorktree::new(
-                summary.id().as_str().to_owned(),
-                summary.path().to_path_buf(),
-            );
-            match local.host().alias() {
-                Some(alias) => saved.on_host(alias.as_str()),
-                None => saved,
+        let active = match local.summary() {
+            Some(summary) => {
+                let saved = SavedWorktree::new(
+                    summary.id().as_str().to_owned(),
+                    summary.path().to_path_buf(),
+                );
+                Some(match local.host().alias() {
+                    Some(alias) => saved.on_host(alias.as_str()),
+                    None => saved,
+                })
             }
-        });
+            // The saved checkout stands while it is reopened or cannot be: a
+            // host that is unreachable today must not lose its review on the
+            // next start.
+            None => self
+                .restored_active
+                .as_ref()
+                .filter(|(location, _)| local.unsettled_location() == Some(location))
+                .map(|(_, saved)| saved.clone()),
+        };
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
             .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)
             .with_reading(
@@ -4388,6 +4422,12 @@ impl Proofread {
                 path: String,
                 problem: String,
             },
+            /// A repository on another host that could not be opened: the
+            /// host may be back on the next try.
+            RemoteFailed {
+                address: String,
+                problem: String,
+            },
             /// A checkout whose `HEAD` names no commit and whose other refs
             /// hold none either.
             Unborn {
@@ -4408,10 +4448,18 @@ impl Proofread {
                 LocalRepositoryState::Opening { path } => {
                     LocalView::Opening(path.display().to_string())
                 }
-                LocalRepositoryState::Failed { path, problem } => LocalView::Failed {
-                    path: path.display().to_string(),
-                    problem: problem.clone(),
-                },
+                LocalRepositoryState::Failed { path, problem } => {
+                    match local.unsettled_location() {
+                        Some(location @ RepositoryLocation::Remote(_)) => LocalView::RemoteFailed {
+                            address: location.display(),
+                            problem: problem.clone(),
+                        },
+                        _ => LocalView::Failed {
+                            path: path.display().to_string(),
+                            problem: problem.clone(),
+                        },
+                    }
+                }
                 LocalRepositoryState::Open {
                     history,
                     has_more,
@@ -4466,6 +4514,21 @@ impl Proofread {
                 true,
                 cx,
             ),
+            LocalView::RemoteFailed { address, problem } => {
+                let retry = Button::new("proofread-repository-retry")
+                    .small()
+                    .outline()
+                    .label("Retry")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry_repository(cx)))
+                    .into_any_element();
+                history_message_with(
+                    "proofread-repository-unusable",
+                    &format!("{address} could not be opened. {problem}"),
+                    true,
+                    Some(retry),
+                    cx,
+                )
+            }
             LocalView::Unborn { name, head } => history_message(
                 "proofread-repository-unborn",
                 &format!(
@@ -5741,6 +5804,26 @@ fn history_message(
     recover: bool,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let recover = recover.then(|| {
+        Button::new("proofread-forge-recover")
+            .small()
+            .outline()
+            .label(SAMPLE_ACTION)
+            .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx)))
+            .into_any_element()
+    });
+    history_message_with(id, text, alert, recover, cx)
+}
+
+/// A history region that says `text`, with `action` under it when there is
+/// something to do about it.
+fn history_message_with(
+    id: &'static str,
+    text: &str,
+    alert: bool,
+    action: Option<AnyElement>,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
     let theme = cx.theme();
     let mut column = div()
         .id(id)
@@ -5760,14 +5843,8 @@ fn history_message(
             theme.muted_foreground
         })
         .child(div().min_w_0().whitespace_normal().child(text.to_owned()));
-    if recover {
-        column = column.child(
-            Button::new("proofread-forge-recover")
-                .small()
-                .outline()
-                .label(SAMPLE_ACTION)
-                .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
-        );
+    if let Some(action) = action {
+        column = column.child(action);
     }
     div()
         .id("proofread-history-body")

@@ -536,7 +536,7 @@ impl Proofread {
     }
 
     /// Ask for the review again.
-    fn retry_resume(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retry_resume(&mut self, cx: &mut Context<Self>) {
         let Some(resume) = self.review.resume.as_mut() else {
             return;
         };

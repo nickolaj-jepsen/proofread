@@ -294,6 +294,9 @@ pub(crate) struct LocalGit {
     catalog_task: Option<Task<()>>,
     /// Where the open repository's reads run: this machine, or another host.
     host: RepositoryHost,
+    /// The location last asked to open, kept while it opens or after it
+    /// failed so it can be asked again.
+    location: Option<RepositoryLocation>,
     /// The connections to other hosts, shared by every remote repository.
     remote_hosts: Arc<RemoteHosts>,
 }
@@ -335,6 +338,7 @@ impl LocalGit {
             tips_task: None,
             catalog_task: None,
             host: RepositoryHost::Local,
+            location: None,
             remote_hosts,
         }
     }
@@ -342,6 +346,26 @@ impl LocalGit {
     /// Where the open repository's reads run.
     pub(crate) fn host(&self) -> &RepositoryHost {
         &self.host
+    }
+
+    /// The location being opened, or that could not be opened, while no
+    /// repository is open in its place.
+    pub(crate) fn unsettled_location(&self) -> Option<&RepositoryLocation> {
+        match self.state {
+            LocalRepositoryState::Opening { .. } | LocalRepositoryState::Failed { .. } => {
+                self.location.as_ref()
+            }
+            LocalRepositoryState::Closed | LocalRepositoryState::Open { .. } => None,
+        }
+    }
+
+    /// Ask again for the location that could not be opened.
+    pub(crate) fn retry_open(&mut self, cx: &mut Context<Self>) {
+        if let LocalRepositoryState::Failed { .. } = self.state
+            && let Some(location) = self.location.clone()
+        {
+            self.open_location(location, cx);
+        }
     }
 
     /// Where `location`'s reads would run.
@@ -394,6 +418,7 @@ impl LocalGit {
         let host = self.host_of(&location);
         let path = location.path().to_path_buf();
         self.host = host.clone();
+        self.location = Some(location);
         self.begin_navigation(cx);
         self.begin_request();
         // The catalog belongs to the repository and checkout, so a different

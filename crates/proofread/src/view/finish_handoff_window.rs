@@ -126,7 +126,9 @@ impl Proofread {
             let key = self.repository_key(cx);
             let Some(remotes) = key.as_ref().and_then(|key| self.waiting.remotes_of(key)) else {
                 if let Some(problem) = key.and_then(|key| self.waiting.remotes_problem(&key)) {
-                    return Err(format!("The repository's remotes could not be read. {problem}"));
+                    return Err(format!(
+                        "The repository's remotes could not be read. {problem}"
+                    ));
                 }
                 return Err("The repository's remotes are not read yet.".to_owned());
             };
