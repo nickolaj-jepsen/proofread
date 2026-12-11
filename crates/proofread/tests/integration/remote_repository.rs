@@ -368,9 +368,8 @@ fn restart_remote(
     support::settle_opening(cx, opening).0
 }
 
-/// Compare `main` with `topic`, then write one finding on the topic's file and
-/// mark it reviewed.
-fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+/// Compare `main` with `topic`, and wait for the review of its one file.
+fn compare_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
         window.render_frame(cx);
@@ -396,6 +395,12 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
         }),
         "the branch review shows the feature's one file"
     );
+}
+
+/// Compare `main` with `topic`, then write one finding on the topic's file and
+/// mark it reviewed.
+fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    compare_topic(cx, handle);
     press(cx, handle, "enter");
     cx.update_window(handle, |_, window, cx| window.press("shift-c", cx))
         .expect("start a finding on the change");
@@ -1878,5 +1883,146 @@ fn compare_with_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
             label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
         }),
         "the branch review lists the three files"
+    );
+}
+
+/// A second commit on `branch`, adding `file`.
+fn extend_branch(dir: &Path, branch: &str, file: &str, text: &str) {
+    let repository = git2::Repository::open(dir).expect("the repository");
+    let reference = format!("refs/heads/{branch}");
+    let tip = repository
+        .find_reference(&reference)
+        .and_then(|reference| reference.peel_to_commit())
+        .expect("the branch's tip");
+    let blob = repository.blob(text.as_bytes()).expect("a blob");
+    let mut builder = repository
+        .treebuilder(Some(&tip.tree().expect("the tree")))
+        .expect("a tree builder");
+    builder
+        .insert(file, blob, git2::FileMode::Blob.into())
+        .expect("add the file");
+    let tree = repository
+        .find_tree(builder.write().expect("write the tree"))
+        .expect("the tree");
+    let author = tip.author();
+    repository
+        .commit(
+            Some(&reference),
+            &author,
+            &author,
+            &format!("Add {file}"),
+            &tree,
+            &[&tip],
+        )
+        .expect("commit on the branch");
+}
+
+#[gpui_kit::test]
+fn a_remote_branch_review_is_updated_when_the_feature_moves_on_the_host(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    let repo = root.path().join("repo");
+    branch_with_commit(&repo, "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    let handle = opened(cx, &state, &root, "Begin the notes");
+    compare_topic(cx, handle);
+
+    // The feature moves on the host; the review notices at its next check.
+    extend_branch(&repo, "topic", "more.txt", "more\n");
+    let noticed = settle_until_clock(cx, handle, |window| {
+        window.try_find("proofread-revision-notice").is_some()
+    });
+    assert!(noticed, "the helper's tips show the feature moved");
+    click(cx, handle, "proofread-revision-update");
+    assert!(
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator")
+                .is_some_and(|label| label.ends_with("of 2"))
+                && window.try_find("proofread-revision-notice").is_none()
+        }),
+        "the review now holds both files"
+    );
+}
+
+/// [`settle_until`], moving the clock on each turn: the revision check is a
+/// timer, and the helper's answer to it comes from another thread.
+fn settle_until_clock(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&gpui_kit::Window) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        if settle_until_for(cx, handle, std::time::Duration::from_millis(300), &mut done) {
+            return true;
+        }
+    }
+    false
+}
+
+fn settle_until_for(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    within: std::time::Duration,
+    done: &mut impl FnMut(&gpui_kit::Window) -> bool,
+) -> bool {
+    support::settle_within(cx, handle, within, done)
+}
+
+#[gpui_kit::test]
+fn the_handoff_of_a_remote_review_names_the_hosts_origin_and_revisions(cx: &mut TestAppContext) {
+    use crate::support::plugins::{begin_handoff, preview_of};
+
+    let root = remote_folder(&["Begin the notes"]);
+    let repo = root.path().join("repo");
+    branch_with_commit(&repo, "topic", "topic.txt", "topic\n");
+    git2::Repository::open(&repo)
+        .expect("the repository")
+        .remote("origin", "https://example.com/ada/project.git")
+        .expect("an origin");
+    let tips = {
+        let repository = git2::Repository::open(&repo).expect("the repository");
+        let tip = |name: &str| {
+            repository
+                .revparse_single(name)
+                .expect("a branch")
+                .id()
+                .to_string()
+        };
+        (tip("main"), tip("topic"))
+    };
+    let state = TempDir::new().expect("a temporary state folder");
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"))
+            .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+    let (asked, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let (handle, _) = open_remote_with(cx, sources, &state, Path::new(&asked), connector);
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the history is read through the helper"
+    );
+    compare_topic(cx, handle);
+    support::plugins::write_line(cx, handle, "A remote finding.");
+    begin_handoff(cx, handle);
+    let wanted = [
+        "`origin`: `https://example.com/ada/project.git`".to_owned(),
+        format!("`main` at `{}`", tips.0),
+        format!("`topic` at `{}`", tips.1),
+        "A remote finding.".to_owned(),
+    ];
+    assert!(
+        settle_until(cx, handle, |window| {
+            let text = preview_of(window);
+            wanted.iter().all(|part| text.contains(part))
+        }),
+        "the handoff holds the remotes the helper read and the exact revisions"
+    );
+    let text = cx
+        .update_window(handle, |_, window, _| preview_of(window))
+        .expect("the preview");
+    assert!(
+        !text.contains(root.path().to_string_lossy().as_ref()),
+        "no path of the host's disk: {text}"
     );
 }
