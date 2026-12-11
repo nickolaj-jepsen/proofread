@@ -2016,3 +2016,25 @@ fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_i
         });
     }
 }
+
+#[gpui_kit::test]
+fn a_local_handoff_names_a_remote_added_after_the_repository_opened(cx: &mut TestAppContext) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+    git2::Repository::open(local.dir.path())
+        .unwrap()
+        .remote("upstream", "https://example.com/team/project.git")
+        .unwrap();
+
+    write_line(cx, handle, "The local finding.");
+    show_draft(cx, handle);
+    begin_handoff(cx, handle);
+    write_outcome(cx, handle, OUTCOME);
+    preview_holds(cx, handle, OUTCOME);
+    let text = preview(cx, handle);
+    assert!(
+        text.contains("`upstream`: `https://example.com/team/project.git`"),
+        "the repository's remotes are read as the handoff is prepared:\n{text}"
+    );
+}

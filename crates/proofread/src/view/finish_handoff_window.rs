@@ -121,20 +121,28 @@ impl Proofread {
             let Some(summary) = self.local.read(cx).summary() else {
                 return Err("The repository is not open.".to_owned());
             };
-            // Read in the background when the repository opened, so a remote
-            // repository's are never waited for here.
-            let key = self.repository_key(cx);
-            let Some(remotes) = key.as_ref().and_then(|key| self.waiting.remotes_of(key)) else {
-                if let Some(problem) = key.and_then(|key| self.waiting.remotes_problem(&key)) {
-                    return Err(format!(
-                        "The repository's remotes could not be read. {problem}"
-                    ));
-                }
-                return Err("The repository's remotes are not read yet.".to_owned());
+            // A repository on this machine is read as the handoff is
+            // prepared, so a remote added since it opened is named. A remote
+            // repository's were read in the background when it opened, and
+            // are never waited for here.
+            let remotes = if self.local.read(cx).host().is_remote() {
+                let key = self.repository_key(cx);
+                let Some(remotes) = key.as_ref().and_then(|key| self.waiting.remotes_of(key))
+                else {
+                    if let Some(problem) = key.and_then(|key| self.waiting.remotes_problem(&key))
+                    {
+                        return Err(format!(
+                            "The repository's remotes could not be read. {problem}"
+                        ));
+                    }
+                    return Err("The repository's remotes are not read yet.".to_owned());
+                };
+                remotes.to_vec()
+            } else {
+                proofread_git::read_remotes(summary.path())
             };
             let remotes = remotes
-                .iter()
-                .cloned()
+                .into_iter()
                 .map(|remote| HandoffRemote {
                     name: remote.name,
                     url: remote.url,
