@@ -2725,6 +2725,45 @@ fn the_revealed_row_and_this_window_carry_no_selection_fill_in_both_themes(
     }
 }
 
+/// A reveal from the sidebar pulses the commit row it lands on for a moment,
+/// and with reduced motion shows the same tint still instead of fading it.
+#[gpui_kit::test]
+fn a_reveal_pulses_the_commit_row_briefly_and_holds_still_with_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    for reduce in [false, true] {
+        cx.update(|cx| cx.set_reduce_motion(reduce));
+        let (fixture, _keep, _linked) = sidebar_fixture();
+        let handle = open_sidebar_fixture(cx, &fixture);
+        let topic = fixture
+            .repository
+            .revparse_single("refs/heads/topic")
+            .expect("topic")
+            .id();
+        let pulses = move |window: &gpui_kit::Window| {
+            window
+                .try_find(format!("proofread-reveal-pulse/git/{topic}"))
+                .is_some()
+        };
+        click(cx, handle, "proofread-sidebar-ref/refs/heads/topic");
+        settle_until(cx, handle, |window| {
+            support::is_inspecting(window, "refs/heads/topic")
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(pulses(window), "reduce_motion={reduce}: the row pulses");
+        })
+        .expect("pulse");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(700));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!pulses(window), "reduce_motion={reduce}: the pulse ends");
+        })
+        .expect("pulse over");
+    }
+}
+
 /// The application state of one test: the workspace file and the plugin
 /// directories, outside every repository.
 fn state_root() -> TempDir {

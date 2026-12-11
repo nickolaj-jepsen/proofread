@@ -103,10 +103,35 @@ pub struct RowSelection {
     /// The history list, or a row in it, holds the keyboard: the selected row
     /// then shows the keyboard's place.
     pub list_has_keyboard: bool,
+    /// The row was just revealed from the sidebar: a short pulse says where the
+    /// selection went. With reduced motion the tint is shown still for the same
+    /// moment, so the fill changes once and nothing animates.
+    pub pulse: bool,
     /// A plain click on the row.
     pub on_select: SelectHandler,
     /// A Shift-click on the row.
     pub on_extend: SelectHandler,
+}
+
+/// How long the revealed row's pulse lasts.
+pub const PULSE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// The tint laid over a row a reveal landed on: it fades out over [`PULSE`], or,
+/// with reduced motion, stays as it is until the caller takes it away.
+fn reveal_pulse(ring: Hsla, id: &ComparisonId, reduce_motion: bool) -> AnyElement {
+    let tint = div()
+        .id(format!("proofread-reveal-pulse/{}", id.as_str()))
+        .test_support()
+        .absolute()
+        .inset_0()
+        .bg(ring.opacity(0.2));
+    if reduce_motion {
+        return tint.into_any_element();
+    }
+    gpui_kit::base::animation::EffectTransition::new(PULSE)
+        .fade(1., 0.)
+        .apply(tint, format!("proofread-reveal-pulse-fade/{}", id.as_str()))
+        .into_any_element()
 }
 
 /// One review's identity and context, as its header states them.
@@ -802,6 +827,7 @@ pub fn commit_row(
         selected,
         in_range,
         list_has_keyboard,
+        pulse,
         on_select,
         on_extend,
     } = selection;
@@ -868,6 +894,10 @@ pub fn commit_row(
         .when(in_range && !selected, |this| this.bg(look.range_fill))
         .when(!selected && !in_range, |this| {
             this.hover(|style| style.bg(theme.list_hover))
+        })
+        .relative()
+        .when(pulse, |this| {
+            this.child(reveal_pulse(theme.ring, &id, cx.reduce_motion()))
         })
         .child(cell)
         .child(

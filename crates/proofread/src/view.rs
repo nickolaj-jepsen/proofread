@@ -516,6 +516,9 @@ pub struct Proofread {
     /// The ref the sidebar asked to reveal: it is marked even when it is the
     /// checked-out branch, which stepping through tips does not mark.
     sidebar_reveal: Option<String>,
+    /// The commit row a sidebar reveal just landed on, pulsed for a moment.
+    reveal_pulse: Option<ComparisonId>,
+    pulse_generation: u64,
     /// A tip to reveal once the whole graph has replaced a ref scope.
     /// This window's worktree row was clicked before its refs were read.
     pending_head_reveal: bool,
@@ -863,6 +866,8 @@ impl Proofread {
             pill_focus_bound: review_menu::PILL_FOCUS_KEPT,
             pending_ref_tip: None,
             sidebar_reveal: None,
+            reveal_pulse: None,
+            pulse_generation: 0,
             pending_head_reveal: false,
             history_notice: None,
             eye_note: None,
@@ -3285,6 +3290,25 @@ impl Proofread {
         self.inspect_ref_tip(tips[index].clone(), cx);
     }
 
+    /// Pulse the commit row a sidebar reveal landed on for a moment, then drop
+    /// the pulse. A newer reveal replaces it; the old timer then does nothing.
+    fn pulse_revealed_row(&mut self, oid: &str, cx: &mut Context<Self>) {
+        self.pulse_generation += 1;
+        let generation = self.pulse_generation;
+        self.reveal_pulse = Some(commit_comparison_id(oid));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(history::PULSE).await;
+            this.update(cx, |this, cx| {
+                if this.pulse_generation == generation {
+                    this.reveal_pulse = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Select one reference's tip, reading further pages if its row is not read.
     fn inspect_ref_tip(&mut self, tip: RefTip, cx: &mut Context<Self>) {
         // The newest reveal wins over a worktree click still waiting for refs.
@@ -3308,6 +3332,9 @@ impl Proofread {
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
+            if marked {
+                self.pulse_revealed_row(tip.oid(), cx);
+            }
             cx.notify();
             return;
         }
@@ -3356,6 +3383,9 @@ impl Proofread {
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
+            if marked {
+                self.pulse_revealed_row(tip.oid(), cx);
+            }
         } else if self.local.read(cx).has_more() {
             self.local.update(cx, |local, cx| local.load_more(cx));
         } else {
@@ -5016,6 +5046,7 @@ impl Proofread {
                     .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
                 let list_has_keyboard = this.history_focus.contains_focused(window, cx);
+                let pulse = this.reveal_pulse.clone();
                 let keyboard = this.row_menu_focus.clone();
                 let view = cx.entity();
                 let now = proofread_clock::Clock::now(cx);
@@ -5037,6 +5068,7 @@ impl Proofread {
                                 .as_ref()
                                 .is_some_and(|chosen| chosen.holds(entry.oid(), entries)),
                             list_has_keyboard,
+                            pulse: pulse.as_ref() == Some(&entry.comparison_id()),
                             on_select: on_select.clone(),
                             on_extend: on_extend.clone(),
                         },
