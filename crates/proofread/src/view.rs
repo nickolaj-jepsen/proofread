@@ -5306,8 +5306,6 @@ impl Proofread {
                 header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
-                // The history list shows the keyboard on its selected row.
-                keyboard: false,
                 key_context: if files {
                     FILES_KEY_CONTEXT
                 } else {
@@ -5488,7 +5486,6 @@ impl Proofread {
                 header_id: "proofread-main-area-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
-                keyboard: self.detail_focus.contains_focused(window, cx),
                 key_context: DETAIL_KEY_CONTEXT,
                 heading: None,
                 // Reading a comparison, the main area is its bar and its diff:
@@ -6401,8 +6398,6 @@ struct PaneSpec<'a> {
     title: gpui_kit::SharedString,
     /// The focus handle this pane owns as a tab stop.
     focus: &'a FocusHandle,
-    /// Whether the keyboard is in the pane: it wears the focus ring.
-    keyboard: bool,
     /// The key context the pane's commands dispatch in.
     key_context: &'static str,
     /// What stands in the heading band in place of the title: a review's tab
@@ -6427,9 +6422,8 @@ fn render_pane(
         .test_support()
         .track_focus(spec.focus)
         .tab_stop(true)
-        // The pane that has the keyboard wears the focus ring, one pixel
-        // inset, as the sidebar and the history list's rows do; the place
-        // inside it (the selected row, the selected line) shows as well.
+        // Focus is shown on the row, line or control inside the pane,
+        // never as a frame around the whole region.
         .key_context(spec.key_context)
         .aria_label(spec.title.clone())
         .flex()
@@ -6466,15 +6460,6 @@ fn render_pane(
             )
         })
         .child(body)
-        .when(spec.keyboard, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(theme.ring),
-            )
-        })
 }
 
 /// The identity and copy of one pane's empty state.

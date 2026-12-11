@@ -2086,7 +2086,7 @@ fn framed_bounds(window: &Window, bounds: gpui_kit::Bounds<gpui_kit::Pixels>) ->
     painted::outlines_around(window, bounds, 1.5)
         .into_iter()
         .any(|outline| {
-            outline.thickness >= FOCUS_MIN_THICKNESS
+            outline.thickness >= 1.
                 && painted::contrast(outline.color, outline.backdrop) >= FOCUS_MIN_CONTRAST
         })
 }
@@ -2195,12 +2195,15 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
 }
 
 #[gpui_kit::test]
-fn after_tab_the_region_holding_the_keyboard_shows_a_one_pixel_ring(cx: &mut TestAppContext) {
+fn after_tab_no_region_has_even_a_one_pixel_focus_frame(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column-header", cx);
-        let mut ringed = std::collections::BTreeSet::new();
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(window.find("proofread-sidebar").visible());
+        let mut visited = std::collections::BTreeSet::new();
         for step in 0..60 {
             window.press("tab", cx);
             window.render_frame(cx);
@@ -2208,41 +2211,19 @@ fn after_tab_the_region_holding_the_keyboard_shows_a_one_pixel_ring(cx: &mut Tes
                 element.focused() == Some(true) && element.role() == Some(Role::Region)
             }) {
                 let name = element.label().unwrap_or_default().to_owned();
-                let shown = painted::outlines_around(window, element.bounds(), 1.5)
-                    .iter()
-                    .any(|outline| {
-                        outline.thickness >= 1.
-                            && painted::contrast(outline.color, outline.backdrop)
-                                >= FOCUS_MIN_CONTRAST
-                    });
-                // The list column shows it on its selected row.
-                let in_list = matches!(
-                    element.path().last(),
-                    Some(gpui_kit::ElementId::Name(id)) if id == "proofread-list-column"
-                );
                 assert!(
-                    shown
-                        || (in_list
-                            && (!has_selected_row(window) || selected_row_shows_keyboard(window))),
-                    "step {step}: the region {name:?} has the keyboard but no ring"
+                    !framed_bounds(window, element.bounds()),
+                    "step {step}: the region {name:?} has a focus frame"
                 );
-                ringed.insert(name);
+                visited.insert(name);
             }
         }
         assert!(
-            ringed.len() >= 2,
-            "the list column and the main area each took the keyboard: {ringed:?}"
+            visited.len() >= 3 && visited.contains("Repository sidebar"),
+            "the sidebar, list column and main area each took the keyboard: {visited:?}"
         );
     })
     .expect("tab through the regions");
-}
-
-/// Whether a row of the list is selected and on screen.
-fn has_selected_row(window: &Window) -> bool {
-    window
-        .find_all_by_role(Role::ListItem)
-        .iter()
-        .any(|row| row.selected() == Some(true) && row.visible())
 }
 
 /// Whether the selected row shows the keyboard as a ring: a hairline of the
