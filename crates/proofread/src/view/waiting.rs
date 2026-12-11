@@ -37,6 +37,15 @@ pub(super) struct WaitingState {
 type RepositoryKey = (Option<Alias>, PathBuf);
 
 impl WaitingState {
+    /// What the last read of remotes found, when it was the repository
+    /// `key`'s: another repository's remotes say nothing about this one.
+    fn read_for(&self, key: Option<&RepositoryKey>) -> Option<&Result<Vec<RemoteAddress>, String>> {
+        self.remotes
+            .as_ref()
+            .filter(|(known, _)| Some(known) == key)
+            .map(|(_, remotes)| remotes)
+    }
+
     /// The remotes last read, when they are the repository `key`'s.
     pub(super) fn remotes_of(&self, key: &RepositoryKey) -> Option<&[RemoteAddress]> {
         self.remotes
@@ -76,8 +85,8 @@ impl Proofread {
     /// The provider that owns the open repository's remote, and the repository
     /// as its web address. A remote called `origin` is the one asked first.
     fn waiting_target(&self, cx: &App) -> Option<Target> {
-        let (_, remotes) = self.waiting.remotes.as_ref()?;
-        let remotes = match remotes {
+        let key = self.repository_key(cx);
+        let remotes = match self.waiting.read_for(key.as_ref())? {
             Ok(remotes) => remotes,
             Err(problem) => return Some(Target::Unreadable(problem.clone())),
         };
@@ -199,6 +208,9 @@ impl Proofread {
             return;
         }
         self.read_waiting_remotes(key, false, cx);
+        // Until this repository's remotes are read, nothing is asked or shown
+        // about the forge of the repository before it.
+        self.sync_waiting(cx);
     }
 
     /// Ask the provider about the open repository when it has not been asked
@@ -393,4 +405,28 @@ fn same_address(left: &str, right: &str) -> bool {
             .replace("://www.", "://")
     };
     plain(left) == plain(right)
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn the_remotes_of_another_repository_are_not_this_ones() {
+        let first: RepositoryKey = (None, PathBuf::from("/work/first"));
+        let second: RepositoryKey = (
+            Some(Alias::new("dev").expect("an alias")),
+            PathBuf::from("/work/first"),
+        );
+        let waiting = WaitingState {
+            remotes: Some((first.clone(), Ok(Vec::new()))),
+            reading: None,
+        };
+        assert!(waiting.read_for(Some(&first)).is_some());
+        assert!(
+            waiting.read_for(Some(&second)).is_none(),
+            "the same path on another host is another repository"
+        );
+        assert!(waiting.read_for(None).is_none(), "nothing open, nothing known");
+    }
 }
