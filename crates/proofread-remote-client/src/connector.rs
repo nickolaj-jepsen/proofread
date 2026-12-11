@@ -246,6 +246,9 @@ const UPLOAD: &str = "PLACE\
 /// shorter.
 const FIRST_LINE_MAX: u64 = 64 * 1024;
 
+/// The first protocol line, and the rest of the output after it.
+type FirstLine = (Vec<u8>, BufReader<Box<dyn Read + Send>>);
+
 /// How much output, in bytes and in lines, is skipped before the install
 /// marker or the hello: what a login shell's startup files print.
 const BANNER_MAX: (usize, usize) = (64 * 1024, 100);
@@ -254,9 +257,7 @@ const BANNER_MAX: (usize, usize) = (64 * 1024, 100);
 /// marker or the helper's hello. Nothing at the end of the output gives an
 /// empty line, for the connection to explain from how ssh exited; more than
 /// [`BANNER_MAX`] of something else gives `None`.
-fn first_protocol_line(
-    output: Box<dyn Read + Send>,
-) -> std::io::Result<Option<(Vec<u8>, BufReader<Box<dyn Read + Send>>)>> {
+fn first_protocol_line(output: Box<dyn Read + Send>) -> std::io::Result<Option<FirstLine>> {
     let mut output = BufReader::new(output);
     let (mut bytes, mut lines) = (0, 0);
     loop {
