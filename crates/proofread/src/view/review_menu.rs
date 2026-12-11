@@ -1145,7 +1145,7 @@ pub(super) fn branch_row_menu(
             view.update(cx, |this, cx| this.branch_row_entries(&commit, &name, cx))
         })
     };
-    live_menu(menu, window, cx, view, entries)
+    live_menu(menu, window, cx, view, entries, None)
 }
 
 /// A button that opens the menu for `commit`, which is built when it opens.

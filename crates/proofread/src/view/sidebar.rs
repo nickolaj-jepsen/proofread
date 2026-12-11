@@ -1031,7 +1031,6 @@ impl Proofread {
         };
         row.when(is_cursor, |this| this.track_focus(&menu_focus))
             .context_menu(move |menu, window, cx| {
-                super::review_menu::track_open(&view, window, cx, None);
                 super::review_menu::branch_row_menu(
                     menu,
                     window,
