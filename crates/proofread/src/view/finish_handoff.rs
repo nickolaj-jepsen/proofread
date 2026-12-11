@@ -7,6 +7,13 @@
 //! text in the preview, byte for byte, because all three are the one document
 //! the handoff format returned.
 //!
+//! A local review whose draft has no findings has nothing to hand off: the
+//! panel there is a receipt instead, saying how much of the review is marked
+//! reviewed and whether that finishes it (only when the whole review is
+//! covered, every file is reviewed, and nothing is still being written or kept
+//! with Esc), with Done and the way back to the repository. It never asks for a
+//! finding to tick that does not exist.
+//!
 //! Nothing here launches an agent, opens a terminal, or contacts a service, and
 //! nothing records a claim that the handoff was received: after a copy or a save
 //! the panel says only what happened. The findings, their ticks, the outcome and
@@ -35,6 +42,7 @@
 //! what the last copy or save said do not.
 
 use crate::words::plural;
+use proofread_ui_reader::coverage::Progress;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::StyledExt as _;
@@ -169,6 +177,46 @@ pub(super) struct HandoffInputs {
     pub(super) unprepared: Option<String>,
     /// Whether a finding or a reply is open in its editor.
     pub(super) writing_open: bool,
+    /// Whether the draft holds words that are not a finding yet: a draft kept
+    /// with Esc, or one a reload found. A review with one of those is not
+    /// finished, whatever its coverage.
+    pub(super) unsaved_draft: bool,
+    /// Whether the review on screen is a local branch comparison: its coverage
+    /// is what finishes it, and nothing is sent anywhere from it.
+    pub(super) local: bool,
+    /// Whether only what is new since the reviewer's last review is shown, so
+    /// its coverage finishes that part of the review and not the whole branch.
+    pub(super) narrowed: bool,
+    /// How much of the review on screen is marked reviewed, when coverage is
+    /// shown.
+    pub(super) covered: Option<Progress>,
+    /// Whether the repository the review was opened from can be returned to.
+    pub(super) back_to_repository: bool,
+}
+
+impl HandoffInputs {
+    /// Whether there is nothing at all to hand off: no finding is in the draft,
+    /// so neither Copy nor Save has anything to carry, and asking for a finding
+    /// to tick would be asking for one that does not exist.
+    pub(super) fn nothing_to_hand_off(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Whether the local review on screen is finished, and that can be said
+    /// without claims coverage does not support: the whole review is covered
+    /// (not only what is new since last time), every file is marked reviewed,
+    /// no covered file has changed since it was marked, and the draft holds
+    /// nothing still being written or kept for later.
+    pub(super) fn finished(&self) -> bool {
+        self.local
+            && self.nothing_to_hand_off()
+            && !self.narrowed
+            && !self.writing_open
+            && !self.unsaved_draft
+            && self.covered.as_ref().is_some_and(|covered| {
+                covered.files > 0 && covered.reviewed == covered.files && covered.needs_look == 0
+            })
+    }
 }
 
 /// Why Copy and Save are not available, and how to say it.
@@ -429,7 +477,14 @@ impl FinishPanel {
         };
         if let Some(why) = &inputs.unprepared {
             return Some(blocked(if inputs.selected == 0 {
-                "Nothing is ticked, so there is nothing to copy or save. Tick a finding.".to_owned()
+                if inputs.rows.is_empty() {
+                    "There are no findings to hand off, so there is nothing to copy or save. \
+                     Nothing is sent either way."
+                        .to_owned()
+                } else {
+                    "Nothing is ticked, so there is nothing to copy or save. Tick a finding."
+                        .to_owned()
+                }
             } else {
                 why.clone()
             }));
@@ -468,6 +523,104 @@ impl FinishPanel {
         None
     }
 
+    /// The handoff side of a local review whose draft has no findings: how much
+    /// of the review is marked reviewed, whether that finishes it, and the way
+    /// out. Nothing can be copied or saved, so neither is offered, and nothing
+    /// asks for a finding to tick.
+    fn finish_without_findings(&self) -> (Vec<AnyElement>, AnyElement) {
+        let inputs = &self.inputs.handoff;
+        let words = self.nothing_to_hand_off_words();
+        let body: Vec<AnyElement> = vec![
+            div()
+                .id("proofread-finish-nothing-to-hand-off")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(words.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_base()
+                .child(words)
+                .into_any_element(),
+        ];
+        let foot = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1())
+                    .when(inputs.back_to_repository, |row| {
+                        row.child(
+                            Button::new("proofread-finish-back-to-repository")
+                                .small()
+                                .outline()
+                                .label("Back to the repository")
+                                .accessibility_label(
+                                    "Back to the repository: close Finish review and leave this \
+                                     review",
+                                )
+                                .on_click(self.on(|| FinishEvent::BackToRepository)),
+                        )
+                    })
+                    .child(
+                        Button::new("proofread-finish-done")
+                            .small()
+                            .primary()
+                            .label("Done")
+                            .accessibility_label(
+                                "Done: close Finish review; the marks stay on this device",
+                            )
+                            .on_click(self.on(|| FinishEvent::Close)),
+                    ),
+            )
+            .into_any_element();
+        (body, foot)
+    }
+
+    /// What a local review with nothing to hand off has to say for itself, in a
+    /// line or two. It claims no more than coverage supports: a review is called
+    /// finished only when the whole review is covered and every file is reviewed,
+    /// and never when the panel shows only what is new since last time, while a
+    /// finding is still being written, or while words kept with Esc are waiting
+    /// to become one. Without coverage it claims nothing.
+    fn nothing_to_hand_off_words(&self) -> String {
+        let inputs = &self.inputs.handoff;
+        let marks = match &inputs.covered {
+            Some(covered) => format!("{}. ", covered.phrase()),
+            None => String::new(),
+        };
+        if inputs.narrowed {
+            return format!(
+                "{marks}Only what is new since your last review is shown, so these marks do not \
+                 finish the whole branch."
+            );
+        }
+        if inputs.writing_open {
+            return format!("{marks}A finding is still being written.");
+        }
+        if inputs.unsaved_draft {
+            return format!("{marks}A paused finding is kept for later.");
+        }
+        match &inputs.covered {
+            Some(covered)
+                if covered.files > 0
+                    && covered.reviewed == covered.files
+                    && covered.needs_look == 0 =>
+            {
+                format!("{marks}No findings. Your marks are saved on this device.")
+            }
+            Some(covered) if covered.files > 0 => {
+                format!("{marks}Keep reading, or return to the repository.")
+            }
+            _ => "No findings. Nothing is sent anywhere.".to_owned(),
+        }
+    }
+
     /// The handoff's side of the panel: its body, top to bottom, and its foot.
     pub(super) fn finish_handoff(
         &self,
@@ -476,6 +629,12 @@ impl FinishPanel {
     ) -> (Vec<AnyElement>, AnyElement) {
         let theme = cx.theme().clone();
         let inputs = &self.inputs.handoff;
+        // A local review with nothing to hand off has no handoff to prepare:
+        // the panel says how far the review got and how to leave it, rather
+        // than offering Copy and Save for a document that cannot exist.
+        if inputs.local && inputs.nothing_to_hand_off() {
+            return self.finish_without_findings();
+        }
         let formats = inputs.formats;
         let format = inputs.format.clone();
         let selected = inputs.selected;

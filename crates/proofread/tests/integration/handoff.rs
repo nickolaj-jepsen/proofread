@@ -191,6 +191,28 @@ fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+/// Every label the window shows, for "nothing anywhere says ...".
+fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
+    window
+        .elements()
+        .into_iter()
+        .filter_map(|element| support::name(&element).map(str::to_owned))
+        .collect()
+}
+
+/// Mark the file on show reviewed, as the palette's command does, and let the
+/// next file come up. Coverage is showing first, so the command is on offer and
+/// the panel has a total to report.
+fn mark_reviewed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-files-coverage").is_some()
+    });
+    support::run_command_via(cx, handle, "Mark the file Reviewed and go to the next");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 /// The text in the handoff dialog's preview field, exactly.
 fn preview_of(window: &gpui_kit::Window) -> String {
     window
@@ -1893,6 +1915,238 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
     });
 }
 
+/// The Finish review panel of a local review with nothing to hand off: how far
+/// the review got and the way out. It never asks for a finding to tick, it does
+/// not offer a handoff that cannot exist, and it calls the review finished only
+/// when every file is reviewed.
+#[gpui_kit::test]
+fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_way_out(
+    cx: &mut TestAppContext,
+) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+
+    // Nothing written and nothing reviewed: no destination to choose, nothing
+    // to copy, and no claim that the review is finished.
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-finish-nothing-to-hand-off")
+            .is_some_and(|words| words.starts_with("0 of 2 files reviewed"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review"),
+            "nothing is reviewed, so nothing is finished"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-nothing-to-hand-off").as_deref(),
+            Some("0 of 2 files reviewed. Keep reading, or return to the repository.")
+        );
+        assert!(
+            !all_labels(window)
+                .iter()
+                .any(|label| label.contains("Tick a finding")),
+            "nothing asks for a finding to tick: {:?}",
+            all_labels(window)
+        );
+        assert!(
+            window.try_find("proofread-finish-destinations").is_none()
+                && window
+                    .try_find("proofread-finish-destination-reason")
+                    .is_none(),
+            "no provider tab and no advice where there is nothing to hand off"
+        );
+        assert!(window.try_find("proofread-finish-handoff-copy").is_none());
+        assert!(window.try_find("proofread-finish-handoff-save").is_none());
+        assert!(
+            window
+                .find("proofread-finish-done")
+                .label()
+                .is_some_and(|label| label.starts_with("Done: close Finish review")),
+            "{:?}",
+            window.find("proofread-finish-done").label()
+        );
+        assert!(
+            window
+                .find("proofread-finish-back-to-repository")
+                .label()
+                .is_some_and(|label| label.starts_with("Back to the repository:")),
+            "{:?}",
+            window.find("proofread-finish-back-to-repository").label()
+        );
+    })
+    .unwrap();
+
+    // One of the two files reviewed: still not finished, and it says what is
+    // left rather than claiming completion.
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    mark_reviewed(cx, handle);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-finish-nothing-to-hand-off")
+            .is_some_and(|words| words.starts_with("1 of 2 files reviewed"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        let words = label_of(window, "proofread-finish-nothing-to-hand-off").unwrap();
+        assert!(words.starts_with("1 of 2 files reviewed"), "{words}");
+        assert!(
+            words.contains("Keep reading, or return to the repository."),
+            "{words}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review"),
+            "half a review is not finished"
+        );
+    })
+    .unwrap();
+
+    // Every file reviewed: the panel says the review is finished, and Done
+    // leaves the review where it is.
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    mark_reviewed(cx, handle);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-finish-nothing-to-hand-off")
+            .is_some_and(|words| words.starts_with("2 of 2 files reviewed"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Review finished")
+        );
+        let words = label_of(window, "proofread-finish-nothing-to-hand-off").unwrap();
+        assert!(words.starts_with("2 of 2 files reviewed"), "{words}");
+        assert!(
+            words.contains("No findings. Your marks are saved on this device."),
+            "{words}"
+        );
+        assert!(window.try_find("proofread-finish-destinations").is_none());
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-done");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-branch-review").is_some(),
+            "Done leaves the review on screen"
+        );
+    })
+    .unwrap();
+}
+
+/// A finished local review leaves for the repository it was opened from, from
+/// the same receipt.
+#[gpui_kit::test]
+fn a_finished_local_review_returns_to_the_repository_from_the_receipt(cx: &mut TestAppContext) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+    mark_reviewed(cx, handle);
+    mark_reviewed(cx, handle);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-finish-nothing-to-hand-off")
+            .is_some_and(|words| words.starts_with("2 of 2 files reviewed"))
+    });
+    click(cx, handle, "proofread-finish-back-to-repository");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+            && window.try_find("proofread-branch-review").is_none()
+            && support::can_compare(window)
+    });
+}
+
+/// A review whose files are all reviewed but whose draft holds words that are
+/// not a finding is not finished: Esc keeps them for later, and the receipt says
+/// so instead of calling the review done.
+#[gpui_kit::test]
+fn all_files_reviewed_with_a_paused_finding_is_not_called_finished(cx: &mut TestAppContext) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+
+    // A finding written and paused with Esc: the words are kept, and are not a
+    // finding in the draft.
+    press(cx, handle, "c");
+    type_text(cx, handle, "Half a thought");
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the editor is closed and the words are kept"
+        );
+    })
+    .unwrap();
+
+    mark_reviewed(cx, handle);
+    mark_reviewed(cx, handle);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-finish-nothing-to-hand-off")
+            .is_some_and(|words| words.contains("A paused finding is kept for later."))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review"),
+            "kept words are not a finding, and the review is not finished"
+        );
+        let words = label_of(window, "proofread-finish-nothing-to-hand-off").unwrap();
+        assert!(words.starts_with("2 of 2 files reviewed"), "{words}");
+        assert!(
+            words.contains("A paused finding is kept for later."),
+            "{words}"
+        );
+        assert!(!words.contains("Your marks are saved"), "{words}");
+    })
+    .unwrap();
+}
+
+/// With coverage off nothing says how much of the review is read, so the panel
+/// says nothing of it and never speaks of files no one marked.
+#[gpui_kit::test]
+fn a_local_review_with_no_findings_and_coverage_off_claims_no_completion(cx: &mut TestAppContext) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(state.path().join("state")).unwrap();
+    std::fs::write(
+        state.path().join("state/preferences.json"),
+        "{\"version\": 1, \"coverage\": \"off\"}",
+    )
+    .unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-finish-nothing-to-hand-off")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-nothing-to-hand-off").as_deref(),
+            Some("No findings. Nothing is sent anywhere."),
+            "nothing is claimed about files when coverage is off"
+        );
+        assert!(window.find("proofread-finish-done").visible());
+    })
+    .unwrap();
+}
+
 /// Open the window as a restart does, straight into the branch review of
 /// `local` (main and topic), with the repository's sidebar beside it.
 fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> AnyWindowHandle {
@@ -1935,6 +2189,10 @@ fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) ->
     handle
 }
 
+/// The long finding the narrow panel has to wrap.
+const NARROW_FINDING: &str =
+    "NARROW: this sentence is long enough to wrap in the panel's own width, and it still goes on.";
+
 /// A branch review reopened at start keeps the repository's sidebar beside
 /// the list and the diff, so the panel has the least room there. Opened with
 /// `s`, as a reviewer does, it stays inside the window and its text wraps to
@@ -1947,6 +2205,20 @@ fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_i
     let local = local_repository();
     let state = tempfile::tempdir().unwrap();
     let handle = open_restored_review(cx, state.path(), &local);
+    // A finding is what gives the handoff side a document: without one the
+    // panel is the receipt of a review with nothing to hand off, which has
+    // little text to wrap.
+    cx.update_window(handle, |_, window, cx| support::focus_main_area(window, cx))
+        .unwrap();
+    write_line(cx, handle, NARROW_FINDING);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings \u{b7} 1"),
+            "the finding the handoff side needs was written"
+        );
+    })
+    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("s", cx);

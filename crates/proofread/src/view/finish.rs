@@ -26,6 +26,10 @@
 //! - What came of it is said as it is: submitted, not accepted and why, or not
 //!   known. A failure keeps the draft, the summary, the verdict and the ticks,
 //!   and is never shown as success.
+//! - A review the forge accepted is a finished state, not a form: the heading
+//!   says what was done, the receipt is one short line pointing at the
+//!   publication history that holds the exact record, nothing of it can be
+//!   edited, and Done leaves. Another review is started on purpose.
 //!
 //! The panel is the entity [`FinishPanel`] (`finish_panel.rs`), which keeps
 //! its own state and draws itself from what the window pushes into it. This
@@ -139,6 +143,8 @@ impl Proofread {
             FinishEvent::PrepareAgain => self.prepare_again(cx),
             FinishEvent::UpdateReview => self.run_command("update-review", window, cx),
             FinishEvent::Send => self.send_review(cx),
+            FinishEvent::StartAnother => self.start_another_review(window, cx),
+            FinishEvent::BackToRepository => self.leave_for_repository(window, cx),
             FinishEvent::HandoffTick(id) => self.toggle_handoff_tick(&id, cx),
             FinishEvent::HandoffOutcome(typed) => self.outcome_changed(&typed, cx),
             FinishEvent::HandoffNextFormat => self.next_handoff_format(window, cx),
@@ -362,6 +368,19 @@ impl Proofread {
         if !open || destination != FinishDestination::GitHub || self.sending(cx) {
             return;
         }
+        // A review the forge accepted is finished. Choosing a verdict then
+        // begins another review, as "Start another review…" does, rather than
+        // editing the finished one's empty form.
+        let finished = self.review.finish.read(cx).accepted().is_some();
+        if finished {
+            self.review.submission.requested = None;
+            self.review.submission.in_flight = None;
+            self.review
+                .finish
+                .update(cx, |panel, _| panel.start_another());
+            self.extensions
+                .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        }
         let offered = self
             .extensions
             .read(cx)
@@ -574,7 +593,7 @@ impl Proofread {
                 Some("The request was not sent. Prepare it again to send it.".to_owned())
             }
             Stage::Accepted(_) => {
-                Some("This review was sent. Choose a verdict to send another.".to_owned())
+                Some("This review was sent. Start another review to send one more.".to_owned())
             }
         }
     }
@@ -624,6 +643,35 @@ impl Proofread {
         }
         self.extensions
             .update(cx, |host, cx| host.confirm_forge_submission(cx));
+    }
+
+    /// Another review, after this one was sent: the panel shows its form again,
+    /// with nothing chosen for the reviewer, and the host prepares what they
+    /// decide next. Nothing is sent until they choose and confirm again.
+    fn start_another_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review.submission.requested = None;
+        self.review.submission.in_flight = None;
+        self.review.findings.clear_notice();
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.start_another());
+        self.extensions
+            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        self.focus_finish(window, cx);
+        cx.notify();
+    }
+
+    /// Close the panel and leave the review for the repository it was opened
+    /// from, as "Back to the repository" does from the history.
+    fn leave_for_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.branch.is_none() {
+            // A pull request has no repository on screen to go back to; Done
+            // stays the way out and says nothing it cannot do.
+            self.close_submission(window, cx);
+            return;
+        }
+        self.close_submission(window, cx);
+        self.back_to_repository(window, cx);
     }
 
     /// Close the panel. The summary, the verdict and the ticks stay; nothing is

@@ -88,6 +88,12 @@ pub(super) enum FinishEvent {
     UpdateReview,
     /// Send the review.
     Send,
+    /// Start another review after the forge accepted the last: the finished
+    /// state goes and nothing is chosen for the reviewer.
+    StartAnother,
+    /// Close the panel and leave the review for the repository it was opened
+    /// from.
+    BackToRepository,
     /// Leave a finding out of the handoff, or put it back.
     HandoffTick(FindingId),
     /// The requested outcome's text changed to this.
@@ -450,9 +456,32 @@ impl FinishPanel {
     /// The forge accepted `sent`.
     pub(super) fn accept(&mut self, sent: SentReview) {
         self.verdict = None;
+        self.problem = None;
         self.typing_pending = false;
         self.raw_open = false;
         self.accepted = Some(sent);
+        // The receipt heads the finished panel: show it, wherever the reviewer
+        // had scrolled to while they decided.
+        self.scroll.set_offset(gpui_kit::point(
+            gpui_kit::Pixels::ZERO,
+            gpui_kit::Pixels::ZERO,
+        ));
+    }
+
+    /// Another review is started after this one was sent: the finished state is
+    /// cleared, and nothing is chosen for the reviewer, who decides afresh.
+    pub(super) fn start_another(&mut self) {
+        self.accepted = None;
+        self.record_problem = None;
+        self.problem = None;
+        self.raw_open = false;
+        self.hold = false;
+        self.typing_pending = false;
+        self.verdict = None;
+        self.scroll.set_offset(gpui_kit::point(
+            gpui_kit::Pixels::ZERO,
+            gpui_kit::Pixels::ZERO,
+        ));
     }
 
     /// The forge did not accept the request or did not answer.
@@ -498,6 +527,32 @@ impl FinishPanel {
         };
         let provider = self.inputs.provider_title.clone();
         let github_unavailable = self.inputs.github_unavailable.clone();
+        // What the panel is now: a review the forge accepted says so where its
+        // name was, so a finished review never reads as a form waiting to be
+        // filled in. A local review with nothing left to hand off says the
+        // same: its coverage is what finishes it.
+        let accepted = match (destination, &self.inputs.stage) {
+            (FinishDestination::GitHub, Stage::Accepted(sent)) => Some(sent.as_ref()),
+            _ => None,
+        };
+        let heading = match accepted {
+            Some(sent) => sent_heading(sent),
+            None if destination == FinishDestination::Handoff && self.inputs.handoff.finished() => {
+                "Review finished".to_owned()
+            }
+            None => "Finish review".to_owned(),
+        };
+        let close_label = if accepted.is_some() {
+            "Done: close the panel. What was sent is in the publication history"
+        } else {
+            "Close; the verdict, the summary and the ticks are kept"
+        };
+        // A local review with nothing to hand off has one destination and
+        // nothing to send: a disabled provider tab and advice to hand findings
+        // to an agent would only point at a handoff there is nothing to make.
+        let destinations = !(destination == FinishDestination::Handoff
+            && self.inputs.handoff.local
+            && self.inputs.handoff.nothing_to_hand_off());
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
             let on = destination == chosen;
             let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
@@ -547,20 +602,18 @@ impl FinishPanel {
                                 .id("proofread-finish-heading")
                                 .role(Role::Heading)
                                 .test_support()
-                                .aria_label("Finish review")
+                                .aria_label(heading.clone())
                                 .flex_1()
                                 .text_size(proofread_theme::TITLE)
                                 .font_semibold()
-                                .child("Finish review"),
+                                .child(heading.clone()),
                         )
                         .child(
                             Button::new("proofread-finish-close")
                                 .small()
                                 .ghost()
                                 .icon(IconName::Close)
-                                .accessibility_label(
-                                    "Close; the verdict, the summary and the ticks are kept",
-                                )
+                                .accessibility_label(close_label)
                                 .tooltip_with_action(
                                     "Close",
                                     &crate::CloseFinishReview,
@@ -569,41 +622,48 @@ impl FinishPanel {
                                 .on_click(self.on(|| FinishEvent::Close)),
                         ),
                 )
-                .child(
-                    div()
-                        .id("proofread-finish-destinations")
-                        .role(Role::Group)
-                        .test_support()
-                        .aria_label("Destination")
-                        .flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .child(choice(
-                            "proofread-finish-destination/github",
-                            format!("{provider} review"),
-                            FinishDestination::GitHub,
-                        ))
-                        .child(choice(
-                            "proofread-finish-destination/handoff",
-                            "Agent handoff".to_owned(),
-                            FinishDestination::Handoff,
-                        )),
+                .when(destinations, |panel| {
+                    panel.child(
+                        div()
+                            .id("proofread-finish-destinations")
+                            .role(Role::Group)
+                            .test_support()
+                            .aria_label("Destination")
+                            .flex()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .child(choice(
+                                "proofread-finish-destination/github",
+                                format!("{provider} review"),
+                                FinishDestination::GitHub,
+                            ))
+                            .child(choice(
+                                "proofread-finish-destination/handoff",
+                                "Agent handoff".to_owned(),
+                                FinishDestination::Handoff,
+                            )),
+                    )
+                })
+                .children(
+                    github_unavailable
+                        .as_ref()
+                        .filter(|_| destinations)
+                        .map(|why| {
+                            div()
+                                .id("proofread-finish-destination-reason")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(why.clone())
+                                .px_3()
+                                .pb_2()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(why.clone())
+                        }),
                 )
-                .children(github_unavailable.as_ref().map(|why| {
-                    div()
-                        .id("proofread-finish-destination-reason")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(why.clone())
-                        .px_3()
-                        .pb_2()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(why.clone())
-                }))
                 .child(
                     div()
                         .relative()
@@ -667,6 +727,13 @@ impl FinishPanel {
             _ => None,
         };
         let head = inputs.head.clone();
+        // The review the forge accepted: the panel is then a finished state, not
+        // a form. The verdict and the summary are cleared when it is accepted,
+        // so the form would otherwise read as input that was lost.
+        let accepted = match stage {
+            Stage::Accepted(sent) => Some(sent.as_ref()),
+            _ => None,
+        };
         let line = |id: &'static str, text: String, visible: String| {
             div()
                 .id(id)
@@ -696,26 +763,56 @@ impl FinishPanel {
         };
         let mut body: Vec<AnyElement> = Vec::new();
 
-        // Which account it is posted as, and which head it is attached to.
-        let account = match &stage {
-            Stage::Ready { prepared, .. } => prepared.account().map(str::to_owned),
-            _ => None,
-        };
-        let who = account.map_or_else(
-            || format!("your {provider_title} account"),
-            |login| login.to_owned(),
-        );
-        body.push(
-            line(
-                "proofread-finish-account",
-                format!("Posted as {who} on {repository} “{title}”, attached to head {head}."),
-                format!(
-                    "Posted as {who} on {repository} “{title}”, attached to {}.",
-                    short_revision(&head)
-                ),
-            )
-            .into_any_element(),
-        );
+        // Which account the review is posted as, and which head it is attached
+        // to: before it is sent, it says what will happen, never that it has.
+        // Once it is sent, the exact head is the publication history's and this
+        // line would only repeat it.
+        if accepted.is_none() {
+            let account = match &stage {
+                Stage::Ready { prepared, .. } => prepared.account().map(str::to_owned),
+                _ => None,
+            };
+            let who = account.map_or_else(
+                || format!("your {provider_title} account"),
+                |login| login.to_owned(),
+            );
+            body.push(
+                line(
+                    "proofread-finish-account",
+                    format!(
+                        "Will post as {who} on {repository} “{title}”, attached to head {head}."
+                    ),
+                    format!(
+                        "Will post as {who} on {repository} “{title}”, attached to {}.",
+                        short_revision(&head)
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        // What the forge accepted, where the reviewer's eyes are. It is short on
+        // purpose: the record of exactly what was sent is the publication
+        // history's, below, and a receipt that repeated it would bury it.
+        if accepted.is_some() {
+            let words = accepted_receipt();
+            body.push(
+                div()
+                    .id("proofread-finish-accepted")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(words)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_base()
+                    .child(words)
+                    .into_any_element(),
+            );
+        }
+        if let Some(problem) = &state.record_problem {
+            body.push(
+                note("proofread-finish-record-problem", problem.clone(), true).into_any_element(),
+            );
+        }
         if matches!(stage, Stage::NoAccount) {
             body.push(
                 note(
@@ -782,282 +879,293 @@ impl FinishPanel {
             );
         }
 
-        // The verdict: three explicit choices, none preselected. A verdict the
-        // provider did not declare is shown and unavailable, never hidden.
-        let choices = Verdict::ALL.map(|choice| {
-            let chosen = verdict == Some(choice);
-            let available = supported.contains(&choice);
-            let action: Box<dyn gpui_kit::Action> = match choice {
-                Verdict::Comment => Box::new(crate::ChooseCommentVerdict),
-                Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
-                Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
-            };
-            proofread_ui_reader::chosen::chosen(
-                Button::new(ElementId::Name(
-                    format!("proofread-finish-verdict/{}", choice.token()).into(),
-                ))
-                .small(),
-                chosen,
-                &theme,
-            )
-            .disabled(!available || sending)
-            .label(if available {
-                choice.words().to_owned()
-            } else {
-                format!("{} (not offered)", choice.words())
-            })
-            .accessibility_label(format!(
-                "Verdict: {}, {}",
-                choice.words(),
-                if chosen {
-                    "chosen"
-                } else if available {
-                    "not chosen"
+        // The verdict and the summary: what the reviewer decides before the
+        // review is sent. A review the forge accepted has neither: its verdict
+        // and summary were cleared, and an empty form would read as input lost.
+        if accepted.is_none() {
+            // The verdict: three explicit choices, none preselected. A verdict the
+            // provider did not declare is shown and unavailable, never hidden.
+            let choices = Verdict::ALL.map(|choice| {
+                let chosen = verdict == Some(choice);
+                let available = supported.contains(&choice);
+                let action: Box<dyn gpui_kit::Action> = match choice {
+                    Verdict::Comment => Box::new(crate::ChooseCommentVerdict),
+                    Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
+                    Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
+                };
+                proofread_ui_reader::chosen::chosen(
+                    Button::new(ElementId::Name(
+                        format!("proofread-finish-verdict/{}", choice.token()).into(),
+                    ))
+                    .small(),
+                    chosen,
+                    &theme,
+                )
+                .disabled(!available || sending)
+                .label(if available {
+                    choice.words().to_owned()
                 } else {
-                    "not offered by this provider"
-                }
-            ))
-            .tooltip_with_action(
-                match choice {
-                    Verdict::Comment => "Comment, no decision",
-                    Verdict::Approve => "Approve the change",
-                    Verdict::RequestChanges => "Request changes",
-                },
-                action.as_ref(),
-                Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
-            )
-            .when_some(bound_key(action.as_ref(), cx), |button, key| {
-                button.child(
-                    div()
-                        .id(format!("proofread-finish-verdict-key/{}", choice.token()))
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(format!("Key: {}", Kbd::format(&key)))
-                        .ml_1()
-                        .child(Kbd::new(key)),
+                    format!("{} (not offered)", choice.words())
+                })
+                .accessibility_label(format!(
+                    "Verdict: {}, {}",
+                    choice.words(),
+                    if chosen {
+                        "chosen"
+                    } else if available {
+                        "not chosen"
+                    } else {
+                        "not offered by this provider"
+                    }
+                ))
+                .tooltip_with_action(
+                    match choice {
+                        Verdict::Comment => "Comment, no decision",
+                        Verdict::Approve => "Approve the change",
+                        Verdict::RequestChanges => "Request changes",
+                    },
+                    action.as_ref(),
+                    Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
                 )
-            })
-            .on_click(self.on(move || FinishEvent::Verdict(choice)))
-        });
-        let missing: Vec<&str> = Verdict::ALL
-            .iter()
-            .filter(|choice| !supported.contains(choice))
-            .map(|choice| choice.words())
-            .collect();
-        let verdict_label = match verdict {
-            Some(chosen) => format!("Verdict: {}", chosen.words()),
-            None => "Verdict: none chosen yet".to_owned(),
-        };
-        body.push(
-            div()
-                .id("proofread-finish-verdict-label")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(verdict_label.clone())
-                .text_base()
-                .font_medium()
-                .child(verdict_label)
-                .into_any_element(),
-        );
-        body.push(
-            div()
-                .id("proofread-finish-verdicts")
-                .role(Role::Group)
-                .test_support()
-                .aria_label("Verdict")
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(choices)
-                .into_any_element(),
-        );
-        if !missing.is_empty() {
+                .when_some(bound_key(action.as_ref(), cx), |button, key| {
+                    button.child(
+                        div()
+                            .id(format!("proofread-finish-verdict-key/{}", choice.token()))
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(format!("Key: {}", Kbd::format(&key)))
+                            .ml_1()
+                            .child(Kbd::new(key)),
+                    )
+                })
+                .on_click(self.on(move || FinishEvent::Verdict(choice)))
+            });
+            let missing: Vec<&str> = Verdict::ALL
+                .iter()
+                .filter(|choice| !supported.contains(choice))
+                .map(|choice| choice.words())
+                .collect();
+            let verdict_label = match verdict {
+                Some(chosen) => format!("Verdict: {}", chosen.words()),
+                None => "Verdict: none chosen yet".to_owned(),
+            };
             body.push(
-                note(
-                    "proofread-finish-verdicts-unsupported",
-                    format!(
-                        "{provider_title} does not support {}: not offered, so it cannot be \
-                         chosen and then refused.",
-                        missing.join(" or ")
-                    ),
-                    false,
-                )
-                .into_any_element(),
+                div()
+                    .id("proofread-finish-verdict-label")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(verdict_label.clone())
+                    .text_base()
+                    .font_medium()
+                    .child(verdict_label)
+                    .into_any_element(),
+            );
+            body.push(
+                div()
+                    .id("proofread-finish-verdicts")
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label("Verdict")
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(choices)
+                    .into_any_element(),
+            );
+            if !missing.is_empty() {
+                body.push(
+                    note(
+                        "proofread-finish-verdicts-unsupported",
+                        format!(
+                            "{provider_title} does not support {}: not offered, so it cannot be \
+                             chosen and then refused.",
+                            missing.join(" or ")
+                        ),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            // The summary.
+            body.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x_2()
+                    .text_base()
+                    .font_medium()
+                    .child("Summary")
+                    .child(
+                        div()
+                            .text_size(proofread_theme::SMALL)
+                            .font_normal()
+                            .text_color(theme.muted_foreground)
+                            .child("optional when findings are ticked"),
+                    )
+                    .into_any_element(),
+            );
+            // A summary has no use for a tab character, so Tab and Shift+Tab leave
+            // the field for the next and the previous control, as in any form.
+            body.push(
+                div()
+                    .capture_action(|_: &IndentInline, window, cx| {
+                        window.focus_next(cx);
+                        cx.stop_propagation();
+                    })
+                    .capture_action(|_: &OutdentInline, window, cx| {
+                        window.focus_prev(cx);
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        Textarea::new(&panel.summary)
+                            .accessibility_id("proofread-finish-summary")
+                            .aria_label("Summary of the review")
+                            .h(rems(6.)),
+                    )
+                    .into_any_element(),
             );
         }
-
-        // The summary.
-        body.push(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x_2()
-                .text_base()
-                .font_medium()
-                .child("Summary")
-                .child(
-                    div()
-                        .text_size(proofread_theme::SMALL)
-                        .font_normal()
-                        .text_color(theme.muted_foreground)
-                        .child("optional when findings are ticked"),
-                )
-                .into_any_element(),
-        );
-        // A summary has no use for a tab character, so Tab and Shift+Tab leave
-        // the field for the next and the previous control, as in any form.
-        body.push(
-            div()
-                .capture_action(|_: &IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
-                })
-                .child(
-                    Textarea::new(&panel.summary)
-                        .accessibility_id("proofread-finish-summary")
-                        .aria_label("Summary of the review")
-                        .h(rems(6.)),
-                )
-                .into_any_element(),
-        );
 
         // The findings, in full, as GitHub receives them.
         let groups = &inputs.groups;
         let ticked = |rows: &[Row]| rows.iter().filter(|row| row.ticked).count();
-        let heading = |id: &'static str, words: &str, rows: &[Row]| {
-            let all = rows.len();
-            let count = ticked(rows);
-            let said = if count == all {
-                format!("{words} · {all}")
-            } else {
-                format!("{words} · {count} of {all}")
+        // The findings and their ticks are the next review's: a review the forge
+        // accepted cannot be changed, only started again. What was sent is in the
+        // publication history below, exactly as it was.
+        if accepted.is_none() {
+            let heading = |id: &'static str, words: &str, rows: &[Row]| {
+                let all = rows.len();
+                let count = ticked(rows);
+                let said = if count == all {
+                    format!("{words} · {all}")
+                } else {
+                    format!("{words} · {count} of {all}")
+                };
+                div()
+                    .id(id)
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(said.clone())
+                    .text_base()
+                    .font_medium()
+                    .child(said)
             };
-            div()
-                .id(id)
-                .role(Role::Heading)
-                .test_support()
-                .aria_label(said.clone())
-                .text_base()
-                .font_medium()
-                .child(said)
-        };
-        if groups.lines.is_empty()
-            && groups.body.is_empty()
-            && groups.already.is_empty()
-            && groups.not_confirmed.is_empty()
-            && groups.cannot.is_empty()
-        {
-            body.push(
-                note(
-                    "proofread-finish-none",
-                    "No findings. A verdict can be sent on its own.".to_owned(),
-                    false,
-                )
-                .into_any_element(),
-            );
-        }
-        if !groups.lines.is_empty() {
-            body.push(
-                heading("proofread-finish-lines", "Comments on lines", &groups.lines)
+            if groups.lines.is_empty()
+                && groups.body.is_empty()
+                && groups.already.is_empty()
+                && groups.not_confirmed.is_empty()
+                && groups.cannot.is_empty()
+            {
+                body.push(
+                    note(
+                        "proofread-finish-none",
+                        "No findings. A verdict can be sent on its own.".to_owned(),
+                        false,
+                    )
                     .into_any_element(),
-            );
-            for row in &groups.lines {
-                body.push(self.finish_row(row, None, !sending, cx));
+                );
             }
-        }
-        if !groups.body.is_empty() {
-            body.push(
-                heading(
-                    "proofread-finish-body-group",
-                    "Added to the review body",
-                    &groups.body,
-                )
-                .into_any_element(),
-            );
-            body.push(
-                note(
-                    "proofread-finish-body-note",
-                    format!(
-                        "{provider_title} attaches comments to lines only, so a finding on a \
-                         file or on the whole change is added to the review body."
-                    ),
-                    false,
-                )
-                .into_any_element(),
-            );
-            for row in &groups.body {
-                body.push(self.finish_row(row, None, !sending, cx));
+            if !groups.lines.is_empty() {
+                body.push(
+                    heading("proofread-finish-lines", "Comments on lines", &groups.lines)
+                        .into_any_element(),
+                );
+                for row in &groups.lines {
+                    body.push(self.finish_row(row, None, !sending, cx));
+                }
             }
-        }
-        if !groups.already.is_empty() {
-            // Every finding here is on the provider already; which of them were
-            // put back on purpose is said by the rows, not by a count.
-            let said = format!("Already on {provider_title} · {}", groups.already.len());
-            body.push(
-                div()
-                    .id("proofread-finish-already")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(said.clone())
-                    .text_base()
-                    .font_medium()
-                    .child(said)
+            if !groups.body.is_empty() {
+                body.push(
+                    heading(
+                        "proofread-finish-body-group",
+                        "Added to the review body",
+                        &groups.body,
+                    )
                     .into_any_element(),
-            );
-            for row in &groups.already {
-                body.push(self.finish_row(row, None, !sending, cx));
-            }
-        }
-        if !groups.not_confirmed.is_empty() {
-            let said = format!("Not confirmed · {}", groups.not_confirmed.len());
-            body.push(
-                div()
-                    .id("proofread-finish-not-confirmed")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(said.clone())
-                    .text_base()
-                    .font_medium()
-                    .child(said)
+                );
+                body.push(
+                    note(
+                        "proofread-finish-body-note",
+                        format!(
+                            "{provider_title} attaches comments to lines only, so a finding on a \
+                             file or on the whole change is added to the review body."
+                        ),
+                        false,
+                    )
                     .into_any_element(),
-            );
-            body.push(
-                note(
-                    "proofread-finish-not-confirmed-note",
-                    format!(
-                        "An earlier attempt may have reached {provider_title}. Check the pull \
-                         request first, then say what you found in the publication history \
-                         below. These are not in the review until you do."
-                    ),
-                    true,
-                )
-                .into_any_element(),
-            );
-            for (row, reason) in &groups.not_confirmed {
-                body.push(self.finish_row(row, Some(reason), false, cx));
+                );
+                for row in &groups.body {
+                    body.push(self.finish_row(row, None, !sending, cx));
+                }
             }
-        }
-        if !groups.cannot.is_empty() {
-            body.push(
-                div()
-                    .id("proofread-finish-cannot")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(format!("Cannot be sent · {}", groups.cannot.len()))
-                    .text_base()
-                    .font_medium()
-                    .child(format!("Cannot be sent · {}", groups.cannot.len()))
+            if !groups.already.is_empty() {
+                // Every finding here is on the provider already; which of them were
+                // put back on purpose is said by the rows, not by a count.
+                let said = format!("Already on {provider_title} · {}", groups.already.len());
+                body.push(
+                    div()
+                        .id("proofread-finish-already")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(said.clone())
+                        .text_base()
+                        .font_medium()
+                        .child(said)
+                        .into_any_element(),
+                );
+                for row in &groups.already {
+                    body.push(self.finish_row(row, None, !sending, cx));
+                }
+            }
+            if !groups.not_confirmed.is_empty() {
+                let said = format!("Not confirmed · {}", groups.not_confirmed.len());
+                body.push(
+                    div()
+                        .id("proofread-finish-not-confirmed")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(said.clone())
+                        .text_base()
+                        .font_medium()
+                        .child(said)
+                        .into_any_element(),
+                );
+                body.push(
+                    note(
+                        "proofread-finish-not-confirmed-note",
+                        format!(
+                            "An earlier attempt may have reached {provider_title}. Check the pull \
+                             request first, then say what you found in the publication history \
+                             below. These are not in the review until you do."
+                        ),
+                        true,
+                    )
                     .into_any_element(),
-            );
-            for (row, reason) in &groups.cannot {
-                body.push(self.finish_row(row, Some(reason), false, cx));
+                );
+                for (row, reason) in &groups.not_confirmed {
+                    body.push(self.finish_row(row, Some(reason), false, cx));
+                }
+            }
+            if !groups.cannot.is_empty() {
+                body.push(
+                    div()
+                        .id("proofread-finish-cannot")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(format!("Cannot be sent · {}", groups.cannot.len()))
+                        .text_base()
+                        .font_medium()
+                        .child(format!("Cannot be sent · {}", groups.cannot.len()))
+                        .into_any_element(),
+                );
+                for (row, reason) in &groups.cannot {
+                    body.push(self.finish_row(row, Some(reason), false, cx));
+                }
             }
         }
+
         // The prepared request, exactly as it will be sent.
         if state.raw_open
             && let Some(prepared) = prepared_current
@@ -1109,24 +1217,9 @@ impl FinishPanel {
         let blocker = &inputs.blocker;
         let mut foot = div().flex().flex_col().gap_2().min_w_0();
         foot = match &stage {
-            Stage::Accepted(sent) => {
-                let words = accepted_words(sent, provider_title);
-                let record = state
-                    .record_problem
-                    .clone()
-                    .map(|problem| note("proofread-finish-record-problem", problem, true));
-                foot.children(record).child(
-                    div()
-                        .id("proofread-finish-accepted")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(words.clone())
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_base()
-                        .child(words),
-                )
-            }
+            // What the forge accepted is said in the body, above the findings it
+            // made. The foot holds only the way out.
+            Stage::Accepted(_) => foot,
             Stage::Outcome(words) => {
                 let paused = inputs.paused;
                 foot.child(note("proofread-finish-outcome", words.clone(), true))
@@ -1167,6 +1260,55 @@ impl FinishPanel {
             && !matches!(stage, Stage::Outcome(_) | Stage::Accepted(_))
         {
             foot = foot.child(note("proofread-finish-blocked", why.clone(), false));
+        }
+
+        // A review the forge accepted ends the panel's work here. Done leaves;
+        // the review can be looked at; and a second review is started on
+        // purpose, never by choosing a verdict in an empty form.
+        if let Some(sent) = accepted {
+            let url = sent.url().and_then(web_address).map(str::to_owned);
+            foot = foot.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when_some(url, |row, url| {
+                        row.child(
+                            Button::new("proofread-finish-view-review")
+                                .small()
+                                .outline()
+                                .label("View review")
+                                .accessibility_label(format!("Open the sent review: {url}"))
+                                .tooltip(url.clone())
+                                .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url)),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("proofread-finish-another")
+                            .small()
+                            .ghost()
+                            .label("Start another review…")
+                            .accessibility_label(
+                                "Start another review: choose a verdict, a summary and the \
+                                 findings it sends",
+                            )
+                            .on_click(self.on(|| FinishEvent::StartAnother)),
+                    )
+                    .child(
+                        Button::new("proofread-finish-done")
+                            .small()
+                            .primary()
+                            .label("Done")
+                            .accessibility_label(
+                                "Done: close Finish review. What was sent is kept in the \
+                                 publication history",
+                            )
+                            .on_click(self.on(|| FinishEvent::Close)),
+                    ),
+            );
+            return (body, foot.into_any_element());
         }
 
         let count = prepared_current
@@ -1324,7 +1466,64 @@ impl FinishPanel {
     }
 }
 
-/// The words that say the provider accepted the review.
+/// The review's address, when it is one a browser may be asked to open: an
+/// `http` or `https` address with a host and no credential, whitespace or
+/// control character in it. A provider supplies the address, so anything else
+/// is kept as receipt text and never handed to the platform's URI handlers.
+fn web_address(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let plain = !host.is_empty()
+        && !url.contains('@')
+        && !url.chars().any(|ch| ch.is_control() || ch.is_whitespace());
+    plain.then_some(url)
+}
+
+/// A verdict as a finished review states it: what happened, not what the
+/// reviewer chose. "Approve" is a choice; "Approved" is what was done.
+fn sent_verdict(sent: &SentReview) -> &'static str {
+    match sent.verdict() {
+        Verdict::Comment => "Commented",
+        Verdict::Approve => "Approved",
+        Verdict::RequestChanges => "Changes requested",
+    }
+}
+
+/// The panel's heading once the forge accepted the review: what was done and
+/// what it carried, so the finished state is read at a glance. A review with
+/// nothing attached says it was submitted; it never reads as a review that sent
+/// nothing.
+pub(super) fn sent_heading(sent: &SentReview) -> String {
+    let comments = sent
+        .findings()
+        .iter()
+        .filter(|found| matches!(found.place(), SubmittedPlace::Line { .. }))
+        .count();
+    let others = sent.findings().len() - comments;
+    let carried = match (comments, others) {
+        (0, 0) => "review submitted".to_owned(),
+        (comments, 0) => plural(comments, "comment", "comments"),
+        (0, others) => plural(others, "finding in the summary", "findings in the summary"),
+        (comments, others) => format!(
+            "{} and {}",
+            plural(comments, "comment", "comments"),
+            plural(others, "finding in the summary", "findings in the summary")
+        ),
+    };
+    format!("{} · {carried}", sent_verdict(sent))
+}
+
+/// What the panel says under a review the forge accepted: what the finished
+/// state means, and where the exact record of it is. The publication history
+/// holds what was sent, so the receipt does not repeat it.
+pub(super) fn accepted_receipt() -> &'static str {
+    "Your private findings are kept. See the publication history for exactly what was sent."
+}
+
+/// The words that say the provider accepted the review, for a window that is
+/// not showing the panel.
 pub(super) fn accepted_words(sent: &SentReview, provider_title: &str) -> String {
     let comments = sent
         .findings()
@@ -1347,4 +1546,38 @@ pub(super) fn accepted_words(sent: &SentReview, provider_title: &str) -> String 
         plural(comments, "comment", "comments"),
         plural(others, "finding", "findings"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_address;
+
+    /// A provider supplies the address of the review it accepted, so only a
+    /// plain web address is offered as an action a platform opens: another
+    /// scheme stays receipt text and is never handed to a URI handler.
+    #[test]
+    fn only_a_web_address_is_offered_to_a_browser() {
+        for good in [
+            "https://github.com/octo/proofread/pull/12#pullrequestreview-1",
+            "http://localhost:3000/review/1",
+            "https://example.com?review=1",
+        ] {
+            assert_eq!(web_address(good), Some(good), "{good}");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:someone@example.com",
+            "ssh://git@example.com/repo",
+            "https:///nothing",
+            "https://",
+            "https://user:secret@example.com/review/1",
+            "https://example.com/a b",
+            "https://example.com/\nsecond line",
+            "not an address",
+            "",
+        ] {
+            assert_eq!(web_address(bad), None, "{bad:?}");
+        }
+    }
 }

@@ -470,6 +470,22 @@ impl Proofread {
             },
             unprepared: self.desired_handoff().err(),
             writing_open: self.writing_is_open(),
+            // Words kept with Esc are not a finding, and a review that still
+            // holds them is not finished: the receipt says so, while a handoff
+            // with findings to carry is unaffected.
+            unsaved_draft: !self.review.findings.unsaved_places().is_empty(),
+            // A local branch review is finished by its coverage, so the panel is
+            // told what coverage says of it, and whether what is on screen is the
+            // whole review: a branch narrowed to what is new since last time has
+            // marks only for that part.
+            local: self.review.branch.is_some(),
+            narrowed: self
+                .review
+                .branch
+                .as_ref()
+                .is_some_and(|branch| branch.scoped()),
+            covered: self.review.coverage.progress(),
+            back_to_repository: self.local.read(cx).summary().is_some(),
         }
     }
 }

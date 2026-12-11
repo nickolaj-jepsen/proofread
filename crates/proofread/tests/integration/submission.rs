@@ -676,12 +676,16 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
 
     confirm(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let accepted = label_of(window, "proofread-finish-accepted").unwrap();
-        assert!(
-            accepted.starts_with("Review submitted to GitHub with the verdict Comment"),
-            "{accepted}"
+        assert_eq!(
+            label_of(window, "proofread-finish-accepted").as_deref(),
+            Some("Your private findings are kept. See the publication history for exactly what was sent."),
+            "the receipt says what the finished state means, and no more"
         );
-        assert!(accepted.contains("pullrequestreview-7000"), "{accepted}");
+        assert!(
+            says(window, "pullrequestreview-7000"),
+            "the exact record, its address included, is the publication history's: {:?}",
+            all_labels(window)
+        );
     })
     .unwrap();
 
@@ -715,31 +719,35 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         "the second finding is in no request at all: {all}"
     );
 
-    // Both originals are still in the private draft: the first was sent, the
-    // second was left out. The panel says so.
+    // The receipt is finished: it holds no finding, tick or action of the next
+    // review, only where the record of what was sent is.
     cx.update_window(handle, |_, window, _| {
-        let first = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+        for id in ["finding-1", "finding-2"] {
+            assert!(
+                window
+                    .try_find(format!("proofread-finish-finding/{id}"))
+                    .is_none()
+                    && window
+                        .try_find(format!("proofread-finish-tick/{id}"))
+                        .is_none()
+                    && window
+                        .try_find(format!("proofread-finish-again/{id}"))
+                        .is_none(),
+                "a sent review cannot be changed; {id} belongs to the next one"
+            );
+        }
         assert!(
-            label_of(window, "proofread-finish-already")
-                .is_some_and(|heading| heading.starts_with("Already on GitHub")),
-            "the finding GitHub has is in its own group"
+            window.try_find("proofread-finish-already").is_none(),
+            "no editable group stands in for the record"
         );
         assert!(
-            first.contains("sent 20") && first.contains("with Comment"),
-            "it says when it was sent: {first}"
+            says(window, "Comment as sent on src/lib.rs")
+                && says(window, FIRST)
+                && says(window, "Verdict: Comment"),
+            "the history holds what was sent: {:?}",
+            all_labels(window)
         );
-        assert!(
-            window.try_find("proofread-finish-tick/finding-1").is_none()
-                && window
-                    .try_find("proofread-finish-again/finding-1")
-                    .is_some(),
-            "a finding GitHub has has no tick, only Send again…"
-        );
-        assert_eq!(
-            window.find("proofread-finish-tick/finding-2").checked(),
-            Some(false),
-            "what was left out stays left out"
-        );
+        // Both originals are still in the private draft.
         assert_eq!(
             support::findings_tab_label(window).as_deref(),
             Some("Findings · 2")
@@ -1077,6 +1085,166 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     });
     assert_eq!(github.writes().len(), 1, "{:?}", github.writes());
     assert_eq!(github.review_posts().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// A review that was sent
+// ---------------------------------------------------------------------------
+
+/// The panel is a finished state once the forge accepted the review: the
+/// heading says what was done, the receipt and the publication history stay,
+/// and Done is the way out. Another review is started on purpose, never by an
+/// empty form that reads like input that was lost.
+#[gpui_kit::test]
+fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    prepare(cx, handle, "request-changes", Some("Please look."));
+    preview(cx, handle);
+
+    // Before it is sent the panel says what will happen, never that it has.
+    cx.update_window(handle, |_, window, _| {
+        let account = label_of(window, "proofread-finish-account").expect("the account line");
+        assert!(
+            account.starts_with("Will post as grace on octo/proofread#12"),
+            "{account}"
+        );
+        assert!(account.contains(HEAD_SHA), "{account}");
+        assert!(
+            label_of(window, "proofread-finish-ready").is_some(),
+            "the request is prepared"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review")
+        );
+    })
+    .unwrap();
+
+    confirm(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Changes requested \u{b7} 1 comment"),
+            "the heading is what happened, not the form's name"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-accepted").as_deref(),
+            Some("Your private findings are kept. See the publication history for exactly what was sent."),
+            "the receipt is short and points at the record"
+        );
+        // The exact record stays in the publication history, address and all.
+        assert!(
+            window
+                .try_find("proofread-finish-history-heading")
+                .is_some(),
+            "the publication history stays in the panel"
+        );
+        assert!(
+            says(window, "pullrequestreview-"),
+            "the history names the review it became: {:?}",
+            all_labels(window)
+        );
+        // Nothing of the form is left to read as input that was lost.
+        assert!(window.try_find("proofread-finish-verdict-label").is_none());
+        assert!(
+            window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .all(|input| input.label() != Some("Summary of the review")),
+            "the summary field is gone"
+        );
+        assert!(window.try_find("proofread-finish-send").is_none());
+        assert!(window.try_find("proofread-finish-cancel").is_none());
+        // Done is the way out, and another review is a deliberate action.
+        assert!(
+            window
+                .find("proofread-finish-done")
+                .label()
+                .is_some_and(|label| label.starts_with("Done: close Finish review")),
+            "{:?}",
+            window.find("proofread-finish-done").label()
+        );
+        assert!(window.find("proofread-finish-done").visible());
+        assert!(
+            window
+                .find("proofread-finish-another")
+                .label()
+                .is_some_and(|label| label.starts_with("Start another review")),
+            "{:?}",
+            window.find("proofread-finish-another").label()
+        );
+        // The forge gave the review's address: the action that opens it is
+        // offered beside Done, and only for a plain web address.
+        assert!(
+            window
+                .find("proofread-finish-view-review")
+                .label()
+                .is_some_and(|label| label
+                    .starts_with("Open the sent review: https://github.com/octo/proofread/pull/12")),
+            "{:?}",
+            window.find("proofread-finish-view-review").label()
+        );
+    })
+    .unwrap();
+
+    // Another review is started on purpose, and the sent one is not carried in.
+    click(cx, handle, "proofread-finish-another");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-verdict-label").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
+            Some("Verdict: none chosen yet"),
+            "nothing is chosen for the reviewer"
+        );
+        assert_eq!(summary_of(window), "");
+        assert!(window.try_find("proofread-finish-accepted").is_none());
+        assert_eq!(
+            label_of(window, "proofread-finish-blocked").as_deref(),
+            Some("Choose a verdict first.")
+        );
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), 1, "starting another sends nothing");
+
+    // The second review goes when the reviewer chooses and confirms, and it
+    // does not send the first one's finding again.
+    choose(cx, handle, "comment");
+    write_summary(cx, handle, "Second look.");
+    preview(cx, handle);
+    confirm(cx, handle);
+    assert_eq!(github.review_posts().len(), 2, "a second, separate review");
+    let sent = posted(&github);
+    assert_eq!(
+        sent[1],
+        serde_json::json!({"commit_id": HEAD_SHA, "event": "COMMENT", "body": "Second look."}),
+        "the finding the first review sent is not sent again"
+    );
+
+    // Done closes the panel; the review it was about stays on screen.
+    click(cx, handle, "proofread-finish-done");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-file-indicator").is_some());
+    })
+    .unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -4576,10 +4744,10 @@ mod decisive_journey {
         .unwrap();
         confirm(cx, handle);
         cx.update_window(handle, |_, window, _| {
-            let accepted = label_of(window, "proofread-finish-accepted").expect("the outcome");
-            assert!(
-                accepted.starts_with("Review submitted to GitHub with the verdict Request changes"),
-                "{accepted}"
+            assert_eq!(
+                label_of(window, "proofread-finish-accepted").as_deref(),
+                Some("Your private findings are kept. See the publication history for exactly what was sent."),
+                "the receipt is short; the history holds what was sent"
             );
         })
         .unwrap();
@@ -4678,7 +4846,7 @@ mod decisive_journey {
             assert!(draft_row(window, CHANGE_WORDS).contains("On GitHub since "));
             let writing = support::writing_rows(window);
             assert_eq!(writing.len(), 1, "{writing:?}");
-            assert!(writing[0].contains("Writing now"), "{}", writing[0]);
+            assert!(writing[0].contains("Unfinished draft"), "{}", writing[0]);
         })
         .unwrap();
 
