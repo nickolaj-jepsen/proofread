@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod common;
+
+use common::built_helper;
 use proofread_git::RepositoryOpen;
 use proofread_remote_client::{Alias, Channel, Connector, RemoteHosts, SshConnector};
 
@@ -168,36 +171,6 @@ fn a_hostile_open_answer_is_unusable_and_its_text_is_bounded() {
         panic!("unusable");
     };
     assert!(problem.len() < 2048, "{}", problem.len());
-}
-
-/// The helper binary this checkout builds, built now so it is current.
-fn built_helper() -> PathBuf {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = std::process::Command::new(cargo)
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "proofread-remote",
-            "--bin",
-            "proofread-remote",
-        ])
-        .arg("--message-format=json")
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .expect("cargo runs");
-    assert!(output.status.success(), "the helper builds");
-    // Cargo names each built executable in its messages.
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|message| {
-            let executable = message.get("executable")?.as_str()?;
-            executable
-                .ends_with("/proofread-remote")
-                .then(|| PathBuf::from(executable))
-        })
-        .expect("cargo names the helper it built")
 }
 
 /// Over the system's `ssh` to `PROOFREAD_TEST_SSH_HOST` (only ever
