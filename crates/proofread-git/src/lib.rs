@@ -125,7 +125,7 @@ pub use navigation::{
     BRANCH_ACTIVITY_LIMIT, BranchActivity, NavigationCatalog, WorktreeEntry, read_navigation,
 };
 pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
-pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
+pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
 

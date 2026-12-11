@@ -75,8 +75,42 @@ pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub struct Hello {
     /// [`PROTOCOL_VERSION`] of the side that sent it.
     pub protocol: u32,
-    /// The helper's build: [`build_id`] of its file, or [`BUILD_ID`].
+    /// The helper's build: [`build_id`] of its file, or [`BUILD_ID`]. A peer's
+    /// is at most [`MAX_BUILD_BYTES`] of letters, digits and `.`, `-`, `_`, `+`.
+    #[serde(deserialize_with = "shell_neutral_build")]
     pub build: String,
+}
+
+/// The longest build id a peer may name.
+pub const MAX_BUILD_BYTES: usize = 128;
+
+/// The longest reason a refusal keeps, in bytes: it is shown to the reviewer.
+pub const MAX_REFUSAL_BYTES: usize = 1024;
+
+fn shell_neutral_build<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let build = String::deserialize(deserializer)?;
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+');
+    if build.len() > MAX_BUILD_BYTES || !build.chars().all(allowed) {
+        return Err(serde::de::Error::custom(format!(
+            "a build id of at most {MAX_BUILD_BYTES} letters, digits and . - _ +"
+        )));
+    }
+    Ok(build)
+}
+
+fn truncated_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let mut reason = String::deserialize(deserializer)?;
+    if reason.len() > MAX_REFUSAL_BYTES {
+        let mut end = MAX_REFUSAL_BYTES;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        reason.push('…');
+    }
+    Ok(reason)
 }
 
 impl Hello {
@@ -294,8 +328,9 @@ pub enum Answer {
     /// The answer to [`Request::ReadSide`]: the side's content, within the
     /// bounds every content is read under.
     Side(Result<Content, Problem>),
-    /// The helper could not read the request, and says why.
-    Refused(String),
+    /// The helper could not read the request, and says why. A reason longer
+    /// than [`MAX_REFUSAL_BYTES`] is cut when it is read.
+    Refused(#[serde(deserialize_with = "truncated_reason")] String),
 }
 
 /// A request and its id, as the app sends it.
@@ -423,6 +458,26 @@ mod tests {
             Err(FrameError::Truncated)
         ));
         assert!(matches!(read_line(&mut &b""[..]), Ok(None)));
+    }
+
+    #[test]
+    fn a_hostile_build_or_refusal_is_bounded_when_read() {
+        let long = format!("{{\"protocol\":1,\"build\":\"{}\"}}", "a".repeat(129));
+        assert!(serde_json::from_str::<Hello>(&long).is_err());
+        let shell = r#"{"protocol":1,"build":"x; rm -rf ~"}"#;
+        assert!(serde_json::from_str::<Hello>(shell).is_err());
+        let fine = format!("{{\"protocol\":1,\"build\":\"{}\"}}", "a".repeat(128));
+        assert!(serde_json::from_str::<Hello>(&fine).is_ok());
+        let refusal = format!("{{\"Refused\":\"{}\"}}", "é".repeat(MAX_REFUSAL_BYTES));
+        let Answer::Refused(reason) = serde_json::from_str(&refusal).expect("decodes") else {
+            panic!("a refusal");
+        };
+        assert!(
+            reason.len() <= MAX_REFUSAL_BYTES + '…'.len_utf8(),
+            "{}",
+            reason.len()
+        );
+        assert!(reason.ends_with('…'));
     }
 
     #[test]

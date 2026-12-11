@@ -106,6 +106,70 @@ fn a_host_cannot_size_a_list_with_a_made_up_total() {
     assert!(page.total() <= 10_000_000, "{}", page.total());
 }
 
+/// A helper that answers every request with `answer`, as the JSON it sends.
+fn answering(answer: serde_json::Value) -> Arc<dyn Connector> {
+    use proofread_remote_protocol::{Hello, RequestFrame, read_frame, write_frame};
+    use std::io::Write;
+    Arc::new(move |_: &Alias| {
+        let answer = answer.clone();
+        let (helper_input, app_output) = std::io::pipe().map_err(problem)?;
+        let (app_input, mut helper_output) = std::io::pipe().map_err(problem)?;
+        std::thread::spawn(move || {
+            let mut input = std::io::BufReader::new(helper_input);
+            write_frame(&mut helper_output, &Hello::current()).expect("hello");
+            read_frame::<Hello>(&mut input).expect("hello back");
+            while let Ok(Some(RequestFrame { id, .. })) = read_frame(&mut input) {
+                let line = serde_json::json!({ "id": id, "answer": answer });
+                if writeln!(helper_output, "{line}").is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Channel::new(app_input, app_output))
+    })
+}
+
+#[test]
+fn a_hostile_open_answer_is_unusable_and_its_text_is_bounded() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = repository(dir.path(), &["First"]);
+    let alias = Alias::new("test").expect("an alias");
+    let RepositoryOpen::Ready(summary) = proofread_git::open(&path) else {
+        panic!("a repository");
+    };
+    let summary = serde_json::to_value(&summary).expect("a summary");
+    for (field, long) in [("id", "/"), ("path", "/")] {
+        let mut hostile = summary.clone();
+        hostile[field] = serde_json::json!(format!("{long}{}", "x".repeat(300 * 1024)));
+        let hosts = RemoteHosts::new(answering(
+            serde_json::json!({ "Open": { "Ready": hostile } }),
+        ));
+        // As the app names it for this machine.
+        let opened = hosts.open(&alias, Path::new("/srv/repo")).on_host("test");
+        assert!(
+            matches!(opened, RepositoryOpen::Unusable { ref path, .. } if path.as_os_str().len() < 4096),
+            "{field}: {:?}",
+            opened.summary().map(|s| s.id().as_str().len())
+        );
+    }
+    let reason = "r".repeat(300 * 1024);
+    let unusable =
+        serde_json::json!({ "Open": { "Unusable": { "path": "/p", "problem": reason } } });
+    let RepositoryOpen::Unusable { problem, .. } =
+        RemoteHosts::new(answering(unusable)).open(&alias, Path::new("/srv/repo"))
+    else {
+        panic!("unusable");
+    };
+    assert!(problem.len() < 2048, "{}", problem.len());
+    let refused = serde_json::json!({ "Refused": reason });
+    let RepositoryOpen::Unusable { problem, .. } =
+        RemoteHosts::new(answering(refused)).open(&alias, Path::new("/srv/repo"))
+    else {
+        panic!("unusable");
+    };
+    assert!(problem.len() < 2048, "{}", problem.len());
+}
+
 /// The helper binary this checkout builds, built now so it is current.
 fn built_helper() -> PathBuf {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

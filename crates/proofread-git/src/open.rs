@@ -155,6 +155,10 @@ impl RepositorySummary {
     }
 }
 
+/// The longest identity or path a peer may report, in bytes: half of what the
+/// workspace and review stores keep of a text, so the host's prefix fits.
+pub const MAX_PEER_PATH_BYTES: usize = 2048;
+
 /// The result of opening a path as a local repository.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
@@ -196,10 +200,16 @@ impl RepositoryOpen {
     pub fn on_host(self, host: &str) -> Self {
         match self {
             Self::Ready(summary) | Self::Unborn(summary)
-                if !summary.id.as_str().starts_with('/') =>
+                if !summary.id.as_str().starts_with('/')
+                    || summary.id.as_str().len() > MAX_PEER_PATH_BYTES
+                    || summary.path.as_os_str().len() > MAX_PEER_PATH_BYTES =>
             {
                 Self::Unusable {
-                    path: summary.path,
+                    path: if summary.path.as_os_str().len() > MAX_PEER_PATH_BYTES {
+                        PathBuf::new()
+                    } else {
+                        summary.path
+                    },
                     problem: format!("{host} reported a repository that has no usable identity"),
                 }
             }

@@ -11,7 +11,9 @@ use proofread_git::{
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_protocol::{Answer, Request, ReviewSide, SideBlob, SideReview};
+use proofread_remote_protocol::{
+    Answer, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
+};
 
 use crate::connection::CallFailure;
 use crate::{Alias, Connection, Connector, Deadlines, Setup};
@@ -110,6 +112,11 @@ impl RemoteHosts {
             problem,
         };
         match self.call_reporting(alias, request, setup) {
+            // The peer's reasons are shown, and its paths are saved: keep what
+            // it sends within what the stores keep.
+            Ok(Answer::Open(RepositoryOpen::Unusable { problem, .. })) => {
+                unusable(bounded_problem(problem))
+            }
             Ok(Answer::Open(opened)) => opened,
             Ok(other) => unusable(unexpected(alias, other).message().to_owned()),
             Err(problem) => unusable(problem.message().to_owned()),
@@ -338,6 +345,19 @@ impl RemoteHosts {
             answered => answered.map_err(CallFailure::into_problem),
         }
     }
+}
+
+/// A problem text a peer sent, cut to what a refusal keeps.
+fn bounded_problem(mut problem: String) -> String {
+    if problem.len() > MAX_REFUSAL_BYTES {
+        let mut end = MAX_REFUSAL_BYTES;
+        while !problem.is_char_boundary(end) {
+            end -= 1;
+        }
+        problem.truncate(end);
+        problem.push('…');
+    }
+    problem
 }
 
 /// The problem for an answer of the wrong kind, or a refusal.
