@@ -215,6 +215,24 @@ pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     }
 }
 
+/// Where a thread is, compactly, for a line that leads with who posts and
+/// which review it belongs to: `src/reader.rs:4`, a file-level
+/// `src/reader.rs (whole file)`, and an outdated thread's own line with the
+/// revision it was written on. [`place_words`] says the same at length, where a
+/// card or the details of a confirmation have room for it.
+pub fn place_short(thread: &SharedThread, placement: &Placement) -> String {
+    match (placement, thread.location()) {
+        (Placement::Line { path, line, .. }, _) => format!("{path}:{line}"),
+        (Placement::File { path }, _) => format!("{path} (whole file)"),
+        (Placement::Outdated, ThreadLocation::Line { path, original, .. }) => format!(
+            "{path}:{} written on revision {}",
+            original.line(),
+            short_revision(original.revision())
+        ),
+        (Placement::Outdated, ThreadLocation::File { path }) => format!("{path} (whole file)"),
+    }
+}
+
 fn side_word(side: Side) -> &'static str {
     match side {
         Side::Original => "original",
@@ -302,6 +320,10 @@ pub type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
 /// What a card's way out of a not-confirmed reply asks for, by thread.
 pub type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
 
+/// What a control that only changes what is shown asks for, such as opening the
+/// details of a reply's confirmation.
+pub type ToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// One item of the pull request's conversation, read-only.
 pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
@@ -351,7 +373,71 @@ pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::epoch_seconds;
+    use super::{epoch_seconds, place_short};
+    use proofread_comparison::Side;
+    use proofread_review_discussion::{
+        LineAnchor, Placement, SharedThread, ThreadComment, ThreadId, ThreadLocation,
+    };
+
+    const HEAD: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
+
+    /// A thread at `location`, with one comment, which is all a place needs.
+    fn thread(location: ThreadLocation) -> SharedThread {
+        SharedThread::new(
+            ThreadId::new("github", "1001"),
+            location,
+            vec![ThreadComment::new(
+                "1001",
+                "grace",
+                "2026-01-02T03:04:05Z",
+                "Why two readers here?",
+                None,
+            )],
+        )
+        .expect("a thread with one comment")
+    }
+
+    /// A line of the revision being read.
+    fn on_line(path: &str, line: usize) -> ThreadLocation {
+        ThreadLocation::Line {
+            path: path.to_owned(),
+            current: Some(LineAnchor::new(Side::Modified, line, HEAD)),
+            original: LineAnchor::new(Side::Modified, line, HEAD),
+        }
+    }
+
+    #[test]
+    fn a_thread_is_named_compactly_by_its_file_and_line() {
+        assert_eq!(
+            place_short(
+                &thread(on_line("src/reader.rs", 4)),
+                &Placement::Line {
+                    path: "src/reader.rs".to_owned(),
+                    side: Side::Modified,
+                    line: 4,
+                },
+            ),
+            "src/reader.rs:4"
+        );
+        assert_eq!(
+            place_short(
+                &thread(ThreadLocation::File {
+                    path: "docs/notes.md".to_owned(),
+                }),
+                &Placement::File {
+                    path: "docs/notes.md".to_owned(),
+                },
+            ),
+            "docs/notes.md (whole file)"
+        );
+        // Outdated, the line it was written on is kept, and the revision with
+        // it: the compact name does not pretend it is in this comparison.
+        let outdated = place_short(&thread(on_line("src/reader.rs", 4)), &Placement::Outdated);
+        assert!(
+            outdated.starts_with("src/reader.rs:4 written on revision "),
+            "{outdated}"
+        );
+    }
 
     #[test]
     fn a_forge_time_is_read_as_seconds_since_the_epoch() {

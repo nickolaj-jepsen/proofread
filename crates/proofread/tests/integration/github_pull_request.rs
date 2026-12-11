@@ -1627,6 +1627,60 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         window.try_find("proofread-reply-confirmation").is_some()
     });
     cx.update_window(handle, |_, window, _| {
+        // The facts a reviewer checks come first, in one line: who posts it, on
+        // which pull request, and where.
+        let lead = label_of(window, "proofread-reply-confirm-lead").unwrap();
+        for part in ["Reply as grace", "octo/proofread#12", "src/lib.rs:2"] {
+            assert!(lead.contains(part), "{part}: {lead}");
+        }
+        let note = label_of(window, "proofread-reply-confirm-note").unwrap();
+        assert!(
+            note.contains("Nothing has been sent yet")
+                && note.contains("public to the pull request's participants"),
+            "nothing is sent yet, and posting is public: {note}"
+        );
+        // The words are on screen once: the card above no longer previews the
+        // unsent reply its own field or confirmation holds.
+        let words = REPLY.split_whitespace().collect::<Vec<_>>().join(" ");
+        let shown: Vec<String> = window
+            .elements()
+            .into_iter()
+            .filter(|element| element.role() == Some(Role::Label))
+            .filter_map(|element| support::name(&element).map(str::to_owned))
+            .filter(|name| {
+                let flat = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                flat.contains(&words)
+            })
+            .collect();
+        assert_eq!(shown.len(), 1, "the reply is read once: {shown:?}");
+        assert_eq!(
+            label_of(window, "proofread-reply-confirm-text").as_deref(),
+            Some(REPLY),
+            "the exact text of the reply"
+        );
+        // The transport — the account on this device, the destination and the
+        // request — is behind the disclosure, not in the way of the facts.
+        for id in [
+            "proofread-reply-confirm-account",
+            "proofread-reply-confirm-destination",
+            "proofread-reply-confirm-request",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} is behind the disclosure until it is asked for"
+            );
+        }
+    })
+    .unwrap();
+    assert!(
+        github.writes().is_empty(),
+        "nothing is sent before the reviewer confirms: {:?}",
+        github.writes()
+    );
+
+    // The request details are a click away, and say all of it exactly.
+    click_by_id(cx, handle, "proofread-reply-confirm-details");
+    cx.update_window(handle, |_, window, _| {
         let destination = label_of(window, "proofread-reply-confirm-destination").unwrap();
         for part in [
             "octo/proofread#12",
@@ -1650,15 +1704,51 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         assert_eq!(
             label_of(window, "proofread-reply-confirm-text").as_deref(),
             Some(REPLY),
-            "the exact text of the reply"
+            "the words are still the ones that will be posted"
         );
     })
     .unwrap();
     assert!(
         github.writes().is_empty(),
-        "nothing is sent before the reviewer confirms: {:?}",
+        "reading the details sends nothing: {:?}",
         github.writes()
     );
+    // And they fold away again, leaving the facts and the words.
+    click_by_id(cx, handle, "proofread-reply-confirm-details");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-reply-confirm-request").is_none(),
+            "the details are behind the disclosure again"
+        );
+        assert_eq!(
+            label_of(window, "proofread-reply-confirm-text").as_deref(),
+            Some(REPLY)
+        );
+    })
+    .unwrap();
+    assert!(
+        github.writes().is_empty(),
+        "opening and closing the details sends nothing: {:?}",
+        github.writes()
+    );
+
+    // Opening and closing the details leaves the keyboard in the confirmation:
+    // Esc still goes back to the field, with the text.
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-reply-confirmation").is_none());
+        let field = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Reply text"))
+            .expect("back in the field");
+        assert_eq!(field.value(), Some(REPLY));
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-reply-confirmation").is_some()
+    });
 
     // Confirming posts it; a second confirmation finds nothing to post.
     press(cx, handle, "ctrl-shift-enter");

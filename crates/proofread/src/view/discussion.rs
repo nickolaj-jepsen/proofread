@@ -11,9 +11,14 @@
 //! - Unsent reply text is the reviewer's private text. It is kept on this
 //!   device beside the review's draft on every change, so closing the field,
 //!   switching files or restarting keeps it.
-//! - Nothing is posted until the reviewer has read the destination, the account
-//!   and the exact text, and confirmed. Only then does the host send the one
-//!   request, once.
+//! - Nothing is posted until the reviewer has read what it says and confirmed.
+//!   The confirmation leads with who posts it, on which pull request and at
+//!   which line, says that posting is public and that nothing has been sent yet,
+//!   and shows exactly the words, once. The account on this device, the
+//!   destination in full and the request itself are a disclosure away, as the
+//!   review submission panel keeps its raw request: there to check and never in
+//!   the way of the decision. Only then does the host send the one request,
+//!   once.
 //! - What came of it is said as it is: posted, not posted and why, or not
 //!   known. A failure is never shown as success, and it keeps the text.
 //! - There is no way to resolve, reopen, edit or delete: Proofread does none of
@@ -22,6 +27,7 @@
 //! None of this touches coverage: reading a thread or replying marks no file.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::component::{
     button::Button,
@@ -43,7 +49,7 @@ use crate::scope::ReviewScope;
 use proofread_clock::Clock;
 use proofread_review_store::{MAX_REPLY_CHARS, ReplyAttempt};
 use proofread_ui_discussion::discussion::{
-    self, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
+    self, ReplyOutcome, ReplySettle, ShownThread, ToggleHandler, UnconfirmedReply, first_words,
 };
 use proofread_ui_discussion::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
 use proofread_ui_reader::detail::DetailEvent;
@@ -61,6 +67,9 @@ pub(super) struct DiscussionState {
     notice: Option<String>,
     /// The reply field, while one is open.
     editor: Option<ReplyEditor>,
+    /// Whether the open reply's confirmation shows its technical details: the
+    /// account, the destination and the request it will make.
+    details_open: bool,
     /// A reply waiting for an account to be connected.
     pub(super) after_account: Option<ThreadId>,
     /// What was last handed to the detail region, so an unchanged discussion
@@ -602,6 +611,9 @@ impl Proofread {
             problem: None,
             _subscription: subscription,
         });
+        // A reply the reviewer opens leads with who posts it and where; the
+        // details of the request are there when they are asked for.
+        self.review.discussion.details_open = false;
     }
 
     /// Put the keyboard in the reply: its text field, or its confirmation. The
@@ -618,7 +630,7 @@ impl Proofread {
     }
 
     /// What the card under the thread draws of the open reply.
-    fn reply_view(&self, cx: &App) -> Option<ReplyView> {
+    fn reply_view(&self, this: Entity<Self>, cx: &App) -> Option<ReplyView> {
         let editor = self.review.discussion.editor.as_ref()?;
         let thread = editor.thread.clone();
         let provider = self.opened_provider_title(cx);
@@ -633,26 +645,35 @@ impl Proofread {
             .and_then(|reviews| {
                 reviews.reviews().first().map(|review| {
                     (
-                        review.metadata().id().as_str().to_owned(),
+                        // The provider's plumbing is not the reviewer's: the
+                        // review is named as the header names it.
+                        super::review_header::forge_review_name(review.metadata()),
                         review.metadata().title().to_owned(),
                     )
                 })
             })
             .unwrap_or_default();
+        let placement = shown.as_ref().map(|found| {
+            self.detail
+                .read(cx)
+                .comparison()
+                .zip(self.shown_scope(cx))
+                .map_or(Placement::Outdated, |(comparison, scope)| {
+                    found.placement(comparison, &scope.head_revision)
+                })
+        });
         let place = shown
             .as_ref()
-            .map(|found| {
-                let placement = self
-                    .detail
-                    .read(cx)
-                    .comparison()
-                    .zip(self.shown_scope(cx))
-                    .map_or(Placement::Outdated, |(comparison, scope)| {
-                        found.placement(comparison, &scope.head_revision)
-                    });
-                discussion::place_words(found, &placement)
-            })
-            .unwrap_or_default();
+            .zip(placement.as_ref())
+            .map_or_else(String::new, |(found, placement)| {
+                discussion::place_words(found, placement)
+            });
+        let place_short = shown
+            .as_ref()
+            .zip(placement.as_ref())
+            .map_or_else(String::new, |(found, placement)| {
+                discussion::place_short(found, placement)
+            });
         let started_by = shown
             .as_ref()
             .map(|found| {
@@ -664,6 +685,21 @@ impl Proofread {
             })
             .unwrap_or_default();
         let destination = format!("{repository} “{title}” · the thread on {place}, {started_by}");
+        // Opening and closing what the confirmation keeps behind its
+        // disclosure changes only the card under the thread, which the
+        // workspace hands to the detail again.
+        let details: ToggleHandler = {
+            let this = this.downgrade();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |this, cx| {
+                        this.review.discussion.details_open = !this.review.discussion.details_open;
+                        this.push_reply(cx);
+                    });
+                }
+                window.refresh();
+            })
+        };
         let stage = match write {
             Some(ForgeWrite::Confirm(prepared)) => ReplyStage::Confirm(Confirmation {
                 account: prepared.account().unwrap_or_default().to_owned(),
@@ -694,7 +730,11 @@ impl Proofread {
             input: editor.input.clone(),
             stage,
             focus: self.review.reply_focus.clone(),
+            subject: repository,
+            place: place_short,
             destination,
+            details_open: self.review.discussion.details_open,
+            details,
             warning: self
                 .review
                 .discussion
@@ -708,7 +748,7 @@ impl Proofread {
 
     /// Give the detail region, and the Threads tab, the reply as it is now.
     fn push_reply(&mut self, cx: &mut Context<Self>) {
-        let view = self.reply_view(cx);
+        let view = self.reply_view(cx.entity(), cx);
         if view.is_none() && !self.review.discussion.reply_pushed {
             return;
         }
@@ -833,6 +873,7 @@ impl Proofread {
 
     /// Go back from the confirmation to the text, sending nothing.
     fn back_to_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review.discussion.details_open = false;
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
         self.push_reply(cx);
@@ -844,6 +885,7 @@ impl Proofread {
     /// Close the field. The text stays; nothing is sent.
     fn close_reply_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.discussion.editor = None;
+        self.review.discussion.details_open = false;
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
         self.touch_discussion(cx);
@@ -1100,7 +1142,7 @@ impl Proofread {
                     let now = Clock::now(cx);
                     for shown in outdated {
                         let replying = self
-                            .reply_view(cx)
+                            .reply_view(cx.entity(), cx)
                             .filter(|reply| &reply.thread == shown.thread.id());
                         rows = rows.child(thread_card::render(
                             Card {

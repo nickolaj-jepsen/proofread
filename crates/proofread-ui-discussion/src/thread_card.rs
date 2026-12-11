@@ -6,8 +6,13 @@
 //! and a conversation of authors and times, where a finding's card is one block
 //! of the reviewer's words with an Edit control. The one action on it is
 //! "Reply on GitHub…", which opens a field under the thread; Ctrl+Enter replaces
-//! the field, in the same place, with exactly what will be posted and as which
-//! account, and Ctrl+Shift+Enter posts it once.
+//! the field, in the same place, with what will be posted and as which account,
+//! and Ctrl+Shift+Enter posts it once. That confirmation leads with the facts
+//! the reviewer checks — "Reply as grace on octo/proofread#12 · src/reader.rs:4"
+//! — then says it is public and nothing has been sent, then shows the words
+//! once; the account on this device, the destination and the request it will
+//! make are behind a disclosure, as the review submission panel keeps its raw
+//! request.
 //!
 //! The card is drawn from a snapshot and reports what the reviewer asked for
 //! through [`Handlers`]; the workspace owns the reply and what it does.
@@ -28,8 +33,8 @@ use proofread_keys::key_text;
 use proofread_review_discussion::ThreadId;
 
 use crate::discussion::{
-    ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, comment_line,
-    epoch_seconds, heading, time_words,
+    ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, ToggleHandler,
+    comment_line, epoch_seconds, heading, time_words,
 };
 
 /// A thread longer than this is folded to its first and last comments until the
@@ -72,8 +77,18 @@ pub struct ReplyView {
     pub stage: ReplyStage,
     /// Where the keyboard is while the confirmation shows.
     pub focus: FocusHandle,
-    /// The review and the thread, in words: where the reply goes.
+    /// The review and the pull request, in words: who it belongs to.
+    pub subject: String,
+    /// Where the thread is, compactly: `src/reader.rs:4`.
+    pub place: String,
+    /// The review and the thread, in words: where the reply goes. Said in full
+    /// where the confirmation's details are.
     pub destination: String,
+    /// Whether the confirmation shows the account, the destination and the
+    /// request it will make.
+    pub details_open: bool,
+    /// Shows or hides what the confirmation keeps behind its disclosure.
+    pub details: ToggleHandler,
     /// What an earlier send that was not confirmed means for sending again.
     pub warning: Option<String>,
     /// Whether no account is connected to post as.
@@ -281,7 +296,9 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
     let unsent = shown
         .unsent
         .as_ref()
-        .filter(|_| shown.unconfirmed.is_none())
+        // While the reply is open, its own field or confirmation holds the text:
+        // the card does not say it again above it.
+        .filter(|_| shown.unconfirmed.is_none() && reply.is_none())
         .map(|unsent| {
             let said = format!(
                 "Unsent reply · not on {}: {}",
@@ -488,7 +505,9 @@ fn reply_area(
     let provider = reply.provider.clone();
     let thread = reply.thread.clone();
     let _ = scope;
-    let line = |id: &'static str, text: String| {
+    // A secondary line: the details a reviewer checks when they want them, not
+    // the facts they read first.
+    let quiet = |id: &'static str, text: String| {
         div()
             .id(id)
             .role(Role::Label)
@@ -496,7 +515,8 @@ fn reply_area(
             .aria_label(text.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_base()
+            .text_size(proofread_theme::SMALL)
+            .text_color(theme.muted_foreground)
             .child(text)
     };
     let content = match &reply.stage {
@@ -514,19 +534,71 @@ fn reply_area(
             let (back_thread, post_thread) = (thread.clone(), thread.clone());
             let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
             let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
-            let account = if confirmation.account.is_empty() {
-                "Posted as: the account connected on this device".to_owned()
+            let account = confirmation.account.trim();
+            // Who posts it, on which pull request, and where in it: the facts a
+            // reviewer checks before a public reply, in one line.
+            let subject = if reply.subject.is_empty() {
+                "this pull request".to_owned()
             } else {
-                format!(
-                    "Posted as: {} (the account connected on this device)",
-                    confirmation.account
-                )
+                reply.subject.clone()
             };
+            let lead = if account.is_empty() {
+                format!("Reply on {subject} · {}", reply.place)
+            } else {
+                format!("Reply as {account} on {subject} · {}", reply.place)
+            };
+            // Nothing is sent yet, and posting is public: said once, where the
+            // reviewer cannot miss it.
+            let consequence = format!(
+                "Nothing has been sent yet. Posting is public to the pull request's \
+                 participants. {} posts · {} goes back and keeps your text.",
+                key_text(&crate::PostReply, cx).unwrap_or_default(),
+                key_text(&crate::BackToReply, cx).unwrap_or_default(),
+            );
+            // The transport — the account on this device, where the thread is
+            // and the request itself — is behind the disclosure, as the review
+            // submission panel keeps its raw request, so it is there to check
+            // and never the first thing to read.
+            let mut spoken = format!(
+                "Confirm the reply before it is posted. {lead}. {consequence} Posting to \
+                 {provider}: {} Request: {}",
+                reply.destination, confirmation.request
+            );
+            if !account.is_empty() {
+                spoken.push_str(&format!(
+                    " Posted as {account}, the account connected on this device."
+                ));
+            }
+            let details_open = reply.details_open;
+            let toggle = reply.details.clone();
+            let details = details_open.then(|| {
+                div()
+                    .id("proofread-reply-confirm-details-body")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(quiet(
+                        "proofread-reply-confirm-account",
+                        if account.is_empty() {
+                            "Posted as: the account connected on this device".to_owned()
+                        } else {
+                            format!("Posted as: {account} (the account connected on this device)")
+                        },
+                    ))
+                    .child(quiet(
+                        "proofread-reply-confirm-destination",
+                        format!("Posting to {provider}: {}", reply.destination),
+                    ))
+                    .child(quiet(
+                        "proofread-reply-confirm-request",
+                        confirmation.request.clone(),
+                    ))
+            });
             div()
                 .id("proofread-reply-confirmation")
                 .role(Role::Group)
                 .test_support()
-                .aria_label("Confirm the reply before it is posted")
+                .aria_label(spoken)
                 .track_focus(&reply.focus)
                 .tab_stop(true)
                 // A click in what will be posted keeps the keyboard here: the
@@ -552,19 +624,17 @@ fn reply_area(
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "Nothing has been sent yet. Posting is public to the pull request's \
-                     participants. {} posts · {} goes back and keeps your text.",
-                            key_text(&crate::PostReply, cx).unwrap_or_default(),
-                            key_text(&crate::BackToReply, cx).unwrap_or_default(),
-                        )),
+                        .id("proofread-reply-confirm-lead")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(lead.clone())
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_base()
+                        .font_medium()
+                        .child(lead),
                 )
-                .child(line(
-                    "proofread-reply-confirm-destination",
-                    format!("Posting to {provider}: {}", reply.destination),
-                ))
+                .child(quiet("proofread-reply-confirm-note", consequence))
                 .children(reply.warning.clone().map(|warning| {
                     div()
                         .id("proofread-reply-confirm-unconfirmed")
@@ -578,11 +648,6 @@ fn reply_area(
                         .text_color(theme.warning)
                         .child(warning)
                 }))
-                .child(line("proofread-reply-confirm-account", account))
-                .child(line(
-                    "proofread-reply-confirm-request",
-                    confirmation.request.clone(),
-                ))
                 .child(
                     div()
                         .text_size(proofread_theme::SMALL)
@@ -611,11 +676,34 @@ fn reply_area(
                                 .child(confirmation.text.clone()),
                         ),
                 )
+                // The trigger sits above what it opens, so opening it never
+                // moves the control that closed it again.
+                .child(
+                    Button::new("proofread-reply-confirm-details")
+                        .small()
+                        .ghost()
+                        .label(if details_open {
+                            "Hide request details"
+                        } else {
+                            "Request details…"
+                        })
+                        .accessibility_label(if details_open {
+                            "Hide the account, the destination and the request this reply will \
+                             make"
+                        } else {
+                            "Show the account, the destination and the request this reply will \
+                             make"
+                        })
+                        .on_click(move |_: &ClickEvent, window, cx| toggle(window, cx)),
+                )
+                .children(details)
                 .child(
                     div()
                         .flex()
-                        .justify_end()
+                        .flex_wrap()
+                        .items_center()
                         .gap_2()
+                        .child(div().flex_1())
                         .child(
                             Button::new("proofread-reply-back")
                                 .small()
@@ -632,7 +720,7 @@ fn reply_area(
                             Button::new("proofread-reply-post")
                                 .small()
                                 .primary()
-                                .label(format!("Post reply on {provider}"))
+                                .label("Post reply")
                                 .accessibility_label(format!(
                                     "Post this reply on {provider}. {}",
                                     key_text(&crate::PostReply, cx).unwrap_or_default()
