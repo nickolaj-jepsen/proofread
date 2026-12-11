@@ -628,6 +628,20 @@ impl Proofread {
         Some((against, target))
     }
 
+    /// Whether a different draft can safely take this editor's place.
+    pub(super) fn composer_words_are_kept(&self, cx: &App) -> bool {
+        let Some(composer) = &self.review.composer else {
+            return true;
+        };
+        let words = composer.input.read(cx).value();
+        words.trim().is_empty()
+            || self
+                .composer_place()
+                .as_ref()
+                .and_then(|place| self.review.findings.unsaved(place))
+                == Some(words.as_ref())
+    }
+
     /// Close the composer and keep its words with the draft, on this device.
     pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_composer_words(cx);

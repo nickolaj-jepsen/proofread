@@ -4,7 +4,7 @@
 //! The rows are whole-change findings first, then the findings of each file in
 //! the order the files are read (the file's own first, then its lines), and
 //! last the findings whose file has left the review. A finding still being
-//! written, or whose composer text was kept, is a row of its own, "Writing now".
+//! written has a row of its own; after Esc the row offers to resume the draft.
 //! Choosing a row scrolls the diff to the finding's card and marks the row;
 //! `f` does the same for the next one.
 
@@ -404,25 +404,34 @@ impl Proofread {
         }
     }
 
-    /// Continue what a "Writing now" row stands for: the open composer, or a
-    /// composer at that place with its kept words.
+    /// Focus the active composer or resume the draft chosen in the list.
     fn continue_writing(
         &mut self,
         place: &ComposerPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.composer_open() {
-            self.focus_composer(window, cx);
-            return;
+        if let Some(open) = self.composer_place() {
+            if &open == place || !self.composer_words_are_kept(cx) {
+                self.focus_composer(window, cx);
+                return;
+            }
+            self.close_composer(window, cx);
         }
         match place {
             ComposerPlace::Change | ComposerPlace::Finding(_) => {
                 self.write_on_comparison(window, cx)
             }
             ComposerPlace::File { path } => {
+                let Some(file) = self.detail.read(cx).file_at_path(path) else {
+                    self.review
+                        .findings
+                        .say("This draft’s file is not in the current comparison.");
+                    cx.notify();
+                    return;
+                };
                 self.detail
-                    .update(cx, |detail, cx| detail.choose_for_command(path, cx));
+                    .update(cx, |detail, cx| detail.select_file(&file, cx));
                 self.write_on_file(window, cx);
             }
             ComposerPlace::Line { path, side, line } => self.write_on_line(
@@ -458,10 +467,6 @@ impl Proofread {
         {
             state.scroll.scroll_to_item(at);
         }
-        let count = rows
-            .iter()
-            .filter(|row| matches!(row.kind, RowKind::Saved(_)))
-            .count();
         let mut list = div()
             .id("proofread-findings-list")
             .flex()
@@ -469,7 +474,7 @@ impl Proofread {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&state.scroll);
-        if count == 0 {
+        if rows.is_empty() {
             list = list.child(
                 div()
                     .id("proofread-findings-empty")
@@ -693,7 +698,7 @@ impl Proofread {
                 (
                     place,
                     status,
-                    Some(finding.text().to_owned()),
+                    finding.text().to_owned(),
                     finding.origin().map(|_| finding_card::whose(finding)),
                     label,
                     chosen,
@@ -703,14 +708,23 @@ impl Proofread {
             }
             RowKind::Writing(place) => {
                 let named = writing_place(place);
-                let label = format!(
-                    "Writing now, on {}. Appears here when you save it.",
-                    named.name
-                );
+                let active = self.composer_place().as_ref() == Some(place);
+                let status = if active {
+                    "Writing now"
+                } else {
+                    "Unfinished draft · Resume"
+                };
+                let preview = self
+                    .review
+                    .findings
+                    .unsaved(place)
+                    .and_then(|words| words.trim().lines().next())
+                    .unwrap_or("Not saved as a finding yet");
+                let label = format!("{status}, on {}. {preview}", named.name);
                 (
                     named,
-                    "Writing now".to_owned(),
-                    None,
+                    status.to_owned(),
+                    preview.to_owned(),
                     None,
                     label,
                     false,
@@ -785,17 +799,14 @@ impl Proofread {
                     )
                     .child(div().flex_shrink_0().text_color(muted).child(status)),
             )
-            .child(match words {
-                Some(words) => div()
+            .child(
+                div()
                     .min_w_0()
                     .w_full()
                     .line_clamp(3)
                     .whitespace_normal()
                     .child(words),
-                None => div()
-                    .text_color(muted)
-                    .child("Appears here when you save it."),
-            })
+            )
             .children(whose.map(|whose| div().text_color(muted).child(whose)));
         let mut item = div()
             .id(gpui_kit::ElementId::Name(

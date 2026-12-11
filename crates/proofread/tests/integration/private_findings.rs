@@ -3730,7 +3730,13 @@ mod findings_tab {
             assert!(finding_input(window).is_none());
             let writing = support::writing_rows(window);
             assert_eq!(writing.len(), 1, "kept text is listed: {writing:#?}");
-            assert!(writing[0].contains("Writing now"));
+            assert!(
+                writing[0].contains("Unfinished draft · Resume"),
+                "{}",
+                writing[0]
+            );
+            assert!(writing[0].contains("Half a thought"));
+            assert!(window.try_find("proofread-findings-empty").is_none());
             // Choosing it goes on writing, with the kept words.
             let id = window
                 .find_all_by_role(Role::ListItem)
@@ -3745,7 +3751,9 @@ mod findings_tab {
             window.click(id, cx);
         })
         .expect("continue");
-        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        settle_until(cx, handle, |window, _| {
+            finding_input(window).is_some_and(|input| input.value() == Some("Half a thought"))
+        });
         press(cx, handle, "ctrl-enter");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-finding-row/finding-1").is_some()
