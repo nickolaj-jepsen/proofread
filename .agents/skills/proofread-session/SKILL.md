@@ -13,7 +13,7 @@ headless sway with throwaway state. Run every recipe inside the dev shell
 
 | Recipe | What it does |
 | --- | --- |
-| `just ui-start <sample\|branch\|pr\|remote>` | Builds the app, starts sway and the app, opens the scenario. Prints the socket and log paths. |
+| `just ui-start <sample\|branch\|pr\|remote\|remote-install>` | Builds the app, starts sway and the app, opens the scenario. Prints the socket and log paths. |
 | `just ui <command…>` | Sends one driver command, prints its one-line JSON reply (`"ok":true` or `"ok":false,"error":…`). |
 | `just ui-shot <file.png>` | Takes a picture of the app's window with `grim`. |
 | `just ui-stop` | Stops the session and removes its folder. Also clears one whose processes died. |
@@ -27,6 +27,9 @@ Scenarios:
 - `remote`: a generated repository opened from the command line as `ssh://localhost/<path>`,
   read through this checkout's helper `proofread-remote`. `scripts/ssh-loopback.sh` plays ssh
   (the session has no keys or agent), so no real ssh connection is made.
+- `remote-install`: as `remote`, with the static helper from `nix build .#proofread-remote`.
+  The app installs it into the session's empty home (`~/.cache/proofread/remote/`) as it does
+  on a first connect to a host, and shows the repository's history.
 
 ## Driver commands
 

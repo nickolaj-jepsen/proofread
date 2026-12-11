@@ -77,7 +77,7 @@ ui-test module:
 prune:
     scripts/dev-recipes.py prune
 
-# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review; `just ui-start branch` restores into a generated branch review; `just ui-start pr` opens pull request 12 from the stand-in GitHub on 127.0.0.1, with its made-up token as the account (never a real one). `just ui-start remote` opens a generated repository as `ssh://localhost/<path>`, through this checkout's helper and a stand-in for ssh (scripts/ssh-loopback.sh). One session per checkout; it builds the app first.
+# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review; `just ui-start branch` restores into a generated branch review; `just ui-start pr` opens pull request 12 from the stand-in GitHub on 127.0.0.1, with its made-up token as the account (never a real one). `just ui-start remote` opens a generated repository as `ssh://localhost/<path>`, through this checkout's helper and a stand-in for ssh (scripts/ssh-loopback.sh). `just ui-start remote-install` is `remote` with the static helper from `nix build .#proofread-remote`, which the app installs into the session's empty home first. One session per checkout; it builds the app first.
 [no-exit-message]
 [positional-arguments]
 ui-start scenario:

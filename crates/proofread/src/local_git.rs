@@ -308,8 +308,7 @@ impl LocalGit {
     /// the system's `ssh`.
     #[cfg(test)]
     pub(crate) fn new(tools: Arc<ComparisonTools>, cx: &mut Context<Self>) -> Self {
-        let ssh = proofread_remote_client::SshConnector::from_environment();
-        let remote_hosts = Arc::new(RemoteHosts::new(Arc::new(ssh)));
+        let remote_hosts = Arc::new(RemoteHosts::new(crate::ssh_connector()));
         Self::with_remote_hosts(tools, remote_hosts, cx)
     }
 

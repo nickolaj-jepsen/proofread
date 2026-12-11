@@ -16,7 +16,6 @@ serde_json = "1"
 [dev-dependencies]
 git2 = { workspace = true }
 proofread-remote = { path = "../proofread-remote" }
-serde_json = "1"
 tempfile = "3.27"
 
 [lints]

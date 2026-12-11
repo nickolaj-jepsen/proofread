@@ -591,7 +591,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> Self {
         let remote_hosts = std::sync::Arc::new(proofread_remote_client::RemoteHosts::new(
-            std::sync::Arc::new(proofread_remote_client::SshConnector::from_environment()),
+            crate::ssh_connector(),
         ));
         Self::with_sources_and_state(sources, None, None, remote_hosts, window, cx)
     }

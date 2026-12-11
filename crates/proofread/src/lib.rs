@@ -629,7 +629,7 @@ pub fn open_without_state_directory(sources: ExtensionSources, cx: &mut App) -> 
 }
 
 /// The product's way to other hosts: the system's `ssh`.
-fn ssh_connector() -> Arc<dyn Connector> {
+pub(crate) fn ssh_connector() -> Arc<dyn Connector> {
     Arc::new(SshConnector::from_environment())
 }
 

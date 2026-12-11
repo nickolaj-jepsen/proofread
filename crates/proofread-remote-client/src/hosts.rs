@@ -8,7 +8,7 @@ use std::time::Instant;
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
-    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
+    FileHistoryPath, HistoryPage, NavigationCatalog, Problem, RemoteAddress,
     RepositoryOpen,
 };
 use proofread_remote_protocol::{
@@ -144,18 +144,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::nearby` of `path` on `alias`; none when the host
-    /// cannot be asked.
-    pub fn nearby(&self, alias: &Alias, path: &Path) -> Option<Nearby> {
-        let request = Request::Nearby {
-            path: path.to_path_buf(),
-        };
-        match self.call(alias, request) {
-            Ok(Answer::Nearby(nearby)) => nearby,
-            _ => None,
-        }
-    }
-
     /// `proofread_git::read_navigation` on `alias`.
     pub fn read_navigation(
         &self,
@@ -226,23 +214,6 @@ impl RemoteHosts {
         };
         match self.call(alias, request)? {
             Answer::FileHistory(page) => page,
-            other => Err(unexpected(alias, other)),
-        }
-    }
-
-    /// `proofread_git::pin_revision` on `alias`.
-    pub fn pin_revision(
-        &self,
-        alias: &Alias,
-        path: &Path,
-        revision: &str,
-    ) -> Result<PinnedRevision, Problem> {
-        let request = Request::PinRevision {
-            path: path.to_path_buf(),
-            revision: revision.to_owned(),
-        };
-        match self.call(alias, request)? {
-            Answer::Pinned(pinned) => pinned,
             other => Err(unexpected(alias, other)),
         }
     }
