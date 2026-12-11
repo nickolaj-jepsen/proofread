@@ -476,15 +476,12 @@ mod tests {
                     );
                 }
             }
-            // A pill's icon is the lane colour on the lane's tint. The tint
-            // darkens the surface the icon sits on, so on the selected fill
-            // (already near the lane's own 3:1) some lanes reach only the
-            // looser floor; darkening those lanes belongs with the lane colours.
+            // A pill's icon is the lane colour on the lane's tint.
             for (state, fill, floor) in [
                 ("plain", plain, 3.),
                 ("hover", hover, 3.),
                 ("range", range, 3.),
-                ("selected", selected, MIN_SELECTED_PILL_ICON_CONTRAST),
+                ("selected", selected, 3.),
             ] {
                 for lane in theme["proofread"]["graph_lanes"].as_array().unwrap() {
                     let lane_text = lane.as_str().unwrap();
@@ -500,10 +497,6 @@ mod tests {
             }
         }
     }
-
-    /// What the pill icon keeps on the selected row's tint, below the 3:1 of
-    /// the other rows: the lowest lane reads 2.59 in dark today.
-    const MIN_SELECTED_PILL_ICON_CONTRAST: f64 = 2.5;
 
     #[gpui_kit::test]
     fn the_selected_row_keeps_the_fill_the_theme_file_names_in_light_and_dark(

@@ -122,10 +122,10 @@
         "graph_lanes": [
           "#205EA6",
           "#5E409D",
-          "#BC5215",
+          "#AA4A13",
           "#1C6C66",
           "#A02F6F",
-          "#8E6B01"
+          "#846301"
         ]
       },
       "highlight": {
@@ -387,10 +387,10 @@
         "warning_text": "#D0A215",
         "current_line": "#403619",
         "graph_lanes": [
-          "#66A0C8",
+          "#6EA5CB",
           "#A699D0",
-          "#DA702C",
-          "#3AA99F",
+          "#E18A53",
+          "#3BADA3",
           "#E47DA8",
           "#D0A215"
         ]
