@@ -1279,7 +1279,12 @@ impl ReviewDetail {
     /// the plugin work for the comparison stay. Returns `false`, changing
     /// nothing, when `updated` is not the comparison on screen with that file,
     /// for the caller to [`Self::show`] it instead.
-    pub fn fill_file(&mut self, updated: &Comparison, file: &FileId, cx: &mut Context<Self>) -> bool {
+    pub fn fill_file(
+        &mut self,
+        updated: &Comparison,
+        file: &FileId,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let same = self.comparison.as_ref().is_some_and(|current| {
             current.id() == updated.id() && current.files().len() == updated.files().len()
         });
@@ -2785,15 +2790,17 @@ fn file_header(
             let detail = detail.clone();
             header = header.child(
                 div().child(
-                    Button::new(ElementId::Name(format!("proofread-file-retry/{path}").into()))
-                        .xsmall()
-                        .outline()
-                        .label("Retry")
-                        .accessibility_label(format!("Read {path} again"))
-                        .on_click(move |_, _, cx| {
-                            let file = file.clone();
-                            detail.update(cx, |_, cx| cx.emit(DetailEvent::RetryRead(file)));
-                        }),
+                    Button::new(ElementId::Name(
+                        format!("proofread-file-retry/{path}").into(),
+                    ))
+                    .xsmall()
+                    .outline()
+                    .label("Retry")
+                    .accessibility_label(format!("Read {path} again"))
+                    .on_click(move |_, _, cx| {
+                        let file = file.clone();
+                        detail.update(cx, |_, cx| cx.emit(DetailEvent::RetryRead(file)));
+                    }),
                 ),
             );
         }

@@ -322,16 +322,26 @@ mod tests {
         let left = ComparisonId::new("c/2");
         for comparison in [&shown, &left] {
             sides.failed.insert(
-                (comparison.clone(), FileId::new("b.txt"), ReviewSide::Modified),
+                (
+                    comparison.clone(),
+                    FileId::new("b.txt"),
+                    ReviewSide::Modified,
+                ),
                 "Can't reach test: the link dropped.".to_owned(),
             );
         }
         sides.keep_only(Some(&shown));
         let notes = sides.notes();
-        assert_eq!(notes.len(), 1, "only the comparison on screen keeps its failure");
+        assert_eq!(
+            notes.len(),
+            1,
+            "only the comparison on screen keeps its failure"
+        );
         assert_eq!(
             notes.get(&(shown, FileId::new("b.txt"))),
-            Some(&FileNote::Failed("Can't reach test: the link dropped.".to_owned()))
+            Some(&FileNote::Failed(
+                "Can't reach test: the link dropped.".to_owned()
+            ))
         );
     }
 }

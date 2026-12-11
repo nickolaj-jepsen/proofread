@@ -1079,7 +1079,10 @@ impl Proofread {
             .repositories()
             .iter()
             .find(|entry| entry.host() == Some(alias.as_str()) && entry.path() == remote.path())
-            .map_or_else(|| format!("ssh://{alias}/"), |entry| entry.repository().to_owned());
+            .map_or_else(
+                || format!("ssh://{alias}/"),
+                |entry| entry.repository().to_owned(),
+            );
         SavedWorktree::new(repository, remote.path().to_path_buf()).on_host(alias)
     }
 
@@ -6516,8 +6519,14 @@ mod retry_tests {
     #[test]
     fn retry_under_a_failed_checkout_of_a_pull_request_opens_the_checkout_again() {
         assert!(!retries_the_resume(true, true, true));
-        assert!(retries_the_resume(true, true, false), "the forge is asked again");
-        assert!(retries_the_resume(true, false, true), "a branch review reopens it");
+        assert!(
+            retries_the_resume(true, true, false),
+            "the forge is asked again"
+        );
+        assert!(
+            retries_the_resume(true, false, true),
+            "a branch review reopens it"
+        );
         assert!(!retries_the_resume(false, false, true));
     }
 }

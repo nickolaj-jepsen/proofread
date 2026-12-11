@@ -1652,7 +1652,10 @@ fn a_side_that_cannot_be_read_says_why_and_is_read_on_retry(cx: &mut TestAppCont
     );
     cx.update_window(handle, |_, window, _| {
         let said = label_of(window, "proofread-file-reading/b.txt").unwrap_or_default();
-        assert!(said.contains("test"), "it says why, naming the host: {said}");
+        assert!(
+            said.contains("test"),
+            "it says why, naming the host: {said}"
+        );
     })
     .expect("read the window");
 
@@ -1744,15 +1747,17 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
     wait_for_change(cx, &file, &before);
     cx.run_until_parked();
     let saved = std::fs::read_to_string(&file).expect("the saved workspace");
-    assert_ne!(saved, before, "the workspace was written while the host was down");
+    assert_ne!(
+        saved, before,
+        "the workspace was written while the host was down"
+    );
 
     let mut online = cx.new_app();
     let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
     let handle = restart_remote(&mut online, &state, connector);
     assert!(
         settle_until(&mut online, handle, |window| {
-            window.try_find("proofread-branch-review").is_some()
-                && shows(window, "Findings · 1")
+            window.try_find("proofread-branch-review").is_some() && shows(window, "Findings · 1")
         }),
         "the review chosen while the host was down is open again: {saved}"
     );
@@ -1806,7 +1811,9 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
     assert!(
         settle_until(&mut offline, handle, |window| {
             label_of(window, "proofread-repository-unusable").is_some_and(|said| {
-                said.starts_with("ssh://test/remote-only/repo could not be opened: Can't reach test")
+                said.starts_with(
+                    "ssh://test/remote-only/repo could not be opened: Can't reach test",
+                )
             })
         }),
         "the history: {:?}",

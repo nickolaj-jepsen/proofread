@@ -427,6 +427,9 @@ mod read_tests {
             waiting.read_for(Some(&second)).is_none(),
             "the same path on another host is another repository"
         );
-        assert!(waiting.read_for(None).is_none(), "nothing open, nothing known");
+        assert!(
+            waiting.read_for(None).is_none(),
+            "nothing open, nothing known"
+        );
     }
 }

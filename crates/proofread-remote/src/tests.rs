@@ -400,7 +400,11 @@ fn a_side_named_by_its_object_is_read_alone_without_reading_the_review_again() {
         panic!("the object reads: {:?}", answers[&1]);
     };
     assert_eq!(content.as_text(), Some("b\n"));
-    assert!(matches!(answers[&2], Answer::Side(Err(_))), "{:?}", answers[&2]);
+    assert!(
+        matches!(answers[&2], Answer::Side(Err(_))),
+        "{:?}",
+        answers[&2]
+    );
     assert!(
         matches!(answers[&3], Answer::Side(Err(_))),
         "without its object the review is read, and this one cannot be: {:?}",
