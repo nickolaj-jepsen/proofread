@@ -861,11 +861,8 @@ fn subject_is_cut(
     window: &Window,
 ) -> bool {
     let rem = window.rem_size();
-    // The row's padding and border, the gap after the graph, the gutter, and
-    // the scrollbar's lane.
-    let around = rem * (4. / 12. + 10. / 12. + 0.5 + 1.)
-        + rem * LANE_WIDTH_REMS * gutter_lanes as f32
-        + px(2.); // house-lint: allow raw-px the row's two border pixels
+    // The row's padding, the gap after the graph, the gutter, and the scrollbar's lane.
+    let around = rem * (4. / 12. + 10. / 12. + 0.5 + 1. + LANE_WIDTH_REMS * gutter_lanes as f32);
     let room = hints.column - around;
     let style = window.text_style();
     let text: gpui_kit::SharedString = entry.subject().replace('\n', " ").into();
@@ -1024,19 +1021,9 @@ pub fn commit_row(
         // Four states, each its own fill in both themes: hover is the faint
         // grey, the selection a warm tint, and a range's other rows the same
         // tint at about half strength, so the range's end, the commit on
-        // screen, still reads as the active row. The keyboard's place is a
-        // one-pixel inset in the focus role on the selected row while the list
-        // holds the keys, reserved on every row so taking the keys moves
-        // nothing.
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
+        // screen, still reads as the active row.
         .text_color(theme.foreground)
-        .when(selected || menu_target, |this| {
-            this.bg(theme.list_active)
-                .when(list_has_keyboard || menu_target, |this| {
-                    this.border_color(theme.ring)
-                })
-        })
+        .when(selected || menu_target, |this| this.bg(theme.list_active))
         .when(
             (in_range || previewed) && !selected && !menu_target,
             |this| this.bg(look.range_fill),
@@ -1048,6 +1035,17 @@ pub fn commit_row(
         .relative()
         .when(pulse, |this| {
             this.child(reveal_pulse(theme.ring, &id, cx.reduce_motion()))
+        })
+        // Paint the ring behind the graph without insetting its canvas: the
+        // lane strokes must reach the next row even while this row has focus.
+        .when(menu_target || (selected && list_has_keyboard), |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(theme.ring),
+            )
         })
         .child(cell)
         .child(

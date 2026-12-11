@@ -2703,6 +2703,14 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
     });
 
     cx.update_window(handle, |_, window, _| {
+        // The graph uses the whole row height: a focus border must not leave
+        // a seam between the lanes of successive commits.
+        for oid in [merge, released] {
+            let id = proofread_git_comparison(&oid);
+            let row = window.find(history_identity::commit_row(&id)).bounds();
+            let cell = window.find(history_identity::graph_cell(&id)).bounds();
+            assert_eq!((cell.top(), cell.bottom()), (row.top(), row.bottom()));
+        }
         // The merge's row is on two lanes because its commit really has two
         // parents: the graph is the rows, not a picture beside a linear list.
         assert_eq!(
