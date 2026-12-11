@@ -20,3 +20,4 @@ pub use connection::{Connection, Deadlines};
 pub use connector::{Channel, Connector, SshConnector};
 pub use hosts::RemoteHosts;
 pub use location::{AddressProblem, Alias, RemoteLocation};
+pub use proofread_remote_protocol::{ReviewSide, SideReview};

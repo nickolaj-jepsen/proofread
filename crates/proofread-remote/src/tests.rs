@@ -215,7 +215,7 @@ fn a_history_request_answers_while_a_slow_branch_comparison_is_in_progress() {
                 .ok();
             Answer::Refused("released".to_owned())
         }
-        other => answer(other),
+        other => answer(other, CONTENT_BUDGET),
     };
     let (helper_input, mut app_output) = io::pipe().expect("a pipe");
     let (app_input, helper_output) = io::pipe().expect("a pipe");
@@ -274,4 +274,74 @@ fn an_answer_over_the_frame_bound_is_refused_for_its_request_alone() {
         panic!("expected a refusal, got {:?}", frame.answer);
     };
     assert!(reason.contains("larger than"), "{reason}");
+}
+
+#[test]
+fn a_side_past_the_budget_is_read_by_itself_and_an_unknown_file_is_a_problem() {
+    let (_dir, path, oid) = repository(&[
+        ("a.txt".to_owned(), "a\n".to_owned()),
+        ("b.txt".to_owned(), "b\n".to_owned()),
+    ]);
+    // One side fits the budget; the other is left to be read when opened.
+    let mut input = line(&Hello::current());
+    let review = SideReview::Commit {
+        oid: oid.clone(),
+        base: ComparisonBase::FirstParent,
+    };
+    let full = proofread_git::read_commit_based(&path, &oid, &ComparisonBase::FirstParent)
+        .expect("the commit reads");
+    let later = full.comparison().files()[1].id().clone();
+    let ask = |id, file: FileId| {
+        line(&RequestFrame {
+            id,
+            request: Request::ReadSide {
+                path: path.clone(),
+                review: review.clone(),
+                file,
+                side: ReviewSide::Modified,
+            },
+        })
+    };
+    input.extend(line(&RequestFrame {
+        id: 1,
+        request: Request::ReadCommitBased {
+            path: path.clone(),
+            oid,
+            base: ComparisonBase::FirstParent,
+        },
+    }));
+    input.extend(ask(2, later.clone()));
+    input.extend(ask(3, FileId::new("not-a-file")));
+    let mut output = Vec::new();
+    serve_with_budget(input.as_slice(), &mut output, 20).expect("served");
+    let mut reader = output.as_slice();
+    let _: Hello = read_frame(&mut reader).expect("hello").expect("a hello");
+    let mut answers = HashMap::new();
+    while let Some(AnswerFrame { id, answer }) = read_frame(&mut reader).expect("readable") {
+        answers.insert(id, answer);
+    }
+    let Answer::CommitReview(Ok(listed)) = &answers[&1] else {
+        panic!("the review opens: {:?}", answers[&1]);
+    };
+    let side = listed.comparison().files()[1]
+        .modified()
+        .version()
+        .expect("present")
+        .content()
+        .as_unloaded()
+        .expect("past the budget")
+        .later()
+        .expect("to be read when opened")
+        .path()
+        .to_owned();
+    assert_eq!(side, later.as_str(), "it names the file to ask for");
+    let Answer::Side(Ok(content)) = &answers[&2] else {
+        panic!("the side reads: {:?}", answers[&2]);
+    };
+    assert_eq!(content.as_text(), Some("b\n"));
+    assert!(
+        matches!(answers[&3], Answer::Side(Err(_))),
+        "{:?}",
+        answers[&3]
+    );
 }

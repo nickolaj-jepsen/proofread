@@ -18,7 +18,7 @@
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::PathBuf;
 
-use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
@@ -171,6 +171,47 @@ pub enum Request {
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
     },
+    /// One side of one file of a commit or branch review, read again by
+    /// itself: a review's answer leaves the sides past the helper's budget
+    /// unloaded, and this is how one is read when its file is opened.
+    ReadSide {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The review the file belongs to, as it was asked for.
+        review: SideReview,
+        /// The file, by its identity in that review's comparison.
+        file: FileId,
+        /// Which side of the file.
+        side: ReviewSide,
+    },
+}
+
+/// The review a [`Request::ReadSide`] reads a side of: the same arguments the
+/// review was read with, so the side is the one that review left unloaded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SideReview {
+    /// A commit against a baseline.
+    Commit {
+        /// The full commit id.
+        oid: String,
+        /// The baseline the commit is compared with.
+        base: ComparisonBase,
+    },
+    /// A branch comparison.
+    Branch {
+        /// The two revisions and the mode.
+        request: BranchRequest,
+    },
+}
+
+/// Which side of a file [`Request::ReadSide`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReviewSide {
+    /// The side the comparison is read from.
+    Original,
+    /// The side the comparison is read to.
+    Modified,
 }
 
 /// The helper's answer to one [`Request`].
@@ -199,6 +240,9 @@ pub enum Answer {
     Branch(Result<BranchComparison, Problem>),
     /// The answer to [`Request::ReadRemotes`].
     Remotes(Vec<RemoteAddress>),
+    /// The answer to [`Request::ReadSide`]: the side's content, within the
+    /// bounds every content is read under.
+    Side(Result<Content, Problem>),
     /// The helper could not read the request, and says why.
     Refused(String),
 }

@@ -15,12 +15,16 @@
 //! to read does locally.
 
 use std::io::{self, BufReader, Read, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
-use proofread_comparison::{ChangedFile, Comparison, Content, FileSide};
+use proofread_comparison::{
+    ChangedFile, Comparison, Content, FileId, FileSide, ReadLater, UnloadedContent,
+};
+use proofread_git::Problem;
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, Hello, MAX_FRAME_BYTES, Request, RequestFrame,
-    RequestId, encode_frame, read_frame, read_line, write_frame,
+    RequestId, ReviewSide, SideReview, encode_frame, read_frame, read_line, write_frame,
 };
 
 /// The most loaded content, in encoded bytes, one review's answer carries.
@@ -35,7 +39,18 @@ pub const CONTENT_BUDGET: usize = MAX_FRAME_BYTES / 2;
 /// an error naming both. A line that is not a request but carries an id is
 /// answered with [`Answer::Refused`]; one with no id ends the connection.
 pub fn serve(input: impl Read, output: impl Write + Send) -> io::Result<()> {
-    serve_with(input, output, &answer)
+    serve_with_budget(input, output, CONTENT_BUDGET)
+}
+
+/// [`serve`], keeping a review's loaded content up to `budget` encoded bytes
+/// instead of [`CONTENT_BUDGET`]: a test sees the sides past it without
+/// writing megabytes.
+pub fn serve_with_budget(
+    input: impl Read,
+    output: impl Write + Send,
+    budget: usize,
+) -> io::Result<()> {
+    serve_with(input, output, &move |request| answer(request, budget))
 }
 
 /// [`serve`], answering each request with `answer`.
@@ -87,7 +102,7 @@ fn serve_with(
 }
 
 /// Run one request's read.
-fn answer(request: Request) -> Answer {
+fn answer(request: Request, budget: usize) -> Answer {
     match request {
         Request::Open { path } => Answer::Open(proofread_git::open(&path)),
         Request::ReadHistoryAt {
@@ -110,7 +125,7 @@ fn answer(request: Request) -> Answer {
         }
         Request::ReadCommitBased { path, oid, base } => Answer::CommitReview(
             proofread_git::read_commit_based(&path, &oid, &base).map(|review| {
-                let comparison = within_budget(review.comparison(), CONTENT_BUDGET);
+                let comparison = within_budget(review.comparison(), budget);
                 review.with_comparison(comparison)
             }),
         ),
@@ -133,14 +148,48 @@ fn answer(request: Request) -> Answer {
         }
         Request::ReadBranchComparison { path, request } => Answer::Branch(
             proofread_git::read_branch_comparison(&path, &request).map(|branch| {
-                let comparison = within_budget(branch.comparison(), CONTENT_BUDGET);
+                let comparison = within_budget(branch.comparison(), budget);
                 branch.with_comparison(comparison)
             }),
         ),
         Request::ReadRemotes { path } => Answer::Remotes(proofread_git::read_remotes(&path)),
+        Request::ReadSide {
+            path,
+            review,
+            file,
+            side,
+        } => Answer::Side(read_side(&path, &review, &file, side)),
         // A request a newer protocol declares and this helper does not answer.
         _ => Answer::Refused("The helper on this host cannot answer this request.".to_owned()),
     }
+}
+
+/// One side of one file, read again by itself: the review is read as the app
+/// read it, and the side is taken from its comparison.
+fn read_side(
+    path: &Path,
+    review: &SideReview,
+    file: &FileId,
+    side: ReviewSide,
+) -> Result<Content, Problem> {
+    let comparison = match review {
+        SideReview::Commit { oid, base } => proofread_git::read_commit_based(path, oid, base)?
+            .comparison()
+            .clone(),
+        SideReview::Branch { request } => proofread_git::read_branch_comparison(path, request)?
+            .comparison()
+            .clone(),
+    };
+    let changed = comparison
+        .file(file)
+        .ok_or_else(|| Problem::new("That file is not in the review."))?;
+    let side = match side {
+        ReviewSide::Original => changed.original(),
+        ReviewSide::Modified => changed.modified(),
+    };
+    side.version()
+        .map(|version| version.content().clone())
+        .ok_or_else(|| Problem::new("That file has no such side."))
 }
 
 /// `comparison` with loaded content kept, in file order, until it would carry
@@ -150,7 +199,7 @@ fn answer(request: Request) -> Answer {
 fn within_budget(comparison: &Comparison, budget: usize) -> Comparison {
     let mut spent = 0usize;
     let mut unloaded_any = false;
-    let mut fit = |side: &FileSide| -> Option<Content> {
+    let mut fit = |file_id: &FileId, side: &FileSide| -> Option<Content> {
         let content = side.version()?.content();
         if matches!(content, Content::Unloaded(_)) {
             return None;
@@ -161,17 +210,18 @@ fn within_budget(comparison: &Comparison, budget: usize) -> Comparison {
             return None;
         }
         unloaded_any = true;
-        Some(Content::unloaded_unknown_size(
-            content.media_type(),
-            content.schema(),
+        // Left to be read when its file is opened: `ReadSide` answers it.
+        Some(Content::Unloaded(
+            UnloadedContent::unknown_size(content.media_type(), content.schema())
+                .read_later(ReadLater::new(file_id.as_str(), None)),
         ))
     };
     let files: Vec<ChangedFile> = comparison
         .files()
         .iter()
         .map(|file| {
-            let original = fit(file.original());
-            let modified = fit(file.modified());
+            let original = fit(file.id(), file.original());
+            let modified = fit(file.id(), file.modified());
             if original.is_none() && modified.is_none() {
                 file.clone()
             } else {

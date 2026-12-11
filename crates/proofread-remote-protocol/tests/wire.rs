@@ -16,8 +16,8 @@ use proofread_git::{
     RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
-    Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, encode_frame,
-    read_frame, write_frame,
+    Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, ReviewSide,
+    SideReview, encode_frame, read_frame, write_frame,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -292,7 +292,46 @@ fn every_request_crosses_unchanged() {
             BranchComparisonMode::TipToTip,
         ),
     });
-    request_trips(Request::ReadRemotes { path });
+    request_trips(Request::ReadRemotes { path: path.clone() });
+    for (review, side) in [
+        (
+            SideReview::Commit {
+                oid: OID.to_owned(),
+                base: ComparisonBase::FirstParent,
+            },
+            ReviewSide::Original,
+        ),
+        (
+            SideReview::Branch {
+                request: BranchRequest::new(
+                    PinnedRevision::new("main", PARENT),
+                    PinnedRevision::new("topic", OID),
+                    BranchComparisonMode::MergeBase,
+                ),
+            },
+            ReviewSide::Modified,
+        ),
+    ] {
+        request_trips(Request::ReadSide {
+            path: path.clone(),
+            review,
+            file: FileId::new("src/a \"b\".rs"),
+            side,
+        });
+    }
+}
+
+#[test]
+fn a_side_answer_crosses_unchanged_and_one_over_the_bound_is_refused() {
+    answer_trips(Answer::Side(Ok(Content::text("text\n"))));
+    answer_trips(Answer::Side(Err(Problem::new(
+        "That file is not in the review.",
+    ))));
+    let over = "x".repeat(MAX_TEXT_SIDE_BYTES + 1);
+    let error = answer_is_refused(Answer::Side(Ok(Content::text("x"))), |frame| {
+        frame["answer"]["Side"]["Ok"]["Text"] = json!(over);
+    });
+    assert!(!error.is_empty(), "a side over the bound is refused");
 }
 
 #[test]

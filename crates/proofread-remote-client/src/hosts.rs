@@ -5,13 +5,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
     FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
     RepositoryOpen,
 };
-use proofread_remote_protocol::{Answer, Request};
+use proofread_remote_protocol::{Answer, Request, ReviewSide, SideReview};
 
 use crate::connection::CallFailure;
 use crate::{Alias, Connection, Connector, Deadlines};
@@ -268,6 +268,28 @@ impl RemoteHosts {
         };
         match self.call(alias, request)? {
             Answer::Remotes(remotes) => Ok(remotes),
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// One side of one file of a review, which the review's own answer left
+    /// unloaded because it was past the helper's budget.
+    pub fn read_side(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        review: &SideReview,
+        file: &FileId,
+        side: ReviewSide,
+    ) -> Result<Content, Problem> {
+        let request = Request::ReadSide {
+            path: path.to_path_buf(),
+            review: review.clone(),
+            file: file.clone(),
+            side,
+        };
+        match self.call(alias, request)? {
+            Answer::Side(content) => content,
             other => Err(unexpected(alias, other)),
         }
     }
