@@ -507,7 +507,7 @@ pub(crate) fn comparison_menu(
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     Popover::new("proofread-branch-comparison-popover")
-        .anchor(gpui_kit::Anchor::TopRight)
+        .anchor(gpui_kit::Anchor::TopLeft)
         .trigger(
             Button::new("proofread-branch-comparison")
                 .xsmall()
