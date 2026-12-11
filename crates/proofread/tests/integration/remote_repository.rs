@@ -350,6 +350,73 @@ fn a_remote_repository_named_on_the_command_line_shows_its_history(cx: &mut Test
     );
 }
 
+/// Read the id of a tip on the helper's disk, to identify its row in the window.
+fn remote_row(repo: &Path, revision: &str) -> String {
+    let oid = git2::Repository::open(repo)
+        .expect("the helper's repo")
+        .revparse_single(revision)
+        .expect("the revision")
+        .id();
+    format!(
+        "proofread-commit-row/{}",
+        proofread_git::commit_comparison_id(&oid.to_string())
+    )
+}
+
+#[gpui_kit::test]
+fn hiding_a_remote_ref_changes_its_history_and_a_remote_range_is_reviewable(
+    cx: &mut TestAppContext,
+) {
+    let root = remote_folder(&["Begin the notes", "Second note", "Third note"]);
+    let repo = root.path().join("repo");
+    branch_with_commit(&repo, "topic", "extra.txt", "branch only\n");
+    let state = TempDir::new().expect("state folder");
+    let handle = opened(cx, &state, &root, "Add extra.txt");
+    let topic = remote_row(&repo, "topic");
+    let main = remote_row(&repo, "main");
+    let parent = remote_row(&repo, "main^");
+    cx.update_window(handle, |_, window, cx| {
+        support::show_sidebar(window, cx);
+        window.hover("proofread-sidebar-ref/refs/heads/topic", cx);
+        window.render_frame(cx);
+    })
+    .expect("reveal the branch's eye");
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    assert!(
+        settle_until(cx, handle, |window| window.try_find(main.clone()).is_some()
+            && window.try_find(topic.clone()).is_none()),
+        "the helper excludes only the hidden branch's commit"
+    );
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
+    assert!(
+        settle_until(cx, handle, |window| window
+            .try_find(topic.clone())
+            .is_some()),
+        "showing the branch restores its tip"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click(main.clone(), cx);
+        window.click_with_modifiers(parent.clone(), gpui_kit::Modifiers::shift(), cx);
+    })
+    .expect("select the two newest main commits");
+    assert!(
+        settle_until(cx, handle, |window| window
+            .try_find("proofread-range-review")
+            .is_some_and(|button| button.disabled() != Some(true))
+            && window.try_find("proofread-range-totals").is_some()),
+        "the helper finds the holding branch and reads the combined diff"
+    );
+    click(cx, handle, "proofread-range-review");
+    assert!(
+        settle_until(cx, handle, |window| window
+            .try_find("proofread-branch-review")
+            .is_some()
+            && label_of(window, "proofread-file-indicator").as_deref()
+                == Some("File 1 of 1")),
+        "the pinned remote range opens"
+    );
+}
+
 /// Open the window as the next run does: no repository named, the same state
 /// folder, the helper reached through `connector`.
 fn restart_remote(
@@ -470,6 +537,46 @@ fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &m
     assert!(
         saved.contains("ssh://test/remote-only/repo/.git"),
         "the repository is saved under its host: {saved}"
+    );
+}
+
+#[gpui_kit::test]
+fn new_since_reopens_the_remote_review_with_its_finding(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    let repo = root.path().join("repo");
+    branch_with_commit(&repo, "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("state folder");
+    let handle = opened(cx, &state, &root, "Begin the notes");
+    review_topic(cx, handle, "Explain the original change");
+    assert!(settle_until(cx, handle, |window| shows(
+        window,
+        "Findings · 1"
+    )));
+    click(cx, handle, "proofread-titlebar-repository");
+    assert!(settle_until(cx, handle, |window| window
+        .try_find("proofread-branch-review")
+        .is_none()));
+    extend_branch(&repo, "topic", "more.txt", "new work\n");
+    let mut next = cx.new_app();
+    let handle = opened(&mut next, &state, &root, "Add more.txt");
+    next.update_window(handle, |_, window, cx| support::show_sidebar(window, cx))
+        .expect("show the branch");
+    let badge = "proofread-sidebar-new/refs/heads/topic";
+    assert!(
+        settle_until(&mut next, handle, |window| label_of(window, badge)
+            .as_deref()
+            == Some("1 new")),
+        "the helper counts new work on topic"
+    );
+    click(&mut next, handle, badge);
+    assert!(
+        settle_until(&mut next, handle, |window| window
+            .try_find("proofread-review-scope/new")
+            .is_some_and(|scope| scope.checked() == Some(true))
+            && shows(window, "Findings · 1")
+            && label_of(window, "proofread-file-indicator").as_deref()
+                == Some("File 1 of 1")),
+        "the scope reopens the existing remote review, showing only the new file without losing its finding"
     );
 }
 
@@ -829,6 +936,20 @@ fn check_out_is_not_offered_for_a_remote_repository(cx: &mut TestAppContext) {
         );
     })
     .expect("ask for a check out");
+    cx.update_window(handle, |_, window, cx| {
+        support::show_sidebar(window, cx);
+        window.right_click("proofread-sidebar-ref/refs/heads/topic", cx);
+    })
+    .expect("open the branch menu");
+    assert!(
+        settle_until(cx, handle, |window| label_of(
+            window,
+            "proofread-review-reason/command/check-out"
+        )
+        .as_deref()
+            == Some("Check out isn't available for remote repositories yet.")),
+        "the sidebar does not offer a write on the host either"
+    );
 }
 
 #[gpui_kit::test]
