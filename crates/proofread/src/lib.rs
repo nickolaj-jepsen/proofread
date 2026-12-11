@@ -102,6 +102,9 @@ gpui_kit::actions!(
         SelectNextCommit,
         /// Open the Review menu of the selected commit in the history.
         OpenReviewMenu,
+        /// Review the history's selected range of commits, or, without one,
+        /// open the selected commit's Review menu.
+        ReviewSelection,
         /// Extend the history's range of commits to the previous row.
         ExtendRangeUp,
         /// Extend the history's range of commits to the next row.
@@ -379,8 +382,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-down", ExtendRangeDown, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("escape", ClearRange, Some(HISTORY_KEY_CONTEXT)),
         // The keyboard's way to a context menu is the menu key and Shift+F10;
-        // Enter on a row opens the same menu, since a plain click only shows.
-        KeyBinding::new("enter", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
+        // Enter on a row opens the same menu, since a plain click only shows,
+        // and on a range reviews it, as the range's summary offers.
+        KeyBinding::new("enter", ReviewSelection, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("shift-f10", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("menu", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
         // The diff's single keys stand only where no text field has the keyboard:

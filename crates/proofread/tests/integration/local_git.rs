@@ -5080,34 +5080,80 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
             .is_some_and(|button| button.disabled() != Some(true))
     });
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(
-            range_label(window, "proofread-range-review").as_deref(),
-            Some(format!("Review these 3 commits {}..{}", short(&one), short(&three)).as_str())
+        // The main area sums the range up in place of one commit's header:
+        // what the review will be called, its commits, and the button that
+        // starts it, at the header's trailing edge.
+        assert!(
+            window.try_find("proofread-commit-subject").is_none(),
+            "the range's summary replaces the commit's header"
         );
-        // The preview stays on the row the selection ends on.
         assert_eq!(
-            window.find("proofread-commit-subject").label(),
-            Some("Add one")
+            range_label(window, "proofread-range-title").as_deref(),
+            Some("3 commits on main")
         );
-        // The commit's Review menu leads with the same item.
-        window.click("proofread-review-menu", cx);
-        window.render_frame(cx);
-        assert_eq!(
-            window
-                .find("proofread-review-preset/range")
-                .label()
-                .map(str::to_owned),
-            Some(format!(
-                "Review these 3 commits {}..{}",
+        let detail = range_label(window, "proofread-range-detail").expect("the summary's detail");
+        assert!(
+            detail.starts_with(&format!(
+                "{} \u{2013} {} \u{b7} by Ada Lovelace",
                 short(&one),
                 short(&three)
-            ))
+            )),
+            "{detail}"
+        );
+        for oid in [&one, &two, &three] {
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::Name(
+                        format!("proofread-range-commit-{}", short(oid)).into()
+                    ))
+                    .is_some(),
+                "the summary lists {}",
+                short(oid)
+            );
+        }
+        assert_eq!(
+            range_label(window, "proofread-range-review").as_deref(),
+            Some("Review 3 commits")
+        );
+        let summary = window.find("proofread-range-summary").bounds();
+        let button = window.find("proofread-range-review").bounds();
+        assert!(
+            summary.contains(&button.origin) && summary.contains(&button.bottom_right()),
+            "the button is in the summary: {button:?} in {summary:?}"
+        );
+        assert!(
+            button.right() > summary.right() - button.size.width * 2.,
+            "the button sits at the summary's trailing edge"
+        );
+        // The list's footer only says what is selected and how to leave it.
+        assert_eq!(
+            range_label(window, "proofread-range-status").as_deref(),
+            Some("3 selected \u{b7} Esc clears")
+        );
+        // The row's Review menu leads with the same item.
+        window.press("shift-f10", cx);
+    })
+    .expect("open the row's menu");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-review-preset/range").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-review-preset/range").label(),
+            Some("Review 3 commits")
         );
         window.press("escape", cx);
         window.render_frame(cx);
-        window.click("proofread-range-review", cx);
+        // Enter in the list starts the range's review.
+        window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
+        window.render_frame(cx);
+        assert!(
+            range_label(window, "proofread-range-status").is_some(),
+            "the range outlives its menu"
+        );
+        window.press("enter", cx);
     })
-    .expect("review the range from the footer");
+    .expect("review the range with Enter");
 
     let title = "3 commits on main".to_owned();
     settle_until(cx, handle, |window, _| {
@@ -5362,23 +5408,75 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
     })
     .expect("select across the merge");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-range-review").is_some()
+        window.try_find("proofread-range-summary").is_some()
+    });
+    let (warning, background) = cx.update(|cx| {
+        let theme = gpui_kit::component::Theme::global(cx);
+        (theme.warning, theme.background)
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-range-review").disabled(),
-            Some(true),
+        assert!(
+            window.try_find("proofread-range-review").is_none(),
             "the side branch is not on the merge's line of first parents"
         );
         let reason = range_label(window, "proofread-range-reason").expect("the reason");
-        assert_eq!(
-            reason,
-            format!(
-                "{} is not on {}'s line of first parents",
-                short(&merged.side_side),
+        assert!(
+            reason.contains(&format!(
+                "came in through the merge {}",
                 short(&merged.merge)
-            )
+            )) && reason.contains(&short(&merged.side_side)),
+            "the reason speaks of the rows: {reason}"
+        );
+        assert!(!reason.contains("first parent"), "no jargon: {reason}");
+        assert_eq!(
+            range_label(window, "proofread-range-fix").as_deref(),
+            Some("Select the merge\u{2019}s line")
+        );
+        // The summary is in a warning tone.
+        let summary = window.find("proofread-range-summary").bounds();
+        let tone = support::painted::own_fill_of(window, summary, 1.)
+            .expect("the summary paints a tone of its own");
+        assert!(
+            support::painted::oklab_distance(tone, background) >= 0.02
+                && support::painted::oklab_distance(tone, warning)
+                    < support::painted::oklab_distance(background, warning),
+            "the summary's fill {tone:?} is not a warning tone"
+        );
+        // Only the rows on the merge's own line keep the range's tint.
+        let row = |oid: &git2::Oid| window.find(range_row(oid)).bounds();
+        assert!(
+            support::painted::own_fill_of(window, row(&merged.merge), 1.).is_some(),
+            "the merge's row is on its own line"
+        );
+        assert!(
+            support::painted::own_fill_of(window, row(&merged.main_side), 1.).is_some(),
+            "the merge's first side is on its line"
+        );
+        assert!(
+            support::painted::own_fill_of(window, row(&merged.docs_side), 1.).is_none(),
+            "the docs side is not on the merge's line, yet its row is tinted"
         );
     })
     .expect("the unavailable range");
+
+    // The fix selects the merge's line down to its first side, the deepest
+    // row there with a parent: a range that can be reviewed.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-range-fix", cx);
+    })
+    .expect("select the merge's line");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-range-review")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-range-reason").is_none());
+        assert_eq!(
+            range_label(window, "proofread-range-review").as_deref(),
+            Some("Review 2 commits")
+        );
+        assert!(window.try_find("proofread-range-fix").is_none());
+    })
+    .expect("the merge's line");
 }

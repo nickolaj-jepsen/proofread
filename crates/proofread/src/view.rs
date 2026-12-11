@@ -105,10 +105,10 @@ mod waiting;
 use crate::{
     APP_NAME, ClearRange, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
     ExtendRangeDown, ExtendRangeUp, FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, OpenReviewMenu, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
-    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit,
-    SelectPreviousGroup, SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember,
-    ToggleReviewContext,
+    HISTORY_MIN_WIDTH, OpenReviewMenu, ReviewSelection, SelectFirstCommit, SelectFirstGroup,
+    SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextRefTip,
+    SelectPreviousCommit, SelectPreviousGroup, SelectPreviousRefTip, ShowNextGroupMember,
+    ShowPreviousGroupMember, ToggleReviewContext,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
@@ -5066,7 +5066,7 @@ impl Proofread {
                             selected: selected.as_ref() == Some(&entry.comparison_id()),
                             in_range: chosen_range
                                 .as_ref()
-                                .is_some_and(|chosen| chosen.holds(entry.oid(), entries)),
+                                .is_some_and(|chosen| chosen.tints(entry.oid())),
                             list_has_keyboard,
                             pulse: pulse.as_ref() == Some(&entry.comparison_id()),
                             on_select: on_select.clone(),
@@ -5319,6 +5319,9 @@ impl Proofread {
         .on_action(
             cx.listener(|this, _: &OpenReviewMenu, window, cx| this.open_review_menu(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &ReviewSelection, window, cx| {
+            this.review_range_or_open_menu(window, cx)
+        }))
         .on_action(cx.listener(|this, _: &ExtendRangeUp, _, cx| this.extend_range(false, cx)))
         .on_action(cx.listener(|this, _: &ExtendRangeDown, _, cx| this.extend_range(true, cx)))
         .on_action(cx.listener(|this, _: &ClearRange, _, cx| this.clear_range(cx)))
@@ -5370,8 +5373,10 @@ impl Proofread {
             detail.set_notice(notice, cx);
             detail.set_follow(follow, cx);
         });
-        let body = match self.selected_entry(cx) {
-            Some(entry) => div()
+        // A range selected in the history is summed up in place of the
+        // header of the commit it ends on, even before that commit is read.
+        let body = if let Some((choice, item)) = self.range_menu_item(cx) {
+            div()
                 .id("proofread-detail-body")
                 .flex()
                 .flex_col()
@@ -5379,44 +5384,59 @@ impl Proofread {
                 .min_w_0()
                 .min_h_0()
                 .children(self.render_resume_notice(window, cx))
-                .child(self.render_metadata(&entry, cx))
-                .child(self.comparison_region(window))
-                // The plugin is an independent bounded region: approving one
-                // adds it below the comparison rather than replacing it.
-                .child(self.plugin_slot.clone())
-                .into_any_element(),
-            // The region's own state — preparing a comparison, or reporting one
-            // that could not be prepared — is shown even before its metadata
-            // exists: the empty state would otherwise hide a real failure.
-            None if self.detail.read(cx).has_status() => div()
-                .id("proofread-detail-body")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .children(self.render_resume_notice(window, cx))
+                .child(self.range_summary(&choice, item, cx))
                 .child(self.comparison_region(window))
                 .child(self.plugin_slot.clone())
-                .into_any_element(),
-            None => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .children(self.render_resume_notice(window, cx))
-                .child(render_empty_body(
-                    EmptySpec {
-                        id: "proofread-detail-empty",
-                        icon: IconName::FileText,
-                        title: DETAIL_EMPTY_TITLE,
-                        description: DETAIL_EMPTY_DESCRIPTION,
-                    },
-                    "proofread-detail-body",
-                ))
-                .child(self.plugin_slot.clone())
-                .into_any_element(),
+                .into_any_element()
+        } else {
+            match self.selected_entry(cx) {
+                Some(entry) => div()
+                    .id("proofread-detail-body")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(self.render_resume_notice(window, cx))
+                    .child(self.render_metadata(&entry, cx))
+                    .child(self.comparison_region(window))
+                    // The plugin is an independent bounded region: approving one
+                    // adds it below the comparison rather than replacing it.
+                    .child(self.plugin_slot.clone())
+                    .into_any_element(),
+                // The region's own state — preparing a comparison, or reporting one
+                // that could not be prepared — is shown even before its metadata
+                // exists: the empty state would otherwise hide a real failure.
+                None if self.detail.read(cx).has_status() => div()
+                    .id("proofread-detail-body")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(self.render_resume_notice(window, cx))
+                    .child(self.comparison_region(window))
+                    .child(self.plugin_slot.clone())
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(self.render_resume_notice(window, cx))
+                    .child(render_empty_body(
+                        EmptySpec {
+                            id: "proofread-detail-empty",
+                            icon: IconName::FileText,
+                            title: DETAIL_EMPTY_TITLE,
+                            description: DETAIL_EMPTY_DESCRIPTION,
+                        },
+                        "proofread-detail-body",
+                    ))
+                    .child(self.plugin_slot.clone())
+                    .into_any_element(),
+            }
         };
         render_pane(
             PaneSpec {
