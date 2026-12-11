@@ -484,3 +484,14 @@ pub fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static 
     })
     .expect("type into the field");
 }
+
+/// Open the header's Comparison… popover, when it is not open: the merge base,
+/// the whole ids, the base switch and the check for new revisions are in it.
+pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
+    if window.try_find("proofread-branch-merge-base").is_none() {
+        window.render_frame(cx);
+        window.click("proofread-branch-comparison", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    }
+}

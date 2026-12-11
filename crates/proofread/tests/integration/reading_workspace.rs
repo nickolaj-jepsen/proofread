@@ -2015,6 +2015,7 @@ fn the_full_revision_ids_of_a_review_can_be_copied(cx: &mut TestAppContext) {
         (main.to_string(), base.to_string())
     };
     cx.update_window(handle, |_, window, cx| {
+        support::open_comparison(window, cx);
         window.click("proofread-branch-copy-ids", cx);
         window.render_frame(cx);
         let copied = cx
@@ -3807,9 +3808,11 @@ mod narrow_window {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
         cx.update_window(handle, |_, window, _| {
+            let title = window.find("proofread-review-header-title").bounds();
+            let state = window.find("proofread-review-header-state").bounds();
             assert!(
-                window.try_find("proofread-review-header-state").is_none(),
-                "beside the list the header is one row"
+                state.top() >= title.bottom() - px(1.),
+                "beside the list the header is two lines too"
             );
         })
         .expect("the wide header");

@@ -4353,10 +4353,13 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
-                "{id} is in the header row"
+                "{id} is in the header"
             );
+        }
+        // Line 1 is the title and its actions; line 2 says what it is made of.
+        for id in ["proofread-revision-update", "proofread-finish-review"] {
             assert!(
-                (bounds.center().y.as_f32() - line).abs() < 2.,
+                (window.find(id).bounds().center().y.as_f32() - line).abs() < 2.,
                 "{id} is on the title's line"
             );
         }

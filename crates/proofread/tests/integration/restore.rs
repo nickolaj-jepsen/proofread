@@ -2587,6 +2587,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
     open_reading_repository(cx, handle, reading.path());
     compare(cx, handle, "main", "topic");
     cx.update_window(handle, |_, window, cx| {
+        support::open_comparison(window, cx);
         window.click("proofread-branch-mode/tip-to-tip", cx)
     })
     .expect("read tip to tip");
@@ -2615,7 +2616,8 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
             && change_position(window).starts_with("Change 3 of 3")
     });
     restarted
-        .update_window(handle, |_, window, _| {
+        .update_window(handle, |_, window, cx| {
+            support::open_comparison(window, cx);
             assert_eq!(
                 window.find("proofread-branch-mode/tip-to-tip").checked(),
                 Some(true),

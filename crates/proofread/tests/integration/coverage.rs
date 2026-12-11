@@ -533,6 +533,11 @@ fn mark_row(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     press(cx, handle, "r");
 }
 
+fn open_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| support::open_comparison(window, cx))
+        .expect("open Comparison…");
+}
+
 fn click_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| window.click(id.to_owned(), cx))
         .expect("click");
@@ -2188,6 +2193,7 @@ fn ways_off_a_file() -> Vec<Way> {
             leaves_the_review: true,
             name: "switching to tip to tip",
             go: |cx, handle| {
+                open_comparison(cx, handle);
                 click_id(cx, handle, "proofread-branch-mode/tip-to-tip");
                 settle_until(cx, handle, |window, _| {
                     window.find("proofread-branch-mode/tip-to-tip").checked() == Some(true)
@@ -3182,6 +3188,7 @@ fn a_changed_baseline_with_an_identical_final_file_is_flagged_and_says_so(cx: &m
 fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut TestAppContext) {
     let fixture = fixture();
     let (_data, handle) = open_data(cx, &fixture);
+    open_comparison(cx, handle);
     click_id(cx, handle, "proofread-branch-mode/tip-to-tip");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
