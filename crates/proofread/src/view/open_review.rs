@@ -152,14 +152,23 @@ impl OpenReview {
     /// Every way of switching the window to another review goes through here,
     /// so a field added to [`OpenReview`] is reset by construction and nothing
     /// (the selection, the editor, a dialog's state, a notice, a pending update,
-    /// the outline) can be left over. Only what belongs to the window, not to a
-    /// review, is carried across: where this device keeps drafts, replies,
-    /// marks and the history of what was sent, and the reviewer's coverage mode.
+    /// the outline) can be left over. Only what belongs to the device or the
+    /// window, not to a review, is carried across: where this device keeps
+    /// drafts, replies, marks and the history of what was sent, the reviewer's
+    /// coverage mode, and what the workspace file already records as the open
+    /// review. That last one is the file's state, not this review's: resetting
+    /// it would make the next `note_review` compare nothing with nothing and
+    /// skip the write that records the review being left.
     pub(super) fn replace(&mut self, cx: &mut Context<Proofread>) {
         let journal = self.findings.ledger().journal().clone();
         let mut next = Self::new(Findings::with_store(self.findings.store(), journal), cx);
         next.discussion = DiscussionState::with_store(self.discussion.store());
         next.coverage = Coverage::with_store(self.coverage.store());
+        next.committed_review = self.committed_review.clone();
+        // A run under way outlives the review it was started for: leaving that
+        // review does not cancel it, and its result is recorded there and said
+        // where the reviewer is, as discarded.
+        next.analyzers.carry_runs_from(&mut self.analyzers);
         *self = next;
     }
 

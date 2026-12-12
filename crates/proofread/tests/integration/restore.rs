@@ -2449,6 +2449,17 @@ fn saved_state(root: &Root) -> String {
     std::fs::read_to_string(root.state_file()).expect("the workspace state is on disk")
 }
 
+/// Whether the workspace document on disk records a review as open.
+///
+/// The document is read through the same store the window reads: a file that
+/// cannot be trusted is not a record of a review.
+fn records_a_review(root: &Root) -> bool {
+    proofread_workspace_store::WorkspaceStore::at(root.state_file())
+        .load()
+        .review()
+        .is_some()
+}
+
 fn short(oid: &git2::Oid) -> String {
     oid.to_string().chars().take(7).collect()
 }
@@ -2521,6 +2532,17 @@ fn composer_words(window: &gpui_kit::Window) -> Option<String> {
         .into_iter()
         .find(|input| input.label() == Some("Finding text"))
         .and_then(|input| input.value().map(str::to_owned))
+}
+
+/// Whether the keyboard is in the open finding editor, where the reviewer can
+/// change the words they just tried to keep.
+fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
+    window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Finding text"))
+        .and_then(|input| input.focused())
+        .unwrap_or(false)
 }
 
 /// Type `words` into the open composer without saving them.
@@ -4823,6 +4845,427 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
     });
+}
+
+/// Comparing another two branches is a visit too: words that cannot be kept
+/// stop it, and the comparison that opens next has none of them.
+#[gpui_kit::test]
+fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    press(cx, handle, "c");
+    write_words(cx, handle, "Half a thought");
+    let aside = obstruct_drafts(&root);
+    let before = saved_state(&root);
+
+    // Another comparison cannot be started: its pins and its draft would take
+    // the place of the review the words belong to.
+    start_comparison(cx, handle, "main", "extra");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
+            "the review on screen stayed"
+        );
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+        assert!(
+            label_of(window, "proofread-composer-problem")
+                .is_some_and(|words| words.contains("Could not finish saving")),
+            "the editor says why: {:?}",
+            label_of(window, "proofread-composer-problem")
+        );
+    })
+    .expect("the review, its words and the reason");
+    assert_eq!(
+        saved_state(&root),
+        before,
+        "an aborted comparison recorded no destination"
+    );
+
+    // The disk recovers: the same comparison, without typing again, carries the
+    // words to the review they belong to and opens its own draft empty.
+    restore_drafts(&root, aside);
+    start_comparison(cx, handle, "main", "extra");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature")
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Feature extra · "))
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the editor did not survive the review it belonged to"
+        );
+    })
+    .expect("no stale editor in the comparison that opened");
+    assert_eq!(
+        drafts_text(&root).matches("Half a thought").count(),
+        1,
+        "the words are with the review they were typed in, and not with the new one: {}",
+        drafts_text(&root)
+    );
+}
+
+/// A source command is a visit too: words that cannot be kept stop it, and the
+/// sample opens with none of the last review's editor or draft.
+#[gpui_kit::test]
+fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    press(cx, handle, "c");
+    write_words(cx, handle, "Half a thought");
+    let aside = obstruct_drafts(&root);
+    let before = saved_state(&root);
+
+    // The sample is another source: its own draft would take the place of the
+    // review the words belong to.
+    support::run_command_via(cx, handle, "Open sample review");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-branch-review").is_some(),
+            "the review on screen stayed"
+        );
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+        assert!(
+            label_of(window, "proofread-composer-problem")
+                .is_some_and(|words| words.contains("Could not finish saving")),
+            "the editor says why: {:?}",
+            label_of(window, "proofread-composer-problem")
+        );
+    })
+    .expect("the review, its words and the reason");
+    assert_eq!(
+        saved_state(&root),
+        before,
+        "an aborted source change recorded no destination"
+    );
+
+    // The disk recovers: the same command, without typing again, carries the
+    // words to the review they belong to and opens the sample empty.
+    restore_drafts(&root, aside);
+    support::run_command_via(cx, handle, "Open sample review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sample-notice").is_some()
+            && window.try_find("proofread-branch-review").is_none()
+    });
+    assert_eq!(
+        drafts_text(&root).matches("Half a thought").count(),
+        1,
+        "the words are with the review they were typed in, and not with the sample: {}",
+        drafts_text(&root)
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the editor did not survive the review it belonged to"
+        );
+    })
+    .expect("no stale editor in the sample");
+}
+
+/// Another two branches are another review: the comparison that opens keeps
+/// nothing of the last visit's own state, including the view its last list had.
+#[gpui_kit::test]
+fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    // The Threads view belongs to the review on screen, not to the window.
+    cx.update_window(handle, |_, window, cx| {
+        support::open_list_tab(window, cx, 2);
+    })
+    .expect("open the threads");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-threads-none").is_some(),
+            "the threads view is open"
+        );
+    })
+    .expect("the threads view");
+
+    start_comparison(cx, handle, "main", "extra");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature")
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Feature extra · "))
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-threads-none").is_none(),
+            "the comparison opened at the files, not where the last review was"
+        );
+    })
+    .expect("the new comparison has its own views");
+}
+
+/// A review left behind is not the workspace's review, even when the sidebar
+/// was already the reviewer's: Ctrl+B is a choice inside the review, not a
+/// departure, so it must not be what makes the state file keep it.
+#[gpui_kit::test]
+fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    assert!(
+        records_a_review(&root),
+        "the review being read is what the workspace records"
+    );
+    // The sidebar is shown again while the review stays on screen.
+    press(cx, handle, "ctrl-b");
+
+    // Another source is another visit: the sample opens, and the review is no
+    // longer what the workspace records.
+    support::run_command_via(cx, handle, "Open sample review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sample-notice").is_some()
+            && window.try_find("proofread-branch-review").is_none()
+    });
+    assert!(
+        !records_a_review(&root),
+        "the sample is what is open, not the review that was left"
+    );
+}
+
+/// Nor does leaving for one of the review's own commits: the history is the
+/// workspace's, and the review is not what an restart reopens.
+#[gpui_kit::test]
+fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    press(cx, handle, "ctrl-b");
+    cx.update_window(handle, |_, window, cx| {
+        support::open_list_tab(window, cx, 3);
+        window.render_frame(cx);
+    })
+    .expect("open the commits");
+    cx.run_until_parked();
+    let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
+    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
+        .expect("open the review's commit");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_none()
+            && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")
+    });
+    assert!(
+        !records_a_review(&root),
+        "the commit is what is shown, and no review is what the workspace records"
+    );
+}
+
+/// A save from a picker that cannot happen returns the reviewer to the editor
+/// itself: the picker that asked for the destination must not stay over the
+/// words, holding the keyboard away from them.
+#[gpui_kit::test]
+fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    press(cx, handle, "c");
+    write_words(cx, handle, "Half a thought");
+    let aside = obstruct_drafts(&root);
+    let before = saved_state(&root);
+
+    // A pull request asked for by its address is a navigation: the address is
+    // not sent when the words cannot be kept, and the editor is put back in
+    // front of the reviewer.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input("https://example.test/pull/1", cx);
+        window.press("enter", cx);
+    })
+    .expect("ask for the pull request");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-picker").is_none(),
+            "the address picker does not stay over the editor"
+        );
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+        assert!(
+            composer_has_keyboard(window),
+            "the keyboard is in the words that could not be kept"
+        );
+        assert!(
+            label_of(window, "proofread-composer-problem")
+                .is_some_and(|words| words.contains("Could not finish saving")),
+            "the editor says why: {:?}",
+            label_of(window, "proofread-composer-problem")
+        );
+    })
+    .expect("the editor and its reason");
+    assert_eq!(saved_state(&root), before, "nothing was recorded on disk");
+
+    // The same for a repository named in the repository picker.
+    let path = reading.path().to_string_lossy().into_owned();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(path.as_str(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("ask for the repository");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-picker").is_none(),
+            "the repository picker does not stay over the editor"
+        );
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+        assert!(
+            composer_has_keyboard(window),
+            "the keyboard is back in the words"
+        );
+    })
+    .expect("the editor after the repository was refused");
+    assert_eq!(saved_state(&root), before, "nothing was recorded on disk");
+
+    // The disk recovers: the same repository, without typing again, carries the
+    // words to the review they were typed in and opens it.
+    restore_drafts(&root, aside);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(path.as_str(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository again");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-picker").is_none()
+    });
+    assert_eq!(
+        drafts_text(&root).matches("Half a thought").count(),
+        1,
+        "the words are with the review they were typed in: {}",
+        drafts_text(&root)
+    );
+}
+
+/// Compare branches is a command without a button: both choices are typed and
+/// confirmed, and the comparison it opens takes the keyboard so the review can
+/// be read the way any other is.
+#[gpui_kit::test]
+fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    // The words are in an editor when the command is pressed: they reach the
+    // review they belong to, and the keyboard does not stay where they were.
+    press(cx, handle, "c");
+    write_words(cx, handle, "Half a thought");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-d", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input("main", cx);
+        window.press("enter", cx);
+    })
+    .expect("choose the target by keyboard");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input("extra", cx);
+        window.press("enter", cx);
+    })
+    .expect("choose the feature by keyboard");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-picker").is_none()
+            && window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature")
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Feature extra · "))
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the editor did not follow the review it belonged to"
+        );
+    })
+    .expect("no stale editor");
+    assert_eq!(
+        drafts_text(&root).matches("Half a thought").count(),
+        1,
+        "the words are with the review they were typed in: {}",
+        drafts_text(&root)
+    );
+    // The comparison that opened has the keyboard: the first file is marked
+    // the way it is marked from any other review.
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees(window, "Modified: notes.md, reviewed"),
+            "the keyboard is in the comparison that just opened"
+        );
+    })
+    .expect("the comparison takes the keyboard");
+}
+
+/// Choose `target` and `feature` in the two pickers, without waiting for the
+/// comparison: a caller asserts what a refused start left on screen.
+fn start_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("proofread-branch-target/refs/heads/{target}"))
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-branch-target/refs/heads/{target}"), cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the target");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("proofread-branch-feature/refs/heads/{feature}"))
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-branch-feature/refs/heads/{feature}"), cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the feature");
 }
 
 #[gpui_kit::test]

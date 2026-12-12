@@ -2151,13 +2151,28 @@ impl Proofread {
     }
 
     fn start_review_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        // The rows that open another review keep the words in an open editor
+        // first. A refusal leaves the menu's state, the selection, the review
+        // being brought back and the focus as they were, and opens nothing.
+        let refused = match &action {
+            Action::Start(request) => !matches!(
+                self.change_to_branch(request.clone(), None, window, cx),
+                Ok(true)
+            ),
+            Action::Pull(address) => !self.submit_pull_request(address.clone(), window, cx),
+            _ => false,
+        };
+        if refused {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         self.picker = None;
         self.range_anchor = None;
         self.leave_resume(cx);
         match action {
+            Action::Start(_) | Action::Pull(_) => {}
             Action::ToggleHidden(_) | Action::CopyName(_) | Action::CheckOut(_) => {}
-            Action::Start(request) => self.show_branch(request, cx),
-            Action::Pull(address) => self.submit_pull_request(address, window, cx),
             Action::NewSince { branch, since } => self.review_new_since(&branch, since, window, cx),
             Action::Branch(name) => {
                 let tip = self

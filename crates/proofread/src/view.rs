@@ -1325,7 +1325,18 @@ impl Proofread {
                 .first()
                 .map(|commit| commit.comparison().id().clone())
         };
-        self.enter_source(ActiveSource::Sample, Some(window), cx);
+        // The words in an open editor reach their draft before the source
+        // changes: a refusal leaves the review, its editor and its focus as
+        // they were and opens nothing. The sample is entered with its own
+        // empty review, so its plugin group offer belongs to this visit.
+        if self
+            .change_source(ActiveSource::Sample, window, cx)
+            .is_err()
+        {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         match first {
             Some(id) => self.select_comparison(id, cx),
             None => cx.notify(),
@@ -1340,12 +1351,35 @@ impl Proofread {
         self.open_sample(window, cx);
     }
 
-    /// Switch the workspace back to the repository it has open.
+    /// Switch the workspace back to the repository it has open, the words in an
+    /// open editor already kept by the caller.
     fn select_repository_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active == Some(ActiveSource::Local) {
             return;
         }
         self.enter_source(ActiveSource::Local, Some(window), cx);
+        self.select_first_local(cx);
+    }
+
+    /// Switch the workspace back to the repository it has open, keeping the
+    /// words in an open editor first.
+    ///
+    /// A refusal keeps the source, the review, its editor and its focus as they
+    /// were, and no comparison of the repository is selected.
+    fn change_to_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Local) {
+            return;
+        }
+        if self.change_source(ActiveSource::Local, window, cx).is_err() {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
+        self.select_first_local(cx);
+    }
+
+    /// Select the first comparison of the repository when nothing is selected.
+    fn select_first_local(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_none()
             && let Some(first) = self.comparison_order(cx).into_iter().next()
         {
@@ -1516,13 +1550,23 @@ impl Proofread {
         if !declared {
             return;
         }
-        self.enter_source(
-            ActiveSource::Forge {
-                provider: provider.to_owned(),
-            },
-            Some(window),
-            cx,
-        );
+        // The words reach the draft before the source changes; a refusal keeps
+        // the review on screen, its editor and its focus, and asks for
+        // nothing.
+        if self
+            .change_source(
+                ActiveSource::Forge {
+                    provider: provider.to_owned(),
+                },
+                window,
+                cx,
+            )
+            .is_err()
+        {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         self.extensions
             .update(cx, |host, cx| host.request_forge_reviews(provider, cx));
         cx.notify();
@@ -1574,15 +1618,20 @@ impl Proofread {
     }
 
     /// Replace the workspace's repository context with `path`.
+    ///
+    /// The review on screen belongs to the repository being left: its words are
+    /// already with its draft, so what it put on screen and in the reader goes
+    /// before the context changes. The new repository's own source arrives with
+    /// its `RepositoryChanged`.
     fn choose_repository(
         &mut self,
         location: crate::host::RepositoryLocation,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.picker = None;
-        // The reviewer chose where to read: the review of an earlier run is no
-        // longer being brought back. Its draft stays saved.
-        self.leave_resume(cx);
+        self.detach_review_kept(window, cx);
+        self.attach_destination(None, cx);
         // A reveal still paging belongs to the repository being left.
         self.pending_head_reveal = false;
         self.pending_ref_tip = None;
@@ -2178,16 +2227,35 @@ impl Proofread {
 
     /// Pin both chosen refs and show what the feature proposes since the merge
     /// base, which is where every branch review starts.
-    fn choose_branch_feature(&mut self, feature: RefTip, cx: &mut Context<Self>) {
+    fn choose_branch_feature(
+        &mut self,
+        feature: RefTip,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.picker = None;
-        let Some(target) = self.review.branch_target.take() else {
+        let Some(target) = self.review.branch_target.clone() else {
             return;
         };
+        let request = Self::branch_request(&target, &feature);
+        // The words reach the draft before the pins, the selection and the
+        // persisted review change; a refusal keeps the review on screen, its
+        // editor and its focus, and the target the reviewer chose.
+        match self.change_to_branch(request, None, window, cx) {
+            Ok(true) => self.review.branch_target = None,
+            Ok(false) => {}
+            Err(_) => {
+                self.refocus_editor(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The request two chosen refs make: both pinned to the commits they named,
+    /// compared at their merge base, which is where a branch review starts.
+    fn branch_request(target: &RefTip, feature: &RefTip) -> BranchRequest {
         let pin = |tip: &RefTip| PinnedRevision::new(tip.display(), tip.oid());
-        let request =
-            BranchRequest::new(pin(&target), pin(&feature), BranchComparisonMode::MergeBase);
-        self.leave_resume(cx);
-        self.show_branch(request, cx);
+        BranchRequest::new(pin(target), pin(feature), BranchComparisonMode::MergeBase)
     }
 
     /// Show one branch comparison.
@@ -3867,7 +3935,7 @@ impl Proofread {
     ) {
         match choice {
             PickerChoice::BranchTarget(tip) => self.choose_branch_target(tip, window, cx),
-            PickerChoice::BranchFeature(tip) => self.choose_branch_feature(tip, cx),
+            PickerChoice::BranchFeature(tip) => self.choose_branch_feature(tip, window, cx),
             PickerChoice::Repository(location) => {
                 self.open_location_at(location, open_repository::OpenOrigin::Chosen, window, cx)
             }
@@ -3884,7 +3952,7 @@ impl Proofread {
             PickerChoice::Command(command) => self.run_command_choice(command.target, window, cx),
             PickerChoice::Review(key) => self.switch_review(&key, window, cx),
             PickerChoice::WaitingPullRequest(address) => {
-                self.submit_pull_request(address, window, cx)
+                self.submit_pull_request(address, window, cx);
             }
             PickerChoice::ReviewBranch(tip) => self.review_branch(tip, window, cx),
             PickerChoice::Run(id) => self.run_command(id, window, cx),
@@ -5624,7 +5692,7 @@ impl Proofread {
 
     fn choose_source(&mut self, kind: SourceKind, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
-            SourceKind::Repository => self.select_repository_source(window, cx),
+            SourceKind::Repository => self.change_to_repository(window, cx),
             SourceKind::Sample => self.select_sample_source(window, cx),
             SourceKind::Forge(id) => self.select_forge_source(&id, window, cx),
         }

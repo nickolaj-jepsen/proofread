@@ -341,7 +341,18 @@ impl Proofread {
                     self.review.new_since = true;
                 }
             }
-            Found::New(request) => self.show_branch_since(request, Some(since), cx),
+            Found::New(request) => {
+                // A branch with no review of its own gets one: the words in an
+                // open editor reach the draft first, and a refusal keeps the
+                // review on screen with its editor.
+                if !matches!(
+                    self.change_to_branch(request, Some(since), window, cx),
+                    Ok(true)
+                ) {
+                    self.refocus_editor(cx);
+                    cx.notify();
+                }
+            }
         }
     }
 

@@ -99,6 +99,10 @@ impl Proofread {
             phase: Phase::Waiting,
         });
         self.advance_forge_resume(cx);
+        // The review being brought back is not on screen yet, but its own draft
+        // is what the reviewer reads meanwhile: it is handed to the reader here,
+        // as the visit starts, rather than by a later frame that notices it.
+        self.project_destination(cx);
     }
 
     /// The draft the resumed review keeps, before the review itself is shown.

@@ -508,13 +508,22 @@ impl Proofread {
         // repository's own history. Its words reach the draft first; when they
         // cannot, the review, its editor and its focus stay as they were and
         // the reason is shown.
-        let left = if self.review.branch.is_some() {
+        let left_branch_review = self.review.branch.is_some();
+        let left = if left_branch_review {
             self.close_branch_review(window, cx)
-        } else if let Err(reason) = self.detach_review(window, cx) {
-            Err(reason)
         } else {
-            self.select_repository_source(window, cx);
-            Ok(())
+            // The repository is this visit's destination: the review lets go of
+            // everything it put on screen before the source changes, and the
+            // projection of the destination is part of the same step.
+            match self.change_source(ActiveSource::Local, window, cx) {
+                Ok(()) => {
+                    // The repository's own history is what is shown, at a
+                    // comparison, as it was before the review was entered.
+                    self.select_first_local(cx);
+                    Ok(())
+                }
+                Err(reason) => Err(reason),
+            }
         };
         if left.is_err() {
             self.picker = None;
@@ -522,7 +531,11 @@ impl Proofread {
             cx.notify();
             return;
         }
-        self.attach_destination(None, cx);
+        if left_branch_review {
+            // The commit the review came from is shown in the review being
+            // attached, with none of the branch review's own inputs.
+            self.attach_destination(None, cx);
+        }
         self.history_focus.focus(window, cx);
         cx.notify();
     }
@@ -832,8 +845,10 @@ impl Proofread {
             cx.notify();
             return;
         }
-        self.review.branch_target = Some(target);
-        self.choose_branch_feature(feature, cx);
+        // The repository is now what the window shows, so the comparison is the
+        // visit's destination: it is read where the empty review was attached,
+        // without keeping the pull request's words a second time.
+        self.show_branch(Self::branch_request(&target, &feature), cx);
     }
 
     /// The default branch the open repository reviews a branch against, with
@@ -871,15 +886,12 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), WordsNotKept> {
-        // The words come first wherever the repository is chosen from: leaving
-        // a review of this repository for another branch of it is the same step
-        // as leaving a pull request for it, and neither may go on when the
-        // editor's words cannot be kept.
-        self.detach_review(window, cx)?;
-        self.select_repository_source(window, cx);
-        // The branch comparison has the destination's own inputs: none of the
-        // review that was left follows it, and its own follow once it is read.
-        self.attach_destination(None, cx);
+        // Showing the repository is the same visit as any other source change:
+        // the words come first, the review being read lets go of everything it
+        // put on screen, and the repository is entered with the destination's
+        // own inputs. The branch comparison itself is the caller's next step.
+        self.change_source(ActiveSource::Local, window, cx)?;
+        self.select_first_local(cx);
         Ok(())
     }
 

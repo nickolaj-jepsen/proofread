@@ -45,28 +45,45 @@ impl Proofread {
     }
 
     /// Hand the typed address to the extension host.
+    ///
+    /// Returns whether the review on screen was left for the address. The words
+    /// in an open editor reach the draft before the host is asked for anything:
+    /// a request under way cannot be taken back, and words that cannot be kept
+    /// leave the address dialog, the review and the keyboard as they were.
     pub(super) fn submit_pull_request(
         &mut self,
         address: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if address.trim().is_empty() {
-            return;
+            return false;
+        }
+        if self.keep_composer_words_for_navigation(cx).is_err() {
+            // The editor the words stayed in is behind the address picker: the
+            // picker goes, so the reviewer is back in the text they could not
+            // keep instead of typing into a field under a dialog.
+            if self.picker.is_some() {
+                self.picker = None;
+                window.close_dialog(cx);
+            }
+            self.focus_composer(window, cx);
+            cx.notify();
+            return false;
         }
         let opened = self
             .extensions
             .update(cx, |host, cx| host.open_forge_review(&address, cx));
         match opened {
             Ok(provider) => {
-                self.leave_resume(cx);
-                self.picker = None;
-                window.close_dialog(cx);
-                // The request is already under way; entering the source clears
-                // what the previous source showed and puts the keyboard in the
-                // review's own list.
-                self.enter_source(ActiveSource::Forge { provider }, Some(window), cx);
+                // The review that was on screen is taken down like any visit's:
+                // the words are already with its draft, so only what belonged to
+                // it goes, and the forge source is entered with its own inputs.
+                // The reset happens before the source is entered, so the plugin
+                // offer that belongs to the pull request is the one that stays.
+                self.change_source_kept(ActiveSource::Forge { provider }, window, cx);
                 cx.notify();
+                true
             }
             Err(problem) => {
                 if let Some(picker) = &mut self.picker {
@@ -74,6 +91,7 @@ impl Proofread {
                 }
                 window.refresh();
                 cx.notify();
+                false
             }
         }
     }

@@ -415,6 +415,22 @@ impl Proofread {
                 )
             }
             _ => {
+                // A repository that opened is still a navigation: the words in
+                // an open editor reach their draft before the workspace leaves
+                // the review they belong to. A write that fails keeps the
+                // review, its editor and its focus as they are, and the
+                // repository is not entered. The picker the path was typed in
+                // goes with it: the editor behind that dialog is what the
+                // reviewer must get back to.
+                if self.keep_composer_words_for_navigation(cx).is_err() {
+                    if self.picker.is_some() {
+                        self.picker = None;
+                        window.close_dialog(cx);
+                    }
+                    self.focus_composer(window, cx);
+                    cx.notify();
+                    return;
+                }
                 if typed_picker.is_some() {
                     self.picker = None;
                     window.close_dialog(cx);
@@ -422,7 +438,7 @@ impl Proofread {
                 if self.remote.take().is_some() {
                     window.close_dialog(cx);
                 }
-                self.choose_repository(opening.location, cx);
+                self.choose_repository(opening.location, window, cx);
                 return;
             }
         };

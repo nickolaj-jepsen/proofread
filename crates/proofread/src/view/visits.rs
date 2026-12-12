@@ -27,13 +27,23 @@ impl Proofread {
         // validates them as a finding to leave with; it does not pause them the
         // way Esc and quit may.
         self.keep_composer_words_for_navigation(cx)?;
+        self.detach_review_kept(window, cx);
+        Ok(())
+    }
+
+    /// Take down the review on screen once its words are already with the
+    /// draft.
+    ///
+    /// This is the second half of [`Self::detach_review`], for a navigation
+    /// whose irreversible step (asking the host for a review, opening a
+    /// repository) comes between keeping the words and leaving.
+    pub(super) fn detach_review_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_resume(cx);
         // The dialogs, the work in flight and the notices over the review are
         // the review's, not the destination's. The words are already kept, so
         // this does not pause them a second time.
         self.end_review_surfaces_kept(window, cx);
         self.detach_reader(cx);
-        Ok(())
     }
 
     /// Take down a review being left for another placement in the same window,
@@ -52,10 +62,125 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> Result<(), WordsNotKept> {
         self.keep_composer_words_for_navigation(cx)?;
+        self.reset_visit(cx);
+        Ok(())
+    }
+
+    /// Let go of the review on screen before its destination is chosen or read.
+    ///
+    /// The reviewer's restore, the reader's inputs and every piece of the
+    /// review's own state go together: an editor, a plugin's file filter or
+    /// finding action, a Finish verdict, a description, a pending update. Only
+    /// what is the device's (the stores, the publication journal and the
+    /// coverage mode) is kept. Nothing here asks a plugin anything, so the
+    /// destination's own offer cannot be dropped by a second reset afterwards.
+    fn reset_visit(&mut self, cx: &mut Context<Self>) {
         self.leave_resume(cx);
         self.detach_reader(cx);
         self.review.replace(cx);
+    }
+
+    /// Show `source` as this visit's destination: the words in an open editor
+    /// reach the draft first, then the review on screen lets go, and the source
+    /// is entered with the destination's own (empty) review; the editor the
+    /// review left does not follow it.
+    ///
+    /// A refusal happens before the source, the review, the selection or the
+    /// reader changed: the editor keeps its words, the reason and the keyboard.
+    pub(super) fn change_source(
+        &mut self,
+        source: ActiveSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WordsNotKept> {
+        // The words first, and the review being restored is not the one being
+        // left.
+        self.keep_composer_words_for_navigation(cx)?;
+        self.change_source_kept(source, window, cx);
         Ok(())
+    }
+
+    /// Show `source` as this visit's destination once its words are already
+    /// with the draft.
+    ///
+    /// This is the second half of [`Self::change_source`], for a navigation
+    /// whose irreversible step (asking the host for a review) comes between
+    /// keeping the words and leaving. Keeping them again would write the same
+    /// words a second time, and a failure at that point could no longer be
+    /// answered: the host has already been asked.
+    ///
+    /// The review being left goes before the new source is entered: what
+    /// entering it asks the plugins belongs to the destination, and a reset
+    /// after that offer would take it away again.
+    pub(super) fn change_source_kept(
+        &mut self,
+        source: ActiveSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_review_surfaces_kept(window, cx);
+        // One owner for the reset: the review's own state goes with the review,
+        // and the destination starts from the empty one.
+        self.reset_visit(cx);
+        self.enter_source(source, Some(window), cx);
+        self.project_destination(cx);
+    }
+
+    /// Start the branch review `request` as this visit's destination: the
+    /// words in an open editor reach the draft first, then the review that was
+    /// on screen goes, and the comparison is read in its place.
+    ///
+    /// The same two pinned revisions read in another mode, or narrowed to what
+    /// is new, are the review on screen: that changes how it is read, not which
+    /// review it is, so its editor stays.
+    ///
+    /// Returns whether the branch is the review on screen. A source that is not
+    /// the repository cannot show a branch comparison, so nothing is changed and
+    /// the answer is `false`: a caller must not treat that as an opened review.
+    ///
+    /// A refusal happens before the pins, the selection, the persisted
+    /// destination or the focus changed: the editor keeps its words, the reason
+    /// and the keyboard.
+    pub(super) fn change_to_branch(
+        &mut self,
+        request: proofread_git::BranchRequest,
+        since: Option<proofread_workspace_store::SavedSince>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, WordsNotKept> {
+        let same_review = self.review.branch.as_ref().is_some_and(|branch| {
+            branch.request().base() == request.base() && branch.request().head() == request.head()
+        });
+        if same_review {
+            self.show_branch_since(request, since, cx);
+            return Ok(true);
+        }
+        // A branch review is read in the repository. Another source has no
+        // comparison to show, so its reading is not taken down for one that
+        // could not start.
+        if self.active != Some(ActiveSource::Local) {
+            return Ok(false);
+        }
+        // Where the title bar's way back goes is the commit the review being
+        // left was opened from, not the comparison it happened to show.
+        let before = self
+            .review
+            .before_branch
+            .clone()
+            .or_else(|| self.selected.clone());
+        // The words are kept first, then the review that was on screen lets go
+        // of everything it put there; only then is the comparison read, so the
+        // reader is never handed the scope of the review being left.
+        self.keep_composer_words_for_navigation(cx)?;
+        self.reset_visit(cx);
+        self.show_branch_since(request, since, cx);
+        self.review.before_branch = before;
+        self.project_destination(cx);
+        // The command may have been activated from the keyboard, and the place
+        // that had it may have been the review's own editor: the comparison is
+        // now what is read, so the keyboard belongs at its list.
+        self.history_focus.focus(window, cx);
+        Ok(true)
     }
 
     /// Hand the reader nothing of the review it was showing: its findings,
@@ -99,7 +224,7 @@ impl Proofread {
     /// Each of these operations already follows the scope of the review on
     /// screen, or of the one being restored, and does nothing when that is
     /// neither. They are cheap when nothing changed.
-    fn project_destination(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn project_destination(&mut self, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         self.sync_coverage(cx);
         self.sync_discussion(cx);

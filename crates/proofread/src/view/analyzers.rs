@@ -86,6 +86,18 @@ impl AnalyzerUi {
         }
     }
 
+    /// Keep the runs that are still going when the review they were started
+    /// for is left.
+    ///
+    /// A run belongs to the review it was started for, not to the window: its
+    /// result still has to be recorded in that review's history and said where
+    /// the reviewer is now, as *discarded* when that review is no longer the one
+    /// on screen. What the last run said of the review being left is not kept:
+    /// the next visit has its own status.
+    pub(super) fn carry_runs_from(&mut self, previous: &mut Self) {
+        self.runs = std::mem::take(&mut previous.runs);
+    }
+
     /// The focus handle of `analyzer`'s Run button, made on first use.
     pub(super) fn handle_for(&self, analyzer: &str, cx: &mut App) -> FocusHandle {
         let mut handles = self.focus.borrow_mut();
