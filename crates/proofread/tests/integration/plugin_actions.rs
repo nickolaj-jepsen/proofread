@@ -899,6 +899,82 @@ fn on_a_pull_request_the_filter_is_chosen_with_the_pointer_and_its_provider_is_n
     );
 }
 
+/// A filter chosen on a pull request belongs to that review: the branch chosen
+/// from the review picker afterwards lists every one of its files.
+///
+/// The filter is per review, not per window or per repository, so leaving a pull
+/// request for a branch row must start the branch with no filter at all. The
+/// negative assertion alone would also pass if no filter had ever been on, so
+/// the pull request's filter is applied and seen first.
+#[gpui_kit::test]
+fn a_pull_request_filter_does_not_follow_the_other_branch_chosen_after_it(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let github = GitHub::serving([pull_request()]);
+    let world = World::bundled().serving(&github);
+    let (handle, view) = world.open_view(cx);
+    open_repository(cx, handle, &repository);
+    connect_account(cx, &view);
+    open_pull_request(cx, handle);
+
+    click(cx, handle, "proofread-file-filter-open");
+    click(
+        cx,
+        handle,
+        &format!("proofread-file-filter-choice/{TOOLS_PLUGIN}/docs-only"),
+    );
+    settle_until(cx, handle, |window| {
+        filter_summary(window).is_some_and(|text| text.starts_with("Showing 1 of 5 files"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            listed_paths(window),
+            [DOCS],
+            "the pull request's filter is on"
+        );
+    })
+    .unwrap();
+
+    // The repository's other branches are listed wherever the reviewer is: the
+    // one chosen here has no review of its own yet.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-branch-choice/refs/heads/topic")
+                .is_some(),
+            "the other branches are offered"
+        );
+        window.click("proofread-branch-choice/refs/heads/topic", cx);
+    })
+    .expect("choose the other branch");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            listed_paths(window),
+            [DOCS, LIB, UTIL, API, EXTRA],
+            "the branch lists every one of its files"
+        );
+        assert!(
+            filter_summary(window).is_none(),
+            "the pull request's filter did not follow the branch"
+        );
+        assert!(
+            label_of(window, "proofread-file-filter-open")
+                .is_some_and(|name| name.starts_with("Show: all.")),
+            "the control is back to every file"
+        );
+    })
+    .unwrap();
+    assert!(
+        github.writes().is_empty(),
+        "choosing a filter and a branch sends nothing to GitHub"
+    );
+}
+
 fn coverage_notice(window: &Window) -> Option<String> {
     label_of(window, "proofread-coverage-notice")
 }
