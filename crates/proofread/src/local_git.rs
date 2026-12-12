@@ -136,6 +136,31 @@ type PreparedComparison = (CommitReview, ComparisonPresentation);
 /// commit itself could be read.
 type PreparationFailure = (Option<Box<CommitDescription>>, String);
 
+/// Which read a result answers: the repository generation it was started in,
+/// the visit of the review that asked, and the request's own number.
+///
+/// The visit separates two openings of a review; the number separates two
+/// reads of the same request, as a retry or a return to the same commit after
+/// another was shown. A result is current only for the read it started in, so
+/// a completion that arrives after the workspace moved on cannot be taken for
+/// the newer read of the same pinned revisions.
+type ReadId = (u64, u64, u64);
+
+/// A comparison read a test held instead of running, so it can deliver the
+/// completion itself at the moment it wants to test.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) enum HeldRead {
+    Commit {
+        read: ReadId,
+        request: PreparingCommit,
+    },
+    Branch {
+        read: ReadId,
+        request: BranchRequest,
+    },
+}
+
 /// One commit comparison the workspace asked for.
 ///
 /// The commit's own identity says which history row is being reviewed; the base
@@ -242,10 +267,13 @@ pub(crate) struct LocalGit {
     state: LocalRepositoryState,
     /// Which results are current, the checkout command, and what it read back.
     session: Session,
-    /// The comparison currently being prepared, if any: the visit that asked
-    /// for it and the request itself. A result for an earlier visit is dropped
+    /// The comparison currently being prepared, if any: the read that asked
+    /// for it and the request itself. A result for an earlier read is dropped
     /// even when the same commit and baseline are asked for again.
-    preparing: Option<(u64, PreparingCommit)>,
+    preparing: Option<(ReadId, PreparingCommit)>,
+    /// How many comparison reads were started, so every request has its own
+    /// identity even when its commit, baseline or pinned revisions repeat.
+    reads: u64,
     /// The full name of the ref whose history is being inspected, or `None` for
     /// the workspace's default history (every available tip).
     target: Option<String>,
@@ -290,7 +318,7 @@ pub(crate) struct LocalGit {
     /// It is a separate request from `preparing`: a branch comparison is not a
     /// commit of the history, so it neither needs the history read nor shares a
     /// slot with the commit the reviewer last selected.
-    preparing_branch: Option<(u64, BranchRequest)>,
+    preparing_branch: Option<(ReadId, BranchRequest)>,
     branch_task: Option<Task<()>>,
     /// The lookup of where a branch review's names point now.
     tips_task: Option<Task<()>>,
@@ -313,6 +341,12 @@ pub(crate) struct LocalGit {
     /// Hidden refs that no longer exist were forgotten since the owner last
     /// asked: what it saved is out of date.
     eyes_pruned: bool,
+    /// How many of the next comparison reads a test holds instead of running.
+    #[cfg(test)]
+    hold_reads: usize,
+    /// The reads a test is holding, in the order they were asked for.
+    #[cfg(test)]
+    held: Vec<HeldRead>,
 }
 
 /// No ref is hidden.
@@ -337,6 +371,7 @@ impl LocalGit {
             state: LocalRepositoryState::Closed,
             session: Session::new(),
             preparing: None,
+            reads: 0,
             target: None,
             catalog: None,
             catalog_problem: None,
@@ -360,6 +395,74 @@ impl LocalGit {
             eyes: BTreeMap::new(),
             eye_epoch: 0,
             eyes_pruned: false,
+            #[cfg(test)]
+            hold_reads: 0,
+            #[cfg(test)]
+            held: Vec::new(),
+        }
+    }
+
+    /// The identity of the next comparison read: the generation it runs in,
+    /// the visit that asked for it, and its own number.
+    ///
+    /// A request's number is new even when its commit, baseline or pinned
+    /// revisions repeat, so a result answers only the read it was started for.
+    fn next_read(&mut self, generation: u64, visit: u64) -> ReadId {
+        self.reads = self.reads.wrapping_add(1);
+        (generation, visit, self.reads)
+    }
+
+    /// Hold `held` instead of running it, while a test asked this read to be
+    /// delivered by hand. Returns whether the read was held.
+    #[cfg(test)]
+    fn hold_read(&mut self, _read: ReadId, held: HeldRead) -> bool {
+        if self.hold_reads == 0 {
+            return false;
+        }
+        self.hold_reads -= 1;
+        self.held.push(held);
+        true
+    }
+
+    /// Hold the next `count` comparison reads, letting a test deliver their
+    /// completion at the moment it wants to test.
+    #[cfg(test)]
+    pub(crate) fn hold_next_reads(&mut self, count: usize) {
+        self.hold_reads = count;
+    }
+
+    /// How many held reads have not been delivered yet.
+    #[cfg(test)]
+    pub(crate) fn held_reads(&self) -> usize {
+        self.held.len()
+    }
+
+    /// The branch comparison being prepared, while one is.
+    #[cfg(test)]
+    pub(crate) fn preparing_branch(&self) -> Option<&BranchRequest> {
+        self.preparing_branch.as_ref().map(|(_, request)| request)
+    }
+
+    /// Deliver the held read at `index` as a failure, at the same completion
+    /// boundary a finished background read arrives at.
+    ///
+    /// The read is not run at all: only what a result carries and when it
+    /// arrives are under the test's control.
+    #[cfg(test)]
+    pub(crate) fn deliver_held_failure(
+        &mut self,
+        index: usize,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self.held.remove(index);
+        match held {
+            HeldRead::Commit { read, request } => {
+                self.finish_commit(read, request, Err((None, message.to_owned())), cx)
+            }
+            HeldRead::Branch { read, request } => {
+                self.finish_branch(read, request, Err(message.to_owned()), cx)
+            }
         }
     }
 
@@ -1302,9 +1405,20 @@ impl LocalGit {
             return Err("No repository is open, so the branches cannot be compared.".to_owned());
         };
         let generation = self.session.generation();
+        let read = self.next_read(generation, visit);
         let tools = Arc::clone(&self.tools);
         let requested = request.clone();
-        self.preparing_branch = Some((visit, request.clone()));
+        self.preparing_branch = Some((read, request.clone()));
+        #[cfg(test)]
+        if self.hold_read(
+            read,
+            HeldRead::Branch {
+                read,
+                request: request.clone(),
+            },
+        ) {
+            return Ok(());
+        }
         let host = self.host.clone();
         self.branch_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -1318,7 +1432,7 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_branch(visit, generation, requested, prepared, cx)
+                this.finish_branch(read, requested, prepared, cx)
             })
             .ok();
         }));
@@ -1367,14 +1481,13 @@ impl LocalGit {
 
     fn finish_branch(
         &mut self,
-        visit: u64,
-        generation: u64,
+        read: ReadId,
         requested: BranchRequest,
         prepared: Result<(BranchComparison, ComparisonPresentation), String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.session.is_current(generation)
-            || self.preparing_branch.as_ref() != Some(&(visit, requested.clone()))
+        if !self.session.is_current(read.0)
+            || self.preparing_branch.as_ref() != Some(&(read, requested.clone()))
         {
             return;
         }
@@ -1836,12 +1949,23 @@ impl LocalGit {
             );
         };
         let generation = self.session.generation();
+        let read = self.next_read(generation, visit);
         let requested = PreparingCommit {
             commit: commit.clone(),
             base: base.clone(),
         };
         let tools = Arc::clone(&self.tools);
-        self.preparing = Some((visit, requested.clone()));
+        self.preparing = Some((read, requested.clone()));
+        #[cfg(test)]
+        if self.hold_read(
+            read,
+            HeldRead::Commit {
+                read,
+                request: requested.clone(),
+            },
+        ) {
+            return Ok(());
+        }
         let host = self.host.clone();
         self.commit_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -1866,7 +1990,7 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_commit(visit, generation, requested, prepared, cx)
+                this.finish_commit(read, requested, prepared, cx)
             })
             .ok();
         }));
@@ -1875,17 +1999,17 @@ impl LocalGit {
 
     fn finish_commit(
         &mut self,
-        visit: u64,
-        generation: u64,
+        read: ReadId,
         requested: PreparingCommit,
         prepared: Result<PreparedComparison, PreparationFailure>,
         cx: &mut Context<Self>,
     ) {
-        // The whole request is compared, not just the commit: a late answer for
-        // a parent the user has already replaced is dropped, exactly like an
-        // answer for another commit.
-        if !self.session.is_current(generation)
-            || self.preparing.as_ref() != Some(&(visit, requested.clone()))
+        // The whole read is compared, not just the commit: a late answer for a
+        // parent the user has already replaced is dropped, exactly like an
+        // answer for another commit or for the same one asked for again after
+        // another was shown.
+        if !self.session.is_current(read.0)
+            || self.preparing.as_ref() != Some(&(read, requested.clone()))
         {
             return;
         }

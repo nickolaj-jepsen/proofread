@@ -362,7 +362,13 @@ impl Proofread {
             return;
         }
         let Some(request) = wanted else {
-            self.range_diff = None;
+            // The range's comparison is no longer wanted: stop its read rather
+            // than let a result for it arrive after the range is gone. The
+            // workspace would drop it anyway; cancelling keeps from preparing a
+            // diff for nobody.
+            if self.range_diff.take().is_some() && self.review.branch.is_none() {
+                self.local.update(cx, |local, _| local.cancel_branch());
+            }
             if let Some(selected) = self.selected.clone() {
                 self.show_local_at(selected, ComparisonBase::FirstParent, cx);
             }

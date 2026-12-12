@@ -7125,3 +7125,497 @@ mod retry_tests {
         assert!(!retries_the_resume(false, false, true));
     }
 }
+
+/// Comparison reads that finish after the workspace asked for another one.
+///
+/// The normal path cancels the task that ran a superseded read. These tests
+/// take that cancellation away: a read is held instead of run and its
+/// completion is delivered by hand, at the same `finish_*` boundary a
+/// background answer arrives at, after a real navigation through the window.
+/// Whatever the planner sees here is what a completion that outlived its task
+/// would do.
+#[cfg(test)]
+mod stale_reads {
+    use super::*;
+
+    use std::future::Future as _;
+    use std::task::{Context as PollContext, Poll, Waker};
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use proofread_comparison::{BranchComparisonMode, PinnedRevision};
+    use proofread_git::BranchRequest;
+
+    /// A repository with a linear `main` and two branches from its middle, so
+    /// two branch comparisons and two adjacent commits are all different reads.
+    ///
+    /// ```text
+    /// root --- base --- main
+    ///             \--- topic
+    ///             \--- other
+    /// ```
+    struct Repository {
+        directory: tempfile::TempDir,
+        sources: tempfile::TempDir,
+        main: String,
+        topic: String,
+        other: String,
+    }
+
+    fn signature(seconds: i64) -> git2::Signature<'static> {
+        git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(seconds, 60),
+        )
+        .expect("a signature")
+    }
+
+    fn tree<'repo>(
+        repository: &'repo git2::Repository,
+        files: &[(&str, &str)],
+    ) -> git2::Tree<'repo> {
+        let mut builder = repository.treebuilder(None).expect("a tree builder");
+        for (path, content) in files {
+            let blob = repository.blob(content.as_bytes()).expect("a blob");
+            builder.insert(*path, blob, 0o100644).expect("a tree entry");
+        }
+        repository
+            .find_tree(builder.write().expect("a tree"))
+            .expect("a tree")
+    }
+
+    impl Repository {
+        fn new() -> Self {
+            let directory = tempfile::TempDir::new().expect("a temporary directory");
+            let sources = tempfile::TempDir::new().expect("a temporary directory");
+            std::fs::create_dir_all(sources.path().join("plugins")).unwrap();
+            std::fs::create_dir_all(sources.path().join("data")).unwrap();
+            let mut options = git2::RepositoryInitOptions::new();
+            options.initial_head("main");
+            let repository =
+                git2::Repository::init_opts(directory.path(), &options).expect("a repository");
+            let root = repository
+                .commit(
+                    Some("refs/heads/main"),
+                    &signature(1_709_543_520),
+                    &signature(1_709_543_520),
+                    "Open the workspace",
+                    &tree(&repository, &[("a.txt", "one\n")]),
+                    &[],
+                )
+                .expect("the root commit");
+            let root_commit = repository.find_commit(root).expect("the root");
+            let base = repository
+                .commit(
+                    Some("refs/heads/main"),
+                    &signature(1_709_543_520 + 60),
+                    &signature(1_709_543_520 + 60),
+                    "Base work",
+                    &tree(&repository, &[("a.txt", "one\ntwo\n")]),
+                    &[&root_commit],
+                )
+                .expect("the second commit");
+            let base_commit = repository.find_commit(base).expect("the second");
+            let main = repository
+                .commit(
+                    Some("refs/heads/main"),
+                    &signature(1_709_543_520 + 120),
+                    &signature(1_709_543_520 + 120),
+                    "Main tip",
+                    &tree(
+                        &repository,
+                        &[("a.txt", "one\ntwo\n"), ("main.txt", "landed\n")],
+                    ),
+                    &[&base_commit],
+                )
+                .expect("the main tip");
+            let topic = repository
+                .commit(
+                    Some("refs/heads/topic"),
+                    &signature(1_709_543_520 + 180),
+                    &signature(1_709_543_520 + 180),
+                    "Propose the feature",
+                    &tree(
+                        &repository,
+                        &[("a.txt", "one\ntwo\n"), ("topic.txt", "proposal\n")],
+                    ),
+                    &[&base_commit],
+                )
+                .expect("the topic tip");
+            let other = repository
+                .commit(
+                    Some("refs/heads/other"),
+                    &signature(1_709_543_520 + 240),
+                    &signature(1_709_543_520 + 240),
+                    "Propose something else",
+                    &tree(
+                        &repository,
+                        &[("a.txt", "one\ntwo\n"), ("other.txt", "else\n")],
+                    ),
+                    &[&base_commit],
+                )
+                .expect("the other tip");
+            Self {
+                directory,
+                sources,
+                main: main.to_string(),
+                topic: topic.to_string(),
+                other: other.to_string(),
+            }
+        }
+
+        /// The request two named branches make, pinned as the pickers pin them.
+        fn request(&self, base: &str, head: &str) -> BranchRequest {
+            let oid = |name: &str| match name {
+                "main" => self.main.clone(),
+                "topic" => self.topic.clone(),
+                "other" => self.other.clone(),
+                other => panic!("no branch {other}"),
+            };
+            BranchRequest::new(
+                PinnedRevision::new(format!("refs/heads/{base}"), oid(base)),
+                PinnedRevision::new(format!("refs/heads/{head}"), oid(head)),
+                BranchComparisonMode::MergeBase,
+            )
+        }
+    }
+
+    /// Open the production window on empty extension sources.
+    fn open_window(
+        cx: &mut TestAppContext,
+        repository: &Repository,
+    ) -> (AnyWindowHandle, Entity<Proofread>) {
+        cx.update(crate::init);
+        let sources = ExtensionSources::at(
+            repository.sources.path().join("plugins"),
+            repository.sources.path().join("data"),
+        );
+        let opening = cx.update(|cx| crate::open_without_state_directory(sources, cx));
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        match opening
+            .as_mut()
+            .poll(&mut PollContext::from_waker(Waker::noop()))
+        {
+            Poll::Ready(opened) => opened.expect("the Proofread window opens"),
+            Poll::Pending => panic!("the Proofread window did not open"),
+        }
+    }
+
+    /// Run queued work and draw until `done` observes the expected state.
+    fn settle(
+        cx: &mut TestAppContext,
+        view: &Entity<Proofread>,
+        mut done: impl FnMut(&Proofread, &App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            cx.run_until_parked();
+            if cx.update(|cx| done(view.read(cx), cx)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the workspace did not reach the expected state within 30 s");
+    }
+
+    fn open_repository(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        view: &Entity<Proofread>,
+        repository: &Repository,
+    ) {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_repository_at(
+                    repository.directory.path().to_path_buf(),
+                    super::open_repository::OpenOrigin::Chosen,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .expect("open the repository");
+        settle(cx, view, |view, cx| {
+            view.local.read(cx).history_entries().len() >= 5
+                && view.detail.read(cx).comparison().is_some()
+        });
+    }
+
+    fn change_to_branch(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        view: &Entity<Proofread>,
+        request: BranchRequest,
+    ) {
+        let changed = cx
+            .update_window(handle, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.change_to_branch(request, None, window, cx)
+                })
+            })
+            .expect("the Proofread window");
+        assert!(
+            matches!(changed, Ok(true)),
+            "the branch comparison is the review on screen"
+        );
+    }
+
+    fn show_commit(cx: &mut TestAppContext, view: &Entity<Proofread>, commit: ComparisonId) {
+        view.update(cx, |view, cx| {
+            view.show_local_at(commit, ComparisonBase::FirstParent, cx);
+        });
+    }
+
+    fn hold(cx: &mut TestAppContext, view: &Entity<Proofread>, reads: usize) {
+        view.update(cx, |view, cx| {
+            view.local
+                .update(cx, |local, _| local.hold_next_reads(reads));
+        });
+    }
+
+    fn held(cx: &mut TestAppContext, view: &Entity<Proofread>) -> usize {
+        cx.update(|cx| view.read(cx).local.read(cx).held_reads())
+    }
+
+    fn deliver_failure(cx: &mut TestAppContext, view: &Entity<Proofread>, message: &str) {
+        view.update(cx, |view, cx| {
+            view.local
+                .update(cx, |local, cx| local.deliver_held_failure(0, message, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    fn shown(cx: &mut TestAppContext, view: &Entity<Proofread>) -> Option<ComparisonId> {
+        cx.update(|cx| {
+            view.read(cx)
+                .detail
+                .read(cx)
+                .comparison()
+                .map(|comparison| comparison.id().clone())
+        })
+    }
+
+    fn failed(cx: &mut TestAppContext, view: &Entity<Proofread>) -> bool {
+        cx.update(|cx| view.read(cx).detail.read(cx).has_failed())
+    }
+
+    fn selected(cx: &mut TestAppContext, view: &Entity<Proofread>) -> Option<ComparisonId> {
+        cx.update(|cx| view.read(cx).selected.clone())
+    }
+
+    fn commit(cx: &mut TestAppContext, view: &Entity<Proofread>, subject: &str) -> ComparisonId {
+        cx.update(|cx| {
+            view.read(cx)
+                .local
+                .read(cx)
+                .history_entries()
+                .iter()
+                .find(|entry| entry.subject() == subject)
+                .map(|entry| entry.comparison_id())
+                .unwrap_or_else(|| panic!("a history row named {subject}"))
+        })
+    }
+
+    fn wait_for_commit(cx: &mut TestAppContext, view: &Entity<Proofread>, commit: &ComparisonId) {
+        settle(cx, view, |view, cx| {
+            view.detail
+                .read(cx)
+                .comparison()
+                .is_some_and(|shown| shown.id() == commit)
+        });
+    }
+
+    fn branch_is_current(
+        cx: &mut TestAppContext,
+        view: &Entity<Proofread>,
+        request: &BranchRequest,
+    ) -> bool {
+        cx.update(|cx| {
+            view.read(cx)
+                .review
+                .branch
+                .as_ref()
+                .is_some_and(|branch| branch.shown_request() == *request && branch.is_current())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_failure_read_before_another_branch_was_shown_is_dropped(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        let other = repository.request("main", "other");
+
+        // The first comparison is read but its answer is held.
+        hold(cx, &view, 1);
+        change_to_branch(cx, handle, &view, topic.clone());
+        assert_eq!(held(cx, &view), 1, "the first read is held");
+
+        // Another branch is shown in its place.
+        change_to_branch(cx, handle, &view, other.clone());
+        wait_for_commit(cx, &view, &other.comparison_id());
+        assert!(branch_is_current(cx, &view, &other));
+
+        // The first branch's failure arrives after the second is on screen. It
+        // belongs to the abandoned read, so it changes nothing.
+        deliver_failure(cx, &view, "the first branch could not be read");
+        assert_eq!(shown(cx, &view), Some(other.comparison_id()));
+        assert_eq!(selected(cx, &view), Some(other.comparison_id()));
+        assert!(!failed(cx, &view), "the first read's failure is not shown");
+        assert!(branch_is_current(cx, &view, &other));
+
+        // A failure for the read on screen does reach it: the held delivery is
+        // real, and only an older read's answer is dropped.
+        hold(cx, &view, 1);
+        change_to_branch(cx, handle, &view, topic.clone());
+        assert_eq!(held(cx, &view), 1);
+        deliver_failure(cx, &view, "the branch on screen could not be read");
+        assert!(failed(cx, &view), "the current read's failure is shown");
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_failure_read_before_the_same_branch_was_shown_again_is_dropped(
+        cx: &mut TestAppContext,
+    ) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        let other = repository.request("main", "other");
+
+        hold(cx, &view, 1);
+        change_to_branch(cx, handle, &view, topic.clone());
+        assert_eq!(held(cx, &view), 1);
+
+        // Another review, then the same branch at the same pins again: the same
+        // request, a new visit.
+        change_to_branch(cx, handle, &view, other.clone());
+        wait_for_commit(cx, &view, &other.comparison_id());
+        change_to_branch(cx, handle, &view, topic.clone());
+
+        // The first visit's failure arrives while the second visit's read is
+        // still on its way: the one moment the two reads are both current
+        // requests for the same pins.
+        deliver_failure(cx, &view, "the first visit could not be read");
+        assert!(
+            !failed(cx, &view),
+            "the newer read is not replaced by the first visit's failure"
+        );
+
+        // The re-entered review's own read then succeeds and is what shows.
+        wait_for_commit(cx, &view, &topic.comparison_id());
+        assert_eq!(
+            shown(cx, &view),
+            Some(topic.comparison_id()),
+            "the re-entered review keeps its comparison"
+        );
+        assert_eq!(
+            selected(cx, &view),
+            Some(topic.comparison_id()),
+            "the selection of the re-entered review is intact"
+        );
+        assert!(!failed(cx, &view));
+        assert!(branch_is_current(cx, &view, &topic));
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_failure_read_before_another_commit_was_shown_is_dropped(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let base = commit(cx, &view, "Base work");
+        let main = commit(cx, &view, "Main tip");
+
+        hold(cx, &view, 1);
+        show_commit(cx, &view, base.clone());
+        assert_eq!(held(cx, &view), 1);
+        show_commit(cx, &view, main.clone());
+
+        // The first commit's failure arrives while the second is being read.
+        deliver_failure(cx, &view, "the first commit could not be read");
+        assert!(!failed(cx, &view), "the first read's failure is not shown");
+
+        wait_for_commit(cx, &view, &main);
+        assert_eq!(shown(cx, &view), Some(main.clone()));
+        assert_eq!(selected(cx, &view), Some(main));
+        assert!(!failed(cx, &view));
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_failure_read_before_the_same_commit_was_shown_again_is_dropped(
+        cx: &mut TestAppContext,
+    ) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let base = commit(cx, &view, "Base work");
+        let main = commit(cx, &view, "Main tip");
+
+        hold(cx, &view, 1);
+        show_commit(cx, &view, base.clone());
+        assert_eq!(held(cx, &view), 1);
+        show_commit(cx, &view, main.clone());
+        wait_for_commit(cx, &view, &main);
+        // Back to the same commit and baseline: the request repeats exactly,
+        // and its read is still on its way.
+        show_commit(cx, &view, base.clone());
+
+        deliver_failure(cx, &view, "the first commit could not be read");
+        assert!(
+            !failed(cx, &view),
+            "the repeated read is not replaced by the first one's failure"
+        );
+
+        wait_for_commit(cx, &view, &base);
+        assert_eq!(
+            shown(cx, &view),
+            Some(base.clone()),
+            "the re-selected commit keeps its comparison"
+        );
+        assert_eq!(
+            selected(cx, &view),
+            Some(base),
+            "the selection of the re-selected commit is intact"
+        );
+        assert!(!failed(cx, &view));
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_range_cancels_its_read_and_a_late_failure_is_dropped(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let base = commit(cx, &view, "Base work");
+        let main = commit(cx, &view, "Main tip");
+
+        // A range from the base to the main tip: its diff is a branch request of
+        // its own, under the range's summary.
+        hold(cx, &view, 1);
+        view.update(cx, |view, cx| {
+            view.range_anchor = Some(base.clone());
+            view.selected = Some(main.clone());
+            view.sync_range_diff(cx);
+        });
+        assert_eq!(held(cx, &view), 1, "the range's read is held");
+        assert!(
+            cx.update(|cx| view.read(cx).local.read(cx).preparing_branch().is_some()),
+            "the range's comparison is being read"
+        );
+
+        // Leaving the range for its end alone stops the read nobody wants.
+        view.update(cx, |view, cx| view.clear_range(cx));
+        assert!(
+            cx.update(|cx| view.read(cx).local.read(cx).preparing_branch().is_none()),
+            "leaving the range cancels its comparison read"
+        );
+        wait_for_commit(cx, &view, &main);
+
+        deliver_failure(cx, &view, "the range could not be read");
+        assert_eq!(shown(cx, &view), Some(main.clone()));
+        assert_eq!(selected(cx, &view), Some(main));
+        assert!(!failed(cx, &view), "the range's late failure is not shown");
+    }
+}
