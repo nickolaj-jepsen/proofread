@@ -3393,7 +3393,7 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
 // revisions that were read.
 // ---------------------------------------------------------------------------
 
-use proofread_github_standin::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{Discussion, GitHub, PrFile, PullRequest, ReviewComment};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
@@ -3425,6 +3425,29 @@ fn pull_request_at(head_sha: &'static str, new: &'static str) -> PullRequest {
 
 fn pull_request() -> PullRequest {
     pull_request_at(HEAD_SHA, LIB_AFTER)
+}
+
+/// What people have already said on the fixture pull request: one thread on
+/// its first change.
+fn pull_request_discussion() -> Discussion {
+    Discussion {
+        review_comments: vec![ReviewComment {
+            id: 1001,
+            in_reply_to: None,
+            path: "src/lib.rs",
+            line: Some(2),
+            original_line: 2,
+            side: "RIGHT",
+            commit: HEAD_SHA,
+            original_commit: HEAD_SHA,
+            subject: "line",
+            author: "grace",
+            body: "Why a number here?",
+            created_at: "2026-01-02T03:04:05Z",
+        }],
+        conversation: Vec::new(),
+        reviews: Vec::new(),
+    }
 }
 
 impl Root {
@@ -5101,20 +5124,102 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
 /// close the picker on the pull request that was already there.
 #[gpui_kit::test]
 fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut TestAppContext) {
+    /// The words in the open composer, which is where a failure leaves them.
+    fn composer_text(window: &gpui_kit::Window) -> Option<String> {
+        window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Finding text"))
+            .and_then(|input| input.value().map(str::to_owned))
+    }
+    /// The list column's tabs that count threads.
+    fn thread_tabs(window: &gpui_kit::Window) -> Vec<String> {
+        window
+            .find_all_by_role(Role::Tab)
+            .into_iter()
+            .filter_map(|tab| tab.label().map(str::to_owned))
+            .filter(|label| label.starts_with("Threads"))
+            .collect()
+    }
+
     let reading = reading();
-    let github = GitHub::serving([pull_request()]);
+    let github = GitHub::serving([pull_request()]).with_discussion(
+        "octo",
+        "proofread",
+        12,
+        pull_request_discussion(),
+    );
     let root = Root::new();
     let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
     open_reading_repository(cx, handle, reading.path());
     open_pull_request(cx, handle);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+
+    // What belongs to the pull request: its thread, a reviewed file, a saved
+    // finding and the place the reviewer was reading. Its row names the thread
+    // it carries, so the row is read off the screen.
+    let row = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .find_all_by_role(Role::ListItem)
+                .into_iter()
+                .filter_map(|row| row.label().map(str::to_owned))
+                .find(|label| label.contains("Modified: src/lib.rs"))
+                .expect("the pull request's file row")
+        })
+        .expect("the file row");
+    open_file(cx, handle, &row);
+    press(cx, handle, "r");
+    press(cx, handle, "enter");
+    press(cx, handle, "n");
+    write_with_keys(
+        cx,
+        handle,
+        "shift-c",
+        "Check the pull request's second edit",
+    );
     cx.update_window(handle, |_, window, _| {
         let named = label_of(window, TITLE_BAR_REVIEW).unwrap_or_default();
         assert!(
             named.contains("#12") && window.try_find("proofread-branch-review").is_none(),
             "the pull request is the review on screen: {named:?}"
         );
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 1 reviewed · 1 by you"),
+            "the pull request's file is marked"
+        );
+        assert_eq!(thread_tabs(window), ["Threads · 1"], "and it has a thread");
+        assert!(
+            label_of(window, "proofread-change-indicator")
+                .is_some_and(|label| label.starts_with("Change 2 of 3")),
+            "the reviewer is reading the second change"
+        );
     })
-    .expect("the pull request");
+    .expect("what the pull request holds");
+    assert_eq!(drafts_of(&root).len(), 1, "one draft for the pull request");
+
+    // New words are being typed when the disk refuses them: choosing the
+    // branch must leave the pull request, its editor, its error and its focus
+    // exactly as they are.
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("open the composer on the whole change");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("A later thought", cx);
+    })
+    .expect("type");
+    let draft = drafts_of(&root)
+        .into_iter()
+        .map(|(path, _)| path)
+        .next()
+        .expect("the pull request's draft");
+    let backup = draft.with_file_name("previous-draft");
+    std::fs::rename(&draft, &backup).unwrap();
+    std::fs::create_dir(&draft).unwrap();
 
     open_review_picker(cx, handle);
     cx.run_until_parked();
@@ -5124,11 +5229,63 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             window
                 .try_find("proofread-branch-choice/refs/heads/topic")
                 .is_some(),
-            "the repository's other branches are still offered"
+            "the repository's other branches are offered"
         );
         window.click("proofread-branch-choice/refs/heads/topic", cx);
     })
     .expect("choose another branch");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, TITLE_BAR_REVIEW).as_deref(),
+            Some("Review #12"),
+            "the pull request is still the review on screen"
+        );
+        assert!(
+            window.try_find("proofread-branch-review").is_none(),
+            "a branch that could not be left the review for is not started"
+        );
+        assert_eq!(
+            composer_text(window).as_deref(),
+            Some("A later thought"),
+            "the words are still in the editor"
+        );
+        assert!(
+            label_of(window, "proofread-composer-problem")
+                .is_some_and(|words| words.contains("Could not finish saving")),
+            "the editor says why"
+        );
+        assert!(
+            window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .any(|input| input.focused() == Some(true)),
+            "the keyboard stays in the words"
+        );
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 1 reviewed · 1 by you"),
+            "the pull request's mark is untouched"
+        );
+        assert!(
+            label_of(window, "proofread-change-indicator")
+                .is_some_and(|label| label.starts_with("Change 2 of 3")),
+            "and so is the place it was reading"
+        );
+    })
+    .expect("the failed leave");
+
+    // The disk is back. The same choice, without typing again, keeps the words
+    // with the pull request's draft and opens the branch.
+    std::fs::remove_dir(&draft).unwrap();
+    std::fs::rename(&backup, &draft).unwrap();
+    open_review_picker(cx, handle);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-branch-choice/refs/heads/topic", cx);
+    })
+    .expect("choose the branch again");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-review").is_some()
             && label_of(window, "proofread-branch-feature")
@@ -5136,9 +5293,21 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             && label_of(window, TITLE_BAR_REVIEW)
                 .is_some_and(|label| label.contains("topic into main"))
     });
+    let kept: String = drafts_of(&root)
+        .into_iter()
+        .map(|(_, bytes)| String::from_utf8(bytes).expect("a draft file"))
+        .collect();
+    assert!(
+        kept.contains("A later thought"),
+        "the words were kept: {kept}"
+    );
+    assert!(
+        kept.contains("Check the pull request's second edit"),
+        "with the finding it joined: {kept}"
+    );
 
-    // The branch comparison is what the window shows, and the title bar names
-    // it: the pull request is no longer the review on screen.
+    // The branch is read with none of the pull request's own state: no mark, no
+    // thread, no finding and nothing of its place.
     cx.update_window(handle, |_, window, _| {
         assert!(
             label_of(window, "proofread-branch-target")
@@ -5149,8 +5318,51 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             label_of(window, "proofread-file-indicator").is_some(),
             "the branch's files are read"
         );
+        assert!(
+            window.try_find("proofread-files-coverage").is_none(),
+            "the pull request's mark did not follow the branch"
+        );
+        assert!(
+            window.try_find("proofread-thread/github/1001").is_none()
+                && window.try_find("proofread-threads-tab").is_none(),
+            "the pull request's threads did not follow the branch"
+        );
+        assert!(
+            !sees_part(window, "Check the pull request's second edit"),
+            "the pull request's finding did not follow the branch"
+        );
+        assert!(
+            window.try_find("proofread-file-filter-summary").is_none()
+                && window.try_find("proofread-picker").is_none(),
+            "the pull request's filter did not follow the branch"
+        );
     })
     .expect("the branch review");
+
+    // The pull request is left, not lost: the review picker still lists it and
+    // returning shows exactly what belonged to it.
+    let row = pull_request_row_id(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click(row, cx))
+        .expect("return to the pull request");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_none()
+            && label_of(window, "proofread-review-title").as_deref()
+                == Some("Add the pull request reader")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 1 reviewed · 1 by you"),
+            "the pull request keeps its mark"
+        );
+        assert_eq!(thread_tabs(window), ["Threads · 1"], "and its thread");
+        assert!(
+            label_of(window, "proofread-change-indicator")
+                .is_some_and(|label| label.starts_with("Change 2 of 3")),
+            "and the place it was reading"
+        );
+    })
+    .expect("the pull request again");
 }
 
 #[gpui_kit::test]

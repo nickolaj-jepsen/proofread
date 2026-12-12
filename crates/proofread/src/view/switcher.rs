@@ -14,6 +14,7 @@ use gpui_kit::component::Icon;
 use proofread_review::ReviewKey;
 use std::collections::BTreeMap;
 
+use super::composer::WordsNotKept;
 use super::*;
 use crate::review_index;
 use crate::review_state::{Facts, ReviewState, state_of};
@@ -797,7 +798,13 @@ impl Proofread {
             self.replace_review(entry.known, window, cx);
             return;
         }
-        self.enter_repository_for_review(window, cx);
+        if self.enter_repository_for_review(window, cx).is_err() {
+            // Nothing was opened: the pull request, its editor and its focus
+            // stay as they were, and the branch is not started.
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         self.review.branch_target = Some(target);
         self.choose_branch_feature(feature, cx);
     }
@@ -828,19 +835,25 @@ impl Proofread {
     /// and its record on this device belong to it, not to the branch whose
     /// comparison comes next. Leaving it is what the repository's own place in
     /// the title bar does; the branch review itself is started by the caller.
-    fn enter_repository_for_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// Returns whether the repository is now on screen. When the words in an
+    /// open composer cannot be kept, the pull request, its editor and its focus
+    /// are as they were and the caller must not start the branch.
+    fn enter_repository_for_review(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WordsNotKept> {
         if self.active == Some(ActiveSource::Local) {
-            return;
+            return Ok(());
         }
-        self.leave_resume(cx);
-        self.end_review_surfaces(window, cx);
-        self.review.replace(cx);
+        self.detach_review(window, cx)?;
         self.select_repository_source(window, cx);
-        // The detail region still holds the findings and the coverage of the
-        // review that was left until it is told: the branch comparison is read
-        // with none of them, and its own marks follow once it is.
-        self.push_findings(cx);
-        self.sync_coverage(cx);
+        // The branch comparison has the destination's own inputs: none of the
+        // pull request's findings, marks or coverage follow it, and its own
+        // follow once it is read.
+        self.attach_destination(cx);
+        Ok(())
     }
 
     /// The review's place in the title bar: its name returns to the review the
