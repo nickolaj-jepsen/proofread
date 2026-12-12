@@ -154,6 +154,7 @@ impl Proofread {
         &self,
         branch: &crate::branch::BranchReview,
         request: &BranchRequest,
+        cx: &App,
     ) -> Option<proofread_comparison::ReviewFacts> {
         request.shape()?;
         if let Some(ready) = branch.own_comparison() {
@@ -162,10 +163,15 @@ impl Proofread {
                 ready.commits_truncated(),
             ));
         }
-        match self.review.committed_review.as_ref()?.subject() {
-            SavedSubject::Branch(kept) => kept.facts.clone(),
-            SavedSubject::PullRequest(_) => None,
-        }
+        // Until the comparison is read, what was last recorded stands for this
+        // review only: another review's facts would describe a repository or a
+        // pinned subject that is not the one on screen.
+        let kept = match self.review.committed_review.as_ref()?.subject() {
+            SavedSubject::Branch(kept) => kept,
+            SavedSubject::PullRequest(_) => return None,
+        };
+        let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
+        committed_facts(kept, &repository, request)
     }
 
     /// The review on screen as the state file records it.
@@ -190,7 +196,7 @@ impl Proofread {
                     mode: request.mode(),
                     on: request.on().map(str::to_owned),
                     shape: request.shape().cloned(),
-                    facts: self.current_facts(branch, request),
+                    facts: self.current_facts(branch, request, cx),
                 }),
                 place,
             )
@@ -731,6 +737,23 @@ impl Proofread {
     }
 }
 
+/// The facts a committed branch review may lend to a review still being read:
+/// only its own repository, and only while both pinned revisions and the mode
+/// are the ones on screen. Another review's facts describe something else.
+fn committed_facts(
+    kept: &SavedBranch,
+    repository: &str,
+    request: &BranchRequest,
+) -> Option<proofread_comparison::ReviewFacts> {
+    let same_subject = kept.repository == repository
+        && kept.target.name() == request.base().name()
+        && kept.target.id() == request.base().id()
+        && kept.feature.name() == request.head().name()
+        && kept.feature.id() == request.head().id()
+        && kept.mode == request.mode();
+    same_subject.then(|| kept.facts.clone()).flatten()
+}
+
 /// The reason a pull request could not be opened again, in the words the
 /// history region uses, and the account it asks to connect.
 fn forge_reason(
@@ -754,5 +777,56 @@ fn forge_reason(
         ForgeFailureKind::NotFound | ForgeFailureKind::TooLarge | ForgeFailureKind::Other => {
             (message.to_owned(), None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::committed_facts;
+    use proofread_comparison::{BranchComparisonMode, PinnedRevision, ReviewFacts};
+    use proofread_git::BranchRequest;
+    use proofread_workspace_store::{SavedBranch, SavedRevision};
+
+    fn kept(repository: &str, target: &str, feature: &str) -> SavedBranch {
+        SavedBranch {
+            repository: repository.to_owned(),
+            target: SavedRevision::new("main", target),
+            feature: SavedRevision::new("topic", feature),
+            mode: BranchComparisonMode::MergeBase,
+            on: None,
+            shape: None,
+            facts: Some(ReviewFacts {
+                subject: Some("the committed review".to_owned()),
+                ..ReviewFacts::default()
+            }),
+        }
+    }
+
+    fn request(target: &str, feature: &str) -> BranchRequest {
+        let mode = BranchComparisonMode::MergeBase;
+        BranchRequest::new(
+            PinnedRevision::new("main", target),
+            PinnedRevision::new("topic", feature),
+            mode,
+        )
+    }
+
+    #[test]
+    fn only_the_same_repository_and_pinned_subject_lend_its_facts() {
+        let target = "1111111111111111111111111111111111111111";
+        let feature = "2222222222222222222222222222222222222222";
+        let kept = kept("/work/project/.git", target, feature);
+        assert!(
+            committed_facts(&kept, "/work/project/.git", &request(target, feature)).is_some(),
+            "the same repository at the same pins keeps its facts while reading"
+        );
+        assert!(
+            committed_facts(&kept, "/work/other/.git", &request(target, feature)).is_none(),
+            "another repository's facts are not this review's"
+        );
+        assert!(
+            committed_facts(&kept, "/work/project/.git", &request(target, target)).is_none(),
+            "another pinned subject's facts are not this review's"
+        );
     }
 }
