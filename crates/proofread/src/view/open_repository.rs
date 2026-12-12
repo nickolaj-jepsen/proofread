@@ -423,8 +423,16 @@ impl Proofread {
                 // goes with it: the editor behind that dialog is what the
                 // reviewer must get back to.
                 if self.keep_composer_words_for_navigation(cx).is_err() {
+                    // The editor the words stayed in is behind whichever
+                    // dialog named the repository: the picker or the remote
+                    // form goes, so the reviewer is back in the text they
+                    // could not keep instead of typing into a field under a
+                    // dialog that is still opening.
                     if self.picker.is_some() {
                         self.picker = None;
+                        window.close_dialog(cx);
+                    }
+                    if self.remote.take().is_some() {
                         window.close_dialog(cx);
                     }
                     self.focus_composer(window, cx);

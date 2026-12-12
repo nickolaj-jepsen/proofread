@@ -7,7 +7,7 @@
 //! `ssh://test/<path>`.
 
 use crate::support;
-use crate::support::plugins::{click, press};
+use crate::support::plugins::{click, press, type_text};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -1443,6 +1443,92 @@ fn the_remote_form_opens_a_repository_through_the_helper(cx: &mut TestAppContext
     })
     .expect("read the window");
     assert!(started.load(Ordering::SeqCst) >= 1);
+}
+
+/// A save that fails after the remote form's fields were accepted returns the
+/// reviewer to the editor itself: the form that asked for the destination must
+/// not stay over the words, still opening, with the keyboard away from them.
+#[gpui_kit::test]
+fn a_failed_save_after_the_remote_form_validated_dismisses_the_form(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&root.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    let handle = opened(cx, &state, &root, "Begin the notes");
+    compare_topic(cx, handle);
+
+    // Pause a finding first, so the drafts folder exists and can be obstructed.
+    press(cx, handle, "shift-c");
+    type_text(cx, handle, "Half a thought");
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-composer").is_none(), "closed")
+    })
+    .expect("the finding is paused");
+    press(cx, handle, "shift-c");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+    })
+    .expect("the words are offered again");
+
+    let drafts = state.path().join("state/drafts");
+    let aside = state.path().join("drafts-aside");
+    std::fs::rename(&drafts, &aside).expect("move the drafts aside");
+    std::fs::write(&drafts, b"not a directory").expect("obstruct the drafts");
+
+    // The form's fields are checked here, and the repository on the host is
+    // read successfully: only keeping the words can refuse the navigation.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::run_command(window, cx, "switch repository");
+        window.render_frame(cx);
+        window.click("proofread-repository-remote", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the remote form");
+    support::type_into(cx, handle, "proofread-remote-host", "test");
+    support::type_into(cx, handle, "proofread-remote-path", "/remote-only/repo");
+    click(cx, handle, "proofread-remote-open");
+    assert!(
+        settle_until(cx, handle, |window| label_of(
+            window,
+            "proofread-composer-problem"
+        )
+        .is_some_and(|words| words.contains("Could not finish saving"))),
+        "the editor says why the words could not be kept"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-remote").is_none(),
+            "the form that named the repository does not stay over the editor"
+        );
+        assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
+        assert!(
+            composer_has_keyboard(window),
+            "the keyboard is in the words that could not be kept"
+        );
+        assert!(
+            window.try_find("proofread-branch-review").is_some(),
+            "the review on screen stayed"
+        );
+    })
+    .expect("the editor and its reason");
+}
+
+/// The words in the open finding editor, where the reviewer can change them.
+fn composer_words(window: &gpui_kit::Window) -> Option<String> {
+    window
+        .find_all_by_role(gpui_kit::Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Finding text"))
+        .and_then(|input| input.value().map(str::to_owned))
+}
+
+/// Whether the keyboard is in the open finding editor.
+fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
+    window
+        .find_all_by_role(gpui_kit::Role::MultilineTextInput)
+        .into_iter()
+        .any(|input| input.focused() == Some(true))
 }
 
 fn open_typed(cx: &mut TestAppContext, handle: AnyWindowHandle, typed: &str) {
