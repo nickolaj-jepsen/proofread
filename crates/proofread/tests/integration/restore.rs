@@ -2440,6 +2440,15 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+/// The workspace document as it stands on disk.
+///
+/// A test that compares this document must read it: a file that is missing or
+/// unreadable is a failed write, so comparing two absent documents would prove
+/// nothing about what the workspace recorded.
+fn saved_state(root: &Root) -> String {
+    std::fs::read_to_string(root.state_file()).expect("the workspace state is on disk")
+}
+
 fn short(oid: &git2::Oid) -> String {
     oid.to_string().chars().take(7).collect()
 }
@@ -4714,7 +4723,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     press(cx, handle, "c");
     write_words(cx, handle, "Half a thought");
     let aside = obstruct_drafts(&root);
-    let before = std::fs::read_to_string(root.state_file()).ok();
+    let before = saved_state(&root);
 
     // The other saved review cannot be opened: the words would be lost.
     open_review_picker(cx, handle);
@@ -4743,7 +4752,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     })
     .expect("the review, its words and the reason");
     assert_eq!(
-        std::fs::read_to_string(root.state_file()).ok(),
+        saved_state(&root),
         before,
         "an aborted navigation recorded no destination"
     );
@@ -4756,7 +4765,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     })
     .expect("open the commits");
     cx.run_until_parked();
-    let before_commit = std::fs::read_to_string(root.state_file()).ok();
+    let before_commit = saved_state(&root);
     cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
         .expect("open the feature's commit");
     cx.run_until_parked();
@@ -4773,7 +4782,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     })
     .expect("the review kept");
     assert_eq!(
-        std::fs::read_to_string(root.state_file()).ok(),
+        saved_state(&root),
         before_commit,
         "the refused commit did not become the recorded destination"
     );
