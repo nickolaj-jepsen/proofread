@@ -72,6 +72,10 @@ pub(super) struct SubmissionState {
     /// The draft whose findings are in a review that was confirmed and is on
     /// its way, so an answer is applied to the draft that sent it and no other.
     in_flight: Option<ReviewScope>,
+    /// The provider and address the attempt was prepared for. Leaving the
+    /// review resets the visit, but not the attempt: its answer still belongs
+    /// here only when the host's submission names the same place.
+    attempt: Option<(String, String)>,
     /// The reviewer left the panel to connect an account, and is brought back
     /// to it, with the verdict and summary they had, once one is connected.
     pub(super) returning_after_account: bool,
@@ -502,6 +506,29 @@ impl Proofread {
                 .journal()
                 .aim(scope.key.clone());
         }
+        // A terminal answer that arrived before this visit asked anything is
+        // settled in its own history first: cancelling the host's submission to
+        // make room for this one must not overwrite it.
+        let (terminal, address) = {
+            let host = self.extensions.read(cx);
+            (
+                host.forge_submission().filter(|state| {
+                    matches!(
+                        state,
+                        ForgeSubmission::Accepted(_)
+                            | ForgeSubmission::NotSubmitted { .. }
+                            | ForgeSubmission::Unknown { .. }
+                            | ForgeSubmission::Paused(_)
+                            | ForgeSubmission::Failed(_)
+                    )
+                }),
+                host.forge_submission_address(),
+            )
+        };
+        let ours = self.attempt_is_ours(address.as_ref());
+        if terminal.is_some() && !ours {
+            self.settle_attempt(terminal.as_ref(), false, cx);
+        }
         let asked = self.extensions.update(cx, |host, cx| {
             host.cancel_forge_submission(cx);
             host.prepare_forge_submission(submission, cx)
@@ -512,6 +539,11 @@ impl Proofread {
                     .finish
                     .update(cx, |panel, _| panel.set_problem(None));
                 self.review.submission.in_flight = self.review.findings.scope().cloned();
+                self.review.submission.attempt = self
+                    .extensions
+                    .read(cx)
+                    .forge_opened_address()
+                    .map(|(provider, address)| (provider.to_owned(), address.to_owned()));
             }
             Err(SubmitRefusal::AccountRequired) => {
                 let problem = format!(
@@ -599,8 +631,16 @@ impl Proofread {
         if !connected {
             return Stage::NoAccount;
         }
-        match host.forge_submission() {
+        let submission = host.forge_submission();
+        let ours = self.attempt_is_ours(host.forge_submission_address().as_ref());
+        match submission {
             None => Stage::Idle,
+            Some(_) if !ours => {
+                // What the host is preparing or sending belongs to another
+                // visit's attempt: this review has asked for nothing. Its
+                // history is settled where the answer is read.
+                Stage::Idle
+            }
             Some(ForgeSubmission::Checking { before_send: true }) => {
                 Stage::Sending("Checking that the pull request has not moved before sending.")
             }
@@ -639,6 +679,7 @@ impl Proofread {
     fn start_another_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.submission.requested = None;
         self.review.submission.in_flight = None;
+        self.review.submission.attempt = None;
         self.review.findings.clear_notice();
         self.review
             .finish
@@ -670,8 +711,24 @@ impl Proofread {
         self.review.findings.acknowledge_released();
         self.review.finish.update(cx, |panel, _| panel.close());
         self.release_handoff_side(cx);
-        self.extensions
-            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        // A confirmed attempt has not been recalled by closing the panel: it
+        // either is already posted and settles in the history it was sent from,
+        // or is still being checked before sending, and stays this review's.
+        // Anything else - a form, a pause, an outcome - is let go.
+        let on_its_way = matches!(
+            self.extensions.read(cx).forge_submission(),
+            Some(
+                ForgeSubmission::Checking { before_send: true }
+                    | ForgeSubmission::Preparing
+                    | ForgeSubmission::Sending
+            )
+        );
+        if !on_its_way {
+            self.extensions
+                .update(cx, |host, cx| host.cancel_forge_submission(cx));
+            self.review.submission.in_flight = None;
+            self.review.submission.attempt = None;
+        }
         self.detail_focus.focus(window, cx);
         cx.notify();
     }
@@ -727,15 +784,59 @@ impl Proofread {
         }
     }
 
+    /// Whether the host's submission, at `address`, is the attempt this visit
+    /// prepared: the same review, provider and address. Leaving a review resets
+    /// the visit but not the attempt, so a new visit must not take another
+    /// one's answer for its own.
+    fn attempt_is_ours(&self, address: Option<&(String, String)>) -> bool {
+        let Some(address) = address else {
+            return false;
+        };
+        let Some(sent_from) = self.review.submission.in_flight.as_ref() else {
+            return false;
+        };
+        self.review.submission.attempt.as_ref() == Some(address)
+            && self
+                .review
+                .findings
+                .scope()
+                .is_some_and(|open| open.same_review(sent_from))
+    }
+
     /// Take what the host learned about the review in flight.
     pub(super) fn advance_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.extensions.read(cx).forge_submission();
+        let (state, address) = {
+            let host = self.extensions.read(cx);
+            (host.forge_submission(), host.forge_submission_address())
+        };
+        // Whether the attempt in flight belongs to the review this visit shows.
+        // Leaving that review resets its submission state but not the journal,
+        // so an answer must still settle there without being spoken on whatever
+        // review is on screen now.
+        let ours = self.attempt_is_ours(address.as_ref());
         // What came of a review that was sent is written down before anything
         // is said about it.
-        self.settle_attempt(state.as_ref(), cx);
+        self.settle_attempt(state.as_ref(), ours, cx);
         let Some(state) = state else {
             return;
         };
+        if !ours {
+            // The answer belongs to another visit's attempt. Its history was
+            // settled above; nothing of it may reach this review's panel, draft
+            // or notice. A terminal answer is forgotten here so it is not read
+            // again on every notification.
+            if !matches!(
+                state,
+                ForgeSubmission::Confirm(_)
+                    | ForgeSubmission::Checking { .. }
+                    | ForgeSubmission::Preparing
+                    | ForgeSubmission::Sending
+            ) {
+                self.extensions
+                    .update(cx, |host, cx| host.cancel_forge_submission(cx));
+            }
+            return;
+        }
         match state {
             ForgeSubmission::Accepted(sent) => {
                 let ids: Vec<FindingId> = sent
@@ -764,6 +865,7 @@ impl Proofread {
                 }
                 self.review.submission.in_flight = None;
                 self.review.submission.requested = None;
+                self.review.submission.attempt = None;
                 let words = accepted_words(&sent, &self.opened_provider_title(cx));
                 self.review
                     .finish
@@ -811,13 +913,16 @@ impl Proofread {
     /// The answer is applied to that attempt and no other, in that review's
     /// history, whichever review is on screen now. A review that stopped being
     /// followed with no answer read is not confirmed: it may have arrived.
-    fn settle_attempt(&mut self, state: Option<&ForgeSubmission>, cx: &mut Context<Self>) {
+    fn settle_attempt(
+        &mut self,
+        state: Option<&ForgeSubmission>,
+        ours: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<ReviewKey> {
         let journal = self.review.findings.ledger().journal().clone();
-        if journal.in_flight().is_none() {
-            return;
-        }
+        journal.in_flight()?;
         let outcome = match state {
-            Some(ForgeSubmission::Sending) => return,
+            Some(ForgeSubmission::Sending) => return None,
             Some(ForgeSubmission::Accepted(sent)) => Outcome::Confirmed {
                 review_id: sent.review_id().map(str::to_owned),
                 url: sent.url().map(str::to_owned),
@@ -832,9 +937,7 @@ impl Proofread {
             )),
         };
         let confirmed = matches!(outcome, Outcome::Confirmed { .. });
-        let Some((key, result)) = journal.settle(outcome) else {
-            return;
-        };
+        let (key, result) = journal.settle(outcome)?;
         match result {
             Ok(records) => self.review.findings.ledger_mut().adopt(&key, records),
             Err(why) => {
@@ -849,14 +952,17 @@ impl Proofread {
                         "The attempt stays recorded as not confirmed.".to_owned()
                     }
                 );
-                let record = words.clone();
-                self.review
-                    .finish
-                    .update(cx, |panel, _| panel.set_record_problem(record));
-                self.review.findings.say(words);
+                if ours {
+                    let record = words.clone();
+                    self.review
+                        .finish
+                        .update(cx, |panel, _| panel.set_record_problem(record));
+                    self.review.findings.say(words);
+                }
             }
         }
         self.push_findings(cx);
+        Some(key)
     }
 
     /// What came of a submission that did not end in one, in words, with what

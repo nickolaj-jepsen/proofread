@@ -2253,6 +2253,10 @@ fn publication_text(world: &World) -> String {
 fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     cx: &mut TestAppContext,
 ) {
+    // Sending a review waits for the service on a thread of its own, which
+    // wakes this window's task; the test scheduler accepts a wake from another
+    // thread once parking is allowed, as for any test that mixes in real I/O.
+    cx.executor().allow_parking();
     let github = GitHub::serving([pull_request()]);
     let world = World::bundled().serving(&github);
     let (handle, view) = world.open_view(cx);

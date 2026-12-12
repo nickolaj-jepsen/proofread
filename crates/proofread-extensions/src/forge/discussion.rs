@@ -222,13 +222,20 @@ pub enum ReplyRefusal {
 
 impl ForgeState {
     /// Drops the discussion, and any reply, of the review that was on screen.
+    /// A review already posted keeps its own way to the forge.
     pub(super) fn forget_discussion(&mut self) {
+        self.forget_reads();
+        self.cancel_submission();
+    }
+
+    /// Drops what belonged to reading the review that was on screen, while a
+    /// review the reviewer confirmed and sent keeps its own way to the forge.
+    pub(super) fn forget_reads(&mut self) {
         self.touch();
         self.threads = None;
         self.threads_job = None;
         self.write = None;
         self.write_job = None;
-        self.forget_submission();
         self.forget_revisions();
         self.forget_file_reads();
         self.forget_commits();

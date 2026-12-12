@@ -1393,16 +1393,15 @@ impl ExtensionHost {
         };
         let generation = job.generation;
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    exchange::perform_write(
-                        job.accounts.as_ref(),
-                        &job.provider,
-                        &job.base,
-                        &job.request,
-                    )
-                })
-                .await;
+            let outcome = crate::blocking::on_a_thread(move || {
+                exchange::perform_write(
+                    job.accounts.as_ref(),
+                    &job.provider,
+                    &job.base,
+                    &job.request,
+                )
+            })
+            .await;
             let _ = this.update(cx, |host, cx| {
                 if host.forge.borrow_mut().finish_send(generation, outcome) {
                     host.refresh_loaded_view(cx);
@@ -1422,6 +1421,11 @@ impl ExtensionHost {
     /// Where the review being submitted stands.
     pub fn forge_submission(&self) -> Option<ForgeSubmission> {
         self.forge.borrow().submission().cloned()
+    }
+
+    /// The provider and address the review being submitted belongs to.
+    pub fn forge_submission_address(&self) -> Option<(String, String)> {
+        self.forge.borrow().submission_address()
     }
 
     /// The verdicts the opened review's provider supports, or why it takes no
@@ -1489,16 +1493,15 @@ impl ExtensionHost {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    exchange::perform_write(
-                        job.accounts.as_ref(),
-                        &job.provider,
-                        &job.base,
-                        &job.request,
-                    )
-                })
-                .await;
+            let outcome = crate::blocking::on_a_thread(move || {
+                exchange::perform_write(
+                    job.accounts.as_ref(),
+                    &job.provider,
+                    &job.base,
+                    &job.request,
+                )
+            })
+            .await;
             let _ = this.update(cx, |host, cx| {
                 if host
                     .forge

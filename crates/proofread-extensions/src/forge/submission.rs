@@ -398,12 +398,25 @@ pub(super) struct SubmitState {
     pub(super) prepared: Option<PreparedSubmission>,
     /// The request the host must now make, once.
     pub(super) send: Option<SendJob>,
+    /// The reviewer confirmed this review. It is on its way even while the
+    /// check before sending is still being read, so leaving the review does not
+    /// cancel it.
+    pub(super) confirmed: bool,
+    /// The provider and address this review was prepared for. A read of another
+    /// review afterwards does not move where it is sent or recorded.
+    pub(super) address: Option<(String, String)>,
 }
 
 impl ForgeState {
     /// Where the submission stands.
     pub(crate) fn submission(&self) -> Option<&ForgeSubmission> {
         self.submit.state.as_ref()
+    }
+
+    /// The provider and address the submission in flight belongs to: the
+    /// review it was prepared for, whichever review is on screen now.
+    pub(crate) fn submission_address(&self) -> Option<(String, String)> {
+        self.submit.address.clone()
     }
 
     /// Drops any submission, and what it was preparing or had prepared.
@@ -480,24 +493,39 @@ impl ForgeState {
                 ForgeRequest {
                     generation: self.generation,
                     plugin,
-                    provider,
+                    provider: provider.clone(),
                     title,
-                    operation: ForgeOperation::Revisions { url },
+                    operation: ForgeOperation::Revisions { url: url.clone() },
                 },
                 Vec::new(),
             )),
             input: Some(submission),
             prepared: None,
             send: None,
+            confirmed: false,
+            address: Some((provider, url)),
         };
         self.touch();
         Ok(())
     }
 
-    /// Lets go of the submission: nothing was sent, and nothing will be. A
-    /// review already on its way is not recalled.
+    /// Whether a review the reviewer confirmed has actually been posted: the
+    /// write itself is out, and its answer may come whichever review is opened
+    /// next. Nothing earlier — the check before sending, or a preparation — has
+    /// sent anything, so it can be let go.
+    pub(super) fn posted(&self) -> bool {
+        self.submit.confirmed && matches!(self.submit.state, Some(ForgeSubmission::Sending))
+    }
+
+    /// Lets go of the submission.
+    ///
+    /// A review already posted is not recalled: its answer still settles in its
+    /// original history. Anything before the post has sent nothing, so it is
+    /// forgotten; otherwise a provider that stopped answering the check before
+    /// sending would hold the host for good, and no review could be prepared
+    /// again.
     pub(crate) fn cancel_submission(&mut self) {
-        if !matches!(self.submit.state, Some(ForgeSubmission::Sending)) {
+        if !self.posted() {
             self.forget_submission();
         }
     }
@@ -519,6 +547,7 @@ impl ForgeState {
         };
         let (plugin, title) = (declared.plugin.clone(), declared.title.clone());
         self.generation = self.generation.wrapping_add(1).max(1);
+        self.submit.confirmed = true;
         self.submit.state = Some(ForgeSubmission::Checking { before_send: true });
         self.submit.job = Some(Job::new(
             ForgeRequest {
@@ -544,7 +573,7 @@ impl ForgeState {
         if !matches!(self.submit.state, Some(ForgeSubmission::Sending)) {
             return None;
         }
-        let (provider, address) = self.opened_url()?;
+        let (provider, address) = self.submit.address.clone()?;
         Some(SubmissionAttempt {
             provider,
             address,
@@ -1358,6 +1387,97 @@ mod tests {
             .request_open("https://github.com/octo/proofread/pull/13")
             .unwrap();
         assert!(state.submission().is_none());
+    }
+
+    #[test]
+    fn a_review_whose_answer_stopped_before_the_post_is_let_go_when_the_reviewer_leaves() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let session = state.session_of("github");
+        state
+            .prepare_submission(submission(&[], Verdict::Approve, ""))
+            .unwrap();
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_prepared(
+            session,
+            asked.generation,
+            "github",
+            prepared(&[], Verdict::Approve, "").unwrap(),
+        );
+        assert!(state.confirm_submission());
+        assert_eq!(
+            state.submission(),
+            Some(&ForgeSubmission::Checking { before_send: true }),
+            "the review is confirmed and nothing has been posted"
+        );
+
+        // The check before sending never answers. Leaving lets go of the
+        // attempt: nothing was posted, and the host must not be held forever.
+        state.cancel_submission();
+        assert!(state.submission().is_none(), "nothing was posted");
+        assert!(state.sending_attempt().is_none());
+        assert!(state.side_requests("github", session).is_empty());
+        state
+            .prepare_submission(submission(&[], Verdict::Approve, ""))
+            .expect("another review can be prepared afterwards");
+    }
+
+    #[test]
+    fn a_posted_review_is_not_recalled_by_leaving_opening_another_or_unloading() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let session = state.session_of("github");
+        state
+            .prepare_submission(submission(&[], Verdict::Approve, ""))
+            .unwrap();
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_prepared(
+            session,
+            asked.generation,
+            "github",
+            prepared(&[], Verdict::Approve, "").unwrap(),
+        );
+        state.confirm_submission();
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
+        let send = state.take_pending_send().expect("sent now");
+
+        // It is already out: leaving, opening another review and unloading the
+        // provider do not recall it, and its answer is still read here.
+        state.cancel_submission();
+        assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
+        let address = state.submission_address().expect("still the same attempt");
+        state
+            .request_open("https://github.com/octo/proofread/pull/13")
+            .unwrap();
+        assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
+        assert_eq!(state.submission_address(), Some(address));
+        state.unload("dev.proofread.github");
+        assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
+        assert!(
+            state.sending_attempt().is_some(),
+            "the posted attempt keeps its own address"
+        );
+
+        assert!(state.finish_submit_send(
+            send.generation,
+            Ok(exchange::WriteResponse {
+                status: 200,
+                body: Some(b"{\"id\":7001}".to_vec())
+            })
+        ));
+        assert!(
+            matches!(
+                state.submit.job.as_ref().map(|job| &job.request.operation),
+                Some(ForgeOperation::Submitted { .. })
+            ),
+            "the answer is still read back to say which review was created"
+        );
     }
 
     #[test]

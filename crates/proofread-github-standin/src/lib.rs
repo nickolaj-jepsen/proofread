@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -230,6 +230,9 @@ struct Inner {
     reply: ReplyBehavior,
     /// What the endpoint does when a review is submitted.
     review: ReplyBehavior,
+    /// The next accepted review's answer waits for this before it is written,
+    /// while the review itself is already on record.
+    review_hold: Option<Arc<ReviewHold>>,
     /// The message a rejected review carries, when it is not the default.
     review_message: Option<String>,
     /// The diff each file has in a comparison, by path. A file with no entry
@@ -310,6 +313,7 @@ impl GitHub {
             page_size: 100,
             reply: ReplyBehavior::Accept,
             review: ReplyBehavior::Accept,
+            review_hold: None,
             review_message: None,
             patches: BTreeMap::new(),
             login: "grace",
@@ -461,6 +465,16 @@ impl GitHub {
     /// Choose what a submitted review does.
     pub fn on_review(&self, behavior: ReplyBehavior) {
         self.inner.lock().unwrap().review = behavior;
+    }
+
+    /// Put the next review on record as the endpoint's behavior says, and hold
+    /// its answer until the returned handle is released: the review is on the
+    /// forge while the sender has not been told so.
+    pub fn hold_next_review(&self) -> Arc<ReviewHold> {
+        let hold = Arc::new(ReviewHold::default());
+        let mut inner = self.inner.lock().unwrap();
+        inner.review_hold = Some(hold.clone());
+        hold
     }
 
     /// Make a rejected review carry this message, as GitHub's own do.
@@ -626,6 +640,56 @@ pub fn refused_address() -> SocketAddr {
     address
 }
 
+/// A held answer: the accepted review is on record, and the response waits
+/// until the test releases it.
+#[derive(Default)]
+pub struct ReviewHold {
+    released: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// How long a held answer waits for its test before it is written anyway. A
+/// test that forgets to release, or unwinds before it can, must not leave the
+/// sending side of another test waiting for it.
+const HOLD: Duration = Duration::from_secs(120);
+
+impl ReviewHold {
+    /// Let the held answer be written, as a slow service finally answers.
+    pub fn release(&self) {
+        *self
+            .released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        let deadline = std::time::Instant::now() + HOLD;
+        let mut released = self
+            .released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*released {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let (waiting, _) = self
+                .changed
+                .wait_timeout(released, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            released = waiting;
+        }
+    }
+}
+
+impl Drop for ReviewHold {
+    /// A test that unwinds with the answer held releases it on its way out.
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// What the endpoint answers.
 struct Answer {
     status: u16,
@@ -636,6 +700,8 @@ struct Answer {
     hang_up: bool,
     /// Wait this long before answering.
     delay: Duration,
+    /// Wait for this to be released before answering.
+    hold: Option<Arc<ReviewHold>>,
 }
 
 impl From<(u16, &'static str, Vec<u8>)> for Answer {
@@ -647,6 +713,7 @@ impl From<(u16, &'static str, Vec<u8>)> for Answer {
             link: None,
             hang_up: false,
             delay: Duration::ZERO,
+            hold: None,
         }
     }
 }
@@ -711,6 +778,9 @@ fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
     };
     if !answer.delay.is_zero() {
         thread::sleep(answer.delay);
+    }
+    if let Some(hold) = &answer.hold {
+        hold.wait();
     }
     if answer.hang_up {
         return;
@@ -1498,8 +1568,10 @@ fn route_discussion(
                 }
                 match inner.review {
                     ReplyBehavior::Drop => {
+                        let hold = inner.review_hold.take();
                         return Answer {
                             hang_up: true,
+                            hold,
                             ..(404, "application/json", Vec::new()).into()
                         };
                     }
@@ -1531,23 +1603,27 @@ fn route_discussion(
                     .unwrap_or_default();
                 let id = 7_000 + inner.created_reviews;
                 inner.created_reviews += 1;
-                return json_answer(
-                    200,
-                    serde_json::json!({
-                        "id": id,
-                        "user": {"login": inner.login},
-                        "body": sent["body"],
-                        "state": match sent["event"].as_str() {
-                            Some("APPROVE") => "APPROVED",
-                            Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
-                            _ => "COMMENTED",
-                        },
-                        "commit_id": sent["commit_id"],
-                        "html_url": format!(
-                            "https://github.com/{owner}/{repo}/pull/{number}#pullrequestreview-{id}"
-                        ),
-                    }),
-                );
+                let hold = inner.review_hold.take();
+                return Answer {
+                    hold,
+                    ..json_answer(
+                        200,
+                        serde_json::json!({
+                            "id": id,
+                            "user": {"login": inner.login},
+                            "body": sent["body"],
+                            "state": match sent["event"].as_str() {
+                                Some("APPROVE") => "APPROVED",
+                                Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
+                                _ => "COMMENTED",
+                            },
+                            "commit_id": sent["commit_id"],
+                            "html_url": format!(
+                                "https://github.com/{owner}/{repo}/pull/{number}#pullrequestreview-{id}"
+                            ),
+                        }),
+                    )
+                };
             }
             ("POST", "pulls", ["comments", root, "replies"]) => {
                 if !authorized {

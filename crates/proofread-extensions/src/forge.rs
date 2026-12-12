@@ -789,7 +789,9 @@ impl ForgeState {
         self.round = 0;
         self.fetching = false;
         // What was said on the previous review is not said on this one, and a
-        // reply being prepared for it belongs to nothing now.
+        // reply being prepared for it belongs to nothing now. A review already
+        // posted is not a read: it keeps its own request, address and answer
+        // whichever review is opened next.
         self.forget_discussion();
         true
     }

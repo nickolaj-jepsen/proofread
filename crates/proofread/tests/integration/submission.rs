@@ -20,6 +20,7 @@ use crate::support;
 use proofread_github_standin::{GitHub, PrFile, PullRequest, ReplyBehavior};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
+const OTHER_PR_URL: &str = "https://github.com/octo/proofread/pull/13";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
 const HEAD_SHA: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
 const MERGE_BASE_SHA: &str = "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7";
@@ -59,6 +60,16 @@ fn pull_request() -> PullRequest {
             },
         ],
     }
+}
+
+/// A second pull request in the same repository, so a test can leave the one
+/// it is reading for another review.
+fn other_pull_request() -> PullRequest {
+    let mut pull = pull_request();
+    pull.number = 13;
+    pull.title = "Another pull request";
+    pull.head_ref = "another-reader";
+    pull
 }
 
 /// The pull request after someone pushed to it: another head, and the library
@@ -166,6 +177,10 @@ fn open(
     cx: &mut TestAppContext,
     environment: &Environment,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
+    // Sending a review waits for the service on a thread of its own, which
+    // wakes this window's task; the test scheduler accepts a wake from another
+    // thread once parking is allowed, as for any test that mixes in real I/O.
+    cx.executor().allow_parking();
     cx.update(proofread::init);
     let store =
         proofread::StateStore::at(environment.directory.path().join("state/workspace.json"));
@@ -1253,6 +1268,289 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         assert!(window.try_find("proofread-file-indicator").is_some());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_one_on_screen(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request(), other_pull_request()]);
+    // The endpoint reads the post and closes the connection without answering:
+    // the review is on its way while its outcome is not known. The close is
+    // held back so the post and the other review can both be seen first.
+    github.on_review(ReplyBehavior::Drop);
+    let held = github.hold_next_review();
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    prepare(cx, handle, "comment", Some("Please look."));
+    preview(cx, handle);
+
+    // Confirm and wait until the review is really at the forge and the attempt
+    // is written down as on its way, before anything about another review
+    // happens.
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |_| {
+        github.review_posts().len() == 1
+            && !publication_files(&environment).is_empty()
+            && records(&environment)
+                .first()
+                .is_some_and(|record| record["state"] == "pending")
+    });
+
+    // Leave for another pull request before any answer is read.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(OTHER_PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
+    });
+
+    // Now the connection closes without an answer.
+    held.release();
+
+    // The answer is read while the other review is on screen. It settles the
+    // attempt in the history it was sent from, and never as a receipt, a notice
+    // or a change of the review on screen.
+    settle_until(cx, handle, |_| {
+        if publication_files(&environment).is_empty() {
+            return false;
+        }
+        records(&environment)
+            .first()
+            .is_some_and(|record| record["state"] != "pending")
+    });
+    let settled = records(&environment);
+    assert_eq!(settled.len(), 1, "one post, one attempt: {settled:?}");
+    assert_eq!(settled[0]["state"], "not-confirmed");
+    assert!(
+        settled[0]["address"]
+            .as_str()
+            .is_some_and(|address| address.ends_with("/pull/12")),
+        "the record still names the review it was sent from: {:?}",
+        settled[0]
+    );
+    assert_eq!(github.review_posts().len(), 1, "nothing is resent");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !says(window, "Not confirmed"),
+            "the other review is not told of the first one's uncertain outcome: {:?}",
+            all_labels(window)
+        );
+        assert_eq!(
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings \u{b7} 0"),
+            "the other review's draft is untouched"
+        );
+    })
+    .unwrap();
+
+    // Its Finish review is still the form, with none of the first's receipt.
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish-accepted").is_none(),
+            "the other review has no receipt: {:?}",
+            all_labels(window)
+        );
+        assert!(window.try_find("proofread-finish-verdict-label").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_own_history(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request(), other_pull_request()]);
+    // The endpoint accepts the review and records it, and holds the answer:
+    // the review is on the forge while the sender has not been told so.
+    let held = github.hold_next_review();
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    prepare(cx, handle, "comment", Some("Please look."));
+    preview(cx, handle);
+
+    // Confirm. The attempt is written down before the request is made, and the
+    // request is really at the forge, whose answer is still held: both are
+    // true before anything about another review happens.
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |_| {
+        github.review_posts().len() == 1
+            && !publication_files(&environment).is_empty()
+            && records(&environment)
+                .first()
+                .is_some_and(|record| record["state"] == "pending")
+    });
+    assert_eq!(
+        records(&environment)[0]["state"],
+        "pending",
+        "the attempt is written down and waiting"
+    );
+    assert_eq!(github.review_posts().len(), 1, "the post has arrived");
+
+    // Leave for another pull request while the answer is still held.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(OTHER_PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-review-title").as_deref() == Some("Another pull request")
+            && window.try_find("proofread-file-indicator").is_some()
+    });
+
+    // It is really the other review on screen, with its own empty draft, and
+    // the first review is still the attempt that has not been settled.
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-title").as_deref(),
+            Some("Another pull request"),
+            "the other review is what is on screen"
+        );
+        assert_eq!(
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings \u{b7} 0"),
+            "the other review has none of the first one's findings"
+        );
+        assert!(
+            !says(window, "pullrequestreview-7000") && !says(window, "Not confirmed"),
+            "nothing of the first review is said in the other: {:?}",
+            all_labels(window)
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        records(&environment)[0]["state"],
+        "pending",
+        "the held answer has not settled anything"
+    );
+    assert_eq!(github.review_posts().len(), 1, "nothing is sent while held");
+
+    // Its Finish review is still the form while the answer is held: none of the
+    // first review's receipt, and nothing of it to send.
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish-accepted").is_none(),
+            "the other review has no receipt: {:?}",
+            all_labels(window)
+        );
+        assert!(window.try_find("proofread-finish-verdict-label").is_some());
+        assert_eq!(
+            label_of(window, "proofread-finish-blocked").as_deref(),
+            Some("Choose a verdict first."),
+            "the other review has nothing chosen and nothing to send"
+        );
+    })
+    .unwrap();
+
+    // Now the forge answers the post that was already on record.
+    held.release();
+    settle_until(cx, handle, |_| {
+        records(&environment)
+            .first()
+            .is_some_and(|record| record["state"] != "pending")
+    });
+
+    // The accepted answer settles the attempt in the history it was sent from,
+    // exactly once, and is never the receipt, notice or draft change of the
+    // review now on screen.
+    let settled = records(&environment);
+    assert_eq!(settled.len(), 1, "one post, one attempt: {settled:?}");
+    assert_eq!(settled[0]["state"], "confirmed");
+    assert_eq!(settled[0]["review_id"], "7000");
+    assert!(
+        settled[0]["address"]
+            .as_str()
+            .is_some_and(|address| address.ends_with("/pull/12")),
+        "the record still names the review it was sent from: {:?}",
+        settled[0]
+    );
+    assert_eq!(github.review_posts().len(), 1, "nothing is sent again");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-title").as_deref(),
+            Some("Another pull request"),
+            "the other review is still the one on screen"
+        );
+        assert!(
+            !says(window, "pullrequestreview-7000") && !says(window, "Not confirmed"),
+            "nothing of the first review is said in the other: {:?}",
+            all_labels(window)
+        );
+        assert!(
+            window.try_find("proofread-finish-accepted").is_none(),
+            "the other review's Finish never claims the first one's send: {:?}",
+            all_labels(window)
+        );
+        assert_eq!(
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings \u{b7} 0"),
+            "the other review's draft is untouched"
+        );
+    })
+    .unwrap();
+
+    // Reopening the first review does not show its earlier receipt, and does
+    // not send its finding again by default.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-review-title").as_deref() == Some("Add the pull request reader")
+    });
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish-accepted").is_none(),
+            "a new visit has no receipt of the earlier one: {:?}",
+            all_labels(window)
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
+            Some("Verdict: Comment"),
+            "the verdict the reviewer kept with the draft comes back"
+        );
+        assert!(
+            window.try_find("proofread-finish-tick/finding-1").is_none()
+                && window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_some(),
+            "the finding GitHub has is not in the next review by default: {:?}",
+            all_labels(window)
+        );
+        assert!(
+            !says(window, "Not confirmed"),
+            "a confirmed review is not reported as uncertain on reopening"
+        );
+    })
+    .unwrap();
+    assert_eq!(github.review_posts().len(), 1, "reopening sends nothing");
 }
 
 // ---------------------------------------------------------------------------

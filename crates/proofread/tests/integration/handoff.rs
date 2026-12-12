@@ -116,6 +116,10 @@ fn open(
     cx: &mut TestAppContext,
     environment: &Environment,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
+    // Sending a review waits for the service on a thread of its own, which
+    // wakes this window's task; the test scheduler accepts a wake from another
+    // thread once parking is allowed, as for any test that mixes in real I/O.
+    cx.executor().allow_parking();
     cx.update(proofread::init);
     let store =
         proofread::StateStore::at(environment.directory.path().join("state/workspace.json"));

@@ -2669,6 +2669,10 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
 fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     cx: &mut TestAppContext,
 ) {
+    // Sending a review waits for the service on a thread of its own, which
+    // wakes this window's task; the test scheduler accepts a wake from another
+    // thread once parking is allowed, as for any test that mixes in real I/O.
+    cx.executor().allow_parking();
     let github = GitHub::serving([pull_request()]);
     let world = World::new(&[Package::example().mode("evolve")], &[]).serving(&github);
     let (handle, view) = world.open_view(cx);
@@ -3346,6 +3350,10 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
 
 #[gpui_kit::test]
 fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut TestAppContext) {
+    // Sending a review waits for the service on a thread of its own, which
+    // wakes this window's task; the test scheduler accepts a wake from another
+    // thread once parking is allowed, as for any test that mixes in real I/O.
+    cx.executor().allow_parking();
     let github = GitHub::serving([pull_request()]);
     let world = World::bundled().serving(&github);
     let (handle, view) = world.open_view(cx);

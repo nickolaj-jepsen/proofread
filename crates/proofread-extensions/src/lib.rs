@@ -225,6 +225,7 @@ mod action_surface;
 mod analyzer;
 mod analyzer_surface;
 mod authority;
+mod blocking;
 mod bridge;
 mod catalog;
 mod directories;

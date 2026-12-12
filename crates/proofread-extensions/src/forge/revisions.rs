@@ -169,8 +169,9 @@ impl ForgeState {
         }
         self.last_open = Some((staged.provider, operation));
         // What was being prepared was pinned to the revisions this update
-        // leaves: it belongs to nothing now.
-        self.forget_submission();
+        // leaves, so it is let go. A review already posted is not: it has its
+        // own request and answer, and this update does not recall it.
+        self.cancel_submission();
         self.reviews = Some(staged.reviews);
         self.failure = None;
         self.update_state = None;
