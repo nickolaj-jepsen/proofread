@@ -91,10 +91,12 @@
 // ---------------------------------------------------------------------------
 //   * FILTER_MODE changes what the filters do. `normal` is described above;
 //     `throw` fails; `schema` answers with the wrong schema; `unknown` also
-//     keeps a file that was never sent; `empty` keeps nothing.
+//     keeps a file that was never sent; `empty` keeps nothing; `action`
+//     answers with a finding-action result, which the host must refuse.
 //   * ACTION_MODE changes what the actions do. `normal` is described above;
 //     `throw` fails; `select` answers with an effect that does not exist
-//     ("select-for-github"), which the host must refuse.
+//     ("select-for-github"), which the host must refuse; `schema` answers
+//     with a file-filter result, which the host must refuse.
 //   * HOLD makes the answers late on purpose, as a plugin waiting for its own
 //     work would be: the view draws a control, and while the answers are held
 //     the filters answer `null`. Clicking it releases them, delivering the
@@ -139,6 +141,15 @@ function filterAnswer(filter, generation, contract, document) {
   }
   if (FILTER_MODE === "throw") throw new Error("the filter broke");
   const request = JSON.parse(document);
+  if (FILTER_MODE === "action") {
+    // A finding-action-shaped answer, which the host must refuse.
+    return {
+      schema: ACTION_RESULT_SCHEMA,
+      request: generation,
+      effect: "copy-text",
+      text: "not a file filter's answer",
+    };
+  }
   let keep = FILTER_MODE === "empty"
     ? []
     : request.files.filter(filter.keep).map((file) => file.file);
@@ -187,6 +198,14 @@ function actionAnswer(action, generation, contract, document) {
   }
   if (ACTION_MODE === "throw") throw new Error("the action broke");
   const request = JSON.parse(document);
+  if (ACTION_MODE === "schema") {
+    // A file-filter-shaped answer, which the host must refuse.
+    return {
+      schema: FILTER_RESULT_SCHEMA,
+      request: generation,
+      keep: [],
+    };
+  }
   const answer =
     ACTION_MODE === "select"
       ? { effect: "select-for-github", text: request.finding.text }

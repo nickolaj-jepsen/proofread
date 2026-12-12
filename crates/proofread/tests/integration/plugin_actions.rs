@@ -1195,6 +1195,15 @@ fn a_filter_keeping_a_file_it_was_never_sent_is_refused_and_says_why(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_filter_answering_with_an_action_shape_is_refused_and_every_file_stays(
+    cx: &mut TestAppContext,
+) {
+    // The filter's own decoder refuses a finding action's answer: the list is
+    // not narrowed and nothing an action could ask for is applied.
+    a_bad_filter_leaves_every_file_and_the_draft_alone(cx, "action", "unknown field `effect`");
+}
+
+#[gpui_kit::test]
 fn updating_the_review_with_a_filter_active_recomputes_it_and_the_notice_still_appears(
     cx: &mut TestAppContext,
 ) {
@@ -2186,6 +2195,36 @@ fn a_failing_action_says_so_and_changes_nothing(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(world.draft_text(), before);
+}
+
+#[gpui_kit::test]
+fn an_action_answering_with_a_filter_shape_is_refused_and_the_draft_is_unchanged(
+    cx: &mut TestAppContext,
+) {
+    // The action's own decoder refuses a file filter's answer: no effect is
+    // applied and the finding keeps its words.
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().action_mode("schema")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    let id = write_file_finding(cx, handle, "Rename this module.");
+    let before = world.draft_text();
+    run_card_action(cx, handle, &id, "Mark as nit");
+    settle_until(cx, handle, |window| {
+        notice_of(window).is_some_and(|text| text.contains("did not work"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        let notice = notice_of(window).unwrap();
+        assert!(
+            notice.starts_with(&format!("Mark as nit (plugin {TOOLS_NAME}) did not work:")),
+            "{notice}"
+        );
+        assert!(notice.contains("unknown field `keep`"), "{notice}");
+        assert!(notice.ends_with("Nothing was changed."), "{notice}");
+        assert!(window.try_find("proofread-composer").is_none());
+    })
+    .unwrap();
+    assert_eq!(world.draft_text(), before, "the draft is byte-identical");
 }
 
 #[gpui_kit::test]
