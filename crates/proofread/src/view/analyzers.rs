@@ -42,6 +42,9 @@ pub(super) struct AnalyzerUi {
     runs: Vec<ActiveAnalysis>,
     /// What the last run said, until another run says something else.
     status: Option<(String, bool)>,
+    /// The visit whose news the line is; zero while it says nothing. A result
+    /// from an earlier visit is never news of a later one.
+    status_visit: u64,
     /// Runs that ended while the Plugin runs view was not open, and whose
     /// result the reviewer has therefore not seen.
     unseen: usize,
@@ -51,9 +54,10 @@ pub(super) struct AnalyzerUi {
 }
 
 impl AnalyzerUi {
-    /// Say something in the status line.
-    pub(super) fn set_status(&mut self, text: String, alert: bool) {
+    /// Say something in the status line, as the review on screen knows it.
+    pub(super) fn set_status(&mut self, text: String, alert: bool, visit: u64) {
         self.status = Some((text, alert));
+        self.status_visit = visit;
     }
 
     /// What the last run said, and whether it is a failure.
@@ -64,6 +68,7 @@ impl AnalyzerUi {
     /// Forget what the last run said, because its review is gone.
     pub(super) fn clear_status(&mut self) {
         self.status = None;
+        self.status_visit = 0;
         self.unseen = 0;
     }
 
@@ -81,6 +86,7 @@ impl AnalyzerUi {
         Self {
             runs: Vec::new(),
             status: None,
+            status_visit: 0,
             unseen: 0,
             focus: std::rc::Rc::default(),
         }
@@ -139,7 +145,8 @@ impl Proofread {
     /// Run `id` on the review on screen, in the background.
     pub(super) fn run_analyzer(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(why) = self.start_analyzer(id, cx) {
-            self.review.analyzers.status = Some((why, true));
+            let visit = self.visit;
+            self.review.analyzers.set_status(why, true, visit);
         }
         cx.notify();
     }
@@ -190,7 +197,10 @@ impl Proofread {
         let generation = self
             .extensions
             .update(cx, |host, cx| host.start_analysis(id, &subject, cx))?;
-        self.review.analyzers.status = Some((analyzers::running(analyzer.title()), false));
+        let visit = self.visit;
+        self.review
+            .analyzers
+            .set_status(analyzers::running(analyzer.title()), false, visit);
         self.review.analyzers.runs.push(ActiveAnalysis {
             generation,
             run,
@@ -262,6 +272,24 @@ impl Proofread {
             undone: None,
         };
         let nothing = Applied::default();
+        // Every outcome answers the visit that started it, not whichever review
+        // is on screen when it ends: a failure or a drop from an earlier visit
+        // is recorded in its own review's history and must not speak for the
+        // visit that replaced it.
+        self.sync_findings(cx);
+        self.sync_coverage(cx);
+        let scope = self.shown_scope(cx);
+        let comparison = self
+            .detail
+            .read(cx)
+            .comparison()
+            .map(|comparison| comparison.id().clone());
+        let wanted = analyzers::still_wanted(
+            &active.started,
+            self.visit,
+            scope.as_ref(),
+            comparison.as_ref(),
+        );
         match end.outcome {
             AnalysisOutcome::Failed(why) => {
                 let why = why
@@ -272,55 +300,82 @@ impl Proofread {
                     &active.started.scope,
                     record(RunOutcome::Failed(why.clone()), &nothing),
                 );
-                self.review.analyzers.status = Some((analyzers::failed(&title, &why), true));
+                match &wanted {
+                    Ok(()) => {
+                        let visit = self.visit;
+                        self.review.analyzers.set_status(
+                            analyzers::failed(&title, &why),
+                            true,
+                            visit,
+                        );
+                    }
+                    Err(stale) => self.note_stale_run(active.started.visit, &title, stale),
+                }
             }
             AnalysisOutcome::Dropped(why) => {
                 self.review.findings.record_run_in(
                     &active.started.scope,
                     record(RunOutcome::Discarded(why.clone()), &nothing),
                 );
-                self.review.analyzers.status = Some((analyzers::discarded(&title, &why), false));
-            }
-            AnalysisOutcome::Answered(result) => {
-                self.sync_findings(cx);
-                self.sync_coverage(cx);
-                let scope = self.shown_scope(cx);
-                let comparison = self
-                    .detail
-                    .read(cx)
-                    .comparison()
-                    .map(|comparison| comparison.id().clone());
-                match analyzers::still_wanted(
-                    &active.started,
-                    self.visit,
-                    scope.as_ref(),
-                    comparison.as_ref(),
-                ) {
-                    Err(why) => {
-                        self.review.findings.record_run_in(
-                            &active.started.scope,
-                            record(RunOutcome::Discarded(why.to_owned()), &nothing),
-                        );
-                        self.review.analyzers.status =
-                            Some((analyzers::discarded(&title, why), false));
-                    }
+                match &wanted {
                     Ok(()) => {
-                        let applied = self.apply_result(&active, &result, finished, cx);
-                        self.review.findings.record_run_in(
-                            &active.started.scope,
-                            record(RunOutcome::Applied, &applied),
+                        let visit = self.visit;
+                        self.review.analyzers.set_status(
+                            analyzers::discarded(&title, &why),
+                            false,
+                            visit,
                         );
-                        self.review.analyzers.status =
-                            Some((analyzers::applied(&title, &applied), false));
                     }
+                    Err(stale) => self.note_stale_run(active.started.visit, &title, stale),
                 }
             }
+            AnalysisOutcome::Answered(result) => match wanted {
+                Err(why) => {
+                    self.review.findings.record_run_in(
+                        &active.started.scope,
+                        record(RunOutcome::Discarded(why.to_owned()), &nothing),
+                    );
+                    self.note_stale_run(active.started.visit, &title, why);
+                }
+                Ok(()) => {
+                    let applied = self.apply_result(&active, &result, finished, cx);
+                    self.review.findings.record_run_in(
+                        &active.started.scope,
+                        record(RunOutcome::Applied, &applied),
+                    );
+                    let visit = self.visit;
+                    self.review.analyzers.set_status(
+                        analyzers::applied(&title, &applied),
+                        false,
+                        visit,
+                    );
+                }
+            },
         }
         if self.review.column.tab != ColumnTab::PluginRuns {
             self.review.analyzers.unseen += 1;
         }
         self.push_findings(cx);
         self.sync_coverage(cx);
+    }
+
+    /// Say what became of a run that no longer belongs to the review on
+    /// screen.
+    ///
+    /// Its record is already in the draft of the review it ran for. A visit
+    /// that has already said something of its own keeps that line: a late
+    /// result of an earlier visit cannot overwrite news of a later one. What
+    /// the earlier visit itself last said (its run was still going when the
+    /// review moved) is not newer, so it is replaced by why the result was
+    /// discarded.
+    fn note_stale_run(&mut self, started_in: u64, title: &str, why: &str) {
+        if self.review.analyzers.status_visit > started_in {
+            return;
+        }
+        let visit = self.visit;
+        self.review
+            .analyzers
+            .set_status(analyzers::discarded(title, why), false, visit);
     }
 
     /// Write what a still-wanted run produced: its findings into the draft and

@@ -285,7 +285,7 @@ impl Proofread {
                 ". Nothing on {} was changed.",
                 self.hint_provider_title(cx)
             ));
-            self.review.analyzers.set_status(text, false);
+            self.review.analyzers.set_status(text, false, self.visit);
             self.show_runs(RunsMode::Inspect(number), window, cx);
         } else {
             let mut done: Vec<String> = done_before;
@@ -298,7 +298,7 @@ impl Proofread {
                 " Not undone: {}. The run is still listed and can be undone again.",
                 problem.join("; ")
             ));
-            self.review.analyzers.set_status(text, true);
+            self.review.analyzers.set_status(text, true, self.visit);
             self.review.runs.mode = RunsMode::Undo(number);
             self.review.runs.problem = problem;
         }

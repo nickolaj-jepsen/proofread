@@ -1381,6 +1381,105 @@ fn a_result_from_before_the_same_review_was_opened_again_writes_nothing(cx: &mut
     wait_for_status(cx, handle, "added 3 findings");
 }
 
+/// Wait until the draft on disk records `part`, reading what a run wrote as a
+/// reviewer's restart would.
+fn wait_for_draft(cx: &mut TestAppContext, handle: AnyWindowHandle, world: &World, part: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        settle_frames(cx, handle);
+        if world.draft_text().contains(part) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the draft never recorded {part}: {}", world.draft_text());
+}
+
+#[gpui_kit::test]
+fn a_failure_from_before_another_review_was_opened_is_recorded_there_and_not_said_here(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().mode("throw")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    // Another review is opened before the first analyzer answers, and the
+    // answer then fails.
+    compare(cx, handle, "main", "extra");
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "Example analyzer: result discarded: another review was opened. Nothing was \
+                 written."
+            )
+        );
+        assert_eq!(
+            draft_count(window),
+            "Findings \u{b7} 0",
+            "the other review's draft"
+        );
+        assert_nothing_written(&world, window);
+    })
+    .unwrap();
+    // The failure is still on record in the review it ran for: it is news of
+    // that review, not of the one now on screen.
+    assert!(
+        world.draft_text().contains("\"outcome\": \"failed\""),
+        "the failed run is recorded in the review it ran for: {}",
+        world.draft_text()
+    );
+}
+
+#[gpui_kit::test]
+fn a_dropped_result_from_before_the_same_review_was_opened_again_keeps_the_newer_status(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example(), Package::second("normal")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    // Another review, then this one again: a new visit of the same key and
+    // pins. The first visit's run is still held.
+    compare(cx, handle, "main", "extra");
+    compare(cx, handle, "main", "topic");
+
+    // The re-entered review has its own run, which answers and sets its status.
+    run(cx, handle, "second-analyzer");
+    wait_for_status(cx, handle, "Second analyzer: added 3 findings");
+
+    // The first visit's plugin is unloaded: its run ends as dropped, after the
+    // newer status was already said.
+    click(
+        cx,
+        handle,
+        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
+    );
+    wait_for_draft(cx, handle, &world, "\"outcome\": \"discarded\"");
+    let said = status_line(cx, handle);
+    assert!(
+        said.as_deref()
+            .is_some_and(|text| text.starts_with("Second analyzer: added 3 findings")),
+        "the re-entered review keeps its own status: {said:?}"
+    );
+    assert!(
+        world.draft_text().contains("\"outcome\": \"applied\""),
+        "the second analyzer's result is still on record: {}",
+        world.draft_text()
+    );
+}
+
 #[gpui_kit::test]
 fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_review(
     cx: &mut TestAppContext,
