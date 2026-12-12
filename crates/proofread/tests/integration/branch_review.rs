@@ -11,7 +11,7 @@ use crate::support;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
 use tempfile::TempDir;
 
@@ -685,7 +685,8 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
 #[gpui_kit::test]
 fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut TestAppContext) {
     let fixture = branched();
-    let handle = open_branched(cx, &fixture);
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
 
     // The reviewer was on a commit of the branch's own before the review, so
     // that commit is where the repository returns, and the branch review holds a
@@ -716,6 +717,53 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("the mark");
 
+    // A finding on the whole change, and a composer with words not yet kept.
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Why the feature is needed", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("write a finding");
+    settle_until(cx, handle, |window, _| {
+        visible_label(window, "Findings · 1")
+    });
+    // A reading position in the review, to be found again on returning.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
+            .find(|row| row.visible() && row.label().is_some_and(|label| label.ends_with("t2.txt")))
+            .expect("the t2.txt row");
+        let center = row.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.render_frame(cx);
+    })
+    .expect("read another file");
+    cx.run_until_parked();
+    let place = cx
+        .update_window(handle, |_, window, _| {
+            label_of(window, "proofread-file-indicator")
+        })
+        .expect("the reading position")
+        .expect("a file on screen");
+    assert_eq!(
+        place, "File 2 of 2",
+        "the review was being read on a file other than its first before leaving: {place:?}"
+    );
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("open the composer again");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("A thought not yet kept", cx);
+    })
+    .expect("type in the composer");
+
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-titlebar-repository", cx);
     })
@@ -741,8 +789,58 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
             visible_label(window, "Collapse base.txt"),
             "the commit's file is open, not collapsed by a mark that is not the commit's"
         );
+        let cards: Vec<String> = window
+            .elements()
+            .into_iter()
+            .filter(|element| element.visible())
+            .filter_map(|element| element.label().map(str::to_owned))
+            .filter(|label| label.starts_with("Your finding on"))
+            .collect();
+        assert!(
+            cards.is_empty(),
+            "no finding card is left on the commit: {cards:?}"
+        );
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the review's composer is not drawn on the commit"
+        );
     })
     .expect("the commit returned to");
+
+    // Back in the review, its mark, its finding and where it was read are all
+    // as they were: the commit's departure did not take them.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-titlebar-review", cx);
+    })
+    .expect("return to the review");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-file-indicator").is_some()
+            && label_of(window, "proofread-files-coverage")
+                .is_some_and(|footer| footer.starts_with("1 of ") && footer.contains("1 by you"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        let footer = label_of(window, "proofread-files-coverage").unwrap_or_default();
+        assert!(
+            footer.starts_with("1 of ") && footer.contains("1 by you"),
+            "the branch's mark is back: {footer:?}"
+        );
+        assert!(
+            visible_label(window, "Findings · 1"),
+            "the branch's finding is back"
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some(place.as_str()),
+            "the review lands where it was left, not on its first file"
+        );
+        assert_ne!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 2"),
+            "and that place is not the comparison's first file"
+        );
+    })
+    .expect("back in the review");
 }
 
 #[gpui_kit::test]

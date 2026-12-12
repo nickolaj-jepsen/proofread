@@ -421,10 +421,19 @@ impl Proofread {
 
     /// Close what belonged to the review on screen: the dialogs over it, the
     /// work in flight for it and what the window says about it.
-    fn end_review_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Words typed in a composer are kept with the draft of the review being
-        // left, which is about to be replaced.
-        self.keep_composer_words(cx);
+    ///
+    /// A caller that still hand-assembles the sequence keeps its words here;
+    /// its failure is not the caller's to act on, so the draft pauses them as it
+    /// always did. A caller that must not go on when they cannot be kept asks
+    /// `keep_composer_words` first and ends the surfaces without repeating it.
+    pub(super) fn end_review_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.keep_composer_words(cx);
+        self.end_review_surfaces_kept(window, cx);
+    }
+
+    /// Close what belonged to the review on screen, once its words are already
+    /// with the draft.
+    pub(super) fn end_review_surfaces_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
         self.account = None;
         self.close_narrow_list(window, cx);
@@ -467,29 +476,25 @@ impl Proofread {
 
     /// Return to the repository's own history, leaving the review on screen
     /// behind. The title bar still names it and is the way back.
+    ///
+    /// Leaving is one fallible step and arriving is one projection: if the
+    /// words in an open composer cannot be kept, the review, its editor and
+    /// its focus stay as they were and the reason is shown.
     pub(super) fn back_to_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.reviewing(cx) || self.local.read(cx).summary().is_none() {
             return;
         }
-        self.leave_resume(cx);
-        self.end_review_surfaces(window, cx);
+        if self.detach_review(window, cx).is_err() {
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         if self.review.branch.is_some() {
             self.close_branch_review(cx);
         } else {
             self.select_repository_source(window, cx);
         }
-        self.review.replace(cx);
-        // The new review state has no draft, and it has none to be stale: the
-        // detail region still holds the findings of the review that was left
-        // until it is told, and a commit would show that review's Finding button.
-        self.push_findings(cx);
-        // Coverage is the same: the fresh state holds no marks and has no review
-        // to compare one against, so nothing would ever tell the reader that the
-        // marks it still draws belong to the review that was left. It is handed
-        // the review with no marks here, or the commit the repository returns to
-        // keeps the files the review had marked collapsed, with their Reviewed
-        // control ticked.
-        self.sync_coverage(cx);
+        self.attach_destination(cx);
         self.history_focus.focus(window, cx);
         cx.notify();
     }

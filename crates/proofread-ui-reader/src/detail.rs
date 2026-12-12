@@ -1563,6 +1563,52 @@ impl ReviewDetail {
         cx.notify();
     }
 
+    /// Detach the review the region was reading, before another one is
+    /// attached.
+    ///
+    /// Everything the review owned is dropped together: the draft's findings,
+    /// where they stand and the actions plugins offer on them; the threads and
+    /// the reply; the open composer, the places holding words that are not a
+    /// finding, and what the last finding command said; the coverage and the
+    /// file filter. The comparison itself is reset, and with it the line
+    /// selection, the notes about unread files and the landing intent.
+    ///
+    /// What is the reviewer's rather than a review's stays: the reading choices
+    /// and the remembered position of every comparison, so returning to the
+    /// review lands where it was left. The visit is settled here, once, so the
+    /// next comparison's presentation cannot judge a file of the review that
+    /// was left.
+    pub fn detach(&mut self, cx: &mut Context<Self>) {
+        self.settle_visit(Leaving::Cleared, cx);
+        self.visit = None;
+        self.findings = None;
+        self.stands = finding_card::Stands::default();
+        self.actions = std::rc::Rc::new(Vec::new());
+        self.threads = None;
+        self.thread_provider = String::new();
+        self.reply = None;
+        self.reply_drawn = Drawn::default();
+        self.reply_stage = None;
+        self.reply_reveal = false;
+        self.unfolded.clear();
+        self.thread_note = None;
+        self.composer = None;
+        self.composer_drawn = Drawn::default();
+        self.waiting.clear();
+        self.notice = None;
+        self.coverage = None;
+        self.listed = None;
+        self.updated_paths.clear();
+        // A line the old comparison was about to bring on screen belongs to it,
+        // not to whatever is attached next.
+        self.reveal = None;
+        self.pending = None;
+        self.landing = None;
+        self.reset(Leaving::Cleared, cx);
+        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
+        cx.notify();
+    }
+
     /// Tell the workspace which comparison and explicit file the detail is
     /// showing, so the plugin work it asks for describes them.
     fn observe_current_file(&mut self, cx: &mut Context<Self>) {

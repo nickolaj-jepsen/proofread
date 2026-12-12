@@ -2780,6 +2780,222 @@ mod composer {
         );
     }
 
+    /// Whether the branch review on screen is still the one the window shows.
+    fn still_reading_the_branch(window: &Window) -> bool {
+        window.try_find("proofread-branch-review").is_some()
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_flush_keeps_the_review_and_its_editor_and_the_next_attempt_carries_the_words(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        // A draft on disk, with an older value paused at the line.
+        press(cx, handle, "c");
+        write(cx, handle, "An earlier thought");
+        press(cx, handle, "escape");
+        press(cx, handle, "c");
+        write(cx, handle, ", and a newer one");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some("An earlier thought, and a newer one")
+            );
+        })
+        .expect("the new text");
+
+        // The device refuses the write, as a full or vanished disk does.
+        let main = data.drafts().pop().expect("the saved draft");
+        let backup = data.dir.path().join("previous-draft");
+        std::fs::rename(&main, &backup).unwrap();
+        std::fs::create_dir(&main).unwrap();
+
+        click(cx, handle, "proofread-titlebar-repository");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                still_reading_the_branch(window),
+                "the review on screen stayed, because the words did not reach the draft"
+            );
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some("An earlier thought, and a newer one"),
+                "the editor holds the exact text that was typed, not the older value"
+            );
+            assert!(
+                label_of(window, "proofread-composer-problem")
+                    .is_some_and(|words| words.contains("Could not finish saving")),
+                "the editor says the words could not be saved: {:?}",
+                label_of(window, "proofread-composer-problem")
+            );
+            assert!(
+                finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+                "the keyboard stayed with the words"
+            );
+        })
+        .expect("the original review, editor and focus");
+
+        // The disk recovers; the same navigation, without typing again, carries
+        // the words and leaves.
+        std::fs::remove_dir(&main).unwrap();
+        std::fs::rename(&backup, &main).unwrap();
+        click(cx, handle, "proofread-titlebar-repository");
+        settle_until(cx, handle, |window, _| !still_reading_the_branch(window));
+        let kept = data.kept_beside(&main);
+        assert!(
+            kept.contains("An earlier thought, and a newer one"),
+            "the retried navigation carried the newest words: {kept}"
+        );
+
+        // Back in the review, the editor offers them again.
+        click(cx, handle, "proofread-titlebar-review");
+        settle_until(cx, handle, |window, _| still_reading_the_branch(window));
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some("An earlier thought, and a newer one")
+            );
+        })
+        .expect("the kept words");
+    }
+
+    #[gpui_kit::test]
+    fn words_too_long_for_a_finding_stop_the_navigation_and_keep_the_exact_input(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "an earlier valid thought");
+        press(cx, handle, "escape");
+        press(cx, handle, "c");
+        let long = "x".repeat(proofread_review::MAX_FINDING_CHARS + 1);
+        write(cx, handle, &long);
+        // The editor offered the earlier value, so the exact input is both.
+        let typed = format!("an earlier valid thought{long}");
+
+        click(cx, handle, "proofread-titlebar-repository");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                still_reading_the_branch(window),
+                "words that cannot become a finding do not leave the review"
+            );
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some(typed.as_str()),
+                "the exact input is still there"
+            );
+            assert!(
+                label_of(window, "proofread-composer-problem")
+                    .is_some_and(|words| words.contains("too long")),
+                "the editor says why: {:?}",
+                label_of(window, "proofread-composer-problem")
+            );
+            assert!(
+                finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+                "the keyboard stayed with the words"
+            );
+        })
+        .expect("the overlong editor");
+        let kept = data.kept_beside(&data.drafts()[0]);
+        assert!(
+            kept.contains("an earlier valid thought") && !kept.contains("xxxx"),
+            "the older valid value was not flushed in place of what was typed: {kept}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn words_too_long_for_a_finding_are_still_kept_when_pausing(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        // Too long to become a finding, but a paused draft can hold the words:
+        // Esc pauses, it does not navigate, so it must keep them.
+        let long = "x".repeat(proofread_review::MAX_FINDING_CHARS + 1);
+        write(cx, handle, &long);
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-composer").is_none(),
+                "Esc paused the words instead of refusing to close"
+            );
+        })
+        .expect("paused");
+        press(cx, handle, "c");
+        settle_until(cx, handle, |window, _| {
+            input_of(window).is_some_and(|words| words == long)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_later_save_clears_what_a_failed_one_said(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "An earlier thought");
+        press(cx, handle, "escape");
+
+        // The device refuses the write, as a full or vanished disk does.
+        let main = data.drafts().pop().expect("the saved draft");
+        let backup = data.dir.path().join("previous-draft");
+        std::fs::rename(&main, &backup).unwrap();
+        std::fs::create_dir(&main).unwrap();
+        press(cx, handle, "c");
+        write(cx, handle, ", and a newer one");
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                label_of(window, "proofread-finding-notice")
+                    .is_some_and(|words| words.contains("could not be saved")),
+                "the failed write is said out loud: {:?}",
+                label_of(window, "proofread-finding-notice")
+            );
+        })
+        .expect("the failed pause");
+
+        // The disk recovers, and a successful save no longer says it failed.
+        std::fs::remove_dir(&main).unwrap();
+        std::fs::rename(&backup, &main).unwrap();
+        press(cx, handle, "escape");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-composer").is_none()
+                && label_of(window, "proofread-finding-notice").is_none()
+        });
+        let kept = data.kept_beside(&main);
+        assert!(
+            kept.contains("An earlier thought, and a newer one"),
+            "the words reached the draft: {kept}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn words_alone_do_not_stop_leaving_a_host_with_no_store(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let fixture = fixture();
+        let sources = ExtensionSources::at(
+            data.dir.path().join("plugins"),
+            data.dir.path().join("data"),
+        );
+        cx.update(proofread::init);
+        let (handle, _view) = support::open_app(cx, support::Entry::NoStateDirectory(sources));
+        review_topic(cx, handle, &fixture);
+        open_file(cx, handle, "Modified: src/lib.rs");
+        press(cx, handle, "enter");
+        press(cx, handle, "c");
+        write(cx, handle, "A thought on a host that keeps nothing");
+
+        click(cx, handle, "proofread-titlebar-repository");
+        settle_until(cx, handle, |window, _| !still_reading_the_branch(window));
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                label_of(window, "proofread-commit-subject").is_some(),
+                "the repository's own commit is shown"
+            );
+        })
+        .expect("the repository");
+    }
+
     #[gpui_kit::test]
     fn leaving_the_review_with_a_composer_open_keeps_its_words_with_the_draft(
         cx: &mut TestAppContext,
@@ -3826,6 +4042,72 @@ mod findings_tab {
                 finding_input(window).is_some_and(|input| input.value() == Some(words))
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn choosing_a_paused_draft_does_not_replace_words_that_could_not_be_kept(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        // A paused draft on another file, then the review read with its words in
+        // the composer.
+        open_file(cx, handle, "Added: src/more.rs");
+        press(cx, handle, "shift-c");
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, "A file question");
+        press(cx, handle, "escape");
+        open_file(cx, handle, "Modified: src/lib.rs");
+        let place = cx
+            .update_window(handle, |_, window, _| {
+                label_of(window, "proofread-file-indicator")
+            })
+            .expect("the reading place")
+            .expect("a file on screen");
+        finding_menu(cx, handle, 2);
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, "A review question");
+        show_findings(cx, handle);
+
+        // The device refuses the write, as a full or vanished disk does.
+        let main = data.drafts().pop().expect("the saved draft");
+        let backup = data.dir.path().join("previous-draft");
+        std::fs::rename(&main, &backup).unwrap();
+        std::fs::create_dir(&main).unwrap();
+
+        // Choosing the other paused place cannot keep these words, so it must
+        // not take the reviewer there either.
+        click(cx, handle, "proofread-finding-writing/file:src/more.rs");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some("A review question".to_owned()),
+                "the words that could not be kept are still the ones in the editor"
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-indicator"),
+                Some(place.clone()),
+                "and the review did not move to the other draft's file"
+            );
+            assert!(
+                label_of(window, "proofread-composer-problem")
+                    .is_some_and(|words| words.contains("Could not finish saving")),
+                "the editor says why: {:?}",
+                label_of(window, "proofread-composer-problem")
+            );
+        })
+        .expect("the unchanged editor");
+
+        // The disk recovers; the same choice now carries them and moves on.
+        std::fs::remove_dir(&main).unwrap();
+        std::fs::rename(&backup, &main).unwrap();
+        click(cx, handle, "proofread-finding-writing/file:src/more.rs");
+        settle_until(cx, handle, |window, _| {
+            finding_input(window)
+                .and_then(|input| input.value().map(str::to_owned))
+                .is_some_and(|words| words == "A file question")
+                && label_of(window, "proofread-file-indicator").as_deref() != Some(place.as_str())
+        });
     }
 
     #[gpui_kit::test]

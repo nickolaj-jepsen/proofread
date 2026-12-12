@@ -37,6 +37,11 @@ pub(super) enum Purpose {
     },
 }
 
+/// Why the words in the composer stayed in the editor instead of reaching the
+/// draft.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WordsNotKept;
+
 /// The composer of one finding, while it is open.
 pub(super) struct Composer {
     input: Entity<TextareaState>,
@@ -278,7 +283,9 @@ impl Proofread {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } => this.save_composer(window, cx),
-                InputEvent::Change => this.hold_composer_text(cx),
+                InputEvent::Change => {
+                    this.hold_composer_text(cx);
+                }
                 _ => {}
             }
         });
@@ -454,28 +461,38 @@ impl Proofread {
 
     /// The words in the open composer changed: keep them with the draft, in
     /// memory. They reach this device when the composer closes or the window
-    /// does.
-    fn hold_composer_text(&mut self, cx: &mut Context<Self>) {
+    /// does. Returns whether every word was held: words too long for a finding,
+    /// or for the places a draft keeps, stay in the editor and nothing older is
+    /// put in their place.
+    fn hold_composer_text(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(place), Some(composer)) = (self.composer_place(), &mut self.review.composer)
         else {
-            return;
+            return true;
         };
         let text = composer.input.read(cx).value().to_string();
         let had_problem = composer.problem.take().is_some();
-        if let Err(error) = self.review.findings.hold_unsaved(place, &text) {
-            let words = match error {
-                DraftError::TooLong => "These words are too long to keep.",
-                DraftError::Full => "This draft keeps words for as many places as it can.",
-                _ => "These words could not be kept.",
-            };
-            if let Some(composer) = &mut self.review.composer {
-                composer.problem = Some(words.to_owned());
+        let held = match self.review.findings.hold_unsaved(place, &text) {
+            Err(error) => {
+                let words = match error {
+                    DraftError::TooLong => "These words are too long to keep.",
+                    DraftError::Full => "This draft keeps words for as many places as it can.",
+                    _ => "These words could not be kept.",
+                };
+                if let Some(composer) = &mut self.review.composer {
+                    composer.problem = Some(words.to_owned());
+                }
+                self.push_composer(cx);
+                false
             }
-            self.push_composer(cx);
-        } else if had_problem {
-            self.push_composer(cx);
-        }
+            Ok(()) => {
+                if had_problem {
+                    self.push_composer(cx);
+                }
+                true
+            }
+        };
         self.push_waiting(cx);
+        held
     }
 
     /// Change what the open composer's finding is about. The words typed go with
@@ -547,7 +564,7 @@ impl Proofread {
                 put_words(&composer.input, words.clone(), window, cx);
             }
             let _ = self.review.findings.hold_unsaved(new, &words);
-            self.review.findings.flush_unsaved();
+            let _ = self.review.findings.flush_unsaved();
         }
         self.push_waiting(cx);
         self.show_composer(window, cx);
@@ -653,13 +670,27 @@ impl Proofread {
     }
 
     /// Close the composer and keep its words with the draft, on this device.
-    pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_composer_words(cx);
+    ///
+    /// Returns whether the composer closed. When the words could not be kept,
+    /// the editor stays open with them and says why, and the keyboard stays in
+    /// what is not lost: a caller that was about to open another place must not
+    /// go on and replace them.
+    pub(super) fn close_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WordsNotKept> {
+        if self.keep_composer_words(cx).is_err() {
+            self.focus_composer(window, cx);
+            cx.notify();
+            return Err(WordsNotKept);
+        }
         self.review.composer = None;
         self.push_composer(cx);
         self.push_waiting(cx);
         self.give_keyboard_back(window, cx);
         cx.notify();
+        Ok(())
     }
 
     /// Throw the words away, and close the composer. This is the one way to lose
@@ -677,9 +708,59 @@ impl Proofread {
 
     /// Hold what the open composer has typed and write it down. The window's
     /// close and a quit do this, so they have nothing to ask.
-    pub(super) fn keep_composer_words(&mut self, cx: &mut Context<Self>) {
-        self.hold_composer_text(cx);
-        self.review.findings.flush_unsaved();
+    ///
+    /// This is the pause path, not a navigation: words a finding could not keep
+    /// still reach the draft's places, as they did before leaving became a
+    /// step that can refuse, so Esc and quit keep their old behaviour.
+    ///
+    /// Returns whether every word reached the draft. When they did not, the
+    /// editor stays open with exactly what was typed and the reason.
+    pub(super) fn keep_composer_words(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WordsNotKept> {
+        if !self.hold_composer_text(cx) {
+            return Err(WordsNotKept);
+        }
+        if self.review.findings.flush_unsaved().is_err() {
+            self.problem_in_composer(
+                "Could not finish saving this finding on this device. Your words are still here. \
+                 Try saving again.",
+                cx,
+            );
+            return Err(WordsNotKept);
+        }
+        Ok(())
+    }
+
+    /// Hold the open composer's words and write them down because the reviewer
+    /// is leaving the review. Unlike a pause, words too long to become a finding
+    /// refuse the navigation: printing them into the draft and leaving would
+    /// lose the exact input the reviewer typed.
+    pub(super) fn keep_composer_words_for_navigation(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WordsNotKept> {
+        if self.composer_words_are_too_long(cx) {
+            self.problem_in_composer(
+                &format!(
+                    "These words are too long for a finding: shorten them to {} characters \
+                     before leaving the review, or discard them.",
+                    proofread_review::MAX_FINDING_CHARS
+                ),
+                cx,
+            );
+            return Err(WordsNotKept);
+        }
+        self.keep_composer_words(cx)
+    }
+
+    /// Whether the open composer holds words a finding could not keep.
+    fn composer_words_are_too_long(&self, cx: &App) -> bool {
+        self.review.composer.as_ref().is_some_and(|composer| {
+            let words = composer.input.read(cx).value();
+            !words.trim().is_empty() && words.chars().count() > proofread_review::MAX_FINDING_CHARS
+        })
     }
 
     /// After the composer, the keyboard is in the diff, where the line is.

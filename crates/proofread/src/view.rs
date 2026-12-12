@@ -103,6 +103,7 @@ mod revisions;
 mod runs;
 mod sidebar;
 mod switcher;
+mod visits;
 mod waiting;
 use crate::{
     APP_NAME, ClearRange, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
@@ -727,7 +728,9 @@ impl Proofread {
                 // ask.
                 Box::new(move |cx: &mut App| {
                     editor_owner
-                        .update(cx, |view, cx| view.keep_composer_words(cx))
+                        .update(cx, |view, cx| {
+                            let _ = view.keep_composer_words(cx);
+                        })
                         .ok();
                     false
                 }),

@@ -416,7 +416,11 @@ impl Proofread {
                 self.focus_composer(window, cx);
                 return;
             }
-            self.close_composer(window, cx);
+            // The words could not be kept: the editor stays open with them, so
+            // choosing another place must not replace what is in it.
+            if self.close_composer(window, cx).is_err() {
+                return;
+            }
         }
         match place {
             ComposerPlace::Change | ComposerPlace::Finding(_) => {

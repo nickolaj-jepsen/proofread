@@ -119,7 +119,9 @@ impl Proofread {
             DetailEvent::ComposerScope(scope) => self.switch_composer_scope(*scope, window, cx),
             DetailEvent::ComposerSave => self.save_composer(window, cx),
             DetailEvent::ComposerDiscard => self.discard_composer(window, cx),
-            DetailEvent::ComposerClose => self.close_composer(window, cx),
+            DetailEvent::ComposerClose => {
+                let _ = self.close_composer(window, cx);
+            }
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
             DetailEvent::RunAction(id, key) => self.run_finding_action(id, key, cx),
             DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),

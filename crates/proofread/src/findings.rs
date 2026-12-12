@@ -310,7 +310,7 @@ impl Findings {
             return false;
         }
         // What was typed and not yet written down belongs to the draft being left.
-        self.flush_unsaved();
+        let _ = self.flush_unsaved();
         self.notice = None;
         self.released_by_update.clear();
         self.draft = scope.as_ref().map(|scope| match &self.store {
@@ -463,11 +463,16 @@ impl Findings {
         }
     }
 
-    /// Write the draft to this device if words kept in memory have not reached it.
-    pub(crate) fn flush_unsaved(&mut self) {
-        if std::mem::take(&mut self.unsaved_changed) {
-            self.keep();
+    /// Write the draft to this device if words kept in memory have not reached
+    /// it. Returns whether they did: a write that failed leaves them pending,
+    /// so a caller that was about to replace the draft can stay and try again.
+    pub(crate) fn flush_unsaved(&mut self) -> Result<(), ()> {
+        if !self.unsaved_changed {
+            return Ok(());
         }
+        self.write_draft()?;
+        self.unsaved_changed = false;
+        Ok(())
     }
 
     /// What the forge already has, or may: the findings out of its selection by
@@ -941,12 +946,30 @@ impl Findings {
     /// the next change tries again. Composer saves use `save_composed`
     /// instead: a failed save must leave the editor available for retry.
     fn keep(&mut self) {
+        let _ = self.write_draft();
+    }
+
+    /// Write the draft down. A host with no store keeps it in memory only;
+    /// that is supported, and not a failed write. A write that fails says so
+    /// and keeps the draft it could not write.
+    fn write_draft(&mut self) -> Result<(), ()> {
         let (Some(store), Some(draft)) = (&self.store, &self.draft) else {
-            return;
+            return Ok(());
         };
-        self.notice = store.save(draft).err().map(|_| {
-            "This draft could not be saved on this device. It is kept for this session.".to_owned()
-        });
+        match store.save(draft) {
+            Ok(()) => {
+                // A later success clears what an earlier failure said.
+                self.notice = None;
+                Ok(())
+            }
+            Err(_) => {
+                self.notice = Some(
+                    "This draft could not be saved on this device. It is kept for this session."
+                        .to_owned(),
+                );
+                Err(())
+            }
+        }
     }
 }
 
