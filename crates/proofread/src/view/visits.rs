@@ -80,6 +80,9 @@ impl Proofread {
         self.leave_resume(cx);
         self.detach_reader(cx);
         self.review.replace(cx);
+        // The editor that was open belonged to the review that was left: the
+        // reader is told so here, not by a frame that notices it.
+        self.push_composer(cx);
     }
 
     /// Show `source` as this visit's destination: the words in an open editor
@@ -122,10 +125,10 @@ impl Proofread {
     ) {
         self.end_review_surfaces_kept(window, cx);
         // One owner for the reset: the review's own state goes with the review,
-        // and the destination starts from the empty one.
+        // and the destination starts from the empty one. Entering the source
+        // projects the destination itself, so it is not done twice here.
         self.reset_visit(cx);
         self.enter_source(source, Some(window), cx);
-        self.project_destination(cx);
     }
 
     /// Start the branch review `request` as this visit's destination: the
@@ -175,9 +178,10 @@ impl Proofread {
         // reader is never handed the scope of the review being left.
         self.keep_composer_words_for_navigation(cx)?;
         self.reset_visit(cx);
+        // Starting the comparison hands the reader its inputs; the visit's way
+        // back is set after, and neither changes what the reader was handed.
         self.show_branch_since(request, since, cx);
         self.review.before_branch = before;
-        self.project_destination(cx);
         // The command may have been activated from the keyboard, and the place
         // that had it may have been the review's own editor: the comparison is
         // now what is read, so the keyboard belongs at its list.
@@ -215,14 +219,18 @@ impl Proofread {
     ) {
         self.begin_visit();
         self.review.replace(cx);
+        // No editor of the review being left is drawn in the destination.
+        self.push_composer(cx);
         if let Some((known, worktree)) = restore {
             // The review is opened by the same commands a reviewer uses, at
             // the revisions it was pinned to; a retry asks for that target
             // again rather than for whatever the branch or pull request says
-            // now.
+            // now. It projects the destination once, whether or not entering
+            // its source did.
             self.begin_resume(known.review.clone(), worktree, cx);
+        } else {
+            self.project_destination(cx);
         }
-        self.project_destination(cx);
     }
 
     /// Hand the reader the inputs of the review or destination now on screen.

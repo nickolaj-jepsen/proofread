@@ -754,11 +754,14 @@ impl Proofread {
             this.detail.update(cx, |_, cx| cx.notify());
             this.review.group_problem = None;
             this.drop_review_of_unloaded_provider(cx);
-            this.advance_forge_resume(cx);
+            let _ = this.advance_forge_resume(cx);
             this.show_opened_review(cx);
             this.show_forge_file_content(cx);
             this.advance_forge_revisions(cx);
             this.advance_forge_update(cx);
+            // Threads the provider answered, or that a reply changed, are the
+            // review's now: the reader is handed them in this turn.
+            this.sync_discussion(cx);
             this.sync_waiting(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
@@ -1035,6 +1038,8 @@ impl Proofread {
             )
         });
         if let Some(review) = saved.review().cloned() {
+            // The review being brought back is what the first frame reads: its
+            // draft is handed to the reader here, before any read answers.
             self.begin_resume(review, active.clone(), cx);
         }
         if let Some(location) = active {
@@ -1401,10 +1406,14 @@ impl Proofread {
     /// off.
     ///
     /// The history pane already says the provider is gone and no review is
-    /// shown. A viewer's result for that review must go with it, or a result
-    /// for a review nobody can see would stay on screen. Only plugin work is
-    /// discarded: the draft is a file on disk and is not touched, and loading
-    /// the plugin again and opening the pull request again brings it back.
+    /// shown. The reader's inputs for that review must go with it: a draft,
+    /// mark or thread for a review nobody can see would stay on screen, and
+    /// nothing repairs that from a frame any more. The words in an open editor
+    /// reach their draft first, so taking the editor down cannot lose them; a
+    /// write that cannot be made leaves the editor and the reader exactly as
+    /// they were. The draft itself is a file on disk and is not touched, so
+    /// loading the plugin again and opening the pull request again brings it
+    /// back.
     fn drop_review_of_unloaded_provider(&mut self, cx: &mut Context<Self>) {
         let Some(ActiveSource::Forge { provider }) = self.active.clone() else {
             return;
@@ -1425,9 +1434,20 @@ impl Proofread {
         if self.comparison_work_dropped_for.as_ref() == Some(&provider) {
             return;
         }
+        // The words belong to the review's draft, not to the screen: they are
+        // written down before its editor is taken down. A refusal keeps the
+        // editor, its words and the reason, as a navigation does.
+        if self.keep_composer_words(cx).is_err() {
+            return;
+        }
         self.comparison_work_dropped_for = Some(provider);
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
+        // The review the provider supplied is not this visit's any more. Its
+        // editor goes, and the reader is handed what the destination now has —
+        // nothing of that draft, marks or threads — in this turn.
+        self.review.composer = None;
+        self.project_destination(cx);
     }
 
     fn show_opened_review(&mut self, cx: &mut Context<Self>) {
@@ -1610,6 +1630,9 @@ impl Proofread {
         self.review.observed_groups_for = None;
         self.suspend_groups(cx);
         self.detail.update(cx, |detail, cx| detail.clear(cx));
+        // The destination is what the reader holds from here: the review that
+        // was left has no draft, mark or thread on this screen any more.
+        self.project_destination(cx);
         // The command may have been activated from the keyboard: move the
         // keyboard owner into the review, at the comparison list. A background
         // result has no window to focus through; the next pointer or Tab lands
@@ -1835,6 +1858,9 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
+                // The comparison on screen changed; what coverage knows of it,
+                // and the threads that belong to it, are handed over now.
+                self.project_destination(cx);
                 self.verify_follow_landing(cx);
                 cx.notify();
             }
@@ -1875,7 +1901,17 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
+                // The review is on screen from this completion on: the reader
+                // gets its draft and threads here, in the same turn, not from a
+                // frame that notices they are missing. While it is still the
+                // review being brought back, the record on disk stands.
+                self.sync_findings(cx);
+                self.sync_discussion(cx);
                 self.finish_branch_resume(&own, cx);
+                // The marks are learned once the review is no longer the one
+                // being resumed, so the record of this review is not stamped
+                // with the state of a projection.
+                self.sync_coverage(cx);
                 self.reveal_after_read(cx);
                 self.continue_new_since(cx);
                 self.note_review(cx);
@@ -1898,6 +1934,7 @@ impl Proofread {
                 self.fail_branch_resume(&own, &message, cx);
                 self.detail
                     .update(cx, |detail, cx| detail.show_problem(message, cx));
+                self.project_destination(cx);
                 cx.notify();
             }
             LocalGitEvent::CheckoutStatusChanged => {
@@ -1998,6 +2035,7 @@ impl Proofread {
                         self.review.observed_groups_for = None;
                         self.suspend_groups(cx);
                         self.detail.update(cx, |detail, cx| detail.clear(cx));
+                        self.project_destination(cx);
                         if self.active == Some(ActiveSource::Local)
                             && let Some(first) = self.comparison_order(cx).into_iter().next()
                         {
@@ -2201,6 +2239,9 @@ impl Proofread {
         self.review.leave_group();
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
+        // What the reader holds is the review now shown, not the one selected
+        // before this turn: its marks, threads and draft follow the comparison.
+        self.project_destination(cx);
         cx.notify();
     }
 
@@ -2328,6 +2369,9 @@ impl Proofread {
         self.review.branch = Some(review);
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
+        // The review being read replaces what the reader held; its draft,
+        // marks and threads follow it from the start.
+        self.project_destination(cx);
         self.read_branch(cx);
         self.note_review(cx);
         cx.notify();
@@ -2549,6 +2593,9 @@ impl Proofread {
             self.detail
                 .update(cx, |detail, cx| detail.show_problem(problem, cx));
         }
+        // The comparison being read, or its failure, replaces what the reader
+        // held: marks and threads move with it now.
+        self.project_destination(cx);
         cx.notify();
     }
 
@@ -6093,21 +6140,6 @@ impl Render for Proofread {
         // The Finish review panel draws from what the window holds now, as the
         // reader does.
         self.push_finish_inputs(cx);
-        // The draft follows the review on screen. Whatever changed the review —
-        // a read finishing, a source arriving, a mode — the next frame opens the
-        // right draft, so no path that shows a review can forget to.
-        if self.findings_are_stale(cx) {
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_findings(cx)));
-        }
-        if self.discussion_is_stale(cx) {
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_discussion(cx)));
-        }
-        if self.coverage_is_stale(cx) {
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_coverage(cx)));
-        }
         // What the Finish review panel shows is the prepared request, so a
         // verdict, tick or update it has not asked about yet is asked about now.
         if self.finish_is_stale(cx) {
@@ -7286,12 +7318,37 @@ mod stale_reads {
         cx: &mut TestAppContext,
         repository: &Repository,
     ) -> (AnyWindowHandle, Entity<Proofread>) {
+        open_window_at(cx, repository, false)
+    }
+
+    /// Open the production window with a state file beside the extension data,
+    /// so a draft that a review leaves is still there when it is opened again.
+    fn open_window_with_state(
+        cx: &mut TestAppContext,
+        repository: &Repository,
+    ) -> (AnyWindowHandle, Entity<Proofread>) {
+        open_window_at(cx, repository, true)
+    }
+
+    fn open_window_at(
+        cx: &mut TestAppContext,
+        repository: &Repository,
+        keep_state: bool,
+    ) -> (AnyWindowHandle, Entity<Proofread>) {
         cx.update(crate::init);
         let sources = ExtensionSources::at(
             repository.sources.path().join("plugins"),
             repository.sources.path().join("data"),
         );
-        let opening = cx.update(|cx| crate::open_without_state_directory(sources, cx));
+        let opening = cx.update(|cx| {
+            if keep_state {
+                let state =
+                    crate::state::StateStore::at(repository.sources.path().join("workspace.json"));
+                crate::open_with_state(sources, Some(state), cx)
+            } else {
+                crate::open_without_state_directory(sources, cx)
+            }
+        });
         cx.run_until_parked();
         let mut opening = std::pin::pin!(opening);
         match opening
@@ -7617,5 +7674,340 @@ mod stale_reads {
         assert_eq!(shown(cx, &view), Some(main.clone()));
         assert_eq!(selected(cx, &view), Some(main));
         assert!(!failed(cx, &view), "the range's late failure is not shown");
+    }
+
+    /// An action the reader asks for in the same turn as a switch, before
+    /// another frame draws, acts on the review that is now active: it cannot
+    /// change the draft of the review that was left, nor write on one of its
+    /// lines. The window hands the reader the new review in the switch itself;
+    /// nothing is left for a frame to repair.
+    #[gpui_kit::test]
+    fn an_input_before_the_next_frame_acts_on_the_review_that_is_now_active(
+        cx: &mut TestAppContext,
+    ) {
+        use proofread_comparison::Side;
+        use proofread_review::{ComparisonContext, FindingTarget};
+        use proofread_ui_reader::detail::DetailEvent;
+        use proofread_ui_reader::pick::LinePick;
+
+        let repository = Repository::new();
+        let (handle, view) = open_window_with_state(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+
+        // A's review keeps one private finding, written on the first file of
+        // the comparison that is shown.
+        let (a_scope, a_path, a_comparison, a_file, a_context) = cx.update(|cx| {
+            let view = view.read(cx);
+            let scope = view.shown_scope(cx).expect("the branch is a review");
+            let comparison = view
+                .detail
+                .read(cx)
+                .comparison()
+                .expect("the branch is shown")
+                .clone();
+            let file = comparison.files()[0].id().clone();
+            let path = comparison.files()[0].path().to_owned();
+            let context = ComparisonContext::new(
+                &comparison,
+                scope.base_revision.clone(),
+                scope.head_revision.clone(),
+            );
+            (scope, path, comparison, file, context)
+        });
+        let a_id = view.update(cx, |view, _| {
+            view.review
+                .findings
+                .add(
+                    "A's private note",
+                    a_context,
+                    FindingTarget::file(&a_comparison, &a_file).expect("a file of the comparison"),
+                )
+                .expect("a finding in A's draft")
+        });
+
+        // The switch to the other branch starts its read; the read's answer and
+        // the reader's action arrive in one turn, before the frame that would
+        // repair a stale reader has drawn.
+        let other = repository.request("main", "other");
+        hold(cx, &view, 1);
+        change_to_branch(cx, handle, &view, other.clone());
+        assert_eq!(held(cx, &view), 1, "the other branch's read is held");
+        struct Turn {
+            findings_stale: bool,
+            coverage_stale: bool,
+            discussion_stale: bool,
+            scope: Option<proofread_review_id::ReviewKey>,
+            composer_open: bool,
+            draft_is_empty: bool,
+        }
+        let turn: Rc<std::cell::RefCell<Option<Turn>>> = Rc::new(std::cell::RefCell::new(None));
+        let slot = turn.clone();
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.local
+                    .update(cx, |local, cx| local.deliver_held_branch_completion(0, cx));
+                // The completion is an effect that runs before the next frame.
+                // This callback is queued behind it, so it sees what the switch
+                // handed the reader and can act before the frame draws.
+                cx.defer_in(window, move |view, window, cx| {
+                    let held_before_input = Turn {
+                        findings_stale: view.findings_are_stale(cx),
+                        coverage_stale: view.coverage_is_stale(cx),
+                        discussion_stale: view.discussion_is_stale(cx),
+                        scope: view.review.findings.scope().map(|scope| scope.key.clone()),
+                        composer_open: view.composer_open(),
+                        draft_is_empty: view
+                            .review
+                            .findings
+                            .draft()
+                            .is_some_and(|draft| draft.findings().is_empty()),
+                    };
+                    // Both actions name something of A: a finding to remove and
+                    // a line to write on. Neither may land in A's draft, and A's
+                    // line is not a line of the review now shown.
+                    view.on_detail_event(&DetailEvent::Remove(a_id.clone()), window, cx);
+                    view.on_detail_event(
+                        &DetailEvent::WriteOnLine(Some(LinePick {
+                            path: a_path.clone(),
+                            side: Side::Modified,
+                            line: 1,
+                        })),
+                        window,
+                        cx,
+                    );
+                    *slot.borrow_mut() = Some(held_before_input);
+                });
+            });
+        })
+        .expect("the Proofread window");
+        let turn = turn.borrow_mut().take().expect("the deferred action ran");
+        assert!(
+            !turn.findings_stale,
+            "the findings are already the new review's"
+        );
+        assert!(
+            !turn.coverage_stale,
+            "the coverage is already the new review's"
+        );
+        assert!(
+            !turn.discussion_stale,
+            "the threads are already the new review's"
+        );
+        let repository = cx.update(|cx| {
+            view.read(cx)
+                .local
+                .read(cx)
+                .summary()
+                .expect("the repository is open")
+                .id()
+                .as_str()
+                .to_owned()
+        });
+        let expected = proofread_review_id::branch_draft_key(
+            &repository,
+            "refs/heads/main",
+            "refs/heads/other",
+        );
+        assert_eq!(
+            turn.scope,
+            Some(expected),
+            "the reader already holds the new review's draft"
+        );
+        assert_ne!(
+            turn.scope,
+            Some(a_scope.key),
+            "the reader's draft moved off the review that was left"
+        );
+        assert!(turn.draft_is_empty, "the new review's draft is empty");
+        assert!(
+            !turn.composer_open && !cx.update(|cx| view.read(cx).composer_open()),
+            "no composer opens on a line the new review does not have"
+        );
+        assert_eq!(
+            shown(cx, &view),
+            Some(other.comparison_id()),
+            "the other branch's comparison is what the reader shows"
+        );
+
+        // A's finding was never touched.
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+        let kept: Vec<String> = cx.update(|cx| {
+            view.read(cx)
+                .review
+                .findings
+                .draft()
+                .map(|draft| {
+                    draft
+                        .findings()
+                        .iter()
+                        .map(|finding| finding.text().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        assert_eq!(
+            kept,
+            vec!["A's private note".to_owned()],
+            "the action before the frame left A's draft as it was"
+        );
+    }
+
+    /// A saved review opened from its row hands the reader its own draft as it
+    /// is attached: the finding the reviewer left is in the region, the review
+    /// that was left has none, and no composer of either is drawn. The marks
+    /// kept for it follow as the comparison arrives, without a frame in
+    /// between.
+    #[gpui_kit::test]
+    fn opening_a_saved_review_hands_the_reader_its_draft_before_a_read_answers(
+        cx: &mut TestAppContext,
+    ) {
+        use proofread_review::{ComparisonContext, FindingTarget};
+
+        let repository = Repository::new();
+        let (handle, view) = open_window_with_state(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+
+        // The review the reviewer leaves: one finding on its first file, which
+        // is then marked reviewed, both kept on this device.
+        let (a_key, a_file, a_id) = view.update(cx, |view, cx| {
+            let scope = view.shown_scope(cx).expect("the branch is a review");
+            let comparison = view
+                .detail
+                .read(cx)
+                .comparison()
+                .expect("the branch is shown")
+                .clone();
+            let file = comparison.files()[0].id().clone();
+            let context = ComparisonContext::new(
+                &comparison,
+                scope.base_revision.clone(),
+                scope.head_revision.clone(),
+            );
+            let id = view
+                .review
+                .findings
+                .add(
+                    "A's private note",
+                    context,
+                    FindingTarget::file(&comparison, &file).expect("a file of the comparison"),
+                )
+                .expect("a finding in A's draft");
+            view.mark_reviewed_and_next(cx);
+            view.keep_review_record(cx);
+            (scope.key.clone(), file, id)
+        });
+
+        // Another review of the same target, with a finding of its own, so the
+        // draft handed over can be told from the one left behind.
+        let other = repository.request("main", "other");
+        change_to_branch(cx, handle, &view, other.clone());
+        wait_for_commit(cx, &view, &other.comparison_id());
+        let b_file = view.update(cx, |view, cx| {
+            let scope = view.shown_scope(cx).expect("the other branch is a review");
+            let comparison = view
+                .detail
+                .read(cx)
+                .comparison()
+                .expect("the other branch is shown")
+                .clone();
+            let file = comparison.files()[0].id().clone();
+            let context = ComparisonContext::new(
+                &comparison,
+                scope.base_revision.clone(),
+                scope.head_revision.clone(),
+            );
+            view.review
+                .findings
+                .add(
+                    "B's private note",
+                    context,
+                    FindingTarget::file(&comparison, &file).expect("a file of the comparison"),
+                )
+                .expect("a finding in B's draft");
+            view.keep_review_record(cx);
+            file
+        });
+        assert_ne!(a_file, b_file, "the two reviews have their own files");
+
+        // The saved review's read is held, so what the reader holds when the
+        // row is chosen is the attach alone, not a completion.
+        hold(cx, &view, 1);
+        struct Attached {
+            a_cards: Vec<proofread_review::FindingId>,
+            b_cards: Vec<proofread_review::FindingId>,
+            draft: Option<proofread_review_id::ReviewKey>,
+            coverage: Option<proofread_review_id::ReviewKey>,
+            composer: bool,
+        }
+        let attached: Rc<std::cell::RefCell<Option<Attached>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot = attached.clone();
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.switch_review(&a_key, window, cx);
+                let detail = view.detail.read(cx);
+                *slot.borrow_mut() = Some(Attached {
+                    a_cards: detail.finding_ids_in_file(&a_file),
+                    b_cards: detail.finding_ids_in_file(&b_file),
+                    draft: view.review.findings.scope().map(|scope| scope.key.clone()),
+                    coverage: view.review.coverage.scope().map(|scope| scope.key.clone()),
+                    composer: view.composer_open(),
+                });
+            });
+        })
+        .expect("the Proofread window");
+        let attached = attached.borrow_mut().take().expect("the row was chosen");
+        assert_eq!(
+            attached.a_cards,
+            vec![a_id.clone()],
+            "the reader holds A's finding as the review is attached"
+        );
+        assert!(
+            attached.b_cards.is_empty(),
+            "the review that was left handed nothing over: {:?}",
+            attached.b_cards
+        );
+        assert_eq!(attached.draft, Some(a_key.clone()));
+        assert_eq!(
+            attached.coverage,
+            Some(a_key.clone()),
+            "coverage follows the review being brought back"
+        );
+        assert!(!attached.composer, "no editor of either review is drawn");
+
+        // The pinned read answers, and the mark kept for A is on the reader in
+        // that turn, before another frame draws.
+        cx.run_until_parked();
+        assert_eq!(held(cx, &view), 1, "the saved review's read is held");
+        let mark: Rc<std::cell::RefCell<Option<_>>> = Rc::new(std::cell::RefCell::new(None));
+        let written = mark.clone();
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.local
+                    .update(cx, |local, cx| local.deliver_held_branch_completion(0, cx));
+                // The emit is an effect: this callback is queued behind it, so
+                // it sees what the completion handed the reader before the next
+                // frame draws.
+                cx.defer_in(window, move |view, _, cx| {
+                    *written.borrow_mut() = view.detail.read(cx).file_mark(&a_file).cloned();
+                });
+            });
+        })
+        .expect("the Proofread window");
+        let mark = mark.borrow_mut().take();
+        assert!(
+            matches!(
+                mark,
+                Some(proofread_ui_reader::coverage::FileMark::Reviewed { .. })
+            ),
+            "the mark kept for the review is handed over as it arrives: {mark:?}"
+        );
     }
 }

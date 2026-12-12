@@ -169,11 +169,13 @@ impl Coverage {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn scope(&self) -> Option<&ReviewScope> {
         self.scope.as_ref()
     }
 
     /// The comparison whose changes are known.
+    #[cfg(test)]
     pub(crate) fn comparison(&self) -> Option<&ComparisonId> {
         self.comparison.as_ref()
     }

@@ -63,7 +63,9 @@ impl Proofread {
     ///
     /// The record is kept as the workspace's own current review until the
     /// review is shown again, so a start that has not got there yet never
-    /// writes over it.
+    /// writes over it. The destination is projected once: entering a source
+    /// that opens synchronously does it, and every other case (waiting, local,
+    /// failed or a checkout on another host) is handed to the reader here.
     pub(super) fn begin_resume(
         &mut self,
         review: SavedReview,
@@ -84,6 +86,7 @@ impl Proofread {
                     == Some(location)
             });
             if !agrees {
+                self.project_destination(cx);
                 return;
             }
         }
@@ -98,11 +101,11 @@ impl Proofread {
             worktree,
             phase: Phase::Waiting,
         });
-        self.advance_forge_resume(cx);
-        // The review being brought back is not on screen yet, but its own draft
-        // is what the reviewer reads meanwhile: it is handed to the reader here,
-        // as the visit starts, rather than by a later frame that notices it.
-        self.project_destination(cx);
+        if !self.advance_forge_resume(cx) {
+            // The review being brought back is what the first frame reads: its
+            // draft is handed to the reader here, before any read answers.
+            self.project_destination(cx);
+        }
     }
 
     /// The draft the resumed review keeps, before the review itself is shown.
@@ -450,12 +453,16 @@ impl Proofread {
 
     /// Open a resumed pull request as soon as its provider is declared, and
     /// follow what the host says about it.
-    pub(super) fn advance_forge_resume(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// Returns whether it entered the pull request's source, which already
+    /// projected the destination; callers that need a projection must make
+    /// one when it did not.
+    pub(super) fn advance_forge_resume(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(resume) = self.review.resume.as_ref() else {
-            return;
+            return false;
         };
         let SavedSubject::PullRequest(pull) = resume.review.subject().clone() else {
-            return;
+            return false;
         };
         match &resume.phase {
             Phase::Waiting => {
@@ -466,7 +473,7 @@ impl Proofread {
                     .iter()
                     .any(|entry| entry.id() == pull.provider);
                 if !declared {
-                    return;
+                    return false;
                 }
                 let opened = self.extensions.update(cx, |host, cx| {
                     host.open_forge_review_at(&pull.address, &pull.base, &pull.head, cx)
@@ -477,8 +484,12 @@ impl Proofread {
                             resume.phase = Phase::Reading;
                         }
                         self.enter_source(ActiveSource::Forge { provider }, None, cx);
+                        true
                     }
-                    Err(problem) => self.fail_resume(problem, None, cx),
+                    Err(problem) => {
+                        self.fail_resume(problem, None, cx);
+                        false
+                    }
                 }
             }
             Phase::Reading | Phase::Failed { .. } => {
@@ -502,6 +513,7 @@ impl Proofread {
                         }
                     }
                 }
+                false
             }
         }
     }
@@ -577,7 +589,9 @@ impl Proofread {
     pub(super) fn leave_resume(&mut self, cx: &mut Context<Self>) {
         if self.review.resume.take().is_some() {
             self.keep_forge_through_restore = false;
-            self.sync_findings(cx);
+            // The review being brought back is no longer this visit's: its
+            // draft, marks and threads leave the reader with it.
+            self.project_destination(cx);
             self.note_review(cx);
         }
     }
@@ -603,7 +617,7 @@ impl Proofread {
                     self.extensions
                         .update(cx, |host, cx| host.retry_forge_open(cx));
                 } else {
-                    self.advance_forge_resume(cx);
+                    let _ = self.advance_forge_resume(cx);
                 }
             }
         }

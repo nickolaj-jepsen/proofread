@@ -461,7 +461,9 @@ impl Proofread {
         if scoped {
             self.read_branch(cx);
         }
-        self.push_findings(cx);
+        // The updated comparison is what the reader now holds: marks, threads
+        // and the draft follow its new pins in this turn.
+        self.project_destination(cx);
         self.note_review(cx);
         cx.notify();
     }
@@ -1026,7 +1028,9 @@ impl Proofread {
             detail.show(&comparison, cx);
             detail.set_updated_paths(changed, cx);
         });
-        self.push_findings(cx);
+        // The updated comparison is what the reader now holds: marks, threads
+        // and the draft follow its new pins in this turn.
+        self.project_destination(cx);
         self.note_review(cx);
         cx.notify();
     }

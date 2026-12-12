@@ -6468,4 +6468,89 @@ mod commit_menu {
         .expect("open the Review menu again");
         settle_until(cx, handle, |_| pulls_asked(&github) == 2);
     }
+
+    // ---------------------------------------------------------------------------
+    // The provider going away while a review is on screen.
+    // ---------------------------------------------------------------------------
+
+    /// Type the pull request's address and wait for its reader, with state on disk
+    /// so the review's draft outlives the window's own memory.
+    fn open_the_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-file-indicator").is_some()
+        });
+    }
+
+    /// The review a provider supplied is the reader's only while the provider is
+    /// loaded: unloading it takes the draft, marks and threads of that review with
+    /// it, in the same turn. The words are not lost — they reach the draft on this
+    /// device first — and they are read again when the plugin and the review are
+    /// opened again.
+    #[gpui_kit::test]
+    fn unloading_the_provider_takes_the_reviews_inputs_with_it_and_keeps_its_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open_persistent(cx, &environment);
+        open_the_pull_request(cx, handle);
+
+        // A finding the reviewer wrote, and words still being typed at the same
+        // line: both belong to this pull request's draft.
+        crate::support::plugins::write_line(cx, handle, "The reader's note");
+        crate::support::plugins::press(cx, handle, "c");
+        crate::support::plugins::type_text(cx, handle, "Words still being typed");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                visible_label(window, "The reader's note"),
+                "the finding is on screen before the provider goes"
+            );
+            assert!(
+                window.try_find("proofread-composer").is_some(),
+                "the editor with the typed words is open"
+            );
+        })
+        .unwrap();
+
+        // The plugin is unloaded through the sheet, as the reviewer does.
+        crate::support::plugins::disable_in_sheet(cx, handle, "dev.proofread.github");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-forge-unloaded").is_some(),
+                "the history says the provider is gone"
+            );
+            assert!(
+                !visible_label(window, "The reader's note"),
+                "the finding of a review nobody can see is not left on screen"
+            );
+            assert!(
+                window.try_find("proofread-composer").is_none(),
+                "the editor of that review is not left open over nothing"
+            );
+        })
+        .unwrap();
+
+        // Both kinds of words are in the draft on this device: the finding, and the
+        // words that were only being typed.
+        let drafts = std::fs::read_dir(environment.directory.path().join("state").join("drafts"))
+            .expect("the drafts directory")
+            .map(|entry| {
+                let path = entry.expect("a draft file").path();
+                std::fs::read_to_string(&path).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            drafts.contains("The reader's note"),
+            "the finding was kept on this device: {drafts}"
+        );
+        assert!(
+            drafts.contains("Words still being typed"),
+            "the words being typed were written down before the editor closed: {drafts}"
+        );
+    }
 }

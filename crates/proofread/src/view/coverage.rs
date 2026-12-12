@@ -15,6 +15,10 @@ use proofread_ui_reader::coverage::FileMark;
 impl Proofread {
     /// Whether what coverage knows is not what the screen shows: another
     /// review, or another comparison of it.
+    ///
+    /// The window no longer asks this to repair a frame: it is kept for the
+    /// tests that hold the handover to account at the events that change it.
+    #[cfg(test)]
     pub(super) fn coverage_is_stale(&self, cx: &App) -> bool {
         self.review.coverage.scope() != self.review_scope(cx).as_ref()
             || self.review.coverage.comparison()
@@ -23,6 +27,7 @@ impl Proofread {
 
     /// The comparison whose files coverage is about: the one on screen, when it
     /// is a review's. A review being brought back has none yet.
+    #[cfg(test)]
     fn covered_comparison(&self, cx: &App) -> Option<proofread_review::Comparison> {
         self.shown_scope(cx)?;
         self.detail.read(cx).comparison().cloned()
@@ -33,13 +38,15 @@ impl Proofread {
     pub(super) fn sync_coverage(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
         self.review.coverage.follow(scope);
-        let comparison = self.detail.read(cx).comparison().cloned();
         // Only a review that is shown has files to cover; one being brought
         // back keeps its marks on disk until it is.
         let shown = self.shown_scope(cx).is_some();
-        self.review
-            .coverage
-            .learn(comparison.as_ref().filter(|_| shown));
+        // The comparison is borrowed for this one step: learning names its
+        // files and copies their identities, and it copies nothing at all when
+        // the comparison is already the one coverage follows. Every mark would
+        // otherwise copy the diff's files here.
+        let comparison = self.detail.read(cx).comparison();
+        self.review.coverage.learn(comparison.filter(|_| shown));
         self.push_coverage(cx);
     }
 

@@ -287,6 +287,11 @@ impl Proofread {
     /// Bring the detail region, and the unsent replies, up to the discussion
     /// and the review on screen.
     pub(super) fn sync_discussion(&mut self, cx: &mut Context<Self>) {
+        // Nothing of the discussion or the replies changed: the reader already
+        // holds what the review now says.
+        if !self.discussion_is_stale(cx) {
+            return;
+        }
         let scope = self.review_scope(cx);
         if self.review.discussion.replies.follow(scope) {
             self.review.discussion.outcomes.clear();

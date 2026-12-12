@@ -466,6 +466,34 @@ impl LocalGit {
         }
     }
 
+    /// Deliver the held read at `index` as its real answer, at the same
+    /// completion boundary a finished background read arrives at, without a
+    /// frame drawing in between.
+    ///
+    /// The read itself runs here, on the test's thread, so the test controls
+    /// only when its completion arrives; what it carries is what a background
+    /// read of the same request would carry.
+    #[cfg(test)]
+    pub(crate) fn deliver_held_branch_completion(&mut self, index: usize, cx: &mut Context<Self>) {
+        let HeldRead::Branch { read, request } = self.held.remove(index) else {
+            panic!("the held read is not a branch comparison");
+        };
+        let path = self
+            .summary()
+            .map(|summary| summary.path().to_path_buf())
+            .expect("a repository is open for the held read");
+        let tools = Arc::clone(&self.tools);
+        let prepared = self
+            .host
+            .read_branch_comparison(&path, &request)
+            .map_err(|problem| problem.message().to_owned())
+            .and_then(|review| {
+                ComparisonPresentation::prepare(review.comparison(), &tools)
+                    .map(|presentation| (review, presentation))
+            });
+        self.finish_branch(read, request, prepared, cx);
+    }
+
     /// Where the open repository's reads run.
     pub(crate) fn host(&self) -> &RepositoryHost {
         &self.host
