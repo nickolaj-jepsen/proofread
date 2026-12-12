@@ -17,27 +17,48 @@ pub(super) fn card_id(id: &ThreadId) -> ElementId {
     ElementId::Name(format!("proofread-thread/{}", id.as_str()).into())
 }
 
-/// What a card's controls ask the workspace for, as events of the detail.
-pub fn handlers(detail: &Entity<ReviewDetail>) -> Handlers {
+/// What a card's controls ask the workspace for, as events of the detail,
+/// asking in the name of `owner`: the review whose drawing made the card.
+pub fn handlers(detail: &Entity<ReviewDetail>, owner: Option<ReviewKey>) -> Handlers {
     let by_thread = |make: fn(ThreadId) -> DetailEvent| -> ThreadHandler {
         let detail = detail.clone();
+        let owner = owner.clone();
         std::rc::Rc::new(move |id, _, cx| {
-            let id = id.clone();
-            detail.update(cx, |_, cx| cx.emit(make(id)));
+            let (id, owner) = (id.clone(), owner.clone());
+            detail.update(cx, |_, cx| {
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: make(id),
+                })
+            });
         })
     };
     let fold: ThreadHandler = {
         let detail = detail.clone();
+        let fold_owner = owner.clone();
         std::rc::Rc::new(move |id, _, cx| {
-            let id = id.clone();
-            detail.update(cx, |this, cx| this.toggle_fold(&id, cx));
+            let (id, owner) = (id.clone(), fold_owner.clone());
+            detail.update(cx, |this, cx| {
+                // Folding is the region's own reading state, but it is kept by
+                // thread id, which two reviews share: a card drawn for another
+                // review must not fold this review's thread of the same id.
+                if this.drawn_for(owner.as_ref()) {
+                    this.toggle_fold(&id, cx);
+                }
+            });
         })
     };
     let settle: discussion::SettleHandler = {
         let detail = detail.clone();
+        let settle_owner = owner.clone();
         std::rc::Rc::new(move |id, how, _, cx| {
-            let id = id.clone();
-            detail.update(cx, |_, cx| cx.emit(DetailEvent::SettleReply(id, how)));
+            let (id, owner) = (id.clone(), settle_owner.clone());
+            detail.update(cx, |_, cx| {
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: DetailEvent::SettleReply(id, how),
+                })
+            });
         })
     };
     Handlers {
@@ -216,7 +237,7 @@ impl ReviewDetail {
         if here.is_empty() {
             return None;
         }
-        let handlers = handlers(&cx.entity());
+        let handlers = handlers(&cx.entity(), self.owner.clone());
         let now = Clock::now(cx);
         Some(
             div()

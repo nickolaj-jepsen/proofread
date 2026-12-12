@@ -17,6 +17,7 @@ use proofread_review::{
     RunEffect, RunRecord,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
+use proofread_review_id::ReviewKey;
 
 use crate::publications::{Journal, Ledger};
 use crate::scope::ReviewScope;
@@ -325,6 +326,13 @@ impl Findings {
 
     pub(crate) fn scope(&self) -> Option<&ReviewScope> {
         self.scope.as_ref()
+    }
+
+    /// The review whose draft is open, when one is. It is the whole identity a
+    /// drawn control asks in the name of: draft-local names (`finding-1`, a
+    /// path) are only unique within it.
+    pub(crate) fn key(&self) -> Option<&ReviewKey> {
+        self.scope.as_ref().map(|scope| &scope.key)
     }
 
     pub(crate) fn draft(&self) -> Option<&ReviewDraft> {

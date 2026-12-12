@@ -76,6 +76,7 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) -> Vec<gpui_kit::AnyElement> {
         let (picker_label, picker_name) = self.picker_label(nav);
+        let owner = self.owner.clone();
         let key = proofread_keys::bound_key(&GoToFile, cx);
         let picker = div()
             .id("proofread-narrow-file")
@@ -118,6 +119,7 @@ impl ReviewDetail {
                 Some(count) => format!("{name} {count}"),
                 None => name.to_owned(),
             };
+            let owner = owner.clone();
             Button::new(id)
                 .small()
                 .ghost()
@@ -125,7 +127,12 @@ impl ReviewDetail {
                 .label(label)
                 .accessibility_label(aria)
                 .tooltip(format!("Show the review's {}", name.to_lowercase()))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(DetailEvent::Narrow(ask))))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner.clone(),
+                        event: DetailEvent::Narrow(ask),
+                    })
+                }))
                 .into_any_element()
         };
         vec![
@@ -149,6 +156,7 @@ impl ReviewDetail {
     /// The overflow menu: every control the narrow bar has no room for.
     fn render_overflow(&self, bar: &NarrowBar, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let detail = cx.entity();
+        let owner = self.owner.clone();
         let single = self.choices.single_file;
         let split = self.choices.split;
         let room = self.room_for_split;
@@ -190,8 +198,14 @@ impl ReviewDetail {
                 };
                 let ask = |ask: NarrowAsk| {
                     let detail = detail.clone();
+                    let owner = owner.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        detail.update(cx, |_, cx| cx.emit(DetailEvent::Narrow(ask)));
+                        detail.update(cx, |_, cx| {
+                            cx.emit(DetailAsk {
+                                review: owner.clone(),
+                                event: DetailEvent::Narrow(ask),
+                            })
+                        });
                     }
                 };
                 let mut menu = menu;
@@ -237,8 +251,14 @@ impl ReviewDetail {
                 menu = match &follow_unavailable {
                     None => menu.item(PopupMenuItem::new(follow_name.clone()).on_click({
                         let detail = detail.clone();
+                        let owner = owner.clone();
                         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            detail.update(cx, |_, cx| cx.emit(DetailEvent::FollowFile));
+                            detail.update(cx, |_, cx| {
+                                cx.emit(DetailAsk {
+                                    review: owner.clone(),
+                                    event: DetailEvent::FollowFile,
+                                })
+                            });
                         }
                     })),
                     Some(reason) => menu.item(

@@ -161,6 +161,73 @@ pub enum DetailEvent {
     },
 }
 
+impl DetailEvent {
+    /// Whether the ask names something of one review's draft — a finding, the
+    /// line or file it is written on, the Reviewed mark of one of its files, a
+    /// thread, the reply under one, or the open composer's words.
+    ///
+    /// Such a name is only unique within its review: each draft has a
+    /// `finding-1`, and two reviews can show the same path, thread or open
+    /// composer. The review whose drawing asked it must therefore answer it,
+    /// which is what [`DetailAsk::review`] carries. The composer belongs here
+    /// too: after a switch the region holds the new review's composer, so an
+    /// ask drawn from the old one's would save, discard or close the wrong
+    /// words.
+    ///
+    /// The rest are about how the reviewer reads (the layout, the narrow bar,
+    /// following a file, reading a file again) or carry the review they belong
+    /// to themselves.
+    pub fn names_a_draft_target(&self) -> bool {
+        match self {
+            DetailEvent::WriteOnLine(_)
+            | DetailEvent::WriteOnFile
+            | DetailEvent::WriteOnComparison
+            | DetailEvent::Edit(_)
+            | DetailEvent::Remove(_)
+            | DetailEvent::RunAction(..)
+            | DetailEvent::PlaceUnmatched(_)
+            | DetailEvent::KeepUnmatched(_)
+            | DetailEvent::ChooseReviewed { .. }
+            | DetailEvent::AllowAnalyzers(_)
+            | DetailEvent::ComposerScope(_)
+            | DetailEvent::ComposerSave
+            | DetailEvent::ComposerDiscard
+            | DetailEvent::ComposerClose
+            | DetailEvent::ReplyTo(_)
+            | DetailEvent::SelectThread(_)
+            | DetailEvent::SettleReply(..)
+            | DetailEvent::ReplyReview
+            | DetailEvent::ReplyPost
+            | DetailEvent::ReplyBack
+            | DetailEvent::ReplyClose
+            | DetailEvent::ReplyConnect(_) => true,
+            DetailEvent::ReadingChoicesChanged
+            | DetailEvent::Narrow(_)
+            | DetailEvent::FollowFile
+            | DetailEvent::RetryRead(_)
+            | DetailEvent::LeftAfterItsEnd { .. } => false,
+        }
+    }
+}
+
+/// What the detail region asks, with the review whose drawing asked it.
+///
+/// A control is drawn for the review the region holds in that frame, and a
+/// click or key can reach it after the region has been handed another review's
+/// draft: B is on screen before the frame that draws it, while the controls on
+/// show are still A's. Draft-local names (`finding-1`, a path, a thread id)
+/// collide between reviews, so the owner captured where the control was drawn —
+/// not read when the ask arrives — lets the workspace refuse an ask that
+/// belongs to a review it no longer has open.
+#[derive(Clone, Debug)]
+pub struct DetailAsk {
+    /// The review whose drawing made the ask, when it belonged to one. `None`
+    /// for a comparison no draft belongs to (a commit, the sample).
+    pub review: Option<ReviewKey>,
+    /// What was asked.
+    pub event: DetailEvent,
+}
+
 /// What the detail region asks of the plugin work that belongs to the
 /// comparison on screen. The workspace applies it to the extension host, which
 /// only the workspace talks to.
@@ -430,6 +497,11 @@ pub struct ReviewDetail {
     /// The comparison whose presentation is being prepared off the UI thread.
     pending: Option<ComparisonId>,
     error: Option<String>,
+    /// The review whose draft the region was last given, and so whose controls
+    /// the frame it draws belongs to. Every ask a drawn control makes carries
+    /// it (see [`DetailAsk`]), so a control from a frame drawn for another
+    /// review cannot be answered by the review now open.
+    owner: Option<ReviewKey>,
     /// The private findings of the open draft, or `None` when no review draft
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
@@ -545,7 +617,7 @@ enum Crossing {
     BeforeFirst,
 }
 
-impl EventEmitter<DetailEvent> for ReviewDetail {}
+impl EventEmitter<DetailAsk> for ReviewDetail {}
 
 impl ReviewDetail {
     /// Creates the detail region with an empty, split-mode Diff.
@@ -602,6 +674,7 @@ impl ReviewDetail {
             landing: None,
             pending: None,
             error: None,
+            owner: None,
             findings: None,
             stands: finding_card::Stands::default(),
             threads: None,
@@ -663,6 +736,13 @@ impl ReviewDetail {
             self.findings = findings;
             cx.notify();
         }
+    }
+
+    /// Say which review's draft the region holds, so the controls it draws from
+    /// now on carry it. The workspace sets it where it hands the draft over, so
+    /// an ask is judged by the same key it was drawn under.
+    pub fn set_owner(&mut self, owner: Option<ReviewKey>) {
+        self.owner = owner;
     }
 
     /// Show the composer that is open, or none.
@@ -976,10 +1056,13 @@ impl ReviewDetail {
             && visit.end_shown
             && !visit.unmarked
         {
-            cx.emit(DetailEvent::LeftAfterItsEnd {
-                review: visit.review,
-                file: visit.file,
-                change: visit.change,
+            cx.emit(DetailAsk {
+                review: self.owner.clone(),
+                event: DetailEvent::LeftAfterItsEnd {
+                    review: visit.review,
+                    file: visit.file,
+                    change: visit.change,
+                },
             });
         }
     }
@@ -1122,14 +1205,20 @@ impl ReviewDetail {
             return;
         }
         self.choices.single_file = !self.choices.single_file;
-        cx.emit(DetailEvent::ReadingChoicesChanged);
+        cx.emit(DetailAsk {
+            review: self.owner.clone(),
+            event: DetailEvent::ReadingChoicesChanged,
+        });
         self.reveal_selected(cx);
     }
 
     /// Switch between unified and split, and stay on the same file and change.
     pub fn switch_diff_layout(&mut self, cx: &mut Context<Self>) {
         self.choices.split = !self.choices.split;
-        cx.emit(DetailEvent::ReadingChoicesChanged);
+        cx.emit(DetailAsk {
+            review: self.owner.clone(),
+            event: DetailEvent::ReadingChoicesChanged,
+        });
         self.reveal_selected(cx);
     }
 
@@ -1963,7 +2052,7 @@ impl ReviewDetail {
         let finding_menu = self
             .findings
             .is_some()
-            .then(|| Self::render_finding_menu(cx.entity()));
+            .then(|| Self::render_finding_menu(cx.entity(), self.owner.clone()));
         let narrow_controls = self
             .narrow
             .as_ref()
@@ -2635,47 +2724,71 @@ impl Render for ReviewDetail {
     }
 }
 
-fn edit_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
+/// What a card's controls ask in the name of `owner`, the review whose drawing
+/// made the card.
+fn edit_handler(detail: &Entity<ReviewDetail>, owner: Option<ReviewKey>) -> FindingHandler {
     let detail = detail.clone();
     std::rc::Rc::new(move |id, _, cx| {
-        let id = id.clone();
-        detail.update(cx, |_, cx| cx.emit(DetailEvent::Edit(id)));
+        let (id, owner) = (id.clone(), owner.clone());
+        detail.update(cx, |_, cx| {
+            cx.emit(DetailAsk {
+                review: owner,
+                event: DetailEvent::Edit(id),
+            })
+        });
     })
 }
 
-fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
+fn remove_handler(detail: &Entity<ReviewDetail>, owner: Option<ReviewKey>) -> FindingHandler {
     let detail = detail.clone();
     std::rc::Rc::new(move |id, _, cx| {
-        let id = id.clone();
-        detail.update(cx, |_, cx| cx.emit(DetailEvent::Remove(id)));
+        let (id, owner) = (id.clone(), owner.clone());
+        detail.update(cx, |_, cx| {
+            cx.emit(DetailAsk {
+                review: owner,
+                event: DetailEvent::Remove(id),
+            })
+        });
     })
 }
 
 fn card_handlers(
     detail: &Entity<ReviewDetail>,
+    owner: Option<ReviewKey>,
     stands: finding_card::Stands,
     offers: std::rc::Rc<Vec<finding_card::ActionOffer>>,
 ) -> CardHandlers {
-    let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
+    let emit = |event: fn(FindingId) -> DetailEvent| {
         let detail = detail.clone();
+        let owner = owner.clone();
         let handler: FindingHandler = std::rc::Rc::new(move |id, _, cx| {
-            let id = id.clone();
-            detail.update(cx, |_, cx| cx.emit(event(id)));
+            let (id, owner) = (id.clone(), owner.clone());
+            detail.update(cx, |_, cx| {
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: event(id),
+                })
+            });
         });
         handler
     };
     CardHandlers {
-        edit: edit_handler(detail),
-        remove: remove_handler(detail),
-        place: emit(detail, DetailEvent::PlaceUnmatched),
-        keep: emit(detail, DetailEvent::KeepUnmatched),
+        edit: edit_handler(detail, owner.clone()),
+        remove: remove_handler(detail, owner.clone()),
+        place: emit(DetailEvent::PlaceUnmatched),
+        keep: emit(DetailEvent::KeepUnmatched),
         stands,
         offers,
         run: {
             let detail = detail.clone();
             std::rc::Rc::new(move |id, key, _, cx| {
-                let (id, key) = (id.clone(), key.to_owned());
-                detail.update(cx, |_, cx| cx.emit(DetailEvent::RunAction(id, key)));
+                let (id, key, owner) = (id.clone(), key.to_owned(), owner.clone());
+                detail.update(cx, |_, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner,
+                        event: DetailEvent::RunAction(id, key),
+                    })
+                });
             })
         },
         key_context: DETAIL_KEY_CONTEXT,
@@ -2828,6 +2941,7 @@ fn file_header(
     info: Option<&HeaderInfo>,
     sentinels: &scroll::Sentinels,
     detail: &Entity<ReviewDetail>,
+    owner: Option<ReviewKey>,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
     let theme = cx.theme();
@@ -2963,11 +3077,13 @@ fn file_header(
                 )
                 .children(
                     info.and_then(|info| info.coverage.as_ref())
-                        .map(|coverage| reviewed_control(&path, coverage, detail, cx)),
+                        .map(|coverage| {
+                            reviewed_control(&path, coverage, detail, owner.clone(), cx)
+                        }),
                 ),
         );
     if let Some(coverage) = info.and_then(|info| info.coverage.as_ref()) {
-        header = header.children(coverage_notes(&path, coverage, detail, cx));
+        header = header.children(coverage_notes(&path, coverage, detail, owner.clone(), cx));
     }
     if let Some(info) = info {
         if let Some(reason) = &info.reason {
@@ -2996,6 +3112,7 @@ fn file_header(
         }
         if let Some(file) = info.retry.clone() {
             let detail = detail.clone();
+            let owner = owner.clone();
             header = header.child(
                 div().child(
                     Button::new(ElementId::Name(
@@ -3006,8 +3123,13 @@ fn file_header(
                     .label("Retry")
                     .accessibility_label(format!("Read {path} again"))
                     .on_click(move |_, _, cx| {
-                        let file = file.clone();
-                        detail.update(cx, |_, cx| cx.emit(DetailEvent::RetryRead(file)));
+                        let (file, owner) = (file.clone(), owner.clone());
+                        detail.update(cx, |_, cx| {
+                            cx.emit(DetailAsk {
+                                review: owner,
+                                event: DetailEvent::RetryRead(file),
+                            })
+                        });
                     }),
                 ),
             );
@@ -3039,6 +3161,7 @@ fn reviewed_control(
     path: &str,
     coverage: &HeaderCoverage,
     detail: &Entity<ReviewDetail>,
+    owner: Option<ReviewKey>,
     cx: &App,
 ) -> impl IntoElement {
     let reviewed = coverage.mark.is_reviewed();
@@ -3046,9 +3169,12 @@ fn reviewed_control(
         let detail = detail.clone();
         let path = path.to_owned();
         move |checked: &bool, _: &mut Window, cx: &mut App| {
-            let (path, reviewed) = (path.clone(), *checked);
+            let (path, reviewed, owner) = (path.clone(), *checked, owner.clone());
             detail.update(cx, |_, cx| {
-                cx.emit(DetailEvent::ChooseReviewed { path, reviewed });
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: DetailEvent::ChooseReviewed { path, reviewed },
+                });
             });
         }
     };
@@ -3086,6 +3212,7 @@ fn coverage_notes(
     path: &str,
     coverage: &HeaderCoverage,
     detail: &Entity<ReviewDetail>,
+    owner: Option<ReviewKey>,
     cx: &App,
 ) -> Vec<gpui_kit::AnyElement> {
     let theme = cx.theme();
@@ -3107,6 +3234,7 @@ fn coverage_notes(
         let words = "You unreviewed this; analyzers will not mark it";
         let detail = detail.clone();
         let path = path.to_owned();
+        let owner = owner.clone();
         notes.push(
             div()
                 .flex()
@@ -3137,7 +3265,10 @@ fn coverage_notes(
                              yourself with r also ends this",
                         )
                         .on_click(move |_, _, cx| {
-                            detail.update(cx, |detail, cx| detail.allow_analyzers_on(&path, cx));
+                            let (path, owner) = (path.clone(), owner.clone());
+                            detail.update(cx, |detail, cx| {
+                                detail.allow_analyzers_on(owner, &path, cx)
+                            });
                         }),
                 )
                 .into_any_element(),
@@ -3253,6 +3384,13 @@ impl ReviewDetail {
         markers.extend(self.anchor_markers());
         let cursor_sentinels = sentinels.clone();
         let header_detail = cx.entity();
+        // The review whose drawing every control in this diff belongs to: a
+        // card, a line's add control, a header's mark or Allow. It is read now,
+        // while the frame that draws them is made, and carried with each ask;
+        // reading it when a click arrives would name whatever review is there
+        // by then.
+        let owner = self.owner.clone();
+        let header_owner = owner.clone();
         // Each file's header scrolls away with its file, as it did before the
         // Kit pinned it: Proofread's scroll positions place a line at the top
         // of the pane, where a pinned header would cover it.
@@ -3265,6 +3403,7 @@ impl ReviewDetail {
                     headers.get(file.path().as_ref()),
                     &sentinels,
                     &header_detail,
+                    header_owner.clone(),
                     cx,
                 )
             })
@@ -3374,17 +3513,23 @@ impl ReviewDetail {
         let end_sentinels = self.scroll.sentinels();
         let detail = cx.entity();
         let adding = detail.clone();
+        let adding_owner = owner.clone();
         let focusing = detail.clone();
         let cards = std::rc::Rc::new(cards_here);
         let thread_cards = std::rc::Rc::new(shown_threads);
         let thread_cards_in_diff = threads::InDiff {
             detail: detail.clone(),
-            handlers: threads::handlers(&detail),
+            handlers: threads::handlers(&detail, owner.clone()),
             reply: self.reply.clone(),
             unfolded: self.unfolded.clone(),
             sentinels: self.scroll.sentinels(),
         };
-        let handlers = card_handlers(&detail, self.stands.clone(), self.actions.clone());
+        let handlers = card_handlers(
+            &detail,
+            owner.clone(),
+            self.stands.clone(),
+            self.actions.clone(),
+        );
         let diff =
             diff.annotations(annotations)
                 .render_annotation(move |annotation, window, cx| {
@@ -3443,7 +3588,13 @@ impl ReviewDetail {
                 side: side_of(range.end_side()),
                 line: range.end(),
             };
-            adding.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnLine(Some(pick))));
+            let owner = adding_owner.clone();
+            adding.update(cx, |_, cx| {
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: DetailEvent::WriteOnLine(Some(pick)),
+                })
+            });
         })
     }
 
@@ -3687,10 +3838,13 @@ impl ReviewDetail {
             self.scrolled_out.remove(&file);
         }
         for (file, change) in marks {
-            cx.emit(DetailEvent::LeftAfterItsEnd {
-                review: review.clone(),
-                file,
-                change,
+            cx.emit(DetailAsk {
+                review: self.owner.clone(),
+                event: DetailEvent::LeftAfterItsEnd {
+                    review: review.clone(),
+                    file,
+                    change,
+                },
             });
         }
     }
@@ -3708,6 +3862,19 @@ impl ReviewDetail {
         cx.notify();
     }
 
+    /// Whether a control drawn while the region held `owner` may act on what
+    /// the region holds now.
+    ///
+    /// A frame can be drawn for one review and clicked after the region has
+    /// been handed another's draft and comparison: the keys collide, so the
+    /// region must refuse what its own reading position would move for before
+    /// it changes anything. The workspace judges the ask it is given the same
+    /// way; this keeps the change the region makes on the way there from
+    /// landing in the review now on screen.
+    fn drawn_for(&self, owner: Option<&ReviewKey>) -> bool {
+        self.owner.as_ref() == owner
+    }
+
     /// Make the file at `path` the one the coverage keys act on, without moving
     /// the scroll: a header's own control was used.
     pub fn choose_for_command(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -3723,10 +3890,22 @@ impl ReviewDetail {
     }
 
     /// A header's Allow control: let analyzers mark that file again.
-    fn allow_analyzers_on(&mut self, path: &str, cx: &mut Context<Self>) {
+    ///
+    /// The control names the review whose frame drew it. When the region holds
+    /// another review now, choosing the file and telling the host what is shown
+    /// would both act on the wrong review before the workspace could refuse the
+    /// ask, so nothing is done for it. The compare is by key, the same identity
+    /// the workspace answers with.
+    fn allow_analyzers_on(&mut self, owner: Option<ReviewKey>, path: &str, cx: &mut Context<Self>) {
+        if !self.drawn_for(owner.as_ref()) {
+            return;
+        }
         self.choose_for_command(path, cx);
         if let Some(file) = self.selected_file_id() {
-            cx.emit(DetailEvent::AllowAnalyzers(file));
+            cx.emit(DetailAsk {
+                review: owner,
+                event: DetailEvent::AllowAnalyzers(file),
+            });
         }
     }
 
@@ -3886,7 +4065,12 @@ impl ReviewDetail {
         }
         let theme = cx.theme();
         let detail = cx.entity();
-        let handlers = card_handlers(&detail, self.stands.clone(), self.actions.clone());
+        let handlers = card_handlers(
+            &detail,
+            self.owner.clone(),
+            self.stands.clone(),
+            self.actions.clone(),
+        );
         let composer = composing.map(|view| {
             composer::render(
                 view,
@@ -3897,6 +4081,7 @@ impl ReviewDetail {
         });
         let waiting_row = waiting.then(|| {
             let detail = detail.clone();
+            let owner = self.owner.clone();
             div()
                 .id("proofread-whole-change-waiting")
                 .role(Role::Status)
@@ -3917,7 +4102,13 @@ impl ReviewDetail {
                         .label("Continue")
                         .accessibility_label("Continue the draft finding on the whole change")
                         .on_click(move |_: &ClickEvent, _, cx| {
-                            detail.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnComparison));
+                            let owner = owner.clone();
+                            detail.update(cx, |_, cx| {
+                                cx.emit(DetailAsk {
+                                    review: owner,
+                                    event: DetailEvent::WriteOnComparison,
+                                })
+                            });
                         }),
                 )
         });
@@ -3958,9 +4149,18 @@ impl ReviewDetail {
 
     /// What the open composer's controls ask the workspace for.
     fn composer_handlers(&self, detail: &Entity<ReviewDetail>) -> composer::Handlers {
+        let owner = self.owner.clone();
         let emit = |event: DetailEvent| {
-            let detail = detail.clone();
-            move |cx: &mut App| detail.update(cx, |_, cx| cx.emit(event.clone()))
+            let (detail, owner) = (detail.clone(), owner.clone());
+            move |cx: &mut App| {
+                let (owner, event) = (owner.clone(), event.clone());
+                detail.update(cx, |_, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner,
+                        event,
+                    })
+                })
+            }
         };
         let (save, discard, close) = (
             emit(DetailEvent::ComposerSave),
@@ -3968,9 +4168,16 @@ impl ReviewDetail {
             emit(DetailEvent::ComposerClose),
         );
         let scope = detail.clone();
+        let scope_owner = owner;
         composer::Handlers {
             scope: std::rc::Rc::new(move |chosen, _, cx| {
-                scope.update(cx, |_, cx| cx.emit(DetailEvent::ComposerScope(chosen)))
+                let owner = scope_owner.clone();
+                scope.update(cx, |_, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner,
+                        event: DetailEvent::ComposerScope(chosen),
+                    })
+                })
             }),
             save: std::rc::Rc::new(move |_, cx| save(cx)),
             discard: std::rc::Rc::new(move |_, cx| discard(cx)),
@@ -3980,7 +4187,7 @@ impl ReviewDetail {
 
     /// The Finding menu of the bar: a finding on the selected line, the file or
     /// the whole change.
-    fn render_finding_menu(detail: Entity<Self>) -> impl IntoElement {
+    fn render_finding_menu(detail: Entity<Self>, owner: Option<ReviewKey>) -> impl IntoElement {
         Button::new("proofread-finding-menu")
             .small()
             .outline()
@@ -4001,8 +4208,15 @@ impl ReviewDetail {
                 .into_iter()
                 .fold(menu, |menu, (label, event)| {
                     let detail = detail.clone();
+                    let owner = owner.clone();
                     menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        detail.update(cx, |_, cx| cx.emit(event.clone()));
+                        let (owner, event) = (owner.clone(), event.clone());
+                        detail.update(cx, |_, cx| {
+                            cx.emit(DetailAsk {
+                                review: owner,
+                                event,
+                            })
+                        });
                     }))
                 })
             })
@@ -4078,13 +4292,14 @@ impl ReviewDetail {
         let file = shown.files.get(index)?;
         let coverage = self.header_coverage(index, file)?;
         let detail = cx.entity();
-        let notes = coverage_notes(&file.path, &coverage, &detail, cx);
+        let owner = self.owner.clone();
+        let notes = coverage_notes(&file.path, &coverage, &detail, owner.clone(), cx);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(reviewed_control(&file.path, &coverage, &detail, cx))
+                .child(reviewed_control(&file.path, &coverage, &detail, owner, cx))
                 .children(notes)
                 .into_any_element(),
         )
@@ -4275,5 +4490,196 @@ mod tests {
         assert_eq!(position.file, None);
         assert_eq!(position.path.as_deref(), Some("src/lib.rs"));
         assert_eq!(position.change, 0);
+    }
+    /// A region showing the sample's first comparison, with the asks it emits
+    /// collected and the plugin intents it makes counted: what a control reached
+    /// after the region moved on can be judged by.
+    struct Drawn {
+        detail: Entity<ReviewDetail>,
+        intents: std::rc::Rc<std::cell::Cell<usize>>,
+        asks: std::rc::Rc<std::cell::RefCell<Vec<DetailAsk>>>,
+        _subscription: Subscription,
+    }
+
+    fn drawn_sample(cx: &mut gpui_kit::TestAppContext) -> Drawn {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let review = proofread_sample::SampleReview::new();
+        let comparison = review.commits()[0].comparison().clone();
+        let tools =
+            Arc::new(ComparisonTools::new().with(proofread_text_diff::TextComparisonTool::new()));
+        let intents = Rc::new(Cell::new(0));
+        let counted = intents.clone();
+        let plugin_intents: PluginIntents = Rc::new(move |_, _| counted.set(counted.get() + 1));
+        let asks: Rc<RefCell<Vec<DetailAsk>>> = Rc::default();
+        let detail = cx.update(|cx| cx.new(|cx| ReviewDetail::new(tools, plugin_intents, cx)));
+        let seen = asks.clone();
+        let subscription = cx.update(|cx| {
+            cx.subscribe(&detail, move |_, event: &DetailAsk, _| {
+                seen.borrow_mut().push(event.clone())
+            })
+        });
+        cx.update(|cx| detail.update(cx, |detail, cx| detail.show(&comparison, cx)));
+        Drawn {
+            detail,
+            intents,
+            asks,
+            _subscription: subscription,
+        }
+    }
+
+    /// The paths of the first two files of what the region shows.
+    fn two_paths(
+        cx: &mut gpui_kit::TestAppContext,
+        detail: &Entity<ReviewDetail>,
+    ) -> (String, String) {
+        cx.update(|cx| {
+            let detail = detail.read(cx);
+            let shown = detail
+                .shown
+                .as_ref()
+                .expect("the sample comparison is shown");
+            assert!(
+                shown.files.len() >= 2,
+                "the sample comparison changes more than one file"
+            );
+            (shown.files[0].path.clone(), shown.files[1].path.clone())
+        })
+    }
+
+    /// Two reviews whose drafts name the same paths and thread ids.
+    fn two_reviews() -> (
+        proofread_review_id::ReviewKey,
+        proofread_review_id::ReviewKey,
+    ) {
+        (
+            proofread_review_id::branch_draft_key("repo", "refs/heads/main", "refs/heads/topic"),
+            proofread_review_id::branch_draft_key("repo", "refs/heads/main", "refs/heads/other"),
+        )
+    }
+
+    /// A header's Allow control drawn for A reaches the region after it has been
+    /// handed B: it must not move B's reading position or tell the host that a
+    /// file of B's is shown, and the same control drawn for B still acts.
+    #[gpui_kit::test]
+    fn a_stale_allow_changes_neither_the_position_nor_what_the_host_is_told(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let drawn = drawn_sample(cx);
+        let (detail, intents, asks) = (&drawn.detail, &drawn.intents, &drawn.asks);
+        let (first, second) = two_paths(cx, detail);
+        let (a, b) = two_reviews();
+
+        // A's frame is what is on screen, and the reading position is A's.
+        cx.update(|cx| {
+            detail.update(cx, |detail, cx| {
+                detail.set_owner(Some(a.clone()));
+                detail.choose_for_command(&first, cx);
+            })
+        });
+        let intents_before = intents.get();
+
+        // B is handed over before the frame that draws B: the region holds B's
+        // draft and comparison now, while the control reached is A's.
+        cx.update(|cx| {
+            detail.update(cx, |detail, cx| {
+                detail.set_owner(Some(b.clone()));
+                let before = detail.selected_file_id();
+                detail.allow_analyzers_on(Some(a.clone()), &second, cx);
+                assert_eq!(
+                    detail.selected_file_id(),
+                    before,
+                    "B's reading position did not move"
+                );
+            })
+        });
+        let at = cx.update(|cx| {
+            let detail = detail.read(cx);
+            let shown = detail.shown.as_ref().expect("the comparison is shown");
+            shown.files[detail.scroll.file()].path.clone()
+        });
+        assert_eq!(
+            at, first,
+            "and it is still A's first file of the comparison"
+        );
+        assert_eq!(
+            intents.get(),
+            intents_before,
+            "the host was not told a file of B's is shown"
+        );
+        assert!(asks.borrow().is_empty(), "and nothing was asked about B");
+
+        // The same control drawn for B asks in B's name and moves to its file.
+        cx.update(|cx| {
+            detail.update(cx, |detail, cx| {
+                detail.set_owner(Some(b.clone()));
+                detail.allow_analyzers_on(Some(b.clone()), &second, cx);
+            })
+        });
+        let (path, file) = cx.update(|cx| {
+            let detail = detail.read(cx);
+            let shown = detail.shown.as_ref().expect("the comparison is shown");
+            let file = shown.files[detail.scroll.file()].clone();
+            (file.path.clone(), file.file.clone())
+        });
+        assert_eq!(path, second, "B's Allow chose B's file");
+        let asked = asks.borrow();
+        assert_eq!(asked.len(), 1, "one ask, in B's name");
+        assert_eq!(asked[0].review, Some(b));
+        assert!(
+            matches!(&asked[0].event, DetailEvent::AllowAnalyzers(given) if given == &file),
+            "{:?} names the file B now shows",
+            asked[0].event
+        );
+    }
+
+    /// A thread card's controls are made where the card is drawn, for the review
+    /// whose frame draws it: after B is handed over, A's card still asks in A's
+    /// name, and a fold of A's card does not fold B's thread of the same id.
+    #[gpui_kit::test]
+    fn a_thread_card_drawn_for_another_review_asks_and_folds_in_its_own_name(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use proofread_review_discussion::ThreadId;
+
+        let drawn = drawn_sample(cx);
+        let (detail, asks) = (&drawn.detail, &drawn.asks);
+        let (a, b) = two_reviews();
+        cx.update(|cx| detail.update(cx, |detail, _| detail.set_owner(Some(a.clone()))));
+
+        // The handlers of the cards drawn in A's frame, held across the switch.
+        let drawn_for_a = threads::handlers(detail, Some(a.clone()));
+        cx.update(|cx| detail.update(cx, |detail, _| detail.set_owner(Some(b.clone()))));
+
+        let thread = ThreadId::new("github", "1001");
+        let window = cx.add_empty_window();
+        window.update(|window, cx| (drawn_for_a.close)(&thread, window, cx));
+        window.update(|window, cx| (drawn_for_a.post)(&thread, window, cx));
+        let asked: Vec<DetailAsk> = asks.borrow().clone();
+        assert_eq!(asked.len(), 2, "both controls asked");
+        for ask in &asked {
+            assert_eq!(
+                ask.review,
+                Some(a.clone()),
+                "the ask names the review whose drawing made it"
+            );
+        }
+        assert!(matches!(asked[0].event, DetailEvent::ReplyClose));
+        assert!(matches!(asked[1].event, DetailEvent::ReplyPost));
+
+        // The thread has the same id in both reviews; folding A's card must not
+        // fold what B now shows.
+        window.update(|window, cx| (drawn_for_a.fold)(&thread, window, cx));
+        assert!(
+            !window.read(|cx| detail.read(cx).is_unfolded(&thread)),
+            "A's card did not fold B's thread"
+        );
+        let drawn_for_b = threads::handlers(detail, Some(b.clone()));
+        window.update(|window, cx| (drawn_for_b.fold)(&thread, window, cx));
+        assert!(
+            window.read(|cx| detail.read(cx).is_unfolded(&thread)),
+            "B's own card folds its thread"
+        );
     }
 }

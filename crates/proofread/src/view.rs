@@ -7180,6 +7180,8 @@ mod stale_reads {
 
     /// A repository with a linear `main` and two branches from its middle, so
     /// two branch comparisons and two adjacent commits are all different reads.
+    /// Both branches append their own line to `a.txt`, so the two comparisons
+    /// change a file of the same path.
     ///
     /// ```text
     /// root --- base --- main
@@ -7270,7 +7272,7 @@ mod stale_reads {
                     "Propose the feature",
                     &tree(
                         &repository,
-                        &[("a.txt", "one\ntwo\n"), ("topic.txt", "proposal\n")],
+                        &[("a.txt", "one\ntwo\ntopic\n"), ("topic.txt", "proposal\n")],
                     ),
                     &[&base_commit],
                 )
@@ -7283,7 +7285,7 @@ mod stale_reads {
                     "Propose something else",
                     &tree(
                         &repository,
-                        &[("a.txt", "one\ntwo\n"), ("other.txt", "else\n")],
+                        &[("a.txt", "one\ntwo\nother\n"), ("other.txt", "else\n")],
                     ),
                     &[&base_commit],
                 )
@@ -7677,30 +7679,56 @@ mod stale_reads {
     }
 
     /// An action the reader asks for in the same turn as a switch, before
-    /// another frame draws, acts on the review that is now active: it cannot
-    /// change the draft of the review that was left, nor write on one of its
-    /// lines. The window hands the reader the new review in the switch itself;
-    /// nothing is left for a frame to repair.
+    /// another frame draws, is answered by the review whose drawing made it.
+    ///
+    /// Two branch reviews change a file of the same path, and each draft names
+    /// its first finding `finding-1` and its one thread by the same id. So a
+    /// control drawn for the review that was left names things the review now
+    /// shown has too, and it must not act on them: it cannot remove B's
+    /// finding, open its words for editing, ask a plugin action about it, write
+    /// a new finding on B's line, or mark B's file Reviewed. The same goes for
+    /// the open composer — Save, Discard, Close and the scope cannot take the
+    /// words of the review now shown — and for the reply under a thread of the
+    /// same id: it cannot be settled, posted or closed for B. An input drawn for
+    /// the review now shown still works. The window hands the reader the new
+    /// review in the switch itself; nothing is left for a frame to repair.
     #[gpui_kit::test]
     fn an_input_before_the_next_frame_acts_on_the_review_that_is_now_active(
         cx: &mut TestAppContext,
     ) {
         use proofread_comparison::Side;
         use proofread_review::{ComparisonContext, FindingTarget};
-        use proofread_ui_reader::detail::DetailEvent;
+        use proofread_ui_reader::detail::{DetailAsk, DetailEvent};
         use proofread_ui_reader::pick::LinePick;
+
+        /// What the open draft holds, by the name a finding is known by inside
+        /// the draft and the words the reviewer wrote.
+        fn drafted(view: &Proofread) -> Vec<(String, String)> {
+            view.review
+                .findings
+                .draft()
+                .map(|draft| {
+                    draft
+                        .findings()
+                        .iter()
+                        .map(|finding| {
+                            (finding.id().as_str().to_owned(), finding.text().to_owned())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
 
         let repository = Repository::new();
         let (handle, view) = open_window_with_state(cx, &repository);
         open_repository(cx, handle, &view, &repository);
         let topic = repository.request("main", "topic");
+        let other = repository.request("main", "other");
+
+        // A's review keeps one private finding, on the file both reviews change.
         change_to_branch(cx, handle, &view, topic.clone());
         wait_for_commit(cx, &view, &topic.comparison_id());
-
-        // A's review keeps one private finding, written on the first file of
-        // the comparison that is shown.
-        let (a_scope, a_path, a_comparison, a_file, a_context) = cx.update(|cx| {
-            let view = view.read(cx);
+        let (a_key, a_file, a_path, a_id) = view.update(cx, |view, cx| {
             let scope = view.shown_scope(cx).expect("the branch is a review");
             let comparison = view
                 .detail
@@ -7708,30 +7736,81 @@ mod stale_reads {
                 .comparison()
                 .expect("the branch is shown")
                 .clone();
-            let file = comparison.files()[0].id().clone();
-            let path = comparison.files()[0].path().to_owned();
+            let file = comparison
+                .files()
+                .iter()
+                .find(|file| file.path() == "a.txt")
+                .expect("the branch changes a.txt")
+                .id()
+                .clone();
             let context = ComparisonContext::new(
                 &comparison,
                 scope.base_revision.clone(),
                 scope.head_revision.clone(),
             );
-            (scope, path, comparison, file, context)
-        });
-        let a_id = view.update(cx, |view, _| {
-            view.review
+            let id = view
+                .review
                 .findings
                 .add(
                     "A's private note",
-                    a_context,
-                    FindingTarget::file(&a_comparison, &a_file).expect("a file of the comparison"),
+                    context,
+                    FindingTarget::file(&comparison, &file).expect("a file of the comparison"),
                 )
-                .expect("a finding in A's draft")
+                .expect("a finding in A's draft");
+            (scope.key.clone(), file, "a.txt".to_owned(), id)
         });
 
-        // The switch to the other branch starts its read; the read's answer and
-        // the reader's action arrive in one turn, before the frame that would
-        // repair a stale reader has drawn.
-        let other = repository.request("main", "other");
+        // B has a finding of its own in its own draft: the name A's has, and on
+        // the file of the same path.
+        change_to_branch(cx, handle, &view, other.clone());
+        wait_for_commit(cx, &view, &other.comparison_id());
+        let (b_key, b_file, b_line, b_id) = view.update(cx, |view, cx| {
+            let scope = view.shown_scope(cx).expect("the other branch is a review");
+            let comparison = view
+                .detail
+                .read(cx)
+                .comparison()
+                .expect("the other branch is shown")
+                .clone();
+            let changed = comparison
+                .files()
+                .iter()
+                .find(|file| file.path() == "a.txt")
+                .expect("the branch changes a.txt");
+            let file = changed.id().clone();
+            // Both branches append a line to `a.txt`, so its third line is a
+            // changed line of both comparisons.
+            let line = 3;
+            let context = ComparisonContext::new(
+                &comparison,
+                scope.base_revision.clone(),
+                scope.head_revision.clone(),
+            );
+            let id = view
+                .review
+                .findings
+                .add(
+                    "B's private note",
+                    context,
+                    FindingTarget::file(&comparison, &file).expect("a file of the comparison"),
+                )
+                .expect("a finding in B's draft");
+            (scope.key.clone(), file, line, id)
+        });
+        assert_ne!(a_key, b_key, "the two branches are two reviews");
+        assert_eq!(
+            a_id.as_str(),
+            b_id.as_str(),
+            "the two drafts name their finding the same"
+        );
+        assert_eq!(a_file, b_file, "and the file they change is named the same");
+
+        // Re-enter A, so that the switch below leaves a draft of its own behind.
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+
+        // The switch to B starts its read; the read's answer and the reader's
+        // action arrive in one turn, before the frame that would draw B has.
         hold(cx, &view, 1);
         change_to_branch(cx, handle, &view, other.clone());
         assert_eq!(held(cx, &view), 1, "the other branch's read is held");
@@ -7740,11 +7819,34 @@ mod stale_reads {
             coverage_stale: bool,
             discussion_stale: bool,
             scope: Option<proofread_review_id::ReviewKey>,
-            composer_open: bool,
-            draft_is_empty: bool,
+            /// B's draft before any input: its finding, the notice the region
+            /// says, and whether B's file is marked Reviewed.
+            b_findings: Vec<(String, String)>,
+            notice: Option<String>,
+            b_marked: Option<bool>,
+            /// The same, after A's controls were reached and before B's own.
+            b_findings_after: Vec<(String, String)>,
+            notice_after: Option<String>,
+            b_marked_after: Option<bool>,
+            composer_after: bool,
+            /// Whether the region's own composer is open after B's own input.
+            b_composer_open: bool,
+            /// Whether B's composer survived A's own controls, and what B's
+            /// draft held after them.
+            b_composer_survived: bool,
+            b_findings_after_composer: Vec<(String, String)>,
+            /// Whether B's own discard closed the composer it drew.
+            b_composer_closed: bool,
+            /// B's unsent reply to the thread A's card also names, after A's
+            /// reply controls were reached, and after B's own.
+            b_reply_after: Option<String>,
+            b_reply_settled: bool,
         }
         let turn: Rc<std::cell::RefCell<Option<Turn>>> = Rc::new(std::cell::RefCell::new(None));
         let slot = turn.clone();
+        // What A's drawn controls carry: the review whose frame drew them, and
+        // the names they were drawn with.
+        let (a_key_drawn, a_id_drawn, a_path_drawn) = (a_key.clone(), a_id.clone(), a_path.clone());
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.local
@@ -7753,32 +7855,185 @@ mod stale_reads {
                 // This callback is queued behind it, so it sees what the switch
                 // handed the reader and can act before the frame draws.
                 cx.defer_in(window, move |view, window, cx| {
+                    let state = |view: &Proofread| {
+                        let drafted = view
+                            .review
+                            .findings
+                            .draft()
+                            .map(|draft| {
+                                draft
+                                    .findings()
+                                    .iter()
+                                    .map(|finding| {
+                                        (
+                                            finding.id().as_str().to_owned(),
+                                            finding.text().to_owned(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let notice = view.review.findings.notice().map(str::to_owned);
+                        let marked = view.review.coverage.mark_of(&b_file).map(|mark| {
+                            matches!(
+                                mark,
+                                proofread_ui_reader::coverage::FileMark::Reviewed { .. }
+                            )
+                        });
+                        (drafted, notice, marked)
+                    };
+                    let (b_findings, notice, b_marked) = state(view);
                     let held_before_input = Turn {
                         findings_stale: view.findings_are_stale(cx),
                         coverage_stale: view.coverage_is_stale(cx),
                         discussion_stale: view.discussion_is_stale(cx),
                         scope: view.review.findings.scope().map(|scope| scope.key.clone()),
-                        composer_open: view.composer_open(),
-                        draft_is_empty: view
-                            .review
-                            .findings
-                            .draft()
-                            .is_some_and(|draft| draft.findings().is_empty()),
+                        b_findings,
+                        notice,
+                        b_marked,
+                        b_findings_after: Vec::new(),
+                        notice_after: None,
+                        b_marked_after: None,
+                        composer_after: false,
+                        b_composer_open: false,
+                        b_composer_survived: false,
+                        b_findings_after_composer: Vec::new(),
+                        b_composer_closed: false,
+                        b_reply_after: None,
+                        b_reply_settled: false,
                     };
-                    // Both actions name something of A: a finding to remove and
-                    // a line to write on. Neither may land in A's draft, and A's
-                    // line is not a line of the review now shown.
-                    view.on_detail_event(&DetailEvent::Remove(a_id.clone()), window, cx);
+                    // A's controls, reached after the switch: every name they
+                    // carry is one B has too. None may act on B.
+                    let from_a = |event: DetailEvent| DetailAsk {
+                        review: Some(a_key_drawn.clone()),
+                        event,
+                    };
+                    let line = LinePick {
+                        path: a_path_drawn.clone(),
+                        side: Side::Modified,
+                        line: b_line,
+                    };
                     view.on_detail_event(
-                        &DetailEvent::WriteOnLine(Some(LinePick {
-                            path: a_path.clone(),
-                            side: Side::Modified,
-                            line: 1,
-                        })),
+                        &from_a(DetailEvent::Remove(a_id_drawn.clone())),
                         window,
                         cx,
                     );
-                    *slot.borrow_mut() = Some(held_before_input);
+                    view.on_detail_event(
+                        &from_a(DetailEvent::Edit(a_id_drawn.clone())),
+                        window,
+                        cx,
+                    );
+                    view.on_detail_event(
+                        &from_a(DetailEvent::RunAction(
+                            a_id_drawn.clone(),
+                            "explain".to_owned(),
+                        )),
+                        window,
+                        cx,
+                    );
+                    view.on_detail_event(
+                        &from_a(DetailEvent::WriteOnLine(Some(line.clone()))),
+                        window,
+                        cx,
+                    );
+                    view.on_detail_event(
+                        &from_a(DetailEvent::ChooseReviewed {
+                            path: a_path_drawn.clone(),
+                            reviewed: true,
+                        }),
+                        window,
+                        cx,
+                    );
+                    let (b_findings_after, notice_after, b_marked_after) = state(view);
+                    let composer_after = view.composer_open();
+                    // An input drawn for the review now shown still opens where
+                    // it says: there is a line of B's at that path.
+                    view.on_detail_event(
+                        &DetailAsk {
+                            review: Some(b_key.clone()),
+                            event: DetailEvent::WriteOnLine(Some(line)),
+                        },
+                        window,
+                        cx,
+                    );
+                    let b_composer_open = view.composer_open();
+                    // The composer the region holds is B's: A's Save, Discard,
+                    // Close and scope controls reached now must leave B's words
+                    // and B's draft alone.
+                    view.on_detail_event(&from_a(DetailEvent::ComposerSave), window, cx);
+                    view.on_detail_event(&from_a(DetailEvent::ComposerDiscard), window, cx);
+                    view.on_detail_event(&from_a(DetailEvent::ComposerClose), window, cx);
+                    view.on_detail_event(
+                        &from_a(DetailEvent::ComposerScope(
+                            proofread_ui_reader::composer::Scope::Change,
+                        )),
+                        window,
+                        cx,
+                    );
+                    let b_composer_survived = view.composer_open();
+                    let b_findings_after_composer = drafted(view);
+                    // B's own control still acts: its discard closes what it
+                    // drew.
+                    view.on_detail_event(
+                        &DetailAsk {
+                            review: Some(b_key.clone()),
+                            event: DetailEvent::ComposerDiscard,
+                        },
+                        window,
+                        cx,
+                    );
+                    let b_composer_closed = !view.composer_open();
+                    // The thread A's card names is one B has too, with a reply
+                    // of B's in it. A's reply controls, reached now, must not
+                    // settle, post or close B's reply.
+                    let thread = proofread_review_discussion::ThreadId::new("github", "1001");
+                    view.review
+                        .discussion
+                        .replies
+                        .set(&thread, "B's unsent reply");
+                    view.on_detail_event(
+                        &from_a(DetailEvent::SettleReply(
+                            thread.clone(),
+                            proofread_ui_discussion::discussion::ReplySettle::Discard,
+                        )),
+                        window,
+                        cx,
+                    );
+                    view.on_detail_event(&from_a(DetailEvent::ReplyPost), window, cx);
+                    view.on_detail_event(&from_a(DetailEvent::ReplyClose), window, cx);
+                    let b_reply_after = view
+                        .review
+                        .discussion
+                        .replies
+                        .get(&thread)
+                        .map(str::to_owned);
+                    // B's own control of the same thread is answered: the
+                    // region's own guard, not luck, refused A's.
+                    view.on_detail_event(
+                        &DetailAsk {
+                            review: Some(b_key.clone()),
+                            event: DetailEvent::SettleReply(
+                                thread.clone(),
+                                proofread_ui_discussion::discussion::ReplySettle::Discard,
+                            ),
+                        },
+                        window,
+                        cx,
+                    );
+                    let b_reply_settled = view.review.discussion.replies.get(&thread).is_none();
+                    *slot.borrow_mut() = Some(Turn {
+                        b_findings_after,
+                        notice_after,
+                        b_marked_after,
+                        composer_after,
+                        b_composer_open,
+                        b_composer_survived,
+                        b_findings_after_composer,
+                        b_composer_closed,
+                        b_reply_after,
+                        b_reply_settled,
+                        ..held_before_input
+                    });
                 });
             });
         })
@@ -7818,13 +8073,62 @@ mod stale_reads {
         );
         assert_ne!(
             turn.scope,
-            Some(a_scope.key),
+            Some(a_key.clone()),
             "the reader's draft moved off the review that was left"
         );
-        assert!(turn.draft_is_empty, "the new review's draft is empty");
+        assert_eq!(
+            turn.b_findings,
+            vec![(b_id.as_str().to_owned(), "B's private note".to_owned())],
+            "the new review's draft is its own, with a finding of the name A's has"
+        );
+        assert_eq!(turn.notice, None);
+        assert_eq!(
+            turn.b_marked,
+            Some(false),
+            "B's file is not marked Reviewed"
+        );
+
+        // A's controls changed nothing of B: not its finding, not the notice a
+        // command of A's would have said, not its file's mark, and no editor
+        // opened on the words B wrote.
+        assert_eq!(
+            turn.b_findings_after, turn.b_findings,
+            "A's stale controls left B's draft as it was"
+        );
+        assert_eq!(turn.notice_after, None, "B says nothing A asked for");
+        assert_eq!(
+            turn.b_marked_after,
+            Some(false),
+            "A's stale mark did not mark B's file"
+        );
         assert!(
-            !turn.composer_open && !cx.update(|cx| view.read(cx).composer_open()),
-            "no composer opens on a line the new review does not have"
+            !turn.composer_after,
+            "no editor of B's opened for a control drawn for A"
+        );
+        assert!(
+            turn.b_composer_open,
+            "an input drawn for the review now shown still writes where it says"
+        );
+        assert!(
+            turn.b_composer_survived,
+            "A's stale composer controls left B's editor open"
+        );
+        assert_eq!(
+            turn.b_findings_after_composer, turn.b_findings,
+            "A's stale Save wrote nothing into B's draft"
+        );
+        assert!(
+            turn.b_composer_closed,
+            "B's own discard closed its editor, so it was B's editor the guard kept"
+        );
+        assert_eq!(
+            turn.b_reply_after.as_deref(),
+            Some("B's unsent reply"),
+            "A's stale reply controls left B's reply to the thread of the same id"
+        );
+        assert!(
+            turn.b_reply_settled,
+            "B's own settle of the same thread was answered"
         );
         assert_eq!(
             shown(cx, &view),
@@ -7832,26 +8136,12 @@ mod stale_reads {
             "the other branch's comparison is what the reader shows"
         );
 
-        // A's finding was never touched.
+        // And A's finding is where the reviewer left it.
         change_to_branch(cx, handle, &view, topic.clone());
         wait_for_commit(cx, &view, &topic.comparison_id());
-        let kept: Vec<String> = cx.update(|cx| {
-            view.read(cx)
-                .review
-                .findings
-                .draft()
-                .map(|draft| {
-                    draft
-                        .findings()
-                        .iter()
-                        .map(|finding| finding.text().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
         assert_eq!(
-            kept,
-            vec!["A's private note".to_owned()],
+            cx.update(|cx| drafted(view.read(cx))),
+            vec![(a_id.as_str().to_owned(), "A's private note".to_owned())],
             "the action before the frame left A's draft as it was"
         );
     }
@@ -7917,7 +8207,13 @@ mod stale_reads {
                 .comparison()
                 .expect("the other branch is shown")
                 .clone();
-            let file = comparison.files()[0].id().clone();
+            let file = comparison
+                .files()
+                .iter()
+                .find(|file| file.path() == "other.txt")
+                .expect("the other branch adds other.txt")
+                .id()
+                .clone();
             let context = ComparisonContext::new(
                 &comparison,
                 scope.base_revision.clone(),

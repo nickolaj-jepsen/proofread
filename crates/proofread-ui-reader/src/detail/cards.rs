@@ -129,7 +129,12 @@ impl ReviewDetail {
         if here.is_empty() {
             return None;
         }
-        let handlers = card_handlers(&cx.entity(), self.stands.clone(), self.actions.clone());
+        let handlers = card_handlers(
+            &cx.entity(),
+            self.owner.clone(),
+            self.stands.clone(),
+            self.actions.clone(),
+        );
         Some(
             div()
                 .id("proofread-file-findings")

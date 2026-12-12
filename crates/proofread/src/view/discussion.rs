@@ -1143,7 +1143,9 @@ impl Proofread {
                             .text_color(theme.foreground)
                             .child("Outdated · no place in this review as pinned"),
                     );
-                    let handlers = proofread_ui_reader::detail::threads::handlers(&self.detail);
+                    let owner = self.review.findings.key().cloned();
+                    let handlers =
+                        proofread_ui_reader::detail::threads::handlers(&self.detail, owner);
                     let now = Clock::now(cx);
                     for shown in outdated {
                         let replying = self
@@ -1272,8 +1274,13 @@ impl Proofread {
         );
         let go = {
             let id = id.clone();
+            // The review this row was drawn for. A stale click names a thread
+            // of that review, which another review on screen can have too.
+            let owner = self.review.findings.key().cloned();
             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.show_thread(&id, window, cx);
+                if this.owns_draft(owner.as_ref()) {
+                    this.show_thread(&id, window, cx);
+                }
             })
         };
         let comments = match shown.thread.comments().len() {

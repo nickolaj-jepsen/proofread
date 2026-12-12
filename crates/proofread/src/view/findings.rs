@@ -11,7 +11,7 @@ use proofread_review_id::branch_draft_key;
 use super::*;
 use crate::scope::ReviewScope;
 use proofread_ui_reader::composer::Scope;
-use proofread_ui_reader::detail::DetailEvent;
+use proofread_ui_reader::detail::{DetailAsk, DetailEvent};
 use proofread_ui_reader::pick::LinePick;
 
 impl Proofread {
@@ -89,7 +89,12 @@ impl Proofread {
             .draft()
             .map(|draft| draft.findings().to_vec());
         let stands = self.review.findings.stands();
+        // The review the reader's controls are drawn for, handed over with what
+        // they act on: an ask drawn from one review is judged by this key, not
+        // by whichever review is open when it arrives.
+        let owner = self.review.findings.key().cloned();
         self.detail.update(cx, |detail, cx| {
+            detail.set_owner(owner);
             detail.set_findings(shown, cx);
             detail.set_stands(stands, cx);
         });
@@ -104,13 +109,30 @@ impl Proofread {
         self.review.findings.scope() != self.review_scope(cx).as_ref()
     }
 
+    /// Whether `owner` names the review whose draft is open.
+    ///
+    /// A control drawn for one review can be clicked after another has been
+    /// opened: the region hands the ask back in the name of the review whose
+    /// drawing made it, and draft-local names (`finding-1`, a path, a thread
+    /// id) collide between reviews. Only the review it was drawn for answers it.
+    pub(super) fn owns_draft(&self, owner: Option<&ReviewKey>) -> bool {
+        self.review.findings.key() == owner
+    }
+
     /// Answer what the detail region asked about findings.
     pub(super) fn on_detail_event(
         &mut self,
-        event: &DetailEvent,
+        ask: &DetailAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What names a place in one review's draft is answered only by that
+        // review. Everything else is about how the reviewer reads, or carries
+        // the review it belongs to itself.
+        if ask.event.names_a_draft_target() && !self.owns_draft(ask.review.as_ref()) {
+            return;
+        }
+        let event = &ask.event;
         match event {
             DetailEvent::WriteOnLine(pick) => self.write_on_line(pick.clone(), window, cx),
             DetailEvent::WriteOnFile => self.write_on_file(window, cx),

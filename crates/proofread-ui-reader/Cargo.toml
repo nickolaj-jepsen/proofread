@@ -21,6 +21,7 @@ proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 proofread-ui-findings = { path = "../proofread-ui-findings" }
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 proofread-sample = { path = "../proofread-sample" }
 proofread-text-diff = { path = "../proofread-text-diff" }
 

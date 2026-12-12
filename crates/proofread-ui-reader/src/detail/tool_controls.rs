@@ -76,6 +76,7 @@ impl ReviewDetail {
     ) -> Option<gpui_kit::AnyElement> {
         let follow = self.follow?;
         let following = follow.following;
+        let owner = self.owner.clone();
         Some(
             Button::new("proofread-follow-file")
                 .icon(Icon::new(IconName::ListTree))
@@ -93,8 +94,11 @@ impl ReviewDetail {
                 } else {
                     "Show this file's history across commits"
                 })
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.emit(DetailEvent::FollowFile);
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner.clone(),
+                        event: DetailEvent::FollowFile,
+                    });
                 }))
                 .into_any_element(),
         )

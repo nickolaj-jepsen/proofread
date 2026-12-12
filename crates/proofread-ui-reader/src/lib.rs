@@ -4,8 +4,8 @@
 //! [`detail`] holds [`detail::ReviewDetail`], the entity that draws one
 //! comparison's changes with the findings, threads and composer placed in
 //! them. The window creates it, pushes it inputs and applies what it asks for
-//! ([`detail::DetailEvent`] and the plugin intents); it holds neither the
-//! window nor the extension host.
+//! ([`detail::DetailAsk`], which carries the review whose drawing asked, and the
+//! plugin intents); it holds neither the window nor the extension host.
 //!
 //! [`presentation`] prepares a comparison for display away from the UI thread;
 //! [`lines`] keeps a patch's lines in the order the diff draws them and moves

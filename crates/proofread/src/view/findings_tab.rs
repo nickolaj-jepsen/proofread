@@ -747,7 +747,14 @@ impl Proofread {
         };
         let go = {
             let id = id.clone();
+            // The draft this row was drawn for. A click can reach the row after
+            // the tab has been given another review's draft, whose finding may
+            // have the same name (`finding-1`): then the row is not about it.
+            let owner = self.review.findings.key().cloned();
             cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if !this.owns_draft(owner.as_ref()) {
+                    return;
+                }
                 if let Some(id) = &id {
                     // In a narrow window the list is over the diff: choosing a
                     // finding that has a place closes it on that place.
@@ -832,6 +839,8 @@ impl Proofread {
     fn unmatched_ways_out(&self, finding: &Finding, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let id = finding.id().clone();
+        // The draft these controls were drawn for: see the row's own listener.
+        let owner = self.review.findings.key().cloned();
         let can_place = matches!(finding.target(), FindingTarget::Line(..));
         let can_keep = !finding.is_kept_unmatched();
         let mut notes = vec![findings::written_against(finding)];
@@ -865,6 +874,7 @@ impl Proofread {
                     .gap_1()
                     .when(can_keep, |this| {
                         let id = id.clone();
+                        let owner = owner.clone();
                         this.child(
                             Button::new(button("keep"))
                                 .xsmall()
@@ -874,12 +884,15 @@ impl Proofread {
                                     "Keep the unmatched finding as it is, from the Findings tab",
                                 )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.keep_unmatched(&id, cx)
+                                    if this.owns_draft(owner.as_ref()) {
+                                        this.keep_unmatched(&id, cx)
+                                    }
                                 })),
                         )
                     })
                     .when(can_place && can_keep, |this| {
                         let id = id.clone();
+                        let owner = owner.clone();
                         this.child(
                             Button::new(button("place"))
                                 .xsmall()
@@ -890,12 +903,15 @@ impl Proofread {
                                      diff, from the Findings tab",
                                 )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.place_unmatched(&id, cx)
+                                    if this.owns_draft(owner.as_ref()) {
+                                        this.place_unmatched(&id, cx)
+                                    }
                                 })),
                         )
                     })
                     .child({
                         let id = id.clone();
+                        let owner = owner.clone();
                         Button::new(button("remove"))
                             .xsmall()
                             .outline()
@@ -904,7 +920,9 @@ impl Proofread {
                                 "Remove the unmatched finding, from the Findings tab",
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.remove_finding(&id, cx)
+                                if this.owns_draft(owner.as_ref()) {
+                                    this.remove_finding(&id, cx)
+                                }
                             }))
                     }),
             )
