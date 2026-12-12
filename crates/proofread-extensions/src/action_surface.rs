@@ -18,15 +18,16 @@ use gpui_kit::{
     div,
 };
 use gpui_shell::{
-    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentCallbackArgument,
-    ComponentDataCallback, ComponentDataValue, ComponentDescriptor, ComponentMaterializer,
-    ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
+    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDataCallback,
+    ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
+    ConstructorDescriptor, MaterializeRequest, RegistryError,
 };
 
 use crate::action::{
     ACTION_COMPONENT, ACTION_CONTRACT_VERSION, ACTION_HOST_FUNCTION, ActionAsk, FindingAction,
     Refusal, validate_answer,
 };
+use crate::request::{Answer, Authorized, Rejected, Verdict};
 
 /// One materialized finding action surface: the action that asked for it, the load
 /// token that issued its access, and the plugin's action function.
@@ -127,7 +128,7 @@ impl RenderOnce for ActionHost {
 /// snapshot before the plugin runs.
 enum Step {
     Compute {
-        ask: Box<ActionAsk>,
+        ask: Box<Authorized<ActionAsk>>,
         action: FindingAction,
     },
     Message {
@@ -135,18 +136,6 @@ enum Step {
         text: String,
         alert: bool,
     },
-}
-
-/// What the plugin's function said for the current request.
-enum Outcome<T> {
-    /// Not ready: ask again when this view next renders.
-    Working,
-    /// A valid answer, to store.
-    Answered(T),
-    /// The function failed or its answer was refused; the reason is shown.
-    Failed(String),
-    /// The answer was for an older request than the current one, and is dropped.
-    Stale,
 }
 
 fn render_surface(
@@ -175,7 +164,7 @@ fn render_surface(
                     alert: false,
                 },
                 Some(ask) if !state.actions().is_settled() => Step::Compute {
-                    ask: Box::new(ask.clone()),
+                    ask: Box::new(Authorized::new(payload.token, ask.clone())),
                     action: action.clone(),
                 },
                 Some(_) => Step::Message {
@@ -201,61 +190,46 @@ fn render_surface(
     match step {
         Step::Message { id, text, alert } => message(id, &text, alert, cx),
         Step::Compute { ask, action } => {
-            let generation = ask.generation();
-            let arguments = [
-                ComponentCallbackArgument::Number(generation as f64),
-                ComponentCallbackArgument::Number(f64::from(ACTION_CONTRACT_VERSION)),
-                ComponentCallbackArgument::String(ask.json()),
-            ];
-            let outcome = match compute.snapshot_with(&arguments, window, cx) {
-                // Not ready: ask again when this view next renders.
-                Ok(ComponentDataValue::Null) => Outcome::Working,
-                Ok(value) => match validate_answer(&value, &ask) {
-                    Ok(effect) => Outcome::Answered(effect),
-                    Err(Refusal::Stale) => Outcome::Stale,
-                    Err(Refusal::Refused(why)) => Outcome::Failed(format!(
-                        "The {} action's answer was refused: {why}",
-                        action.title()
-                    )),
+            // The snapshot above released the bridge; the plugin now runs with
+            // only this request, and what it does meanwhile is seen again when
+            // the answer is settled.
+            let title = action.title();
+            let (text, verdict) = match ask.invoke(
+                compute,
+                window,
+                cx,
+                ACTION_CONTRACT_VERSION,
+                |value, ask| {
+                    validate_answer(value, ask).map_err(|refusal| match refusal {
+                        Refusal::Stale => Rejected::Stale,
+                        Refusal::Refused(why) => Rejected::Refused(format!(
+                            "The {title} action's answer was refused: {why}"
+                        )),
+                    })
                 },
-                Err(error) => Outcome::Failed(format!(
-                    "The {} action failed: {}",
-                    action.title(),
-                    crate::failure::message_of(&error)
-                )),
+            ) {
+                Answer::Working => (format!("The {title} action is working."), Verdict::Working),
+                Answer::Answered(effect) => (
+                    format!("The {title} action answered."),
+                    Verdict::Keep(effect),
+                ),
+                Answer::Failed(error) => {
+                    let text = format!("The {title} action failed: {error}");
+                    (text.clone(), Verdict::Reject(text))
+                }
+                Answer::Refused(why) => (why.clone(), Verdict::Reject(why)),
+                Answer::Stale => (
+                    "An action answer for an older request was dropped.".to_owned(),
+                    Verdict::Drop,
+                ),
             };
-            let (text, changed) = match outcome {
-                Outcome::Working => (format!("The {} action is working.", action.title()), false),
-                Outcome::Answered(effect) => {
-                    bridge
-                        .borrow_mut()
-                        .actions_mut()
-                        .store(payload.token, generation, effect);
-                    (format!("The {} action answered.", action.title()), true)
-                }
-                Outcome::Failed(failure) => {
-                    bridge.borrow_mut().actions_mut().fail(
-                        payload.token,
-                        generation,
-                        failure.clone(),
-                    );
-                    (failure, true)
-                }
-                Outcome::Stale => {
-                    bridge.borrow_mut().actions_mut().note_dropped();
-                    (
-                        "An action answer for an older request was dropped.".to_owned(),
-                        false,
-                    )
-                }
+            let wake = {
+                let mut state = bridge.borrow_mut();
+                ask.settle(state.actions_mut(), verdict)
             };
-            if changed {
-                // The workspace applies the effect: tell its observers and ask
-                // for the frame that shows it. An action still working asks for
-                // nothing, so it cannot loop.
-                crate::bridge::ComparisonBridge::notify_owner(cx);
-                cx.refresh_windows();
-            }
+            // The borrow is released before the owner is told, and only a
+            // settlement that changed the action tells it.
+            wake.wake_owner(cx);
             message("proofread-plugin-action-answered", &text, false, cx)
         }
     }

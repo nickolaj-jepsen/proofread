@@ -223,16 +223,13 @@ fn render_surface(
                     Verdict::Drop,
                 ),
             };
-            let wake = request.settle(bridge.borrow_mut().filters_mut(), verdict);
-            if wake.is_owner() {
-                // The list belongs to the application root, which renders before
-                // this surface materializes: tell its observers and ask for the
-                // frame that shows the answer. A filter still working, an older
-                // answer, and an answer whose request another question or load
-                // has replaced ask for nothing, so this cannot loop.
-                crate::bridge::ComparisonBridge::notify_owner(cx);
-                cx.refresh_windows();
-            }
+            let wake = {
+                let mut state = bridge.borrow_mut();
+                request.settle(state.filters_mut(), verdict)
+            };
+            // The borrow is released before the owner is told, and only a
+            // settlement that changed the list tells it.
+            wake.wake_owner(cx);
             message("proofread-plugin-filter-answered", &text, false, cx)
         }
     }
