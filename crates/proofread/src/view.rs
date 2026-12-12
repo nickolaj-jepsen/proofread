@@ -1600,8 +1600,14 @@ impl Proofread {
     /// chosen ref is also the explicit inspection intent the chrome states, even
     /// when it names the same commit as the checked-out branch.
     fn choose_ref(&mut self, tip: Option<proofread_git::RefTip>, cx: &mut Context<Self>) {
+        // Words that cannot be kept keep the review, its editor and the reason
+        // on screen; the history being read does not change underneath them.
+        if self.drop_branch_review(cx).is_err() {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         self.picker = None;
-        self.drop_branch_review(cx);
         self.history_notice = None;
         self.pending_ref_tip = None;
         self.pending_head_reveal = false;
@@ -1627,9 +1633,13 @@ impl Proofread {
 
     /// Open an existing worktree of the repository already shown.
     fn choose_worktree(&mut self, path: std::path::PathBuf, name: String, cx: &mut Context<Self>) {
+        if self.drop_branch_review(cx).is_err() {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         self.picker = None;
         self.leave_resume(cx);
-        self.drop_branch_review(cx);
         self.inspected_ref = None;
         self.revealed_ref = None;
         self.pending_ref_tip = None;
@@ -2083,6 +2093,18 @@ impl Proofread {
     /// source supplied the comparison. The detail decides whether the content
     /// it already shows is the same comparison.
     fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Local) {
+            // A commit chosen in the history is a different subject from a
+            // branch comparison: the branch review is left, not stacked. Its
+            // words are kept first, and a failure keeps the review on screen
+            // with the keyboard back in its editor. Nothing this selection
+            // would change is changed before the words are safe.
+            if self.drop_branch_review(cx).is_err() {
+                self.refocus_editor(cx);
+                cx.notify();
+                return;
+            }
+        }
         // Choosing a commit in the default history is not inspecting a
         // reference: whatever ref was being inspected no longer describes what
         // is shown, and a reveal queued for it must not override this newer
@@ -2098,9 +2120,6 @@ impl Proofread {
         // is left. Extending a range keeps its anchor across this call.
         self.range_anchor = None;
         if self.active == Some(ActiveSource::Local) {
-            // A commit chosen in the history is a different subject from a
-            // branch comparison: the branch review is left, not stacked.
-            self.drop_branch_review(cx);
             // Choosing the comparison already on screen is not a navigation
             // step: it must not restart the read, drop the reviewer's file and
             // change, or discard plugin work that still describes what is
@@ -2347,43 +2366,78 @@ impl Proofread {
         self.select_comparison(commit_comparison_id(oid), cx);
     }
 
-    /// Leave the branch review for the commit the reviewer came from.
-    pub(crate) fn close_branch_review(&mut self, cx: &mut Context<Self>) {
-        if !self.drop_branch_review(cx) {
-            return;
+    /// Leave the branch review for the commit the reviewer came from, once its
+    /// words are with the draft.
+    ///
+    /// This is the title's way back into the history: leaving is one step and
+    /// arriving at the commit that was selected before the review began is
+    /// one selection. Words that cannot be kept leave the review, its editor
+    /// and the reason on screen.
+    pub(super) fn close_branch_review(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), composer::WordsNotKept> {
+        if self.review.branch.is_none() {
+            return Ok(());
         }
+        // The selected commit belongs to the review being left; the
+        // attachment below resets the review state.
+        let before = self.review.before_branch.clone();
+        self.detach_review(window, cx)?;
+        self.end_branch_review(cx);
+        self.show_before_branch(before, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Stop showing a branch review and clear what it put on screen.
+    ///
+    /// Leaving is the same fallible step wherever the reviewer goes: the words
+    /// in an open editor are kept with the review first, and when they cannot
+    /// be, nothing else changes and the caller must not go on.
+    ///
+    /// Returns whether there was a branch review to leave. The caller decides
+    /// what is shown next: the history navigations that call this select a
+    /// comparison of their own.
+    fn drop_branch_review(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, composer::WordsNotKept> {
+        if self.review.branch.is_none() {
+            return Ok(false);
+        }
+        self.detach_review_here(cx)?;
+        self.end_branch_review(cx);
+        Ok(true)
+    }
+
+    /// Forget the branch comparison once its words are with the draft: what it
+    /// pinned, what the window said about it and the read in flight.
+    ///
+    /// The historical selection and the notes that belong to the window stay;
+    /// attachment is the caller's next step, and the comparison it shows is the
+    /// one it chose.
+    fn end_branch_review(&mut self, cx: &mut Context<Self>) {
+        self.review.branch = None;
+        self.review.pending_update = None;
+        self.review.revisions.clear();
+        self.local.update(cx, |local, _| local.cancel_branch());
+        self.selected = None;
+        self.review.leave_group();
+        self.note_review(cx);
+    }
+
+    /// Return to the commit that was selected when the review began, or to the
+    /// first comparison of the history when that commit is no longer in it.
+    fn show_before_branch(&mut self, before: Option<ComparisonId>, cx: &mut Context<Self>) {
         let order = self.comparison_order(cx);
-        let target = self
-            .review
-            .before_branch
-            .take()
+        let target = before
             .filter(|id| order.contains(id))
             .or_else(|| order.into_iter().next());
         if let Some(id) = target {
             self.select_comparison(id, cx);
         }
-        cx.notify();
-    }
-
-    /// Stop showing a branch review and clear what it put on screen.
-    ///
-    /// Returns whether there was one. The caller decides what is shown next:
-    /// the history navigations that call this select a comparison of their own.
-    fn drop_branch_review(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.review.branch.take().is_none() {
-            return false;
-        }
-        self.review.pending_update = None;
-        self.review.revisions.clear();
-        self.detail.update(cx, |detail, cx| {
-            detail.set_updated_paths(Default::default(), cx)
-        });
-        self.local.update(cx, |local, _| local.cancel_branch());
-        self.selected = None;
-        self.review.leave_group();
-        self.detail.update(cx, |detail, cx| detail.clear(cx));
-        self.note_review(cx);
-        true
     }
 
     /// Show one commit of the open repository at an explicit baseline.

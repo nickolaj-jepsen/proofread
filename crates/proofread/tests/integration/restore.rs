@@ -2467,6 +2467,62 @@ fn sees_part(window: &gpui_kit::Window, part: &str) -> bool {
     })
 }
 
+/// Put a file where the drafts directory belongs, so the next write of paused
+/// words fails as a full or vanished disk does. Returns what was there before.
+fn obstruct_drafts(root: &Root) -> Option<PathBuf> {
+    let drafts = root.dir.path().join("state/drafts");
+    let aside = root.dir.path().join("drafts-aside");
+    let kept = if drafts.exists() {
+        std::fs::rename(&drafts, &aside).expect("move the drafts aside");
+        Some(aside)
+    } else {
+        None
+    };
+    std::fs::write(&drafts, b"not a directory").expect("obstruct the drafts");
+    kept
+}
+
+/// Put the drafts directory back, as the disk recovering would.
+fn restore_drafts(root: &Root, aside: Option<PathBuf>) {
+    let drafts = root.dir.path().join("state/drafts");
+    let _ = std::fs::remove_file(&drafts);
+    if let Some(aside) = aside {
+        std::fs::rename(aside, &drafts).expect("restore the drafts");
+    }
+}
+
+/// Everything the drafts directory holds, as one text.
+fn drafts_text(root: &Root) -> String {
+    let mut parts = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root.dir.path().join("state/drafts")) {
+        for entry in entries.flatten() {
+            if let Ok(text) = std::fs::read_to_string(entry.path()) {
+                parts.push(text);
+            }
+        }
+    }
+    parts.sort();
+    parts.concat()
+}
+
+/// The words in the open finding editor.
+fn composer_words(window: &gpui_kit::Window) -> Option<String> {
+    window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Finding text"))
+        .and_then(|input| input.value().map(str::to_owned))
+}
+
+/// Type `words` into the open composer without saving them.
+fn write_words(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.update_window(handle, |_, window, cx| window.input(words, cx))
+        .expect("type");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -4585,8 +4641,36 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     })
     .expect("the failure is listed");
 
+    // The review cannot be shown, so it has no comparison of its own: asking
+    // for a finding while it is unavailable opens no editor against whatever
+    // comparison the source offers, and nothing reaches the review's draft.
+    press(cx, handle, "escape");
+    let kept = drafts_text(&root);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-commands", cx);
+        window.render_frame(cx);
+        window.input("Write a finding on the whole change", cx);
+        window.render_frame(cx);
+        window.click("proofread-command/write-comparison-finding", cx);
+    })
+    .expect("ask to write a finding");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "no editor opens without the review's own comparison"
+        );
+    })
+    .expect("no editor without the comparison");
+    assert_eq!(
+        drafts_text(&root),
+        kept,
+        "nothing was written against the comparison the review does not own"
+    );
+
     // The revision is back: choosing it again from the picker opens the review.
     std::fs::rename(&aside, &object).expect("restore the commit");
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         support::click_review_row(window, cx, "topic into main · ")
     })
@@ -4606,6 +4690,130 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
         assert!(!label.contains("could not be reopened"), "{label}");
     })
     .expect("the review is back");
+}
+
+/// A review picker row and a commit row are navigations: words that cannot be
+/// kept stop both, and neither destination is recorded until they can.
+#[gpui_kit::test]
+fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    review_and_mark(cx, handle, "extra", NOW - 600);
+    set_clock(cx, NOW);
+    open_review_picker(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        support::click_review_row(window, cx, "topic into main · ")
+    })
+    .expect("back in the first review");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+    press(cx, handle, "c");
+    write_words(cx, handle, "Half a thought");
+    let aside = obstruct_drafts(&root);
+    let before = std::fs::read_to_string(root.state_file()).ok();
+
+    // The other saved review cannot be opened: the words would be lost.
+    open_review_picker(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        support::click_review_row(window, cx, "extra into main · ")
+    })
+    .expect("choose the other review");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
+            "the review on screen stayed"
+        );
+        assert_eq!(
+            composer_words(window).as_deref(),
+            Some("Half a thought"),
+            "the editor holds the exact text that was typed"
+        );
+        assert!(
+            label_of(window, "proofread-composer-problem")
+                .is_some_and(|words| words.contains("Could not finish saving")),
+            "the editor says why: {:?}",
+            label_of(window, "proofread-composer-problem")
+        );
+    })
+    .expect("the review, its words and the reason");
+    assert_eq!(
+        std::fs::read_to_string(root.state_file()).ok(),
+        before,
+        "an aborted navigation recorded no destination"
+    );
+
+    // Nor does a commit of the feature, which would leave the review behind.
+    let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
+    cx.update_window(handle, |_, window, cx| {
+        support::open_list_tab(window, cx, 3);
+        window.render_frame(cx);
+    })
+    .expect("open the commits");
+    cx.run_until_parked();
+    let before_commit = std::fs::read_to_string(root.state_file()).ok();
+    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
+        .expect("open the feature's commit");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-branch-review").is_some(),
+            "the review is still on screen"
+        );
+        assert_eq!(
+            composer_words(window).as_deref(),
+            Some("Half a thought"),
+            "the words are still in the editor"
+        );
+    })
+    .expect("the review kept");
+    assert_eq!(
+        std::fs::read_to_string(root.state_file()).ok(),
+        before_commit,
+        "the refused commit did not become the recorded destination"
+    );
+
+    // The disk recovers: the same commit, without typing again, carries the
+    // words to the draft and leaves.
+    restore_drafts(&root, aside);
+    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
+        .expect("choose the commit again");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_none()
+            && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")
+    });
+    assert!(
+        drafts_text(&root).contains("Half a thought"),
+        "the retried navigation carried the words: {}",
+        drafts_text(&root)
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_none(),
+            "the editor did not survive the review it belonged to"
+        );
+    })
+    .expect("no stale editor on the commit");
+
+    // The review that was left does not outlive it: choosing the other saved
+    // review opens it as any saved row does, with nothing of the last visit
+    // (an editor holding its words) to refuse the switch.
+    open_review_picker(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        support::click_review_row(window, cx, "extra into main · ")
+    })
+    .expect("choose the other saved review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-branch-feature")
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Feature extra · "))
+    });
 }
 
 #[gpui_kit::test]

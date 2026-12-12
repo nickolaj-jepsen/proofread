@@ -168,7 +168,18 @@ impl Proofread {
     /// to write in.
     pub(super) fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
         self.sync_findings(cx);
-        let Some(scope) = self.review.findings.scope().cloned() else {
+        // The draft is followed for a review being brought back as well as for
+        // one that is shown, so the open draft is not enough: only a comparison
+        // that is the review's own is a place its findings can be written on.
+        let Some(scope) = self.shown_scope(cx) else {
+            if self.is_resuming() {
+                self.review.findings.say(
+                    "This review is not shown yet, so a new finding cannot be written against \
+                     it. Your saved findings are kept.",
+                );
+                cx.notify();
+                return None;
+            }
             // A commit has no findings: the key that writes one does nothing.
             if self.reading_a_commit() {
                 return None;

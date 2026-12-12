@@ -335,8 +335,11 @@ impl Proofread {
                 self.continue_new_since(cx);
             }
             Found::Saved(known) => {
-                self.replace_review(*known, window, cx);
-                self.review.new_since = true;
+                // A review whose words could not be kept is still the one on
+                // screen, and the newer comparison is not its.
+                if self.open_review(*known, window, cx) {
+                    self.review.new_since = true;
+                }
             }
             Found::New(request) => self.show_branch_since(request, Some(since), cx),
         }

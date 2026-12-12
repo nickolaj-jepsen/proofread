@@ -1382,8 +1382,14 @@ impl Proofread {
     /// Reveal a tip in the whole graph. Returning to the commits ends a branch
     /// review and a file's history, whose rows the graph does not hold.
     pub(super) fn reveal_from_sidebar(&mut self, tip: RefTip, cx: &mut Context<Self>) {
+        // The review's words are kept before the history changes; a failure
+        // leaves the review, its editor and the reason where they are.
+        if self.drop_branch_review(cx).is_err() {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
         self.picker = None;
-        self.drop_branch_review(cx);
         self.leave_follow_scope();
         self.eye_note = None;
         // A hidden ref is shown again before it is revealed: its tip may not

@@ -356,22 +356,31 @@ impl Proofread {
     ///
     /// This is the one path by which the window changes review: the switcher,
     /// the sidebar, the palette, "Continue review" and a retry all arrive here.
-    /// What belonged to the review being left goes with it: its dialogs, its
-    /// pending update and requests, its notices, its selection and the reader's
-    /// place all end here, and the new review is opened as a restart opens the
-    /// one that was on screen, so it reads the pinned revisions and nothing newer.
+    /// The words in an open editor are kept with the review being left first:
+    /// when they cannot be, nothing changes and the reviewer stays in that
+    /// review, its editor and its focus, and the caller must not go on. Once
+    /// they are, what belonged to the review being left goes with it and the
+    /// new review is opened as a restart opens the one that was on screen, so
+    /// it reads the pinned revisions and nothing newer.
     pub(super) fn replace_review(
         &mut self,
         known: KnownReview,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<bool, WordsNotKept> {
         if known.unopenable.is_some()
             || matches!(known.review.subject(), SavedSubject::Branch(_))
                 && known_location(&known).is_none()
         {
-            return;
+            // Nothing is opened: a caller must not treat the destination as the
+            // one on screen, and the review it is reading is untouched.
+            return Ok(false);
         }
+        // Leaving is one fallible step, and it comes before the destination is
+        // chosen in any way: the source, the records, the persisted destination
+        // and the reader are as they were when the words did not reach the
+        // draft.
+        self.detach_review(window, cx)?;
         // A branch review is read in the repository, so choosing one while a
         // pull request is on screen enters the repository first: the checkout
         // opened below then reads the branch review in it, rather than asking a
@@ -380,8 +389,6 @@ impl Proofread {
             self.select_repository_source(window, cx);
         }
         let key = known.key();
-        self.end_review_surfaces(window, cx);
-        self.review.replace(cx);
         self.name_filter
             .input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -397,13 +404,12 @@ impl Proofread {
         self.reviews.remember(touched);
         // Whatever the window showed belonged to the review that was left.
         self.selected = None;
-        self.detail.update(cx, |detail, cx| {
-            detail.set_updated_paths(Default::default(), cx);
-            detail.clear(cx)
-        });
         self.observed_repository = None;
         let location = known_location(&known);
-        self.begin_resume(known.review.clone(), location.clone(), cx);
+        // One attachment: the empty review a destination has, the review being
+        // brought back at its pinned revisions, then the reader's inputs for
+        // whichever of them it is.
+        self.attach_destination(Some((known, location.clone())), cx);
         // A restart reopens this review from now on, not the one that was left.
         self.persist_workspace(cx);
         if let Some(location) = location {
@@ -418,18 +424,30 @@ impl Proofread {
         }
         self.history_focus.focus(window, cx);
         cx.notify();
+        Ok(true)
     }
 
-    /// Close what belonged to the review on screen: the dialogs over it, the
-    /// work in flight for it and what the window says about it.
+    /// Open the review `known`, or leave the editor's words where they are when
+    /// they cannot be kept.
     ///
-    /// A caller that still hand-assembles the sequence keeps its words here;
-    /// its failure is not the caller's to act on, so the draft pauses them as it
-    /// always did. A caller that must not go on when they cannot be kept asks
-    /// `keep_composer_words` first and ends the surfaces without repeating it.
-    pub(super) fn end_review_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.keep_composer_words(cx);
-        self.end_review_surfaces_kept(window, cx);
+    /// Returns whether the review was opened; when it was not, the editor's
+    /// words and the keyboard stay where they were.
+    pub(super) fn open_review(
+        &mut self,
+        known: KnownReview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.replace_review(known, window, cx) {
+            Ok(opened) => opened,
+            Err(_) => {
+                // The picker may close; the words and the keyboard do not move.
+                self.picker = None;
+                self.focus_composer(window, cx);
+                cx.notify();
+                false
+            }
+        }
     }
 
     /// Close what belonged to the review on screen, once its words are already
@@ -472,7 +490,7 @@ impl Proofread {
         else {
             return;
         };
-        self.replace_review(known, window, cx);
+        self.open_review(known, window, cx);
     }
 
     /// Return to the repository's own history, leaving the review on screen
@@ -485,17 +503,26 @@ impl Proofread {
         if !self.reviewing(cx) || self.local.read(cx).summary().is_none() {
             return;
         }
-        if self.detach_review(window, cx).is_err() {
+        // Leaving the review on screen is one fallible step: a branch review
+        // returns to the commit it was opened from, a pull request to the
+        // repository's own history. Its words reach the draft first; when they
+        // cannot, the review, its editor and its focus stay as they were and
+        // the reason is shown.
+        let left = if self.review.branch.is_some() {
+            self.close_branch_review(window, cx)
+        } else if let Err(reason) = self.detach_review(window, cx) {
+            Err(reason)
+        } else {
+            self.select_repository_source(window, cx);
+            Ok(())
+        };
+        if left.is_err() {
+            self.picker = None;
             self.focus_composer(window, cx);
             cx.notify();
             return;
         }
-        if self.review.branch.is_some() {
-            self.close_branch_review(cx);
-        } else {
-            self.select_repository_source(window, cx);
-        }
-        self.attach_destination(cx);
+        self.attach_destination(None, cx);
         self.history_focus.focus(window, cx);
         cx.notify();
     }
@@ -507,7 +534,7 @@ impl Proofread {
             return;
         }
         if let Some(known) = self.named_review().cloned() {
-            self.replace_review(known, window, cx);
+            self.open_review(known, window, cx);
         }
     }
 
@@ -555,7 +582,7 @@ impl Proofread {
     /// Open the review the commit on screen belongs to.
     pub(super) fn continue_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.continuing_review(cx) {
-            self.replace_review(entry.known, window, cx);
+            self.open_review(entry.known, window, cx);
         }
     }
 
@@ -795,7 +822,7 @@ impl Proofread {
             )
         });
         if let Some(entry) = existing {
-            self.replace_review(entry.known, window, cx);
+            self.open_review(entry.known, window, cx);
             return;
         }
         if self.enter_repository_for_review(window, cx).is_err() {
@@ -844,15 +871,15 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), WordsNotKept> {
-        if self.active == Some(ActiveSource::Local) {
-            return Ok(());
-        }
+        // The words come first wherever the repository is chosen from: leaving
+        // a review of this repository for another branch of it is the same step
+        // as leaving a pull request for it, and neither may go on when the
+        // editor's words cannot be kept.
         self.detach_review(window, cx)?;
         self.select_repository_source(window, cx);
         // The branch comparison has the destination's own inputs: none of the
-        // pull request's findings, marks or coverage follow it, and its own
-        // follow once it is read.
-        self.attach_destination(cx);
+        // review that was left follows it, and its own follow once it is read.
+        self.attach_destination(None, cx);
         Ok(())
     }
 

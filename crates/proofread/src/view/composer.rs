@@ -40,7 +40,7 @@ pub(super) enum Purpose {
 /// Why the words in the composer stayed in the editor instead of reaching the
 /// draft.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct WordsNotKept;
+pub(crate) struct WordsNotKept;
 
 /// The composer of one finding, while it is open.
 pub(super) struct Composer {
@@ -334,6 +334,29 @@ impl Proofread {
             self.detail
                 .update(cx, |detail, _| detail.expect_keyboard_in_composer());
         }
+    }
+
+    /// Put the keyboard back in an open composer after a navigation that could
+    /// not leave the review.
+    ///
+    /// A row chosen by pointer moved the keyboard to that row before the words
+    /// could be kept; the editor still holds the reviewer's text, so the next
+    /// key typed belongs there. The window is taken from the application at the
+    /// end of the update, since the callers that refuse are not all given one.
+    pub(super) fn refocus_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.composer_open() {
+            return;
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(window) = cx.active_window() else {
+                return;
+            };
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.focus_composer(window, cx))
+                    .ok();
+            });
+        });
     }
 
     /// Where the open composer is drawn. A finding whose file is not in the
