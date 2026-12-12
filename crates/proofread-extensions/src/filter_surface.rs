@@ -18,15 +18,16 @@ use gpui_kit::{
     div,
 };
 use gpui_shell::{
-    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentCallbackArgument,
-    ComponentDataCallback, ComponentDataValue, ComponentDescriptor, ComponentMaterializer,
-    ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
+    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDataCallback,
+    ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
+    ConstructorDescriptor, MaterializeRequest, RegistryError,
 };
 
 use crate::filter::{
     FILTER_COMPONENT, FILTER_CONTRACT_VERSION, FILTER_HOST_FUNCTION, FileFilter, FilterAsk,
     Refusal, validate_answer,
 };
+use crate::request::{Answer, Authorized, Rejected, Verdict};
 
 /// One materialized file filter surface: the filter that asked for it, the load
 /// token that issued its access, and the plugin's filtering function.
@@ -137,18 +138,6 @@ enum Step {
     },
 }
 
-/// What the plugin's function said for the current request.
-enum Outcome<T> {
-    /// Not ready: ask again when this view next renders.
-    Working,
-    /// A valid answer, to store.
-    Answered(T),
-    /// The function failed or its answer was refused; the reason is shown.
-    Failed(String),
-    /// The answer was for an older request than the current one, and is dropped.
-    Stale,
-}
-
 fn render_surface(
     payload: &FilterPayload,
     compute: &ComponentDataCallback,
@@ -200,59 +189,47 @@ fn render_surface(
     match step {
         Step::Message { id, text, alert } => message(id, &text, alert, cx),
         Step::Compute { ask, filter } => {
-            let generation = ask.generation();
-            let arguments = [
-                ComponentCallbackArgument::Number(generation as f64),
-                ComponentCallbackArgument::Number(f64::from(FILTER_CONTRACT_VERSION)),
-                ComponentCallbackArgument::String(ask.json()),
-            ];
-            let outcome = match compute.snapshot_with(&arguments, window, cx) {
-                // Not ready: ask again when this view next renders.
-                Ok(ComponentDataValue::Null) => Outcome::Working,
-                Ok(value) => match validate_answer(&value, &ask) {
-                    Ok(keep) => Outcome::Answered(keep),
-                    Err(Refusal::Stale) => Outcome::Stale,
-                    Err(Refusal::Refused(why)) => Outcome::Failed(format!(
-                        "The {} filter's answer was refused: {why}",
-                        filter.title()
-                    )),
+            // The snapshot above released the bridge; the plugin now runs with
+            // only this request, and what it does meanwhile is seen again when
+            // the answer is settled.
+            let request = Authorized::new(payload.token, *ask);
+            let title = filter.title();
+            let (text, verdict) = match request.invoke(
+                compute,
+                window,
+                cx,
+                FILTER_CONTRACT_VERSION,
+                |value, ask| {
+                    validate_answer(value, ask).map_err(|refusal| match refusal {
+                        Refusal::Stale => Rejected::Stale,
+                        Refusal::Refused(why) => Rejected::Refused(why),
+                    })
                 },
-                Err(error) => Outcome::Failed(format!(
-                    "The {} filter failed: {}",
-                    filter.title(),
-                    crate::failure::message_of(&error)
-                )),
+            ) {
+                Answer::Working => (format!("The {title} filter is working."), Verdict::Working),
+                Answer::Answered(keep) => {
+                    (format!("The {title} filter answered."), Verdict::Keep(keep))
+                }
+                Answer::Failed(error) => {
+                    let text = format!("The {title} filter failed: {error}");
+                    (text.clone(), Verdict::Reject(text))
+                }
+                Answer::Refused(why) => {
+                    let text = format!("The {title} filter's answer was refused: {why}");
+                    (text.clone(), Verdict::Reject(text))
+                }
+                Answer::Stale => (
+                    "A filter answer for an older request was dropped.".to_owned(),
+                    Verdict::Drop,
+                ),
             };
-            let (text, changed) = match outcome {
-                Outcome::Working => (format!("The {} filter is working.", filter.title()), false),
-                Outcome::Answered(keep) => {
-                    bridge
-                        .borrow_mut()
-                        .filters_mut()
-                        .store(payload.token, generation, keep);
-                    (format!("The {} filter answered.", filter.title()), true)
-                }
-                Outcome::Failed(failure) => {
-                    bridge.borrow_mut().filters_mut().fail(
-                        payload.token,
-                        generation,
-                        failure.clone(),
-                    );
-                    (failure, true)
-                }
-                Outcome::Stale => {
-                    bridge.borrow_mut().filters_mut().note_dropped();
-                    (
-                        "A filter answer for an older request was dropped.".to_owned(),
-                        false,
-                    )
-                }
-            };
-            if changed {
+            let wake = request.settle(bridge.borrow_mut().filters_mut(), verdict);
+            if wake.is_owner() {
                 // The list belongs to the application root, which renders before
                 // this surface materializes: tell its observers and ask for the
-                // frame that shows the answer. A filter still working asks for
-                // nothing, so it cannot loop.
+                // frame that shows the answer. A filter still working, an older
+                // answer, and an answer whose request another question or load
+                // has replaced ask for nothing, so this cannot loop.
                 crate::bridge::ComparisonBridge::notify_owner(cx);
                 cx.refresh_windows();
             }
