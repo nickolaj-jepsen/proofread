@@ -38,6 +38,7 @@ impl Proofread {
     /// whose irreversible step (asking the host for a review, opening a
     /// repository) comes between keeping the words and leaving.
     pub(super) fn detach_review_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_visit();
         self.leave_resume(cx);
         // The dialogs, the work in flight and the notices over the review are
         // the review's, not the destination's. The words are already kept, so
@@ -75,6 +76,7 @@ impl Proofread {
     /// coverage mode) is kept. Nothing here asks a plugin anything, so the
     /// destination's own offer cannot be dropped by a second reset afterwards.
     fn reset_visit(&mut self, cx: &mut Context<Self>) {
+        self.begin_visit();
         self.leave_resume(cx);
         self.detach_reader(cx);
         self.review.replace(cx);
@@ -183,6 +185,12 @@ impl Proofread {
         Ok(true)
     }
 
+    /// Start a new visit: every result read for the previous one is no longer
+    /// this review's, even when the next visit opens the same key and pins.
+    fn begin_visit(&mut self) {
+        self.visit = self.visit.wrapping_add(1);
+    }
+
     /// Hand the reader nothing of the review it was showing: its findings,
     /// threads, composer, marks and notes go together, while its positions and
     /// reading preferences stay the reviewer's.
@@ -205,6 +213,7 @@ impl Proofread {
         restore: Option<(KnownReview, Option<RepositoryLocation>)>,
         cx: &mut Context<Self>,
     ) {
+        self.begin_visit();
         self.review.replace(cx);
         if let Some((known, worktree)) = restore {
             // The review is opened by the same commands a reviewer uses, at

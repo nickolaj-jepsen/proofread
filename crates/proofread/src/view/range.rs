@@ -372,9 +372,9 @@ impl Proofread {
         self.range_diff = Some(request.clone());
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
-        let started = self
-            .local
-            .update(cx, |local, cx| local.request_branch(request, cx));
+        let started = self.local.update(cx, |local, cx| {
+            local.request_branch(request, self.visit, cx)
+        });
         if let Err(problem) = started {
             self.detail
                 .update(cx, |detail, cx| detail.show_problem(problem, cx));

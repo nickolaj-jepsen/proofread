@@ -318,9 +318,9 @@ impl Proofread {
             since,
         });
         self.review.revisions.update = Progress::Working;
-        let started = self
-            .local
-            .update(cx, |local, cx| local.request_branch(request, cx));
+        let started = self.local.update(cx, |local, cx| {
+            local.request_branch(request, self.visit, cx)
+        });
         if let Err(problem) = started {
             self.fail_update(format!("The review could not be updated: {problem}"));
         }

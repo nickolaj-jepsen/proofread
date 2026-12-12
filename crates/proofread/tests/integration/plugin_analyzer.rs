@@ -1341,6 +1341,47 @@ fn a_result_that_arrives_after_another_review_was_opened_writes_nothing_into_it(
 }
 
 #[gpui_kit::test]
+fn a_result_from_before_the_same_review_was_opened_again_writes_nothing(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    // Read another review of the same target, then come back to the one the run
+    // was started on: the same review key and the same pinned revisions, but a
+    // new visit.
+    compare(cx, handle, "main", "extra");
+    compare(cx, handle, "main", "topic");
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "Example analyzer: result discarded: the review was opened again before its \
+                 result arrived. Nothing was written."
+            )
+        );
+        assert_eq!(draft_count(window), "Findings \u{b7} 0");
+        assert_nothing_written(&world, window);
+    })
+    .unwrap();
+    assert!(
+        world.draft_text().contains("\"outcome\": \"discarded\""),
+        "the run is on record as discarded: {}",
+        world.draft_text()
+    );
+
+    // The review on screen now has its own run, which applies.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings");
+}
+
+#[gpui_kit::test]
 fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_review(
     cx: &mut TestAppContext,
 ) {

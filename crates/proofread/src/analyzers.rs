@@ -17,6 +17,9 @@ use crate::scope::ReviewScope;
 /// What a run was started on, as it was when the reviewer pressed Run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Started {
+    /// Which opening of the review this run was started for. The same review
+    /// opened again is another visit, even at the same pins.
+    pub(crate) visit: u64,
     /// The review, and the revisions it was pinned to.
     pub(crate) scope: ReviewScope,
     /// The comparison the review showed.
@@ -32,6 +35,7 @@ pub(crate) struct Started {
 /// on, and nothing the run produced is written.
 pub(crate) fn still_wanted(
     started: &Started,
+    visit: u64,
     scope: Option<&ReviewScope>,
     comparison: Option<&ComparisonId>,
 ) -> Result<(), &'static str> {
@@ -40,6 +44,9 @@ pub(crate) fn still_wanted(
     };
     if !scope.same_review(&started.scope) {
         return Err("another review was opened");
+    }
+    if visit != started.visit {
+        return Err("the review was opened again before its result arrived");
     }
     if scope != &started.scope || comparison != Some(&started.comparison) {
         return Err("the review moved to a newer comparison");
@@ -210,6 +217,7 @@ mod tests {
 
     fn started() -> Started {
         Started {
+            visit: 7,
             scope: scope("main..topic", "bbb"),
             comparison: ComparisonId::new("c/1"),
         }
@@ -220,13 +228,14 @@ mod tests {
         let started = started();
         let same = ComparisonId::new("c/1");
         assert_eq!(
-            still_wanted(&started, Some(&started.scope), Some(&same)),
+            still_wanted(&started, 7, Some(&started.scope), Some(&same)),
             Ok(())
         );
         // Updated to newer revisions: same review, another head and comparison.
         assert_eq!(
             still_wanted(
                 &started,
+                7,
                 Some(&scope("main..topic", "ccc")),
                 Some(&ComparisonId::new("c/2"))
             ),
@@ -236,6 +245,7 @@ mod tests {
         assert_eq!(
             still_wanted(
                 &started,
+                7,
                 Some(&started.scope),
                 Some(&ComparisonId::new("c/tip"))
             ),
@@ -243,15 +253,25 @@ mod tests {
         );
         // The comparison is not shown (being read again).
         assert_eq!(
-            still_wanted(&started, Some(&started.scope), None),
+            still_wanted(&started, 7, Some(&started.scope), None),
             Err("the review moved to a newer comparison")
         );
         assert_eq!(
-            still_wanted(&started, Some(&scope("other..topic", "bbb")), Some(&same)),
+            still_wanted(
+                &started,
+                7,
+                Some(&scope("other..topic", "bbb")),
+                Some(&same)
+            ),
             Err("another review was opened")
         );
+        // The same review opened again at the same pins is another visit.
         assert_eq!(
-            still_wanted(&started, None, None),
+            still_wanted(&started, 8, Some(&started.scope), Some(&same)),
+            Err("the review was opened again before its result arrived")
+        );
+        assert_eq!(
+            still_wanted(&started, 7, None, None),
             Err("no review is open any more")
         );
     }

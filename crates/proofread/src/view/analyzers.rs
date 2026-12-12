@@ -175,6 +175,7 @@ impl Proofread {
             return Err("There is no draft for this review to keep the run in.".to_owned());
         };
         let started = Started {
+            visit: self.visit,
             scope: scope.clone(),
             comparison: comparison.id().clone(),
         };
@@ -289,8 +290,12 @@ impl Proofread {
                     .read(cx)
                     .comparison()
                     .map(|comparison| comparison.id().clone());
-                match analyzers::still_wanted(&active.started, scope.as_ref(), comparison.as_ref())
-                {
+                match analyzers::still_wanted(
+                    &active.started,
+                    self.visit,
+                    scope.as_ref(),
+                    comparison.as_ref(),
+                ) {
                     Err(why) => {
                         self.review.findings.record_run_in(
                             &active.started.scope,

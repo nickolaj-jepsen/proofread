@@ -439,6 +439,10 @@ pub struct Proofread {
     sample: Option<SampleReview>,
     /// The source the workspace is showing; `None` before one is opened.
     active: Option<ActiveSource>,
+    /// Which opening of a review this is, counted across every attach and
+    /// detach so a result from an earlier one is never taken for this one's,
+    /// even when the review key and the pinned revisions are the same.
+    visit: u64,
     /// The persistent selected comparison, by its stable identity.
     selected: Option<ComparisonId>,
     /// Extension lifecycle and approval state.
@@ -848,6 +852,7 @@ impl Proofread {
             _detail_observer: detail_observer,
             sample: None,
             active: None,
+            visit: 0,
             selected: None,
             extensions,
             plugin_slot,
@@ -1971,7 +1976,7 @@ impl Proofread {
                         self.detail
                             .update(cx, |detail, cx| detail.begin_comparison(&selected, cx));
                         let started = self.local.update(cx, |local, cx| {
-                            local.request_commit(&selected, base.clone(), cx)
+                            local.request_commit(&selected, base.clone(), self.visit, cx)
                         });
                         if let Err(problem) = started {
                             self.local_outcome = Some(LocalOutcome {
@@ -2334,9 +2339,9 @@ impl Proofread {
         let Some(request) = self.review.branch.as_ref().map(BranchReview::next_read) else {
             return;
         };
-        let started = self
-            .local
-            .update(cx, |local, cx| local.request_branch(request, cx));
+        let started = self.local.update(cx, |local, cx| {
+            local.request_branch(request, self.visit, cx)
+        });
         if let Err(problem) = started {
             // The detail was just told this comparison is being prepared, so a
             // request that could not start is answered here.
@@ -2530,7 +2535,7 @@ impl Proofread {
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&commit, cx));
         let started = self.local.update(cx, |local, cx| {
-            local.request_commit(&commit, base.clone(), cx)
+            local.request_commit(&commit, base.clone(), self.visit, cx)
         });
         if let Err(problem) = started {
             // The detail was just told this comparison is being prepared, so a
@@ -2914,7 +2919,7 @@ impl Proofread {
             .update(cx, |detail, cx| detail.begin_comparison(&commit, cx));
         let base = ComparisonBase::Parent(parent.clone());
         let started = self.local.update(cx, |local, cx| {
-            local.request_commit(&commit, base.clone(), cx)
+            local.request_commit(&commit, base.clone(), self.visit, cx)
         });
         if let Err(problem) = started {
             // A request that could not start is an outcome of its own: nothing

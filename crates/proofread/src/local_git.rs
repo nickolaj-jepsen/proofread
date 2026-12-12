@@ -242,8 +242,10 @@ pub(crate) struct LocalGit {
     state: LocalRepositoryState,
     /// Which results are current, the checkout command, and what it read back.
     session: Session,
-    /// The comparison currently being prepared, if any.
-    preparing: Option<PreparingCommit>,
+    /// The comparison currently being prepared, if any: the visit that asked
+    /// for it and the request itself. A result for an earlier visit is dropped
+    /// even when the same commit and baseline are asked for again.
+    preparing: Option<(u64, PreparingCommit)>,
     /// The full name of the ref whose history is being inspected, or `None` for
     /// the workspace's default history (every available tip).
     target: Option<String>,
@@ -288,7 +290,7 @@ pub(crate) struct LocalGit {
     /// It is a separate request from `preparing`: a branch comparison is not a
     /// commit of the history, so it neither needs the history read nor shares a
     /// slot with the commit the reviewer last selected.
-    preparing_branch: Option<BranchRequest>,
+    preparing_branch: Option<(u64, BranchRequest)>,
     branch_task: Option<Task<()>>,
     /// The lookup of where a branch review's names point now.
     tips_task: Option<Task<()>>,
@@ -483,7 +485,7 @@ impl LocalGit {
 
     /// The comparison being prepared, while one is.
     pub(crate) fn preparing(&self) -> Option<&PreparingCommit> {
-        self.preparing.as_ref()
+        self.preparing.as_ref().map(|(_, requested)| requested)
     }
 
     /// The opened repository, when one is open either way.
@@ -1292,6 +1294,7 @@ impl LocalGit {
     pub(crate) fn request_branch(
         &mut self,
         request: BranchRequest,
+        visit: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
@@ -1301,7 +1304,7 @@ impl LocalGit {
         let generation = self.session.generation();
         let tools = Arc::clone(&self.tools);
         let requested = request.clone();
-        self.preparing_branch = Some(request.clone());
+        self.preparing_branch = Some((visit, request.clone()));
         let host = self.host.clone();
         self.branch_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -1315,7 +1318,7 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_branch(generation, requested, prepared, cx)
+                this.finish_branch(visit, generation, requested, prepared, cx)
             })
             .ok();
         }));
@@ -1364,13 +1367,14 @@ impl LocalGit {
 
     fn finish_branch(
         &mut self,
+        visit: u64,
         generation: u64,
         requested: BranchRequest,
         prepared: Result<(BranchComparison, ComparisonPresentation), String>,
         cx: &mut Context<Self>,
     ) {
         if !self.session.is_current(generation)
-            || self.preparing_branch.as_ref() != Some(&requested)
+            || self.preparing_branch.as_ref() != Some(&(visit, requested.clone()))
         {
             return;
         }
@@ -1813,6 +1817,7 @@ impl LocalGit {
         &mut self,
         commit: &ComparisonId,
         base: ComparisonBase,
+        visit: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
@@ -1836,7 +1841,7 @@ impl LocalGit {
             base: base.clone(),
         };
         let tools = Arc::clone(&self.tools);
-        self.preparing = Some(requested.clone());
+        self.preparing = Some((visit, requested.clone()));
         let host = self.host.clone();
         self.commit_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -1861,7 +1866,7 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_commit(generation, requested, prepared, cx)
+                this.finish_commit(visit, generation, requested, prepared, cx)
             })
             .ok();
         }));
@@ -1870,6 +1875,7 @@ impl LocalGit {
 
     fn finish_commit(
         &mut self,
+        visit: u64,
         generation: u64,
         requested: PreparingCommit,
         prepared: Result<PreparedComparison, PreparationFailure>,
@@ -1878,7 +1884,9 @@ impl LocalGit {
         // The whole request is compared, not just the commit: a late answer for
         // a parent the user has already replaced is dropped, exactly like an
         // answer for another commit.
-        if !self.session.is_current(generation) || self.preparing.as_ref() != Some(&requested) {
+        if !self.session.is_current(generation)
+            || self.preparing.as_ref() != Some(&(visit, requested.clone()))
+        {
             return;
         }
         self.preparing = None;
@@ -2664,7 +2672,7 @@ mod tests {
             let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
             let unknown = ComparisonId::new("git/0000000000000000000000000000000000000000");
             let outcome = local.update(cx, |local, cx| {
-                local.request_commit(&unknown, ComparisonBase::FirstParent, cx)
+                local.request_commit(&unknown, ComparisonBase::FirstParent, 0, cx)
             });
             let problem = outcome.expect_err("no repository is open, so nothing can be read");
             assert!(
