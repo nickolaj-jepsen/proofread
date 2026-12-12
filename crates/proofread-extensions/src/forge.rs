@@ -552,6 +552,15 @@ impl ForgeState {
         }) {
             self.forget_branch_pull();
         }
+        // A review this plugin's provider already posted keeps its own request
+        // and answer, but this plugin is the only one that could say which
+        // review the forge created: a replacement load must not answer for it.
+        let submission_left = self
+            .submit
+            .address
+            .as_ref()
+            .and_then(|(provider, _)| self.provider(provider))
+            .is_some_and(|entry| entry.plugin == plugin);
         self.providers.retain(|entry| entry.plugin != plugin);
         self.headless.remove(plugin);
         if owned_selection {
@@ -563,6 +572,12 @@ impl ForgeState {
             self.round = 0;
             self.fetching = false;
             self.forget_discussion();
+        }
+        // After the discussion is let go, which keeps a posted review's own
+        // way to the forge: its accepted answer is settled here rather than
+        // dropped or left for a replacement provider to invent.
+        if submission_left {
+            self.forget_submission_provider();
         }
     }
 

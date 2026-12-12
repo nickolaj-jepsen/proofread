@@ -398,13 +398,17 @@ pub(super) struct SubmitState {
     pub(super) prepared: Option<PreparedSubmission>,
     /// The request the host must now make, once.
     pub(super) send: Option<SendJob>,
-    /// The reviewer confirmed this review. It is on its way even while the
-    /// check before sending is still being read, so leaving the review does not
-    /// cancel it.
+    /// The reviewer confirmed this review. Leaving the review cancels a check
+    /// before sending, but not a write that has already been posted.
     pub(super) confirmed: bool,
     /// The provider and address this review was prepared for. A read of another
     /// review afterwards does not move where it is sent or recorded.
     pub(super) address: Option<(String, String)>,
+    /// The plugin whose provider prepared this review is no longer loaded. The
+    /// request that already left is still waited for; what cannot happen any
+    /// more is asking that provider which review was created. A replacement
+    /// load must not answer for an attempt it never made.
+    pub(super) provider_left: bool,
 }
 
 impl ForgeState {
@@ -504,6 +508,7 @@ impl ForgeState {
             send: None,
             confirmed: false,
             address: Some((provider, url)),
+            provider_left: false,
         };
         self.touch();
         Ok(())
@@ -528,6 +533,36 @@ impl ForgeState {
         if !self.posted() {
             self.forget_submission();
         }
+    }
+
+    /// The plugin whose provider prepared the review being submitted is being
+    /// unloaded.
+    ///
+    /// A request that already left is still waited for: its answer decides what
+    /// became of the review. What cannot happen any more is asking that provider
+    /// which review it created, so an accepted send settles without that, the
+    /// same as when reading it back fails after the answer. A replacement load
+    /// then has no job of this attempt to answer for.
+    pub(super) fn forget_submission_provider(&mut self) {
+        if !self.posted() {
+            return;
+        }
+        self.submit.provider_left = true;
+        let reading_back =
+            self.submit.job.as_ref().is_some_and(|job| {
+                matches!(job.request.operation, ForgeOperation::Submitted { .. })
+            });
+        if !reading_back {
+            return;
+        }
+        let Some(prepared) = self.submit.prepared.clone() else {
+            return;
+        };
+        self.submit.job = None;
+        self.submit.state = Some(ForgeSubmission::Accepted(Box::new(SentReview::new(
+            &prepared, None,
+        ))));
+        self.touch();
     }
 
     /// The reviewer confirmed: read where the pull request is now once more,
@@ -735,8 +770,27 @@ impl ForgeState {
                 self.submit.job = None;
             }
             Ok(response) if (200..300).contains(&response.status) => {
-                let Some(job) = self.submit.job.take() else {
-                    return false;
+                // The forge accepted it, so accepted it is: whether or not the
+                // provider that prepared it is still loaded to say which review
+                // it made, the send itself is not in doubt.
+                let Some(prepared) = self.submit.prepared.clone() else {
+                    // Sending always follows preparing; with nothing prepared
+                    // there is nothing to report the send as.
+                    return true;
+                };
+                let reading_back = !self.submit.provider_left
+                    && self.submit.job.as_ref().is_some_and(|job| {
+                        matches!(job.request.operation, ForgeOperation::Revisions { .. })
+                            && self.provider(&job.request.provider).is_some()
+                    });
+                let Some(job) = self.submit.job.take().filter(|_| reading_back) else {
+                    // No one can say which review was created any more, or the
+                    // provider never could: accept it without that answer, as a
+                    // failed read-back already does.
+                    self.submit.state = Some(ForgeSubmission::Accepted(Box::new(SentReview::new(
+                        &prepared, None,
+                    ))));
+                    return true;
                 };
                 let ForgeOperation::Revisions { url } = job.request.operation.clone() else {
                     return false;
@@ -1424,10 +1478,9 @@ mod tests {
             .expect("another review can be prepared afterwards");
     }
 
-    #[test]
-    fn a_posted_review_is_not_recalled_by_leaving_opening_another_or_unloading() {
-        let mut state = submitting_state(all_operations());
-        state.connect_account("github", "ghp_token").unwrap();
+    /// Takes `state` from preparing the review to the moment its request is
+    /// about to leave.
+    fn about_to_post(state: &mut ForgeState) -> SendJob {
         let session = state.session_of("github");
         state
             .prepare_submission(submission(&[], Verdict::Approve, ""))
@@ -1441,11 +1494,39 @@ mod tests {
             "github",
             prepared(&[], Verdict::Approve, "").unwrap(),
         );
-        state.confirm_submission();
+        assert!(state.confirm_submission());
         let asked = state.side_requests("github", session).remove(0);
         state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        let send = state.take_pending_send().expect("about to send");
         assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
-        let send = state.take_pending_send().expect("sent now");
+        send
+    }
+
+    /// Declares the same provider again, as a reloaded plugin would.
+    fn reload_provider(state: &mut ForgeState) -> u64 {
+        state.begin_load("dev.proofread.github");
+        let session = state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    operations: Some(all_operations()),
+                    verdicts: vec![Verdict::Comment, Verdict::Approve],
+                    hosts: vec!["github.com".to_owned()],
+                    api_base: Some("https://api.github.com".to_owned()),
+                    source: None,
+                },
+            )
+            .expect("declared again");
+        state.finish_load("dev.proofread.github");
+        session
+    }
+
+    #[test]
+    fn a_posted_review_is_not_recalled_by_leaving_opening_another_or_unloading() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let send = about_to_post(&mut state);
 
         // It is already out: leaving, opening another review and unloading the
         // provider do not recall it, and its answer is still read here.
@@ -1458,12 +1539,55 @@ mod tests {
         assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
         assert_eq!(state.submission_address(), Some(address));
         state.unload("dev.proofread.github");
-        assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
+        assert_eq!(
+            state.submission(),
+            Some(&ForgeSubmission::Sending),
+            "the post that left is still waited for"
+        );
         assert!(
             state.sending_attempt().is_some(),
             "the posted attempt keeps its own address"
         );
 
+        // The request that already left still settles, but no provider can say
+        // which review was created: it is accepted without that.
+        assert!(state.finish_submit_send(
+            send.generation,
+            Ok(exchange::WriteResponse {
+                status: 200,
+                body: Some(b"{\"id\":7001}".to_vec())
+            })
+        ));
+        match state.submission() {
+            Some(ForgeSubmission::Accepted(sent)) => {
+                assert_eq!(sent.review_id(), None, "no one could say which one");
+            }
+            other => panic!("not the accepted answer: {other:?}"),
+        }
+        assert!(
+            state.submit.job.is_none(),
+            "nothing is left for a provider to answer"
+        );
+        assert!(state.sending_attempt().is_none());
+        assert!(state.take_pending_send().is_none(), "nothing is sent again");
+        let reloaded = reload_provider(&mut state);
+        assert!(
+            state.side_requests("github", reloaded).is_empty(),
+            "a replacement provider has nothing of the older attempt to answer"
+        );
+        state
+            .prepare_submission(submission(&[], Verdict::Approve, ""))
+            .expect("a fresh review can be prepared after the reload");
+    }
+
+    #[test]
+    fn an_accepted_review_settles_when_its_provider_unloads_while_decoding() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let send = about_to_post(&mut state);
+
+        // The forge accepted it and its provider was asked which review it
+        // made; that answer has not been read.
         assert!(state.finish_submit_send(
             send.generation,
             Ok(exchange::WriteResponse {
@@ -1476,7 +1600,94 @@ mod tests {
                 state.submit.job.as_ref().map(|job| &job.request.operation),
                 Some(ForgeOperation::Submitted { .. })
             ),
-            "the answer is still read back to say which review was created"
+            "the answer was being read back"
+        );
+
+        // Unloading now ends the attempt as accepted without the optional
+        // identity, rather than leaving it stranded for a replacement load.
+        state.unload("dev.proofread.github");
+        match state.submission() {
+            Some(ForgeSubmission::Accepted(sent)) => {
+                assert_eq!(sent.review_id(), None, "nobody could name the review");
+                assert_eq!(sent.destination(), "Review on octo/proofread#12 on GitHub");
+            }
+            other => panic!("not accepted: {other:?}"),
+        }
+        assert!(
+            state.submit.job.is_none(),
+            "no read-back job survives the unload"
+        );
+        assert!(state.take_pending_send().is_none(), "nothing is sent again");
+        let reloaded = reload_provider(&mut state);
+        assert!(
+            state.side_requests("github", reloaded).is_empty(),
+            "a replacement provider cannot answer for the older attempt"
+        );
+        state
+            .prepare_submission(submission(&[], Verdict::Approve, ""))
+            .expect("a fresh review can be prepared after the reload");
+    }
+
+    #[test]
+    fn a_reload_before_the_answer_cannot_take_the_older_attempt() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let send = about_to_post(&mut state);
+
+        // The provider goes away and comes back before the request that left
+        // is answered.
+        state.unload("dev.proofread.github");
+        let reloaded = reload_provider(&mut state);
+        assert!(state.finish_submit_send(
+            send.generation,
+            Ok(exchange::WriteResponse {
+                status: 200,
+                body: Some(b"{\"id\":7001}".to_vec())
+            })
+        ));
+        assert!(
+            matches!(state.submission(), Some(ForgeSubmission::Accepted(sent)) if sent.review_id().is_none()),
+            "accepted without an identity the reloaded provider could invent"
+        );
+        assert!(
+            state.side_requests("github", reloaded).is_empty(),
+            "the reloaded provider is asked nothing about it"
+        );
+    }
+
+    #[test]
+    fn a_posted_review_that_is_rejected_or_unanswered_still_says_so_after_unloading() {
+        // A rejection is a known answer and stays one.
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let send = about_to_post(&mut state);
+        state.unload("dev.proofread.github");
+        assert!(state.finish_submit_send(send.generation, Ok(rejected(422, "nope"))));
+        assert!(
+            matches!(
+                state.submission(),
+                Some(ForgeSubmission::NotSubmitted { why }) if why.contains("HTTP")
+            ),
+            "a refusal is not turned into an acceptance: {:?}",
+            state.submission()
+        );
+
+        // No answer at all is still not known either way.
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let send = about_to_post(&mut state);
+        state.unload("dev.proofread.github");
+        assert!(state.finish_submit_send(
+            send.generation,
+            Err(exchange::NoAnswer("the connection was lost".to_owned()))
+        ));
+        assert!(
+            matches!(
+                state.submission(),
+                Some(ForgeSubmission::Unknown { why }) if why.contains("not known whether")
+            ),
+            "an unanswered post is not called accepted: {:?}",
+            state.submission()
         );
     }
 

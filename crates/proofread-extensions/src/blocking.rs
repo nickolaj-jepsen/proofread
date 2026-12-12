@@ -42,31 +42,39 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 /// left cannot be recalled, and its outcome is dropped with the task that
 /// would have read it. A panic in `work` is raised again in the waiting task
 /// rather than swallowed, so the thread cannot leave it waiting for a result
-/// that will never come.
-pub(crate) async fn on_a_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+/// that will never come. A thread that could not be started is returned as an
+/// error instead: the work never ran.
+pub(crate) async fn on_a_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, std::io::Error> {
+    let builder = std::thread::Builder::new().name("proofread-forge-request".to_owned());
+    on_a_thread_with(builder, work).await
+}
+
+async fn on_a_thread_with<T: Send + 'static>(
+    builder: std::thread::Builder,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, std::io::Error> {
     let shared = Arc::new(Mutex::new(Shared {
         finished: None,
         waker: None,
     }));
     let worker = Arc::clone(&shared);
-    std::thread::Builder::new()
-        .name("proofread-forge-request".to_owned())
-        .spawn(move || {
-            let finished = match catch_unwind(AssertUnwindSafe(work)) {
-                Ok(value) => Finished::Done(value),
-                Err(panicked) => Finished::Panicked(panicked),
-            };
-            let waker = {
-                let mut shared = lock(&worker);
-                shared.finished = Some(finished);
-                shared.waker.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        })
-        .expect("a thread to wait on the forge service");
-    poll_fn(|context| {
+    builder.spawn(move || {
+        let finished = match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(value) => Finished::Done(value),
+            Err(panicked) => Finished::Panicked(panicked),
+        };
+        let waker = {
+            let mut shared = lock(&worker);
+            shared.finished = Some(finished);
+            shared.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    })?;
+    let value = poll_fn(|context| {
         let mut shared = lock(&shared);
         match shared.finished.take() {
             Some(Finished::Done(value)) => Poll::Ready(value),
@@ -77,7 +85,8 @@ pub(crate) async fn on_a_thread<T: Send + 'static>(work: impl FnOnce() -> T + Se
             }
         }
     })
-    .await
+    .await;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -110,7 +119,24 @@ mod tests {
 
     #[test]
     fn a_result_is_brought_back_across_the_threads() {
-        assert_eq!(block_on(on_a_thread(|| 6 * 7)), 42);
+        assert_eq!(block_on(on_a_thread(|| 6 * 7)).unwrap(), 42);
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_is_an_error_and_runs_nothing() {
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let touched = Arc::clone(&ran);
+        let outcome = block_on(on_a_thread_with(
+            std::thread::Builder::new().stack_size(usize::MAX),
+            move || {
+                touched.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        ));
+        assert!(outcome.is_err(), "the thread could not be started");
+        assert!(
+            !ran.load(std::sync::atomic::Ordering::SeqCst),
+            "the work did not run"
+        );
     }
 
     #[test]

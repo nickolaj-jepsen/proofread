@@ -1393,15 +1393,16 @@ impl ExtensionHost {
         };
         let generation = job.generation;
         let task = cx.spawn(async move |this, cx| {
-            let outcome = crate::blocking::on_a_thread(move || {
-                exchange::perform_write(
-                    job.accounts.as_ref(),
-                    &job.provider,
-                    &job.base,
-                    &job.request,
-                )
-            })
-            .await;
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform_write(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.request,
+                    )
+                })
+                .await;
             let _ = this.update(cx, |host, cx| {
                 if host.forge.borrow_mut().finish_send(generation, outcome) {
                     host.refresh_loaded_view(cx);
@@ -1493,7 +1494,7 @@ impl ExtensionHost {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let outcome = crate::blocking::on_a_thread(move || {
+            let outcome = match crate::blocking::on_a_thread(move || {
                 exchange::perform_write(
                     job.accounts.as_ref(),
                     &job.provider,
@@ -1501,7 +1502,23 @@ impl ExtensionHost {
                     &job.request,
                 )
             })
-            .await;
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let why = format!(
+                        "Proofread could not start a background thread to send this review \
+                         ({error}), so it was not sent."
+                    );
+                    let _ = this.update(cx, |host, cx| {
+                        if host.forge.borrow_mut().refuse_send(generation, why) {
+                            host.refresh_loaded_view(cx);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
             let _ = this.update(cx, |host, cx| {
                 if host
                     .forge
