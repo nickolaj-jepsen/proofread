@@ -1220,6 +1220,28 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     })
     .unwrap();
 
+    // Nor does the palette: the receipt is the only finished state, and its
+    // actions say how to start another rather than doing it here.
+    let before = github.writes().len();
+    cx.update_window(handle, |_, window, cx| {
+        let verdict = support::command_label(window, cx, "Verdict: Approve", "verdict-approve");
+        assert!(
+            verdict.as_deref().is_some_and(|label| label.contains(
+                "Unavailable: This review was sent. Start another review to choose a new verdict."
+            )),
+            "{verdict:?}"
+        );
+        let send = support::command_label(window, cx, "Send the review", "send-review");
+        assert!(
+            send.as_deref()
+                .is_some_and(|label| label.contains("Unavailable: This review was sent.")),
+            "{send:?}"
+        );
+        assert!(window.try_find("proofread-finish-accepted").is_some());
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), before, "the palette sends nothing");
+
     // Another review is started on purpose, and the sent one is not carried in.
     click(cx, handle, "proofread-finish-another");
     settle_until(cx, handle, |window| {
@@ -1243,19 +1265,39 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         );
     })
     .unwrap();
-    assert_eq!(github.writes().len(), 1, "starting another sends nothing");
+    assert_eq!(
+        github.writes().len(),
+        before,
+        "starting another sends nothing"
+    );
 
     // The second review goes when the reviewer chooses and confirms, and it
-    // does not send the first one's finding again.
+    // does not send the first one's finding again. While the summary is being
+    // written the old preview is refused, not sent.
     choose(cx, handle, "comment");
     write_summary(cx, handle, "Second look.");
+    preview(cx, handle);
+    // More words make the prepared request out of date: it is not what the
+    // reviewer would send, so the old preview is refused, never sent.
+    type_text(cx, handle, " Now.");
+    cx.update_window(handle, |_, window, _| {
+        let why = label_of(window, "proofread-finish-blocked").unwrap();
+        assert!(why.contains("out of date"), "{why}");
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-shift-enter");
+    assert_eq!(
+        github.review_posts().len(),
+        1,
+        "a stale preview is not sent"
+    );
     preview(cx, handle);
     confirm(cx, handle);
     assert_eq!(github.review_posts().len(), 2, "a second, separate review");
     let sent = posted(&github);
     assert_eq!(
         sent[1],
-        serde_json::json!({"commit_id": HEAD_SHA, "event": "COMMENT", "body": "Second look."}),
+        serde_json::json!({"commit_id": HEAD_SHA, "event": "COMMENT", "body": "Second look. Now."}),
         "the finding the first review sent is not sent again"
     );
 
@@ -1266,6 +1308,94 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     });
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-file-indicator").is_some());
+    })
+    .unwrap();
+
+    // Reopening is today's reset, and the durable history is still there.
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Finish review")
+        );
+        assert!(window.try_find("proofread-finish-accepted").is_none());
+        assert_eq!(
+            label_of(window, "proofread-finish-history-heading").as_deref(),
+            Some("Publication history \u{b7} 2")
+        );
+    })
+    .unwrap();
+    close_dialog(cx, handle);
+}
+
+#[gpui_kit::test]
+fn an_older_unresolved_record_settles_under_the_receipt_without_editing_or_sending(
+    cx: &mut TestAppContext,
+) {
+    // The first attempt was posted and the answer never came; the application
+    // restarted with it not confirmed.
+    let github = GitHub::serving([pull_request()]);
+    github.on_review(ReplyBehavior::Drop);
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    submit_comment(cx, handle, "Please look.");
+    assert_eq!(records(&environment)[0]["state"], "not-confirmed");
+    let older = records(&environment)[0]["id"].as_str().unwrap().to_owned();
+
+    // A second review is sent on purpose, so the panel shows its receipt while
+    // the older record is still unresolved in the same history.
+    let (mut app, handle) = restart(cx, &environment);
+    github.on_review(ReplyBehavior::Accept);
+    show_draft(&mut app, handle);
+    prepare(&mut app, handle, "comment", Some("Second look."));
+    preview(&mut app, handle);
+    confirm(&mut app, handle);
+    assert_eq!(github.review_posts().len(), 2);
+    app.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-finish-accepted").is_some());
+    })
+    .unwrap();
+
+    // The history is where the older record is settled, while the receipt is
+    // what the reviewer is looking at.
+    open_history(&mut app, handle);
+    let writes = github.writes().len();
+    let received = github.received().len();
+    let draft = draft_text(&environment);
+    click(
+        &mut app,
+        handle,
+        &format!("proofread-finish-history-not-on-github/{older}"),
+    );
+
+    // The record settles, and only the record: no draft was edited, nothing
+    // was prepared or sent, and the receipt is still the panel.
+    assert_eq!(records(&environment)[0]["state"], "not-submitted");
+    assert_eq!(records(&environment)[0]["settled_by"], "reviewer");
+    assert_eq!(draft_text(&environment), draft, "the draft is unchanged");
+    assert_eq!(
+        github.writes().len(),
+        writes,
+        "setting the record sends nothing"
+    );
+    assert_eq!(
+        github.received().len(),
+        received,
+        "settling prepares no request"
+    );
+    app.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-heading").as_deref(),
+            Some("Commented \u{b7} review submitted"),
+            "the receipt is not erased"
+        );
+        assert!(window.try_find("proofread-finish-accepted").is_some());
+        assert!(window.try_find("proofread-finish-verdict-label").is_none());
+        assert!(window.try_find("proofread-finish-send").is_none());
     })
     .unwrap();
 }
