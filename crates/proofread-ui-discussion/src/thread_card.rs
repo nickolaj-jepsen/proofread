@@ -34,7 +34,7 @@ use proofread_review_discussion::ThreadId;
 
 use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, ToggleHandler,
-    comment_line, epoch_seconds, heading, time_words,
+    comment_body, comment_line, epoch_seconds, heading, time_words,
 };
 
 /// A thread longer than this is folded to its first and last comments until the
@@ -233,10 +233,17 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
                     .child(div().text_color(theme.muted_foreground).child(age)),
             )
             .child(
-                div()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(comment.body().to_owned()),
+                div().min_w_0().child(comment_body(
+                    ElementId::Name(
+                        format!(
+                            "proofread-{scope}-comment-body/{}/{}",
+                            shown.thread.id().as_str(),
+                            comment.id()
+                        )
+                        .into(),
+                    ),
+                    comment.body(),
+                )),
             )
     };
     let mut body = div().flex().flex_col().gap_2().min_w_0();

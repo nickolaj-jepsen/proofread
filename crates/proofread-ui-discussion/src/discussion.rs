@@ -9,16 +9,22 @@
 //! action with its own words, "Reply in this thread on GitHub". Reading a
 //! thread or writing a reply marks nothing read: neither is coverage.
 //!
-//! Text is shown exactly as it was written. Nothing here interprets markup.
+//! A comment's words are kept and named exactly as they were written; they are
+//! drawn as the Markdown a forge holds them as ([`comment_body`]). They are
+//! someone else's words, so drawing them fetches nothing and runs nothing.
 
 use proofread_comparison::short_revision;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::text::MarkdownExtensions;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ElementId, ImageCacheError, ImageSource, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, TestSupportExt as _, Window, div,
 };
 use proofread_comparison::Side;
 use proofread_review_discussion::{
@@ -273,6 +279,100 @@ pub fn first_words(text: &str, limit: usize) -> String {
     }
 }
 
+/// A comment's words, drawn as Markdown: emphasis, lists, quotes, code and
+/// links, as the forge draws them.
+///
+/// The words are someone else's and may be anything, so drawing them reaches
+/// nowhere. An image is never fetched: its description stands in its place.
+/// HTML is not markup here: a tag is shown as the text it was written as. A
+/// link is a link only when it leads to a web address, and its tooltip is that
+/// address in full, since its words may say another.
+///
+/// A block of code is set a size under the words around it, as the notes of a
+/// card are: the theme's own code size is the size of a page of code.
+pub(crate) fn comment_body(id: impl Into<ElementId>, body: &str) -> TextView {
+    TextView::markdown(id, line_breaks_kept(body))
+        .style(
+            TextViewStyle::default()
+                .code_block(StyleRefinement::default().text_size(proofread_theme::SMALL)),
+        )
+        .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+        .image_source(|_| {
+            ImageSource::from(|_: &mut Window, _: &mut App| {
+                Some(Err(ImageCacheError::Asset(
+                    "images in a comment are not fetched".into(),
+                )))
+            })
+        })
+        .link(|link, _| is_web_address(&link.url).then(|| link.clone()))
+        .link_tooltip(|address, window, cx| Tooltip::new(address.clone()).build(window, cx))
+}
+
+/// Whether a link leads to a web page, the one kind a comment may open.
+fn is_web_address(address: &str) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        address
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// `body` with each line break inside a paragraph made a Markdown hard break.
+///
+/// A forge draws a comment's line break as a line break, where Markdown alone
+/// joins the two lines into one. Two spaces before the break say so in
+/// Markdown; they change nothing after a heading, a list item's last line, a
+/// table row or a blank line. Fenced code is left as it is.
+fn line_breaks_kept(body: &str) -> String {
+    let mut kept = String::with_capacity(body.len() + body.len() / 16);
+    let mut fence: Option<(char, usize)> = None;
+    let mut lines = body.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        let text = line.strip_suffix('\r').unwrap_or(line);
+        let was_fenced = fence.is_some();
+        let marker = fence_marker(text);
+        match (fence, marker) {
+            (None, Some(opened)) => fence = Some(opened),
+            (Some((mark, length)), Some((closing, run)))
+                if closing == mark
+                    && run >= length
+                    && text.trim_start().trim_start_matches(mark).trim().is_empty() =>
+            {
+                fence = None;
+            }
+            _ => {}
+        }
+        let next_has_words = lines.peek().is_some_and(|next| !next.trim().is_empty());
+        let breaks = !was_fenced && fence.is_none() && !text.trim().is_empty() && next_has_words;
+        kept.push_str(text);
+        if breaks && !text.ends_with("  ") && !text.ends_with('\\') {
+            kept.push_str("  ");
+        }
+        if text.len() != line.len() {
+            kept.push('\r');
+        }
+        if lines.peek().is_some() {
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// The fence a line opens or closes: its character and how many of them.
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let mark = rest
+        .chars()
+        .next()
+        .filter(|mark| matches!(mark, '`' | '~'))?;
+    let run = rest.chars().take_while(|c| *c == mark).count();
+    (run >= 3).then_some((mark, run))
+}
+
 /// One comment as a line of the thread's accessible name.
 pub(crate) fn comment_line(comment: &ThreadComment) -> String {
     format!(
@@ -362,18 +462,16 @@ pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyE
                 .child(div().font_medium().child(comment.author().to_owned()))
                 .child(time_words(comment.created_at())),
         )
-        .child(
-            div()
-                .min_w_0()
-                .whitespace_normal()
-                .child(comment.body().to_owned()),
-        )
+        .child(div().min_w_0().child(comment_body(
+            ElementId::Name(format!("proofread-conversation-body/{index}").into()),
+            comment.body(),
+        )))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{epoch_seconds, place_short};
+    use super::{epoch_seconds, is_web_address, line_breaks_kept, place_short};
     use proofread_comparison::Side;
     use proofread_review_discussion::{
         LineAnchor, Placement, SharedThread, ThreadComment, ThreadId, ThreadLocation,
@@ -403,6 +501,69 @@ mod tests {
             path: path.to_owned(),
             current: Some(LineAnchor::new(Side::Modified, line, HEAD)),
             original: LineAnchor::new(Side::Modified, line, HEAD),
+        }
+    }
+
+    #[test]
+    fn a_line_break_inside_a_paragraph_is_kept_as_a_break() {
+        assert_eq!(
+            line_breaks_kept("Options:\na) one reader\nb) two readers"),
+            "Options:  \na) one reader  \nb) two readers",
+            "a forge draws each line of a comment on its own line"
+        );
+        assert_eq!(
+            line_breaks_kept("First paragraph.\n\nSecond paragraph.\n"),
+            "First paragraph.\n\nSecond paragraph.\n",
+            "a blank line already ends a paragraph, and a last line has nothing to break before"
+        );
+        assert_eq!(
+            line_breaks_kept("one\r\ntwo"),
+            "one  \r\ntwo",
+            "the break is marked before the line's own ending"
+        );
+        assert_eq!(
+            line_breaks_kept("already  \nmarked\\\nhere"),
+            "already  \nmarked\\\nhere",
+            "a break the writer marked is not marked twice"
+        );
+    }
+
+    #[test]
+    fn fenced_code_keeps_its_lines_as_they_were_written() {
+        let body = "Try:\n```rust\nlet a = 1;\nlet b = 2;\n```\nand then\nthis";
+        assert_eq!(
+            line_breaks_kept(body),
+            "Try:  \n```rust\nlet a = 1;\nlet b = 2;\n```\nand then  \nthis",
+            "no spaces are added to code or to the fence's own lines"
+        );
+        // A shorter run, or the other character, does not close the fence.
+        let body = "````\n```\nstill code\n~~~\nstill code\n````\nwords\nmore";
+        assert_eq!(
+            line_breaks_kept(body),
+            "````\n```\nstill code\n~~~\nstill code\n````\nwords  \nmore"
+        );
+    }
+
+    #[test]
+    fn only_a_web_address_is_a_link() {
+        for address in [
+            "https://example.com/a",
+            "http://example.com",
+            "HTTPS://EXAMPLE.COM",
+        ] {
+            assert!(is_web_address(address), "{address}");
+        }
+        for address in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:grace@example.com",
+            "ssh://host/path",
+            "/relative/path",
+            "#heading",
+            "https",
+            "",
+        ] {
+            assert!(!is_web_address(address), "{address}");
         }
     }
 

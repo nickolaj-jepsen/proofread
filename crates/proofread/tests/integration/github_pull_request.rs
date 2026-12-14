@@ -990,7 +990,7 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
         assert!(label.contains("2026-01-02 03:04"), "{label}");
         assert!(
             label.contains("Why two readers here?\nPlease explain <b>this</b>."),
-            "the body is shown exactly as written, markup and all: {label}"
+            "the card is named with the body exactly as written, markup and all: {label}"
         );
         assert!(label.contains("ada") && label.contains("Because the second reads the cache."));
         assert!(
