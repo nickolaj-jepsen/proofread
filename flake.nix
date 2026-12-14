@@ -80,24 +80,13 @@
         # Keep the existing nixpkgs vendor cache as well as Crane's compiled cache.
         cargoVendorDir =
           let
-            # The vendoring runs the pinned toolchain's cargo: nixpkgs' older one
-            # refuses gpui-kit's manifests ("`default-features = false` cannot
-            # override workspace's `default-features`").
-            vendored =
-              (pkgs.makeRustPlatform {
-                cargo = rustToolchain pkgs;
-                rustc = rustToolchain pkgs;
-              }).importCargoLock
-                {
-                  lockFile = ./Cargo.lock;
-                  outputHashes."gpui-base-0.13.0" = "sha256-ipNM6nzZuZyM7771rKH322iIAp8eD5JLA4t281jAGt8=";
-                };
+            vendored = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
           in
           # Crane reads the source replacement from the folder's `config.toml`;
-          # nixpkgs writes it, git sources included, to `.cargo/config.toml`
-          # with a relative directory. Without it cargo fetches gpui-kit. The
-          # crates sit one folder down, where Crane looks for the sources whose
-          # paths it strips from the binaries.
+          # nixpkgs writes it to `.cargo/config.toml` with a relative
+          # directory. Without it cargo fetches the crates from the registry.
+          # The crates sit one folder down, where Crane looks for the sources
+          # whose paths it strips from the binaries.
           #
           # quickjs-jit-sys's build script copies its C sources out of the
           # read-only store, keeping their mode, then patches the copies in

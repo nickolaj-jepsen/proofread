@@ -128,10 +128,9 @@ Registered packages:
   requests the host makes with them (the `TRANSPORT_RULE`). It links the HTTP
   client and must take its requests and responses from
   `proofread-forge-protocol` (so the edge runs transport to protocol, never
-  back), but it may not reach any `gpui*` package other than its own HTTP client
-  `gpui-pre-reqwest` (which the rule's `allowed` list exempts from the `gpui*`
-  family), the shell, the script runtime, Git, the extension host or the
-  window: the code that holds a token can neither run a script nor draw.
+  back), but it may not reach any `gpui*` package, the shell, the script
+  runtime, Git, the extension host or the window: the code that holds a token
+  can neither run a script nor draw.
 * `proofread-review` - the review contracts. They own review data, not the
   coverage record or the window: reaching `proofread-coverage` would rebuild
   the review model whenever coverage changed and would make the coverage edit
@@ -184,8 +183,8 @@ from fnmatch import fnmatchcase
 # the script runtime, Git objects or an HTTP client was pulled into a layer that
 # must not have it. A URL or HTTP parser is fine (`url`, `http`, `httparse`);
 # these are the adapters and their real published names. GPUI arrives under
-# several package names (`gpui-base`, `gpui-shell`, `gpui-kit`, `gpui-pre`,
-# `gpui-pre-http-client`, `gpui-pre-reqwest`), so it and the script runtime are
+# several package names (`gpui`, `gpui_platform`, `gpui_http_client`,
+# `gpui-base`, `gpui-shell`, `gpui-kit`), so it and the script runtime are
 # matched as families to cover the alternatives as they are added.
 HEAVY_PACKAGES = frozenset(
     {
@@ -313,12 +312,11 @@ FINDINGS_RULE = {
 }
 
 # The forge transport holds the account tokens and makes the host's requests
-# with them. Its HTTP client is published beside GPUI as `gpui-pre-reqwest`,
-# whose own closure reaches no other `gpui*` package; so the whole `gpui*`
-# family (the drawing and platform packages, the Kit and its components) is
-# forbidden except that one name, which the rule `allowed` list exempts. The
-# script runtime is forbidden by the shell and the `quickjs*` family. Neither the
-# extension host that runs plugins nor the window may be reached, nor Git.
+# with them. Its HTTP client is `reqwest`, whose closure reaches no `gpui*`
+# package; so the whole `gpui*` family (the drawing and platform packages, the
+# Kit and its components) is forbidden. The script runtime is forbidden by the
+# shell and the `quickjs*` family. Neither the extension host that runs plugins
+# nor the window may be reached, nor Git.
 TRANSPORT_RULE = {
     "forbidden": frozenset(
         {
@@ -331,7 +329,6 @@ TRANSPORT_RULE = {
         }
     )
     | WINDOW_COMPOSITION,
-    "allowed": frozenset({"gpui-pre-reqwest"}),
     "required": frozenset({"proofread-forge-protocol"}),
 }
 
@@ -583,21 +580,13 @@ def closure(graph: Graph, start: str) -> frozenset[str]:
 
 
 def forbidden_labels(
-    graph: Graph,
-    patterns: frozenset[str],
-    reached: frozenset[str],
-    allowed: frozenset[str] = frozenset(),
+    graph: Graph, patterns: frozenset[str], reached: frozenset[str]
 ) -> list[str]:
-    """Labels of reached packages whose real name matches a forbidden pattern.
-
-    A package named in `allowed` is exempt from the patterns: a rule uses it to
-    forbid a family but for one member it legitimately links.
-    """
+    """Labels of reached packages whose real name matches a forbidden pattern."""
     return sorted(
         graph.label(package_id)
         for package_id in reached
-        if graph.name(package_id) not in allowed
-        and any(fnmatchcase(graph.name(package_id), pattern) for pattern in patterns)
+        if any(fnmatchcase(graph.name(package_id), pattern) for pattern in patterns)
     )
 
 
@@ -670,8 +659,7 @@ def violations(
         for start in starts:
             reached = closure(graph, start)
             patterns = rule.get("forbidden", frozenset())
-            allowed = rule.get("allowed", frozenset())
-            for label in forbidden_labels(graph, patterns, reached, allowed):
+            for label in forbidden_labels(graph, patterns, reached):
                 problems.append(f"{package}: normal dependency on {label}")
             for name, targets in required.items():
                 if targets and not any(target in reached for target in targets):
@@ -847,8 +835,8 @@ def self_test() -> list[str]:
                 "tool": [
                     ("foundation", None),
                     ("gpui-base", None),
-                    ("gpui-pre-http-client", None),
-                    ("gpui-pre-reqwest", None),
+                    ("gpui_http_client", None),
+                    ("gpui_platform", None),
                     ("quickjs-jit", None),
                     ("quickjs-jit-core", None),
                     ("libgit2-sys", None),
@@ -858,8 +846,8 @@ def self_test() -> list[str]:
                 ],
                 "foundation": [],
                 "gpui-base": [],
-                "gpui-pre-http-client": [],
-                "gpui-pre-reqwest": [],
+                "gpui_http_client": [],
+                "gpui_platform": [],
                 "quickjs-jit": [],
                 "quickjs-jit-core": [],
                 "libgit2-sys": [],
@@ -870,8 +858,8 @@ def self_test() -> list[str]:
         ),
         [
             "tool: normal dependency on gpui-base 0.1.0",
-            "tool: normal dependency on gpui-pre-http-client 0.1.0",
-            "tool: normal dependency on gpui-pre-reqwest 0.1.0",
+            "tool: normal dependency on gpui_http_client 0.1.0",
+            "tool: normal dependency on gpui_platform 0.1.0",
             "tool: normal dependency on quickjs-jit 0.1.0",
             "tool: normal dependency on quickjs-jit-core 0.1.0",
             "tool: normal dependency on libgit2-sys 0.1.0",
@@ -1221,7 +1209,6 @@ def self_test() -> list[str]:
         "proofread-theme",
         "proofread-ui-reader",
         "gpui-kit",
-        "gpui-pre-reqwest",
         "quickjs-jit",
         "git2",
         "reqwest",
@@ -1243,7 +1230,7 @@ def self_test() -> list[str]:
         path = {crate: [(middle or "proofread-forge-transport", None)]}
         if middle:
             path[middle] = [("proofread-forge-transport", None)]
-        path["proofread-forge-transport"] = [("gpui-pre-reqwest", None)]
+        path["proofread-forge-transport"] = [("reqwest", None)]
         found = token_edges(path)
         if not any(
             f"{crate}: normal dependency on proofread-forge-transport 0.1.0" in problem
@@ -1254,7 +1241,7 @@ def self_test() -> list[str]:
         found = token_edges(
             {
                 crate: [("proofread-forge-transport", None)],
-                "proofread-forge-transport": [("gpui-pre-reqwest", None)],
+                "proofread-forge-transport": [("reqwest", None)],
             }
         )
         if found:
@@ -1300,9 +1287,7 @@ def self_test() -> list[str]:
     # hosts plugins or reads Git; `TRANSPORT_RULE` is not in the UI loop above,
     # so each family is planted here.
     real_rule("proofread-forge-transport", RULES["proofread-forge-transport"], None, "none")
-    real_rule(
-        "proofread-forge-transport", RULES["proofread-forge-transport"], "gpui-pre-reqwest", "none"
-    )
+    real_rule("proofread-forge-transport", RULES["proofread-forge-transport"], "reqwest", "none")
     for name in (
         "gpui",
         "gpui-base",
@@ -1310,14 +1295,13 @@ def self_test() -> list[str]:
         "gpui-fast",
         "gpui-fps",
         "gpui-kit",
-        "gpui-pre",
-        "gpui-pre-http-client",
-        "gpui-pre-linux",
-        "gpui-pre-platform",
-        "gpui-pre-refineable",
-        "gpui-pre-util",
-        "gpui-pre-wgpu",
         "gpui-shell",
+        "gpui_http_client",
+        "gpui_platform",
+        "gpui_platform_linux",
+        "gpui_refineable",
+        "gpui_renderer_wgpu",
+        "gpui_util",
         "quickjs-jit",
         "quickjs-jit-runtime",
         "git2",
@@ -1331,8 +1315,8 @@ def self_test() -> list[str]:
         "proofread-forge-transport without the forge protocol",
         metadata_for(
             {
-                "proofread-forge-transport": [("gpui-pre-reqwest", None)],
-                "gpui-pre-reqwest": [],
+                "proofread-forge-transport": [("reqwest", None)],
+                "reqwest": [],
                 "proofread-forge-protocol": [],
             }
         ),

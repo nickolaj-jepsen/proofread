@@ -11,7 +11,7 @@ license.workspace = true
 # The host makes a forge provider's requests here so the account token never
 # reaches a plugin. This is the HTTP client gpui-shell already links for its own
 # `fetch`, with the same features, so it adds no new crate to the build.
-reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 # The requests performed and the responses handed back.
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
 
