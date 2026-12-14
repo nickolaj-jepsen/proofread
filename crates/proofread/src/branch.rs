@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
+    clipboard::Clipboard,
     popover::Popover,
 };
 use gpui_kit::{AnyElement, base::Selectable as _};
@@ -565,18 +566,12 @@ pub(crate) fn comparison_menu(
                         }),
                 }
             };
-            let copy = {
-                let ids = ids.clone();
-                Button::new("proofread-branch-copy-ids")
-                    .small()
-                    .ghost()
-                    .label("Copy ids")
-                    .accessibility_label("Copy the full revision ids")
-                    .tooltip("Copy the full target, feature and merge base ids")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(ids.clone()));
-                    })
-            };
+            let copy = Clipboard::new("proofread-branch-copy-ids")
+                .small()
+                .label("Copy ids")
+                .accessibility_label("Copy the full revision ids")
+                .tooltip("Copy the full target, feature and merge base ids")
+                .value(ids.clone());
             div()
                 .id("proofread-branch-comparison-details")
                 .role(Role::Group)

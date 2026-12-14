@@ -287,20 +287,15 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
                             .child(full),
                     )
                     .child(
-                        Button::new(format!("proofread-pr-commit-copy/{id}"))
-                            .xsmall()
-                            .ghost()
-                            .flex_shrink_0()
-                            .label("Copy id")
-                            .accessibility_label(format!(
-                                "Copy the full id of commit {}",
-                                commit.short_id()
-                            ))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    copy_id.clone(),
-                                ));
-                            })),
+                        div().flex_shrink_0().child(
+                            Clipboard::new(format!("proofread-pr-commit-copy/{id}"))
+                                .label("Copy id")
+                                .accessibility_label(format!(
+                                    "Copy the full id of commit {}",
+                                    commit.short_id()
+                                ))
+                                .value(copy_id),
+                        ),
                     ),
             )
             .child(

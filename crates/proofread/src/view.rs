@@ -17,6 +17,7 @@ use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
+    clipboard::Clipboard,
     command::{Command, CommandGroup, CommandItem, CommandState},
     dialog::{Dialog, DialogEntrance},
     empty::{
@@ -539,9 +540,6 @@ pub struct Proofread {
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
-    /// The commit whose id the reviewer last copied from its header, so the
-    /// header says so only while that commit is the one shown.
-    copied_commit: Option<String>,
     /// The file whose history is in scope, with the answer read so far.
     ///
     /// `None` is the ordinary history: the repository's own commits. `Some`
@@ -884,7 +882,6 @@ impl Proofread {
             history_notice: None,
             eye_note: None,
             local_description: None,
-            copied_commit: None,
             local_outcome: None,
             remote_sides: remote_sides::RemoteSides::default(),
             observed_repository: None,
@@ -2880,13 +2877,6 @@ impl Proofread {
             return None;
         }
         Some(self.resolve_baseline(&outcome.base))
-    }
-
-    /// Copy a commit's whole id and remember that this commit's was copied.
-    fn copy_commit_id(&mut self, id: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(id.to_owned()));
-        self.copied_commit = Some(id.to_owned());
-        cx.notify();
     }
 
     /// What the band should say about the selected commit's comparison.
@@ -5615,7 +5605,6 @@ impl Proofread {
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
                 let totals = self.detail.read(cx).change_totals();
-                let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
                 let continues = self.continuing_review(cx).is_some()
                     && !self.menu_default_is_the_continued_review(cx);
                 let commit = description.metadata().id();
@@ -5626,7 +5615,6 @@ impl Proofread {
                     &state,
                     totals,
                     CommitCommands {
-                        copied,
                         continues,
                         review,
                         hidden_in,
@@ -6506,8 +6494,6 @@ fn render_empty_body_with(
 
 /// What the commit band's first row offers besides the commit's identity.
 struct CommitCommands {
-    /// Whether this commit's id was just copied.
-    copied: bool,
     /// Whether "Continue review" leads into a review in progress.
     continues: bool,
     /// The Review menu's button.
@@ -6535,7 +6521,6 @@ fn render_commit_metadata(
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let CommitCommands {
-        copied,
         continues,
         review,
         hidden_in,
@@ -6622,30 +6607,21 @@ fn render_commit_metadata(
                         .child(metadata.short_id().to_owned()),
                 )
                 .child(
-                    Button::new("proofread-commit-copy")
-                        .small()
-                        .ghost()
+                    // The Kit's button says a copy was made, for a moment, on
+                    // itself. It remembers that by its place among the
+                    // elements, so the commit's id is part of that place:
+                    // another commit's header starts with nothing copied.
+                    div()
+                        .id(format!("proofread-commit-copy-of/{copy_id}"))
                         .flex_shrink_0()
-                        .icon(IconName::Copy)
-                        .accessibility_label("Copy the commit id")
-                        .tooltip("Copy the full commit id")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.copy_commit_id(&copy_id, cx);
-                        })),
+                        .child(
+                            Clipboard::new("proofread-commit-copy")
+                                .small()
+                                .accessibility_label("Copy the commit id")
+                                .tooltip("Copy the full commit id")
+                                .value(copy_id),
+                        ),
                 )
-                .when(copied, |this| {
-                    this.child(
-                        div()
-                            .id("proofread-commit-copied")
-                            .role(Role::Status)
-                            .test_support()
-                            .flex_shrink_0()
-                            .aria_label("Copied the commit id")
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.muted_foreground)
-                            .child("Copied"),
-                    )
-                })
                 // The commit's own commands, at the row's end: the reviews it
                 // can start and, on a branch with a review in progress, the
                 // way back into that review.

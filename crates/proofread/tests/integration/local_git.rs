@@ -4380,7 +4380,7 @@ fn each_pill_is_painted_in_its_own_ref_colour(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppContext) {
+fn the_commit_header_copies_the_full_id(cx: &mut TestAppContext) {
     let (fixture, commits) = history_fixture();
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -4401,10 +4401,6 @@ fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppC
             Some(&full[..7]),
             "the header names the short id"
         );
-        assert!(
-            window.try_find("proofread-commit-copied").is_none(),
-            "nothing is said to be copied before it is"
-        );
         let copy = window.find("proofread-commit-copy");
         assert_eq!(copy.label(), Some("Copy the commit id"));
         window.click("proofread-commit-copy", cx);
@@ -4416,14 +4412,9 @@ fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppC
         Some(full),
         "the whole id is copied, not the short one"
     );
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-commit-copied").label(),
-            Some("Copied the commit id")
-        );
-    })
-    .expect("the confirmation");
-    // Choosing another commit forgets that anything was copied.
+    // The button is the Kit's: it shows its own check mark for a moment, and
+    // every commit's header has its own, so another commit's starts unmarked.
+    // Its id is copied whole as well.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&commits.second)),
@@ -4434,10 +4425,16 @@ fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppC
     settle_until(cx, handle, |window, _| {
         window.find("proofread-commit-subject").label() == Some("Split the workspace")
     });
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-commit-copied").is_none());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-commit-copy", cx);
+        window.render_frame(cx);
     })
-    .expect("the other commit's header");
+    .expect("copy the other commit's id");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(commits.second.to_string()),
+        "the other commit's button copies its own id while the first one's mark still stands"
+    );
 }
 
 fn totals_of(window: &gpui_kit::Window) -> Option<String> {

@@ -316,15 +316,12 @@ pub(super) fn forge_review_details(
                 })),
         )
         .child(
-            Button::new("proofread-review-copy-ids")
+            Clipboard::new("proofread-review-copy-ids")
                 .small()
-                .ghost()
                 .label("Copy ids")
                 .accessibility_label("Copy the full revision ids")
                 .tooltip("Copy every revision with its whole id")
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(all.clone()));
-                })),
+                .value(all),
         )
         .into_any_element()
 }
