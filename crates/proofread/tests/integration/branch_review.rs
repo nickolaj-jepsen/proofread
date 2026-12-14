@@ -2769,6 +2769,46 @@ fn push_commit(
     id
 }
 
+/// Add a commit to `reference` on top of `parent` whose tree is the parent's
+/// without `file`: the file's change leaves the branch.
+fn push_without(
+    fixture: &Branched,
+    reference: &str,
+    parent: git2::Oid,
+    file: &str,
+    subject: &str,
+) -> git2::Oid {
+    let repository = &fixture.repository;
+    let signature = git2::Signature::new(
+        "Grace",
+        "grace@example.com",
+        &git2::Time::new(1_709_570_000, 0),
+    )
+    .expect("a signature");
+    let parent = repository.find_commit(parent).expect("a parent");
+    let parent_tree = parent.tree().expect("its tree");
+    let mut builder = repository.treebuilder(None).expect("a tree builder");
+    for entry in parent_tree.iter() {
+        let name = entry.name().expect("a name");
+        if name == file {
+            continue;
+        }
+        builder
+            .insert(name, entry.id(), entry.filemode())
+            .expect("an entry");
+    }
+    let tree = repository
+        .find_tree(builder.write().expect("a tree"))
+        .expect("the tree");
+    let id = repository
+        .commit(None, &signature, &signature, subject, &tree, &[&parent])
+        .expect("a commit");
+    repository
+        .reference(reference, id, true, "pushed")
+        .expect("move the ref");
+    id
+}
+
 fn open_branched_with_state(
     cx: &mut TestAppContext,
     fixture: &Branched,
@@ -2861,6 +2901,73 @@ fn restart_on_repository(
 fn scope_on(window: &gpui_kit::Window) -> Option<(bool, String)> {
     let new = window.try_find("proofread-review-scope/new")?;
     Some((new.checked() == Some(true), new.label()?.to_owned()))
+}
+
+/// *New since your last review* keeps telling the truth about the marks of the
+/// review it narrows: a marked file that no longer is a change of the branch is
+/// counted, even though only the new commits are shown.
+#[gpui_kit::test]
+fn a_scoped_update_names_a_marked_file_that_left_the_review(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/branch",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/branch", cx);
+    })
+    .expect("choose the whole branch");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some("topic into main")
+            && window.try_find("proofread-file-reviewed/t2.txt").is_some()
+    });
+    // Mark the tip's own file reviewed.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-file-reviewed/t2.txt", cx);
+        window.render_frame(cx);
+    })
+    .expect("mark t2.txt reviewed");
+    cx.run_until_parked();
+    back_to_repository(cx, handle);
+
+    // A later commit gives the branch back the tree it had before that file:
+    // the review no longer changes it at all.
+    let t3 = push_without(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t2.txt",
+        "Drop two",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t3);
+    let cx = &mut restarted;
+    open_menu_listing(cx, handle, &t3, "Drop two", "proofread-review-preset/since");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/since", cx);
+    })
+    .expect("choose New since your last review");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            scope_on(window).map(|(on, _)| on),
+            Some(true),
+            "the update ran as New since, and stayed scoped"
+        );
+        let text = label_of(window, "proofread-update-summary").expect("the update summary");
+        assert!(
+            text.contains("1 file you had reviewed is no longer in the review"),
+            "the mark that left the review is counted while scoped: {text}"
+        );
+    })
+    .expect("the departed mark is counted");
 }
 
 /// *New since your last review* updates the branch's own review to the tip and

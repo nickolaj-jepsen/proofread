@@ -16,13 +16,12 @@ use gpui_kit::SharedString;
 use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_extensions::{ForgeUpdate, RevisionCheck};
 use proofread_git::{BranchRequest, TipMove};
-use proofread_review::ComparisonContext;
 use proofread_workspace_store::SavedSince;
 
+use super::revision_read::{RevisionRead, ShowRead};
 use super::*;
 use crate::local_git::LocalGitEvent;
-use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, plan_update};
-use proofread_ui_reader::detail::DetailPosition;
+use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress};
 use proofread_ui_reader::presentation::ComparisonPresentation;
 
 /// How often the workspace looks at the branches of the review on screen.
@@ -392,31 +391,12 @@ impl Proofread {
         let comparison = review.comparison().clone();
         // The update compares the review's own comparison, whatever scope is
         // shown.
-        let (old, place) = {
-            let detail = self.detail.read(cx);
-            let own = self
-                .review
-                .branch
-                .as_ref()
-                .and_then(|branch| branch.own_comparison())
-                .map(|own| own.comparison().clone());
-            (own, detail.position())
-        };
-        let plan = {
-            let place = place
-                .as_ref()
-                .and_then(|place| Some((place.file()?, place.path()?, place.change())));
-            plan_update(old.as_ref(), place, &comparison)
-        };
-        let covered_left = self.covered_files_leaving(&comparison, cx);
-        let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
-        self.review
-            .findings
-            .carry_forward(&comparison, &against, self.is_forge_review());
-        let mut notes = plan.notes.clone();
-        notes.extend(crate::findings::released_words(
-            self.review.findings.released_by_update(),
-        ));
+        let earlier = self
+            .review
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.own_comparison())
+            .map(|own| own.comparison().clone());
 
         let mut next = BranchReview::preparing(request.clone(), since);
         let scoped = next.scoped();
@@ -426,46 +406,29 @@ impl Proofread {
             next.ready(review);
         }
         let shown_id = next.shown_request().comparison_id();
-        self.review.branch = Some(next);
-        self.selected = Some(shown_id.clone());
-        self.review.pending_update = None;
-        self.review.revisions.updated(Applied {
-            roles: ("target", "feature"),
-            from,
-            to: (
-                request.base().id().to_owned(),
-                request.head().id().to_owned(),
-            ),
-            changed: plan.changed.clone(),
-            left: plan.left,
-            covered_left,
-            notes,
-        });
-        let landing = plan
-            .landing
-            .map(|(file, path, change)| DetailPosition::restored(Some(file), Some(path), change));
-        let changed = plan.changed;
-        self.detail.update(cx, |detail, cx| {
-            if scoped {
-                // The scope's comparison is read next and shown when it lands.
-                detail.begin_comparison(&shown_id, cx);
-            } else {
-                if let Some(landing) = landing {
-                    detail.land_next_on(landing);
-                }
-                detail.carry_visit_into(&comparison);
-                detail.show_prepared(&comparison, presentation, cx);
-            }
-            detail.set_updated_paths(changed, cx);
-        });
-        if scoped {
-            self.read_branch(cx);
-        }
-        // The updated comparison is what the reader now holds: marks, threads
-        // and the draft follow its new pins in this turn.
-        self.project_destination(cx);
-        self.note_review(cx);
-        cx.notify();
+        let show = if scoped {
+            ShowRead::Scope(shown_id)
+        } else {
+            ShowRead::Prepared(presentation)
+        };
+        self.apply_revision_read(
+            RevisionRead {
+                earlier,
+                comparison,
+                roles: ("target", "feature"),
+                from,
+                to: (
+                    request.base().id().to_owned(),
+                    request.head().id().to_owned(),
+                ),
+                notes: Vec::new(),
+                show,
+            },
+            // Installed once the review that was on screen has answered for
+            // its marks and findings, and before the reader takes the new one.
+            |this, _| this.review.branch = Some(next),
+            cx,
+        );
     }
 
     /// What the header says about revisions: the announcement, the quiet
@@ -527,7 +490,7 @@ impl Proofread {
 
     /// How many files the reviewer had covered that the comparison on screen
     /// does not have once `next` replaces it.
-    fn covered_files_leaving(
+    pub(super) fn covered_files_leaving(
         &mut self,
         next: &proofread_review::Comparison,
         cx: &mut Context<Self>,
@@ -948,6 +911,8 @@ impl Proofread {
 
     /// Replace the pull request on screen with the newer one, in one step.
     fn apply_forge_update(&mut self, cx: &mut Context<Self>) {
+        // The forge can only apply a staged review through its own host, so
+        // the adapter keeps the staging; the rest of the update is shared.
         let Some(staged) = self.extensions.read(cx).forge_staged_reviews() else {
             return;
         };
@@ -975,25 +940,8 @@ impl Proofread {
         let Some(from) = self.forge_pins(cx) else {
             return;
         };
-        let (old, place) = {
-            let detail = self.detail.read(cx);
-            (detail.comparison().cloned(), detail.position())
-        };
-        let plan = {
-            let place = place
-                .as_ref()
-                .and_then(|place| Some((place.file()?, place.path()?, place.change())));
-            plan_update(old.as_ref(), place, &comparison)
-        };
-        let covered_left = self.covered_files_leaving(&comparison, cx);
-        let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
-        self.review
-            .findings
-            .carry_forward(&comparison, &against, self.is_forge_review());
-        let mut notes = plan.notes.clone();
-        notes.extend(crate::findings::released_words(
-            self.review.findings.released_by_update(),
-        ));
+        let earlier = self.detail.read(cx).comparison().cloned();
+        let mut notes = Vec::new();
         if !comparison.modes_known() {
             notes.push(
                 "File modes are not known for this review, so marks were carried on paths and \
@@ -1001,37 +949,25 @@ impl Proofread {
                     .to_owned(),
             );
         }
-        self.extensions.update(cx, |host, cx| {
-            host.apply_forge_update(cx);
-        });
-        self.selected = Some(comparison.id().clone());
-        self.review.leave_group();
-        self.review.pending_update = None;
-        self.review.revisions.updated(Applied {
-            roles: ("base", "head"),
-            from,
-            to: (base, head),
-            changed: plan.changed.clone(),
-            left: plan.left,
-            covered_left,
-            notes,
-        });
-        let landing = plan
-            .landing
-            .map(|(file, path, change)| DetailPosition::restored(Some(file), Some(path), change));
-        let changed = plan.changed;
-        self.detail.update(cx, |detail, cx| {
-            if let Some(landing) = landing {
-                detail.land_next_on(landing);
-            }
-            detail.carry_visit_into(&comparison);
-            detail.show(&comparison, cx);
-            detail.set_updated_paths(changed, cx);
-        });
-        // The updated comparison is what the reader now holds: marks, threads
-        // and the draft follow its new pins in this turn.
-        self.project_destination(cx);
-        self.note_review(cx);
-        cx.notify();
+        self.apply_revision_read(
+            RevisionRead {
+                earlier,
+                comparison,
+                roles: ("base", "head"),
+                from,
+                to: (base, head),
+                notes,
+                show: ShowRead::Staged,
+            },
+            // Counting departing marks can save the old place in the review
+            // index. Keep its old pins until that work is done.
+            |this, cx| {
+                this.extensions.update(cx, |host, cx| {
+                    host.apply_forge_update(cx);
+                });
+                this.review.leave_group();
+            },
+            cx,
+        );
     }
 }
