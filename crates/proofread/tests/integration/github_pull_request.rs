@@ -2314,6 +2314,15 @@ fn pushed_pull_request(head_sha: &'static str, base_sha: &'static str) -> PullRe
     pull
 }
 
+/// The pull request after a force-push rewrote the line a finding was
+/// written on: the same file, with none of the text it had.
+fn rewritten_pull_request(head_sha: &'static str) -> PullRequest {
+    let mut pull = pull_request();
+    pull.head_sha = head_sha;
+    pull.files[0].new = Some("fn zero() {}\nfn different() {}\n");
+    pull
+}
+
 /// The window's slow clock, run long enough that a pull request is looked at.
 fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..12 {
@@ -2457,6 +2466,50 @@ fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_err
     cx.update_window(handle, |_, window, _| {
         assert!(visible_label(window, "fn two_reader() {}"));
         assert!(window.try_find("proofread-detail-error").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_update_whose_line_is_gone_keeps_a_finding_as_it_was_rather_than_moving_it(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = reviewer_with_account(cx);
+    // A finding on the library's second line.
+    confirmation_for(cx, handle, REPLY);
+    press(cx, handle, "escape");
+    press(cx, handle, "escape");
+    press(cx, handle, "c");
+    type_text(cx, handle, "Why two readers?");
+    press(cx, handle, "ctrl-enter");
+    github.clear_received();
+
+    github.advance(rewritten_pull_request(NEWER_HEAD_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
+        .unwrap();
+    cx.update_window(handle, |_, window, _| {
+        let rows = support::finding_rows(window);
+        assert_eq!(rows.len(), 1, "one finding, kept: {rows:?}");
+        let row = &rows[0].1;
+        assert!(
+            row.contains("Why two readers?"),
+            "its words are kept: {row}"
+        );
+        assert!(
+            row.contains("not found in the updated review"),
+            "it is not silently moved to another line: {row}"
+        );
+        assert!(
+            !row.contains("fn zero() {") && !row.contains("fn different() {"),
+            "it inherits no confidence from the rewritten line: {row}"
+        );
     })
     .unwrap();
 }
