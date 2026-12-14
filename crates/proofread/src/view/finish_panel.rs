@@ -157,6 +157,40 @@ pub(super) struct Editors {
     pub(super) handoff: HandoffPane,
 }
 
+/// What the panel is for right now: the form the reviewer writes, or the
+/// receipt of the review the forge accepted. Asked once, before anything that
+/// decides what the panel is, so a delayed verdict, tick, summary or history
+/// settlement cannot turn the receipt back into a form or the form into one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FinishWorkflow {
+    /// The form: a verdict, summary and ticks may change.
+    Composing,
+    /// The receipt: this review is finished. Only Done, Start another review
+    /// and the publication history act on it.
+    Sent(Box<SentReview>),
+    /// Exercise delayed intents without a live forge. Receipt rendering and
+    /// history use an accepted review in the submission integration tests.
+    #[cfg(test)]
+    HeldReceipt,
+}
+
+impl FinishWorkflow {
+    /// Whether the reviewer is writing this review.
+    pub(super) fn is_composing(&self) -> bool {
+        matches!(self, Self::Composing)
+    }
+
+    /// The review the forge accepted, while its receipt is shown.
+    pub(super) fn sent(&self) -> Option<&SentReview> {
+        match self {
+            Self::Composing => None,
+            Self::Sent(sent) => Some(sent),
+            #[cfg(test)]
+            Self::HeldReceipt => None,
+        }
+    }
+}
+
 /// The Finish review panel: what it keeps between frames, and between being
 /// closed and opened again on the same review.
 pub(super) struct FinishPanel {
@@ -167,8 +201,10 @@ pub(super) struct FinishPanel {
     verdict: Option<Verdict>,
     /// Why the last attempt did not start, in words.
     problem: Option<String>,
-    /// The review GitHub last accepted from this window, with what it carried.
-    accepted: Option<SentReview>,
+    /// What the panel is for: its form, or the receipt of the review the forge
+    /// last accepted from this window. This is the one value asked before a
+    /// verdict, summary, tick or settlement changes anything.
+    workflow: FinishWorkflow,
     /// The scrolling body of the panel, so a command can bring the history
     /// section into view.
     scroll: ScrollHandle,
@@ -263,7 +299,7 @@ impl FinishPanel {
             destination: FinishDestination::default(),
             verdict: None,
             problem: None,
-            accepted: None,
+            workflow: FinishWorkflow::Composing,
             scroll: ScrollHandle::default(),
             show_history: Cell::new(false),
             record_problem: None,
@@ -297,7 +333,17 @@ impl FinishPanel {
     }
 
     pub(super) fn accepted(&self) -> Option<&SentReview> {
-        self.accepted.as_ref()
+        self.workflow.sent()
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_receipt_for_test(&mut self) {
+        self.workflow = FinishWorkflow::HeldReceipt;
+    }
+
+    /// What the panel is for right now.
+    pub(super) fn workflow(&self) -> &FinishWorkflow {
+        &self.workflow
     }
 
     pub(super) fn typing_pending(&self) -> bool {
@@ -327,7 +373,7 @@ impl FinishPanel {
             gpui_kit::Pixels::ZERO,
         ));
         self.show_history.set(false);
-        self.accepted = None;
+        self.workflow = FinishWorkflow::Composing;
         self.record_problem = None;
         self.problem = None;
         self.raw_open = false;
@@ -390,9 +436,9 @@ impl FinishPanel {
         self.show_history.set(true);
     }
 
-    /// What is ticked changed: what was prepared or accepted is no longer it.
+    /// What is ticked changed: what was prepared is no longer it. The workflow
+    /// is untouched: only accepting a review or starting another changes it.
     pub(super) fn selection_changed(&mut self) {
-        self.accepted = None;
         self.raw_open = false;
         self.hold = false;
     }
@@ -404,6 +450,9 @@ impl FinishPanel {
         verdict: Verdict,
         refusal: Option<String>,
     ) -> Option<Verdict> {
+        if !self.workflow.is_composing() {
+            return None;
+        }
         if let Some(refusal) = refusal {
             self.problem = Some(refusal);
             return None;
@@ -411,7 +460,6 @@ impl FinishPanel {
         self.verdict = Some(verdict);
         self.problem = None;
         self.hold = false;
-        self.accepted = None;
         self.raw_open = false;
         Some(verdict)
     }
@@ -459,7 +507,7 @@ impl FinishPanel {
         self.problem = None;
         self.typing_pending = false;
         self.raw_open = false;
-        self.accepted = Some(sent);
+        self.workflow = FinishWorkflow::Sent(Box::new(sent));
         // The receipt heads the finished panel: show it, wherever the reviewer
         // had scrolled to while they decided.
         self.scroll.set_offset(gpui_kit::point(
@@ -471,7 +519,7 @@ impl FinishPanel {
     /// Another review is started after this one was sent: the finished state is
     /// cleared, and nothing is chosen for the reviewer, who decides afresh.
     pub(super) fn start_another(&mut self) {
-        self.accepted = None;
+        self.workflow = FinishWorkflow::Composing;
         self.record_problem = None;
         self.problem = None;
         self.raw_open = false;
@@ -490,10 +538,10 @@ impl FinishPanel {
     }
 
     /// The reviewer settled a record: what is prepared no longer matches what
-    /// is decided.
+    /// is decided. The workflow is untouched: an older record being settled
+    /// cannot turn an active receipt back into a form.
     pub(super) fn settled(&mut self) {
         self.hold = false;
-        self.accepted = None;
     }
 
     /// Why the accepted review could not be written down.

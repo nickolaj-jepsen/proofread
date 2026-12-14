@@ -135,6 +135,11 @@ impl Proofread {
             FinishEvent::Connect => self.connect_from_submission(window, cx),
             FinishEvent::Verdict(verdict) => self.choose_verdict(verdict, cx),
             FinishEvent::Summary(typed) => {
+                // A summary event can arrive after the forge accepted the
+                // review: the receipt is not a form, so it changes no draft.
+                if !self.review.finish.read(cx).workflow().is_composing() {
+                    return;
+                }
                 let kept = self.review.findings.set_summary(&typed).is_ok();
                 self.review
                     .finish
@@ -205,8 +210,12 @@ impl Proofread {
                          selected as they were.",
                     );
                 }
-                // What is prepared no longer matches what is decided.
-                self.review.finish.update(cx, |panel, _| panel.settled());
+                // What is prepared no longer matches what is decided. An
+                // active receipt is not a form, so settling an older record
+                // leaves it as it is.
+                if self.review.finish.read(cx).workflow().is_composing() {
+                    self.review.finish.update(cx, |panel, _| panel.settled());
+                }
                 self.push_findings(cx);
             }
             Err(why) => self.review.findings.say(why),
@@ -232,6 +241,9 @@ impl Proofread {
 
     /// A tick in the panel: leave the finding out of the review, or put it back.
     fn toggle_tick(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if !self.review.finish.read(cx).workflow().is_composing() {
+            return;
+        }
         let result = match self.review.findings.inclusion(Destination::Forge, id) {
             Some(Inclusion::In) => self.review.findings.leave_out(Destination::Forge, id),
             Some(Inclusion::LeftOut) => self.review.findings.put_in(Destination::Forge, id),
@@ -248,6 +260,9 @@ impl Proofread {
     /// "Send again…": put a finding GitHub already has back into the review, on
     /// purpose. The row then carries the warning that this posts a second copy.
     fn send_again(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if !self.review.finish.read(cx).workflow().is_composing() {
+            return;
+        }
         if matches!(
             self.review.findings.inclusion(Destination::Forge, id),
             Some(Inclusion::Delivered(_) | Inclusion::LeftOut)
@@ -368,7 +383,7 @@ impl Proofread {
         let panel = self.review.finish.read(cx);
         if !panel.is_open()
             || panel.destination() != FinishDestination::GitHub
-            || panel.accepted().is_some()
+            || !panel.workflow().is_composing()
             || self.sending(cx)
         {
             return;
@@ -468,6 +483,7 @@ impl Proofread {
         let panel = self.review.finish.read(cx);
         panel.is_open()
             && panel.destination() == FinishDestination::GitHub
+            && panel.workflow().is_composing()
             && !panel.typing_pending()
             && !panel.hold()
             && !self.sending(cx)
@@ -490,7 +506,10 @@ impl Proofread {
 
     /// Ask the provider to prepare the review the panel describes now.
     pub(super) fn prepare_finish(&mut self, cx: &mut Context<Self>) {
-        if !self.finish_is_open(cx) || self.sending(cx) {
+        if !self.finish_is_open(cx)
+            || !self.review.finish.read(cx).workflow().is_composing()
+            || self.sending(cx)
+        {
             return;
         }
         let Ok(submission) = self.plan_submission(cx) else {
@@ -565,8 +584,11 @@ impl Proofread {
     }
 
     /// Prepare the request again by hand, after it failed or the pull request
-    /// moved and was updated.
+    /// moved and was updated. A delayed request on the receipt changes nothing.
     fn prepare_again(&mut self, cx: &mut Context<Self>) {
+        if !self.review.finish.read(cx).workflow().is_composing() {
+            return;
+        }
         self.review.submission.requested = None;
         self.review
             .finish
@@ -666,7 +688,10 @@ impl Proofread {
     /// The reviewer sent: the host reads the head once more and, if the pull
     /// request has not moved, sends the review once.
     pub(super) fn send_review(&mut self, cx: &mut Context<Self>) {
-        if !self.finish_is_open(cx) || self.send_blocker(cx).is_some() {
+        if !self.finish_is_open(cx)
+            || !self.review.finish.read(cx).workflow().is_composing()
+            || self.send_blocker(cx).is_some()
+        {
             return;
         }
         self.extensions
@@ -677,6 +702,10 @@ impl Proofread {
     /// with nothing chosen for the reviewer, and the host prepares what they
     /// decide next. Nothing is sent until they choose and confirm again.
     fn start_another_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Only the receipt offers this: a delayed click in the form is not one.
+        if self.review.finish.read(cx).workflow().is_composing() {
+            return;
+        }
         self.review.submission.requested = None;
         self.review.submission.in_flight = None;
         self.review.submission.attempt = None;
@@ -760,9 +789,12 @@ impl Proofread {
         if !self.finish_is_open(cx) {
             return Some("Open Finish review first.".to_owned());
         }
-        self.review.finish.read(cx).accepted().is_some().then(|| {
-            "This review was sent. Start another review to choose a new verdict.".to_owned()
-        })
+        if !self.review.finish.read(cx).workflow().is_composing() {
+            return Some(
+                "This review was sent. Start another review to choose a new verdict.".to_owned(),
+            );
+        }
+        None
     }
 
     /// Why the review cannot be sent by key now, for the palette.
@@ -1242,5 +1274,282 @@ impl Proofread {
             stage,
             handoff,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future as _;
+    use std::task::{Context as PollContext, Poll, Waker};
+
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use proofread_comparison::{ComparisonId, SnapshotId};
+    use proofread_extensions::ExtensionSources;
+    use proofread_review::{
+        ComparisonContext, Destination, FindingId, FindingTarget, Inclusion, ReviewId, ReviewKey,
+        ReviewSourceId, Verdict,
+    };
+
+    use super::*;
+
+    /// The production window on empty extension sources, with the temporary
+    /// directories it reads from kept alive for the whole test.
+    fn open_window(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<Proofread>) {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(directory.path().join("plugins")).expect("a plugin directory");
+        std::fs::create_dir_all(directory.path().join("data")).expect("a data directory");
+        let sources = ExtensionSources::at(
+            directory.path().join("plugins"),
+            directory.path().join("data"),
+        );
+        cx.update(crate::init);
+        let opening = cx.update(|cx| crate::open_without_state_directory(sources, cx));
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let (handle, view) = match opening
+            .as_mut()
+            .poll(&mut PollContext::from_waker(Waker::noop()))
+        {
+            Poll::Ready(opened) => opened.expect("the Proofread window opens"),
+            Poll::Pending => panic!("the Proofread window did not open"),
+        };
+        (directory, handle, view)
+    }
+
+    fn dispatch(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        view: &Entity<Proofread>,
+        event: FinishEvent,
+    ) {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| view.apply_finish_event(event, window, cx));
+        })
+        .expect("the Proofread window");
+    }
+
+    /// A draft with one finding, so a tick or "Send again" has something to
+    /// change if a handler lets it.
+    fn seed(cx: &mut TestAppContext, view: &Entity<Proofread>) -> FindingId {
+        cx.update(|cx| {
+            view.update(cx, |view, _| {
+                view.review.findings.follow(Some(ReviewScope {
+                    key: ReviewKey::new(ReviewSourceId::new("test"), ReviewId::new("review")),
+                    base_revision: "base".to_owned(),
+                    head_revision: "head".to_owned(),
+                }));
+                let against = ComparisonContext::restore(
+                    ComparisonId::new("comparison"),
+                    SnapshotId::new("original"),
+                    SnapshotId::new("modified"),
+                    "base",
+                    "head",
+                );
+                let finding = view
+                    .review
+                    .findings
+                    .add("one finding", against, FindingTarget::Comparison)
+                    .expect("a finding on the whole comparison");
+                view.review
+                    .findings
+                    .set_summary("the first summary")
+                    .expect("a summary");
+                view.review.findings.set_verdict(Some(Verdict::Comment));
+                finding
+            })
+        })
+    }
+
+    /// A receipt is not a form: intents a frame queued before the forge
+    /// accepted the review are not applied when they arrive after it. The same
+    /// intents are applied while the reviewer is writing, so the test cannot
+    /// pass by never reaching the handlers.
+    #[gpui_kit::test]
+    fn a_delayed_edit_changes_nothing_while_the_receipt_is_shown(cx: &mut TestAppContext) {
+        let (_directory, handle, view) = open_window(cx);
+        let finding = seed(cx, &view);
+
+        // The panel is open on the form, and the request it would send is the
+        // one the receipt will supersede.
+        let plan = cx
+            .update_window(handle, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    let summary = view
+                        .review
+                        .findings
+                        .draft()
+                        .map(|draft| draft.summary(Destination::Forge).to_owned())
+                        .expect("an open draft");
+                    view.review.finish.update(cx, |panel, cx| {
+                        panel.open(summary, String::new(), window, cx);
+                        panel.choose_verdict(Verdict::Comment, None);
+                    });
+                    // A "Send again" or a tick would change this finding.
+                    view.review
+                        .findings
+                        .leave_out(Destination::Forge, &finding)
+                        .expect("a finding to leave out");
+                    let plan = view.plan_submission(cx).expect("the form plans a review");
+                    view.review.submission.requested = Some(plan.clone());
+                    plan
+                })
+            })
+            .expect("the Proofread window");
+
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                // Hold the receipt's edit policy while the delayed events arrive.
+                view.review
+                    .finish
+                    .update(cx, |panel, _| panel.hold_receipt_for_test());
+            })
+        });
+
+        for event in [
+            FinishEvent::Summary("a delayed summary".to_owned()),
+            FinishEvent::Tick(finding.clone()),
+            FinishEvent::SendAgain(finding.clone()),
+            FinishEvent::PrepareAgain,
+        ] {
+            dispatch(cx, handle, &view, event);
+        }
+
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                let draft = view
+                    .review
+                    .findings
+                    .draft()
+                    .expect("the draft is still open");
+                assert_eq!(
+                    draft.summary(Destination::Forge),
+                    "the first summary",
+                    "a delayed summary does not change the draft"
+                );
+                assert_eq!(
+                    view.review.findings.inclusion(Destination::Forge, &finding),
+                    Some(Inclusion::LeftOut),
+                    "a delayed tick or Send again does not change the selection"
+                );
+                assert_eq!(
+                    view.review.submission.requested.as_ref(),
+                    Some(&plan),
+                    "a delayed Prepare again does not drop what is prepared"
+                );
+                assert!(
+                    !view.review.finish.read(cx).workflow().is_composing(),
+                    "the receipt is not turned back into a form"
+                );
+            })
+        });
+
+        // The handlers are real: the same intents do change the form while
+        // the reviewer is composing.
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.review
+                    .finish
+                    .update(cx, |panel, _| panel.start_another());
+            })
+        });
+        dispatch(
+            cx,
+            handle,
+            &view,
+            FinishEvent::Summary("the second summary".to_owned()),
+        );
+        dispatch(cx, handle, &view, FinishEvent::Tick(finding.clone()));
+        assert_eq!(
+            cx.update(|cx| view
+                .read(cx)
+                .review
+                .findings
+                .inclusion(Destination::Forge, &finding)),
+            Some(Inclusion::In),
+            "a tick in the form puts the finding back"
+        );
+        dispatch(cx, handle, &view, FinishEvent::SendAgain(finding.clone()));
+        assert_eq!(
+            cx.update(|cx| {
+                view.read(cx)
+                    .review
+                    .findings
+                    .draft()
+                    .unwrap()
+                    .summary(Destination::Forge)
+                    .to_owned()
+            }),
+            "the second summary",
+            "a summary in the form reaches the draft"
+        );
+
+        view.update(cx, |view, _| {
+            view.review.submission.requested = Some(plan.clone())
+        });
+        dispatch(cx, handle, &view, FinishEvent::PrepareAgain);
+        assert_eq!(
+            cx.update(|cx| view.read(cx).review.submission.requested.clone()),
+            None,
+            "Prepare again in the form drops the prepared request"
+        );
+    }
+
+    /// "Start another review" belongs to the receipt it ends: a delayed click
+    /// while the reviewer is writing does not clear their form.
+    #[gpui_kit::test]
+    fn start_another_applies_only_to_the_receipt(cx: &mut TestAppContext) {
+        let (_directory, handle, view) = open_window(cx);
+        seed(cx, &view);
+        let plan = cx
+            .update_window(handle, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    let summary = view
+                        .review
+                        .findings
+                        .draft()
+                        .map(|draft| draft.summary(Destination::Forge).to_owned())
+                        .expect("an open draft");
+                    view.review.finish.update(cx, |panel, cx| {
+                        panel.open(summary, String::new(), window, cx);
+                        panel.choose_verdict(Verdict::Comment, None);
+                    });
+                    let plan = view.plan_submission(cx).expect("the form plans a review");
+                    view.review.submission.requested = Some(plan.clone());
+                    plan
+                })
+            })
+            .expect("the Proofread window");
+        assert!(cx.update(|cx| view.read(cx).review.findings.draft().is_some()));
+
+        // While composing, the delayed click changes neither the prepared
+        // request nor the chosen verdict.
+        dispatch(cx, handle, &view, FinishEvent::StartAnother);
+        cx.update(|cx| {
+            let view = view.read(cx);
+            assert_eq!(view.review.submission.requested.as_ref(), Some(&plan));
+            assert_eq!(
+                view.review.finish.read(cx).verdict(),
+                Some(Verdict::Comment)
+            );
+            assert!(view.review.finish.read(cx).workflow().is_composing());
+        });
+
+        // The receipt offers it: there it starts a fresh form.
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.review
+                    .finish
+                    .update(cx, |panel, _| panel.hold_receipt_for_test());
+            })
+        });
+        dispatch(cx, handle, &view, FinishEvent::StartAnother);
+        cx.update(|cx| {
+            let view = view.read(cx);
+            assert_eq!(view.review.submission.requested, None);
+            assert_eq!(view.review.finish.read(cx).verdict(), None);
+            assert!(view.review.finish.read(cx).workflow().is_composing());
+        });
     }
 }
