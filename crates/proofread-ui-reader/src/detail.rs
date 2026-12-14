@@ -12,10 +12,10 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-    button::ButtonVariants as _, checkbox::Checkbox, diff::Diff, diff::DiffAnnotation,
-    diff::DiffEvent, diff::DiffFile, diff::DiffGutterMarker, diff::DiffLinePosition,
-    diff::DiffLineRange, diff::DiffSide, diff::DiffState, menu::DropdownMenu as _,
-    menu::PopupMenuItem, scroll::ScrollableElement as _,
+    button::ButtonVariants as _, button::Toggle, button::ToggleGroup, button::ToggleVariants as _,
+    checkbox::Checkbox, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
+    diff::DiffGutterMarker, diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide,
+    diff::DiffState, menu::DropdownMenu as _, menu::PopupMenuItem, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -2268,13 +2268,11 @@ impl ReviewDetail {
         cx: &App,
     ) -> impl IntoElement {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
-            let choose = choose.clone();
-            crate::chosen::chosen(
-                Button::new(id).small().label(label),
+            crate::chosen::option(
+                Toggle::new(id).label(label),
                 spec.second_chosen == second,
                 theme,
             )
-            .on_click(move |_, window, cx| choose(&second, window, cx))
         };
         // The boards draw no key cap beside a switch: its key is in its name
         // for assistive technology and in its tooltip.
@@ -2288,8 +2286,7 @@ impl ReviewDetail {
         };
         let first = option(spec.first, false);
         let second = option(spec.second, true);
-        div()
-            .id(spec.id)
+        crate::chosen::keeps_keyboard(div().id(spec.id))
             .role(Role::Group)
             .test_support()
             .aria_label(name)
@@ -2297,10 +2294,18 @@ impl ReviewDetail {
             .flex()
             .items_center()
             .child(
-                gpui_kit::component::button::ButtonGroup::new((spec.id, 1usize))
-                    .compact()
+                ToggleGroup::new((spec.id, 1usize))
+                    .segmented()
+                    .single()
+                    .outline()
+                    .small()
                     .child(first)
-                    .child(second),
+                    .child(second)
+                    .on_click(move |checks, window, cx| {
+                        if let Some(option) = crate::chosen::pressed(checks) {
+                            choose(&(option == 1), window, cx);
+                        }
+                    }),
             )
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(spec.tooltip)

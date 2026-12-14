@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     input::{Escape, IndentInline, OutdentInline, Textarea, TextareaState},
 };
 use gpui_kit::{
@@ -105,29 +105,34 @@ pub fn render(
 ) -> AnyElement {
     let theme = cx.theme();
     let scope_buttons = view.switch.as_ref().map(|switch| {
+        // An option is named by its words. That a draft waits there is its
+        // description and its tooltip.
         let segment =
             |id: &'static str, scope: Scope, label: String, available: bool, waiting: bool| {
-                let handlers = handlers.clone();
-                let name = if waiting {
-                    format!("{label}, a draft is waiting")
-                } else {
-                    label.clone()
-                };
-                crate::chosen::chosen(Button::new(id).xsmall(), switch.scope == scope, theme)
-                    .label(label)
-                    .accessibility_label(name)
+                crate::chosen::option(Toggle::new(id).label(label), switch.scope == scope, theme)
                     .disabled(!available)
-                    .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
+                    .when(waiting, |toggle| toggle.tooltip("A draft is waiting here"))
             };
+        let choose = handlers.scope.clone();
         let waits = |scope: Scope| view.waiting.contains(&scope);
-        div()
-            .id("proofread-composer-scope")
+        crate::chosen::keeps_keyboard(div().id("proofread-composer-scope"))
             .role(Role::Group)
             .test_support()
             .aria_label("What the finding is about")
             .child(
-                ButtonGroup::new("proofread-composer-scope-group")
-                    .compact()
+                ToggleGroup::new("proofread-composer-scope-group")
+                    .segmented()
+                    .single()
+                    .outline()
+                    .xsmall()
+                    .on_click(move |checks, window, cx| {
+                        let scopes = [Scope::Line, Scope::File, Scope::Change];
+                        if let Some(scope) =
+                            crate::chosen::pressed(checks).and_then(|at| scopes.get(at))
+                        {
+                            choose(*scope, window, cx);
+                        }
+                    })
                     .child(segment(
                         "proofread-composer-scope-line",
                         Scope::Line,

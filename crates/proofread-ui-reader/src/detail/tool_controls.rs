@@ -118,39 +118,43 @@ impl ReviewDetail {
             return None;
         }
         let theme = cx.theme();
-        let mut group =
-            gpui_kit::component::button::ButtonGroup::new("proofread-comparison-tools").compact();
-        group = group.child(
-            crate::chosen::chosen(
-                Button::new("proofread-comparison-tool-text")
-                    .small()
-                    .label("Text")
-                    .tooltip("Show the changes as text, with the built-in comparison tool"),
-                selected.is_none(),
-                theme,
-            )
-            .on_click(choose_tool(&self.plugin_intents, None)),
-        );
+        // The options in the order they are drawn: the built-in text tool
+        // (`None`), then each plugin's.
+        let mut offered = vec![None];
+        offered.extend(tools.iter().map(|tool| Some(tool.id.clone())));
+        let intents = std::rc::Rc::clone(&self.plugin_intents);
+        let mut group = ToggleGroup::new("proofread-comparison-tools")
+            .segmented()
+            .single()
+            .outline()
+            .small()
+            .on_click(move |checks, _, cx| {
+                if let Some(tool) = crate::chosen::pressed(checks).and_then(|at| offered.get(at)) {
+                    intents(PluginIntent::ToolSelected(tool.clone()), cx);
+                }
+            });
+        group = group.child(crate::chosen::option(
+            Toggle::new("proofread-comparison-tool-text")
+                .label("Text")
+                .tooltip("Show the changes as text, with the built-in comparison tool"),
+            selected.is_none(),
+            theme,
+        ));
         for tool in tools {
             let id = &tool.id;
-            group = group.child(
-                crate::chosen::chosen(
-                    Button::new(format!("proofread-comparison-tool/{id}"))
-                        .small()
-                        .label(tool.title.clone())
-                        .tooltip(format!(
-                            "Show the changes with the {} comparison tool",
-                            tool.title
-                        )),
-                    selected.as_deref() == Some(id.as_str()),
-                    theme,
-                )
-                .on_click(choose_tool(&self.plugin_intents, Some(id.clone()))),
-            );
+            group = group.child(crate::chosen::option(
+                Toggle::new(format!("proofread-comparison-tool/{id}"))
+                    .label(tool.title.clone())
+                    .tooltip(format!(
+                        "Show the changes with the {} comparison tool",
+                        tool.title
+                    )),
+                selected.as_deref() == Some(id.as_str()),
+                theme,
+            ));
         }
         Some(
-            div()
-                .id("proofread-comparison-tool-selector")
+            crate::chosen::keeps_keyboard(div().id("proofread-comparison-tool-selector"))
                 .role(Role::Group)
                 .test_support()
                 .aria_label("Show as")
@@ -158,17 +162,5 @@ impl ReviewDetail {
                 .child(group)
                 .into_any_element(),
         )
-    }
-}
-
-/// What pressing a tool in the chooser does: ask the workspace for that tool, a
-/// plugin's by its contribution id or the built-in text tool (`None`).
-fn choose_tool(
-    intents: &PluginIntents,
-    selected: Option<String>,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let intents = std::rc::Rc::clone(intents);
-    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-        intents(PluginIntent::ToolSelected(selected.clone()), cx)
     }
 }

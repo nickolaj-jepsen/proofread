@@ -27,7 +27,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     checkbox::Checkbox,
     input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
     kbd::Kbd,
@@ -553,23 +553,31 @@ impl FinishPanel {
         let destinations = !(destination == FinishDestination::Handoff
             && self.inputs.handoff.local
             && self.inputs.handoff.nothing_to_hand_off());
+        // A destination is named by its words and says for itself whether it
+        // is the chosen one; one that cannot be chosen is disabled, and its
+        // description points at the reason shown under the switch.
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
-            let on = destination == chosen;
             let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
-            proofread_ui_reader::chosen::chosen(Button::new(id).small(), on, &theme)
-                .disabled(unavailable)
-                .label(words.clone())
-                .accessibility_label(format!(
-                    "Destination: {words}, {}",
-                    if on {
-                        "chosen"
-                    } else if unavailable {
-                        "not available, the reason is shown below"
-                    } else {
-                        "not chosen"
-                    }
-                ))
-                .on_click(self.on(move || FinishEvent::Destination(chosen)))
+            proofread_ui_reader::chosen::option(
+                Toggle::new(id).label(words),
+                destination == chosen,
+                &theme,
+            )
+            .disabled(unavailable)
+            .when(unavailable, |toggle| {
+                toggle.tooltip("Not available: the reason is shown below")
+            })
+        };
+        let choose_destination = {
+            let intents = self.intents.clone();
+            move |checks: &Vec<bool>, window: &mut Window, cx: &mut App| {
+                let destinations = [FinishDestination::GitHub, FinishDestination::Handoff];
+                if let Some(chosen) =
+                    proofread_ui_reader::chosen::pressed(checks).and_then(|at| destinations.get(at))
+                {
+                    intents(FinishEvent::Destination(*chosen), window, cx);
+                }
+            }
         };
         Some(
             div()
@@ -624,25 +632,32 @@ impl FinishPanel {
                 )
                 .when(destinations, |panel| {
                     panel.child(
-                        div()
-                            .id("proofread-finish-destinations")
-                            .role(Role::Group)
-                            .test_support()
-                            .aria_label("Destination")
-                            .flex()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .child(choice(
-                                "proofread-finish-destination/github",
-                                format!("{provider} review"),
-                                FinishDestination::GitHub,
-                            ))
-                            .child(choice(
-                                "proofread-finish-destination/handoff",
-                                "Agent handoff".to_owned(),
-                                FinishDestination::Handoff,
-                            )),
+                        proofread_ui_reader::chosen::keeps_keyboard(
+                            div().id("proofread-finish-destinations"),
+                        )
+                        .role(Role::Group)
+                        .test_support()
+                        .aria_label("Destination")
+                        .flex()
+                        .px_3()
+                        .py_2()
+                        .child(
+                            ToggleGroup::new("proofread-finish-destination-switch")
+                                .single()
+                                .outline()
+                                .small()
+                                .child(choice(
+                                    "proofread-finish-destination/github",
+                                    format!("{provider} review"),
+                                    FinishDestination::GitHub,
+                                ))
+                                .child(choice(
+                                    "proofread-finish-destination/handoff",
+                                    "Agent handoff".to_owned(),
+                                    FinishDestination::Handoff,
+                                ))
+                                .on_click(choose_destination),
+                        ),
                     )
                 })
                 .children(

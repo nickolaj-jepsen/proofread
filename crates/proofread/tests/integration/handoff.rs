@@ -1889,11 +1889,11 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
         assert_eq!(github.disabled(), Some(true), "GitHub is shown, disabled");
         let why = label_of(window, "proofread-finish-destination-reason").unwrap();
         assert!(why.contains("no pull request"), "{why}");
-        assert!(
+        assert_eq!(
             window
                 .find("proofread-finish-destination/handoff")
-                .label()
-                .is_some_and(|label| label.ends_with("chosen")),
+                .checked(),
+            Some(true),
             "the handoff side is chosen"
         );
         assert!(window.try_find("proofread-finish-send").is_none());
