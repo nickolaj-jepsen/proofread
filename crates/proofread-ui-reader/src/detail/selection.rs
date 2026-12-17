@@ -118,6 +118,31 @@ impl ReviewDetail {
         self.reveal_selection(&pick, cx);
     }
 
+    /// Select the one line the reviewer clicked. It is on screen already, so
+    /// nothing scrolls.
+    ///
+    /// With `words` the click is the second or third of a run, which selected
+    /// the text under it. The line is still where a finding goes, but it is no
+    /// longer shown as selected: copying would take it in place of the words.
+    pub(super) fn click_line(
+        &mut self,
+        position: DiffLinePosition,
+        words: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let path = position.path().clone();
+        let (side, line) = (position.side(), position.line());
+        self.picked = Some(LinePick {
+            path: path.to_string(),
+            side: side_of(side),
+            line,
+        });
+        let range = (!words).then(|| DiffLineRange::new(path, side, line, line));
+        self.diff
+            .update(cx, |state, cx| state.set_selected_lines(range, cx));
+        cx.notify();
+    }
+
     /// Ask for the line to be on screen once the next frame has said whether it
     /// is.
     pub(super) fn reveal_selection(&mut self, pick: &LinePick, cx: &mut Context<Self>) {

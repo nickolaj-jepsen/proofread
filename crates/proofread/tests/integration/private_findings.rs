@@ -2298,6 +2298,85 @@ mod composer {
         });
     }
 
+    /// Press and let go `count` times on the code of the line reading `text`, as
+    /// one, two or three clicks in a row: past the add control that the line
+    /// shows over its start while the pointer is on it.
+    fn click_code(window: &mut Window, text: &str, count: usize, cx: &mut gpui_kit::App) {
+        use gpui_kit::InputEvent as _;
+        window.render_frame(cx);
+        let code = support::find_all_by_name(window, text)
+            .into_iter()
+            .find(|line| line.visible())
+            .unwrap_or_else(|| panic!("the line `{text}` is on screen"))
+            .bounds();
+        let position = gpui_kit::point(code.left() + gpui_kit::px(40.), code.center().y);
+        window.pointer_move(position, None, cx);
+        for click_count in 1..=count {
+            window.dispatch_event(
+                gpui_kit::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                gpui_kit::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn c_writes_on_the_line_whose_code_was_clicked(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        cx.update_window(handle, |_, window, cx| {
+            click_code(window, "fn five() {}", 1, cx);
+        })
+        .expect("click the code of a line");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 5 of src/lib.rs (modified side)"),
+            "a click on the code selects its line"
+        );
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-composer-line").as_deref(),
+                Some("The line says: fn five() {}"),
+                "and the finding is written there, not on the change's first line"
+            );
+        })
+        .expect("the composer names the clicked line");
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_on_a_word_selects_the_word_to_copy_not_its_line(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        cx.update_window(handle, |_, window, cx| {
+            click_code(window, "fn five() {}", 2, cx);
+            window.press("ctrl-c", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("five".to_owned())
+            );
+        })
+        .expect("double-click a word and copy it");
+    }
+
     #[gpui_kit::test]
     fn shift_c_writes_on_the_file_and_the_menu_writes_on_the_whole_change(cx: &mut TestAppContext) {
         let data = Data::new();

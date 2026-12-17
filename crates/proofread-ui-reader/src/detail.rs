@@ -3596,6 +3596,15 @@ impl ReviewDetail {
         if self.findings.is_none() {
             return diff;
         }
+        // A click on a line's code chooses the line, as a click on its number
+        // does, so `c` writes where the reviewer pointed. The Kit keeps a drag
+        // for itself: it selects text.
+        let choosing = detail.clone();
+        let diff = diff.on_line_click(move |position, click, _, cx| {
+            let position = position.clone();
+            let words = click.click_count() > 1;
+            choosing.update(cx, |this, cx| this.click_line(position, words, cx));
+        });
         diff.on_add_annotation(move |range, _, cx| {
             let pick = LinePick {
                 path: range.path().to_string(),
