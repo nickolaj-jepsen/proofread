@@ -1,25 +1,9 @@
-//! Moving the selected line from the keyboard.
-//!
-//! The diff component can only extend its own selection one way and cannot step
-//! onto a removed line or into the next file, so Proofread steps through its own
-//! list of a file's lines ([`crate::lines`]) and hands the diff the line it
-//! chose. The view scrolls only when the chosen line is not on screen: the line
-//! carries a marker that reports whether it was painted, and the step that left
-//! it off screen brings it to the top.
-
 use super::*;
 use crate::lines::{self, Spot};
 
-/// The identity of the marker on the end of the selection.
 pub(super) const CURSOR: &str = "proofread-cursor";
 
 impl ReviewDetail {
-    /// Move the selected line `delta` lines through the patch, or, with `extend`,
-    /// move the end of the selection and keep its start.
-    ///
-    /// With nothing selected the first line of the current change is selected.
-    /// A step past a file's last line enters the next file with a line to
-    /// select; extending stops at the end of the file it started in.
     pub fn move_selected_line(
         &mut self,
         delta: isize,
@@ -56,8 +40,6 @@ impl ReviewDetail {
         if extend {
             return;
         }
-        // Past the file's last (or before its first) line: the neighbouring
-        // file that has a line to select.
         let mut at = index;
         let entered = loop {
             let Some(neighbour) = self.listed_neighbour(at, delta > 0) else {
@@ -92,8 +74,6 @@ impl ReviewDetail {
         }
     }
 
-    /// Select `spot` in the file at `path`: alone, or as the new end of a run
-    /// that began where `run` began.
     fn select_spot(
         &mut self,
         path: String,
@@ -118,9 +98,6 @@ impl ReviewDetail {
         self.reveal_selection(&pick, cx);
     }
 
-    /// Select the one line the reviewer clicked. It is on screen already, so
-    /// nothing scrolls.
-    ///
     /// With `words` the click is the second or third of a run, which selected
     /// the text under it. The line is still where a finding goes, but it is no
     /// longer shown as selected: copying would take it in place of the words.
@@ -154,8 +131,6 @@ impl ReviewDetail {
         cx.notify();
     }
 
-    /// The marker on the end of the selected lines, which says in words what is
-    /// selected and reports whether its line was painted.
     pub(super) fn cursor_marker(&self, cx: &App) -> Option<DiffGutterMarker> {
         let range = self.diff.read(cx).selected_lines()?;
         let side = |side: DiffSide| {
@@ -201,9 +176,6 @@ impl ReviewDetail {
         )
     }
 
-    /// What the last frame said about the line asked for with
-    /// [`Self::reveal_selection`]: on screen, nothing to do; otherwise it goes to
-    /// the top of the view.
     pub(super) fn settle_reveal(&mut self, visible: Option<bool>, cx: &mut Context<Self>) {
         let Some(position) = self.reveal.take() else {
             return;
@@ -213,9 +185,6 @@ impl ReviewDetail {
         }
     }
 
-    /// Put the place a composer is about to open at where the reviewer can see
-    /// it. A file that is shown as its header (it is Reviewed) is opened for
-    /// it, and keeps its mark.
     pub fn make_room_for(&mut self, site: &Site, cx: &mut Context<Self>) {
         match site {
             Site::Line(pick) => {
@@ -232,8 +201,7 @@ impl ReviewDetail {
 
     /// The diff draws only the rows that are on screen, so a composer whose line
     /// scrolled away is not drawn, and the window lets go of the keyboard it
-    /// held. When it is drawn again with the same words, the keyboard goes back
-    /// into it, if that is where the reviewer had left it.
+    /// held.
     pub(super) fn keep_composer_focus(
         &mut self,
         drawn_now: bool,
@@ -245,7 +213,6 @@ impl ReviewDetail {
             held,
         } = self.composer_drawn;
         let Some(view) = self.composer.as_ref().filter(|_| drawn_now) else {
-            // Not drawn: what was true when it last was still is.
             self.composer_drawn = Drawn { drawn: false, held };
             return;
         };
@@ -259,7 +226,6 @@ impl ReviewDetail {
         };
     }
 
-    /// The keyboard was just put in the composer, which may not be drawn yet.
     pub fn expect_keyboard_in_composer(&mut self) {
         self.composer_drawn.held = true;
     }

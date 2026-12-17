@@ -1,17 +1,6 @@
-//! The lines of a file's patch, in the order the diff draws them, and how the
-//! selected line moves through them.
-//!
-//! The diff component has no public way to move the selected line (its own
-//! keyboard selection is private, cannot step onto a removed line and stops at
-//! the end of a file), so Proofread keeps its own list of a patch's lines and
-//! asks the diff only to select the line it chose.
-
 use proofread_comparison::Side;
 use std::sync::Arc;
 
-/// One line of a patch body: where it is on each side. An unchanged line is on
-/// both sides, a removed one on the original side only, an added one on the
-/// modified side only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PatchLine {
     original: Option<usize>,
@@ -19,7 +8,6 @@ pub(crate) struct PatchLine {
 }
 
 impl PatchLine {
-    /// The line's number on `side`, when it has one there.
     pub(crate) fn on(self, side: Side) -> Option<usize> {
         match side {
             Side::Original => self.original,
@@ -27,8 +15,6 @@ impl PatchLine {
         }
     }
 
-    /// Where a selection on this line sits: an unchanged line is read on the
-    /// modified side, a removed line on the original side.
     pub(crate) fn spot(self) -> Option<Spot> {
         match (self.modified, self.original) {
             (Some(line), _) => Some(Spot {
@@ -51,8 +37,9 @@ pub(crate) struct Spot {
     pub line: usize,
 }
 
-/// The lines of a unified patch body, in order. A line that says "no newline at
-/// end of file" is not a line.
+/// The diff component has no public way to move the selected line (its own
+/// keyboard selection is private, cannot step onto a removed line and stops at
+/// the end of a file), so Proofread keeps its own list of a patch's lines.
 pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
     let mut lines = Vec::new();
     let mut original = 0usize;
@@ -97,14 +84,12 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
                 original += 1;
                 modified += 1;
             }
-            // Anything else is not the body of this hunk.
             Some(_) => in_hunk = false,
         }
     }
     lines.into()
 }
 
-/// Where each side of a hunk starts, from what follows `@@ -` in its header.
 fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     let ranges = header.split(" @@").next()?;
     let (original, modified) = ranges.split_once(" +")?;
@@ -112,26 +97,21 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     Some((start(original)?, start(modified)?))
 }
 
-/// Where the line `from` is among `lines`.
 fn index_of(lines: &[PatchLine], from: Spot) -> Option<usize> {
     lines
         .iter()
         .position(|line| line.on(from.side) == Some(from.line))
 }
 
-/// The line `delta` lines after (or before) `from`, or `None` where the patch
-/// ends or `from` is not in it.
 pub(crate) fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
     let index = index_of(lines, from)?.checked_add_signed(delta)?;
     lines.get(index)?.spot()
 }
 
-/// The first line of the patch, if it has any.
 pub(crate) fn first(lines: &[PatchLine]) -> Option<Spot> {
     lines.first().and_then(|line| line.spot())
 }
 
-/// The last line of the patch, if it has any.
 pub(crate) fn last(lines: &[PatchLine]) -> Option<Spot> {
     lines.last().and_then(|line| line.spot())
 }
@@ -207,7 +187,6 @@ mod tests {
     #[test]
     fn a_line_of_either_side_is_found_by_its_own_number() {
         let lines = patch_lines(PATCH);
-        // The unchanged third line is line 3 on the original side as well.
         assert_eq!(
             step(&lines, spot(Side::Original, 3), 1),
             Some(spot(Side::Modified, 4))

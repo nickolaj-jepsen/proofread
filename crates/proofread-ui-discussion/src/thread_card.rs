@@ -1,22 +1,3 @@
-//! A forge thread as a card: where it sits in the diff, in the Threads tab, and
-//! the reply field that opens under it.
-//!
-//! A thread is other people's words on the forge. Its card says so in its label
-//! ("Thread on GitHub · 2 comments") and in its form: a rule down its left edge
-//! and a conversation of authors and times, where a finding's card is one block
-//! of the reviewer's words with an Edit control. The one action on it is
-//! "Reply on GitHub…", which opens a field under the thread; Ctrl+Enter replaces
-//! the field, in the same place, with what will be posted and as which account,
-//! and Ctrl+Shift+Enter posts it once. That confirmation leads with the facts
-//! the reviewer checks — "Reply as grace on octo/proofread#12 · src/reader.rs:4"
-//! — then says it is public and nothing has been sent, then shows the words
-//! once; the account on this device, the destination and the request it will
-//! make are behind a disclosure, as the review submission panel keeps its raw
-//! request.
-//!
-//! The card is drawn from a snapshot and reports what the reviewer asked for
-//! through [`Handlers`]; the workspace owns the reply and what it does.
-
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -37,31 +18,21 @@ use crate::discussion::{
     comment_body, comment_line, epoch_seconds, heading, time_words,
 };
 
-/// A thread longer than this is folded to its first and last comments until the
-/// reviewer opens it.
 pub(crate) const FOLD_AFTER: usize = 3;
 
-/// Where a card is drawn, which decides how it is framed. In the diff the Kit
-/// frames every card itself; in the Threads tab the card draws its own frame and
-/// says what the thread was written on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
     InDiff,
     Column,
 }
 
-/// What the reply under a thread is showing.
 #[derive(Clone)]
 pub enum ReplyStage {
-    /// The reviewer is writing, with the problem that stopped the last try.
     Writing { problem: Option<String> },
-    /// The provider is describing the reply, or sending it.
     Working(String),
-    /// The provider described it: what is shown is what will be posted.
     Confirm(Confirmation),
 }
 
-/// What will be posted, as the provider described it.
 #[derive(Clone)]
 pub struct Confirmation {
     pub account: String,
@@ -69,34 +40,22 @@ pub struct Confirmation {
     pub text: String,
 }
 
-/// The reply that is open, as it is drawn under its thread.
 #[derive(Clone)]
 pub struct ReplyView {
     pub thread: ThreadId,
     pub input: Entity<TextareaState>,
     pub stage: ReplyStage,
-    /// Where the keyboard is while the confirmation shows.
     pub focus: FocusHandle,
-    /// The review and the pull request, in words: who it belongs to.
     pub subject: String,
-    /// Where the thread is, compactly: `src/reader.rs:4`.
     pub place: String,
-    /// The review and the thread, in words: where the reply goes. Said in full
-    /// where the confirmation's details are.
     pub destination: String,
-    /// Whether the confirmation shows the account, the destination and the
-    /// request it will make.
     pub details_open: bool,
-    /// Shows or hides what the confirmation keeps behind its disclosure.
     pub details: ToggleHandler,
-    /// What an earlier send that was not confirmed means for sending again.
     pub warning: Option<String>,
-    /// Whether no account is connected to post as.
     pub no_account: bool,
     pub provider: String,
 }
 
-/// Which stage the reply is at, without what that stage says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageKind {
     Writing,
@@ -105,7 +64,6 @@ pub enum StageKind {
 }
 
 impl ReplyView {
-    /// What the reply shows apart from its text: the stage and what it says.
     pub fn look(&self) -> (StageKind, Option<&str>) {
         match &self.stage {
             ReplyStage::Writing { problem } => (StageKind::Writing, problem.as_deref()),
@@ -115,7 +73,6 @@ impl ReplyView {
     }
 }
 
-/// What the controls of a card ask for, by thread.
 #[derive(Clone)]
 pub struct Handlers {
     pub reply: ThreadHandler,
@@ -129,19 +86,14 @@ pub struct Handlers {
     pub connect: ThreadHandler,
 }
 
-/// One card to draw.
 pub struct Card<'a> {
-    /// Keeps the element identities of one place's cards apart from another's.
     pub scope: &'static str,
     pub shown: &'a ShownThread,
     pub frame: Frame,
     /// Seconds since the epoch, for relative times.
     pub now: i64,
-    /// Whether a long thread is open in full.
     pub unfolded: bool,
-    /// The reply, when it is under this thread.
     pub reply: Option<&'a ReplyView>,
-    /// Reports whether the reply is on screen.
     pub sentinel: Option<AnyElement>,
 }
 
@@ -154,7 +106,6 @@ fn initials(author: &str) -> String {
         .collect()
 }
 
-/// Draw the thread's card.
 pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
     let Card {
         scope,
@@ -303,8 +254,6 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
     let unsent = shown
         .unsent
         .as_ref()
-        // While the reply is open, its own field or confirmation holds the text:
-        // the card does not say it again above it.
         .filter(|_| shown.unconfirmed.is_none() && reply.is_none())
         .map(|unsent| {
             let said = format!(
@@ -332,8 +281,6 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
                 .on_click(move |_: &ClickEvent, window, cx| handler(&thread, how, window, cx))
         };
         let said = unconfirmed.words(&shown.provider);
-        // One short notice, not two: what is not known, then the hint when the
-        // thread already holds the text. The whole of it is the notice's name.
         let notice = match unconfirmed.hint() {
             Some(hint) => format!("{said} {hint}"),
             None => said,
@@ -443,11 +390,8 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         .min_w_0()
         .text_base()
         .text_color(theme.foreground)
-        // In the diff a thread sits on the background, between the diff's
-        // own rules, where a finding is tinted: the boards tell the two apart by
-        // that and by their words. It fills the diff's frame around it (the
-        // Kit pads an annotation by three quarters of a rem). The selected
-        // thread has the list's selected fill.
+        // It fills the diff's frame around it (the Kit pads an annotation by
+        // three quarters of a rem).
         .when(frame == Frame::InDiff, |this| {
             this.mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
@@ -488,9 +432,6 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
                 .children(reply_button),
         )
         .children(place)
-        // A reply that may or may not be on the forge asks for a decision, so
-        // its notice and its three ways out come first, where the card's top is,
-        // not below however many comments the thread holds.
         .children(unconfirmed)
         .child(body)
         .children(outcome)
@@ -500,7 +441,6 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The reply under a thread: the field, or what it will post, or the wait.
 fn reply_area(
     scope: &'static str,
     reply: &ReplyView,
@@ -512,8 +452,6 @@ fn reply_area(
     let provider = reply.provider.clone();
     let thread = reply.thread.clone();
     let _ = scope;
-    // A secondary line: the details a reviewer checks when they want them, not
-    // the facts they read first.
     let quiet = |id: &'static str, text: String| {
         div()
             .id(id)
@@ -542,8 +480,6 @@ fn reply_area(
             let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
             let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
             let account = confirmation.account.trim();
-            // Who posts it, on which pull request, and where in it: the facts a
-            // reviewer checks before a public reply, in one line.
             let subject = if reply.subject.is_empty() {
                 "this pull request".to_owned()
             } else {
@@ -554,18 +490,12 @@ fn reply_area(
             } else {
                 format!("Reply as {account} on {subject} · {}", reply.place)
             };
-            // Nothing is sent yet, and posting is public: said once, where the
-            // reviewer cannot miss it.
             let consequence = format!(
                 "Nothing has been sent yet. Posting is public to the pull request's \
                  participants. {} posts · {} goes back and keeps your text.",
                 key_text(&crate::PostReply, cx).unwrap_or_default(),
                 key_text(&crate::BackToReply, cx).unwrap_or_default(),
             );
-            // The transport — the account on this device, where the thread is
-            // and the request itself — is behind the disclosure, as the review
-            // submission panel keeps its raw request, so it is there to check
-            // and never the first thing to read.
             let mut spoken = format!(
                 "Confirm the reply before it is posted. {lead}. {consequence} Posting to \
                  {provider}: {} Request: {}",
@@ -683,8 +613,6 @@ fn reply_area(
                                 .child(confirmation.text.clone()),
                         ),
                 )
-                // The trigger sits above what it opens, so opening it never
-                // moves the control that closed it again.
                 .child(
                     Button::new("proofread-reply-confirm-details")
                         .small()
@@ -901,7 +829,7 @@ fn reply_area(
         .min_w_0()
         .max_w(rems(48.))
         // The text field's Escape reaches here when it has nothing of its own to
-        // dismiss: the field closes, and what was typed is kept.
+        // dismiss.
         .on_action(move |_: &Escape, window: &mut Window, cx: &mut App| close(&closing, window, cx))
         .children(sentinel)
         .child(content)

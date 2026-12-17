@@ -1,18 +1,3 @@
-//! A pull request's existing discussion in the workspace: the threads other
-//! people started, where they are shown, and how a reply to one is kept apart
-//! from a private finding.
-//!
-//! A thread is shared feedback fetched from the forge. A finding is the
-//! reviewer's own, private note. The two never share a card, a count, a list or
-//! a command: a thread says it is a GitHub thread and names who wrote it, a
-//! finding says it is private and not sent, and answering a thread is its own
-//! action with its own words, "Reply in this thread on GitHub". Reading a
-//! thread or writing a reply marks nothing read: neither is coverage.
-//!
-//! A comment's words are kept and named exactly as they were written; they are
-//! drawn as the Markdown a forge holds them as ([`comment_body`]). They are
-//! someone else's words, so drawing them fetches nothing and runs nothing.
-
 use proofread_comparison::short_revision;
 use std::rc::Rc;
 
@@ -32,14 +17,10 @@ use proofread_review_discussion::{
     ThreadLocation,
 };
 
-/// The words that say, wherever a thread is read, that it is shared and where
-/// it comes from.
 pub fn thread_note(provider: &str) -> String {
     format!("{provider} thread")
 }
 
-/// The card's label: that it is a thread on the forge and how many comments it
-/// holds. A finding's card says "Your finding".
 pub fn heading(shown: &ShownThread) -> String {
     format!(
         "Thread on {} · {}",
@@ -51,8 +32,6 @@ pub fn heading(shown: &ShownThread) -> String {
     )
 }
 
-/// A forge time (`2026-01-02T03:04:05Z`) as seconds since the Unix epoch, or
-/// `None` for a time in another shape.
 pub(crate) fn epoch_seconds(time: &str) -> Option<i64> {
     let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
     let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
@@ -73,21 +52,15 @@ pub(crate) fn epoch_seconds(time: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// What became of the last attempt to post a reply to one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyOutcome {
-    /// GitHub accepted it, and the thread shows it.
     Sent,
-    /// GitHub answered and did not take it.
     NotPosted(String),
-    /// There was no answer, so it is not known whether GitHub took it.
     Unknown(String),
-    /// It could not even be prepared, so nothing was sent.
     NotPrepared(String),
 }
 
 impl ReplyOutcome {
-    /// The words the thread says about it.
     pub fn words(&self, provider: &str) -> String {
         match self {
             Self::Sent => format!("Reply sent to {provider}. It is now part of this thread."),
@@ -103,44 +76,29 @@ impl ReplyOutcome {
     }
 }
 
-/// One thread as the detail region draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownThread {
     pub thread: SharedThread,
     pub placement: Placement,
-    /// The reviewer's unsent reply, kept privately.
     pub unsent: Option<String>,
     pub outcome: Option<ReplyOutcome>,
-    /// Whether it is the thread the thread commands act on.
     pub selected: bool,
-    /// Whether a reply can be started from here.
     pub replyable: bool,
-    /// The provider's title when it supplies threads but does not take
-    /// replies from Proofread, so the card can say so instead of showing no
-    /// reply control without a word.
     pub reply_unsupported: Option<String>,
-    /// The title of the provider the thread comes from.
     pub provider: String,
-    /// A send that was started in this thread and never confirmed.
     pub unconfirmed: Option<UnconfirmedReply>,
 }
 
-/// A reply that may already be on the forge, as the thread says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnconfirmedReply {
     /// When the send was started, in seconds since the Unix epoch.
     pub started_at: u64,
-    /// The account it was sent as, when the provider said which.
     pub account: Option<String>,
-    /// Exactly the text that was sent.
     pub text: String,
-    /// Whether the thread, as read now, holds a comment by the same account
-    /// with exactly the words that were sent. A hint, never a settlement.
     pub looks_posted: bool,
 }
 
 impl UnconfirmedReply {
-    /// The sentence that says what is not known.
     pub fn words(&self, provider: &str) -> String {
         let account = self
             .account
@@ -154,7 +112,6 @@ impl UnconfirmedReply {
         )
     }
 
-    /// What the reviewer sees when about to send in a thread that holds one.
     pub fn warning(&self, provider: &str) -> String {
         format!(
             "An earlier send in this thread on {} was not confirmed, so that reply may already \
@@ -163,7 +120,6 @@ impl UnconfirmedReply {
         )
     }
 
-    /// The hint, when the thread already holds what was sent.
     pub(crate) fn hint(&self) -> Option<String> {
         let account = self.account.as_deref()?;
         self.looks_posted.then(|| {
@@ -175,24 +131,18 @@ impl UnconfirmedReply {
     }
 }
 
-/// What the reviewer decides about a reply whose send was not confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplySettle {
-    /// It is on the forge: release the private text; nothing is sent.
     OnForge,
-    /// It is not on the forge: an ordinary unsent reply again.
     NotOnForge,
-    /// Throw it away.
     Discard,
 }
 
 impl ShownThread {
-    /// Where the thread is, in words.
     pub fn place(&self) -> String {
         place_words(&self.thread, &self.placement)
     }
 
-    /// The file the thread is on, when the comparison shows it there.
     pub fn shown_path(&self) -> Option<&str> {
         match &self.placement {
             Placement::Line { path, .. } | Placement::File { path } => Some(path),
@@ -201,8 +151,6 @@ impl ShownThread {
     }
 }
 
-/// Where a thread is, in words: the same phrase the card, the list and the
-/// confirmation use. An outdated thread keeps its original place and revision.
 pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     match (placement, thread.location()) {
         (Placement::Line { path, side, line }, _) => {
@@ -221,11 +169,6 @@ pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     }
 }
 
-/// Where a thread is, compactly, for a line that leads with who posts and
-/// which review it belongs to: `src/reader.rs:4`, a file-level
-/// `src/reader.rs (whole file)`, and an outdated thread's own line with the
-/// revision it was written on. [`place_words`] says the same at length, where a
-/// card or the details of a confirmation have room for it.
 pub fn place_short(thread: &SharedThread, placement: &Placement) -> String {
     match (placement, thread.location()) {
         (Placement::Line { path, line, .. }, _) => format!("{path}:{line}"),
@@ -246,8 +189,6 @@ fn side_word(side: Side) -> &'static str {
     }
 }
 
-/// A forge time as a reader's line: `2026-01-02T03:04:05Z` is
-/// `2026-01-02 03:04 UTC`. A time in another shape is shown as it came.
 pub(crate) fn time_words(time: &str) -> String {
     match time
         .strip_suffix('Z')
@@ -259,7 +200,6 @@ pub(crate) fn time_words(time: &str) -> String {
     }
 }
 
-/// The count of threads, said as a phrase for a row's name.
 pub fn count_phrase(count: usize, provider: &str) -> String {
     match count {
         1 => format!("1 {provider} thread"),
@@ -267,7 +207,6 @@ pub fn count_phrase(count: usize, provider: &str) -> String {
     }
 }
 
-/// The first words of a comment, for a line that points at it.
 pub fn first_words(text: &str, limit: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = flat.chars();
@@ -279,17 +218,8 @@ pub fn first_words(text: &str, limit: usize) -> String {
     }
 }
 
-/// A comment's words, drawn as Markdown: emphasis, lists, quotes, code and
-/// links, as the forge draws them.
-///
 /// The words are someone else's and may be anything, so drawing them reaches
-/// nowhere. An image is never fetched: its description stands in its place.
-/// HTML is not markup here: a tag is shown as the text it was written as. A
-/// link is a link only when it leads to a web address, and its tooltip is that
-/// address in full, since its words may say another.
-///
-/// A block of code is set a size under the words around it, as the notes of a
-/// card are: the theme's own code size is the size of a page of code.
+/// nowhere.
 pub(crate) fn comment_body(id: impl Into<ElementId>, body: &str) -> TextView {
     TextView::markdown(id, line_breaks_kept(body))
         .style(
@@ -308,7 +238,6 @@ pub(crate) fn comment_body(id: impl Into<ElementId>, body: &str) -> TextView {
         .link_tooltip(|address, window, cx| Tooltip::new(address.clone()).build(window, cx))
 }
 
-/// Whether a link leads to a web page, the one kind a comment may open.
 fn is_web_address(address: &str) -> bool {
     ["https://", "http://"].iter().any(|scheme| {
         address
@@ -317,12 +246,8 @@ fn is_web_address(address: &str) -> bool {
     })
 }
 
-/// `body` with each line break inside a paragraph made a Markdown hard break.
-///
 /// A forge draws a comment's line break as a line break, where Markdown alone
-/// joins the two lines into one. Two spaces before the break say so in
-/// Markdown; they change nothing after a heading, a list item's last line, a
-/// table row or a blank line. Fenced code is left as it is.
+/// joins the two lines into one.
 fn line_breaks_kept(body: &str) -> String {
     let mut kept = String::with_capacity(body.len() + body.len() / 16);
     let mut fence: Option<(char, usize)> = None;
@@ -358,7 +283,6 @@ fn line_breaks_kept(body: &str) -> String {
     kept
 }
 
-/// The fence a line opens or closes: its character and how many of them.
 fn fence_marker(line: &str) -> Option<(char, usize)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
@@ -373,7 +297,6 @@ fn fence_marker(line: &str) -> Option<(char, usize)> {
     (run >= 3).then_some((mark, run))
 }
 
-/// One comment as a line of the thread's accessible name.
 pub(crate) fn comment_line(comment: &ThreadComment) -> String {
     format!(
         "{} ({}): {}",
@@ -383,7 +306,6 @@ pub(crate) fn comment_line(comment: &ThreadComment) -> String {
     )
 }
 
-/// The whole of a thread as one accessible name.
 pub(crate) fn thread_label(shown: &ShownThread) -> String {
     let mut label = format!("{} · {}", heading(shown), shown.place());
     for comment in shown.thread.comments() {
@@ -414,17 +336,12 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
     label
 }
 
-/// What a card's buttons ask for, by thread.
 pub type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
 
-/// What a card's way out of a not-confirmed reply asks for, by thread.
 pub type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
 
-/// What a control that only changes what is shown asks for, such as opening the
-/// details of a reply's confirmation.
 pub type ToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One item of the pull request's conversation, read-only.
 pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let comment = item.comment();
@@ -479,7 +396,6 @@ mod tests {
 
     const HEAD: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
 
-    /// A thread at `location`, with one comment, which is all a place needs.
     fn thread(location: ThreadLocation) -> SharedThread {
         SharedThread::new(
             ThreadId::new("github", "1001"),
@@ -495,7 +411,6 @@ mod tests {
         .expect("a thread with one comment")
     }
 
-    /// A line of the revision being read.
     fn on_line(path: &str, line: usize) -> ThreadLocation {
         ThreadLocation::Line {
             path: path.to_owned(),
@@ -591,8 +506,6 @@ mod tests {
             ),
             "docs/notes.md (whole file)"
         );
-        // Outdated, the line it was written on is kept, and the revision with
-        // it: the compact name does not pretend it is in this comparison.
         let outdated = place_short(&thread(on_line("src/reader.rs", 4)), &Placement::Outdated);
         assert!(
             outdated.starts_with("src/reader.rs:4 written on revision "),

@@ -1,46 +1,23 @@
-//! One comparison prepared for display, computed away from the UI thread.
-//!
-//! Preparing a real repository comparison is expensive: the text tool compares
-//! every changed line, and GPUI Kit's Diff parser rebuilds each file's rows.
-//! Both belong on the background executor, which is why the result of that work
-//! is a value here rather than state inside a view: the owner of the request
-//! hands back a [`ComparisonPresentation`], and the detail region applies it
-//! only if it is still the comparison the workspace shows.
-//!
-//! The built-in sample and extension reviews prepare through the same path; only
-//! the thread differs.
-
 use gpui_kit::component::diff::DiffFile;
 use proofread_comparison::{ChangedLines, Comparison, ComparisonTools, FileId, Side};
 
-/// One file of a comparison, as navigation sees it.
 #[derive(Clone, Debug)]
 pub(crate) struct ShownFile {
     pub file: FileId,
     pub path: String,
     pub changes: Vec<ChangedLines>,
     pub unsupported: Option<String>,
-    /// What changed, when the change has no changed text line.
     pub summary: Option<String>,
-    /// The last source line the file's diff draws, which is where the end of
-    /// the displayed diff is.
     pub last_line: Option<(Side, usize)>,
-    /// Every line of the file's patch in the order the diff draws them, which
-    /// is what moving the selected line steps through.
     pub lines: std::sync::Arc<[crate::lines::PatchLine]>,
-    /// Whether every line the file draws is on the same side: a file added or
-    /// deleted whole. Drawn split, one half of it would be empty.
     pub one_sided: bool,
 }
 
-/// Whether `lines` are all on one side of the diff.
 fn one_sided(lines: &[crate::lines::PatchLine]) -> bool {
     let none_on = |side| lines.iter().all(|line| line.on(side).is_none());
     !lines.is_empty() && (none_on(Side::Original) || none_on(Side::Modified))
 }
 
-/// A comparison ready to draw: parsed diff documents plus the navigation facts
-/// (a file no text presentation covers is a header and its sentence).
 #[derive(Clone)]
 pub struct ComparisonPresentation {
     files: Vec<DiffFile>,
@@ -48,24 +25,16 @@ pub struct ComparisonPresentation {
 }
 
 impl ComparisonPresentation {
-    /// Prepare a comparison through the registered tools.
-    ///
-    /// This reads no repository and needs no window, so the caller may run it
-    /// on the background executor.
     pub fn prepare(comparison: &Comparison, tools: &ComparisonTools) -> Result<Self, String> {
         let Some(tool) = tools.select(comparison) else {
             return Err("No comparison tool can present these changes.".to_owned());
         };
         let prepared = tool.prepare(comparison);
-        // The files are read in the order the file tree lists them, so the
-        // list beside the diff is a map of the scroll.
         let mut order: Vec<_> = prepared.files().iter().collect();
         order.sort_by(|a, b| crate::files::tree_order(a.path(), b.path()));
         let mut files = Vec::with_capacity(order.len());
         for file in &order {
             if let Some(summary) = file.unsupported_summary() {
-                // A file with no text keeps its place in a continuous scroll:
-                // it is held as a header and a sentence, not as a diff.
                 files.push(parse_for_display(
                     file.path(),
                     &placeholder_patch(file.path(), summary),
@@ -93,21 +62,15 @@ impl ComparisonPresentation {
         Ok(Self { files, shown })
     }
 
-    /// The diff documents, one for each file of the comparison, in tree order
-    /// (see [`crate::files::tree_order`]). A file with no text is a
-    /// header-only document.
     pub fn files(&self) -> Vec<DiffFile> {
         self.files.clone()
     }
 
-    /// The navigation rows, in the same order as [`Self::files`].
     pub(crate) fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
     }
 }
 
-/// The last source line a unified patch draws, by side and one-based number.
-///
 /// It is read from the last hunk: its header gives where each side's run ends,
 /// and the last body line says which side that line is on (a trailing removal
 /// is an original line, anything else is a modified one).
@@ -139,8 +102,6 @@ fn last_line(patch: &str) -> Option<(Side, usize)> {
     }
 }
 
-/// A patch with a header and a sentence and no lines, for a file the text tool
-/// cannot show: the diff draws its header and says the sentence.
 fn placeholder_patch(path: &str, summary: &str) -> String {
     let side = |prefix: &str| patch_path(&format!("{prefix}/{path}"));
     let sentence: String = summary
@@ -186,11 +147,6 @@ fn patch_path(path: &str) -> String {
     quoted
 }
 
-/// Parse one file's patch into the document the diff draws.
-///
-/// Every diff in the application is prepared here, the review's and a commit's
-/// on the repository view alike, so the language that colours a file is chosen
-/// in one place.
 pub(crate) fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
     let mut parsed =
         DiffFile::parse(patch).map_err(|error| format!("Couldn't prepare {path}: {error}"))?;
@@ -202,12 +158,6 @@ pub(crate) fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, Str
     }
 }
 
-/// Name the language of a file the diff component would leave plain.
-///
-/// The component recognises the languages of a fixed list of extensions; the
-/// highlighter behind it knows more. This names the common ones the list
-/// misses, and returns `None` where the component's own choice stands, which is
-/// plain text for an extension nobody knows.
 /// Extensions the highlighter knows that the component's list lacks. The
 /// highlighter finds a syntax by file extension first, so the extension itself
 /// is the language name.

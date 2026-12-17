@@ -1,65 +1,33 @@
-//! The diff bar of a narrow window: the controls that stand in for the list
-//! column and for what no longer fits in the bar.
-//!
-//! The workspace says what the bar holds ([`NarrowBar`], set while it renders,
-//! the way it says whether the list is beside the diff); the region draws it and
-//! asks for what it cannot open itself ([`NarrowAsk`]).
-
 use gpui_kit::component::kbd::Kbd;
 
 use super::*;
 
-/// What a view the bar cannot open itself is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NarrowAsk {
-    /// The Findings list, over the diff.
     Findings,
-    /// The Threads list, over the diff.
     Threads,
-    /// The review's description and commits, over the diff.
     Commits,
-    /// The analyzers and the runs kept with the review, over the diff.
     PluginRuns,
-    /// The chooser of the file filter.
     FileFilter,
 }
 
-/// What the workspace gives the bar of a window with no list column.
 #[derive(Clone, Debug, Default)]
 pub struct NarrowBar {
-    /// How many findings the draft holds.
     pub findings: usize,
-    /// Whether the review has a forge that keeps threads on it.
     pub has_threads: bool,
-    /// How many threads the forge has on the review, once they are known.
     pub threads: Option<usize>,
-    /// Whether the review has commits to list.
     pub has_commits: bool,
-    /// The file filter's control as the list's header words it ("Show: all"),
-    /// while a plugin offers filters or one is on.
     pub filter: Option<String>,
-    /// The Plugin runs entry's name, with what the runs are doing.
     pub plugin_runs: String,
-    /// The follow-a-file control the wide bar has: its name, and why it is
-    /// unavailable when it is.
     pub follow: (String, Option<String>),
-    /// The review's own facts, whole: the branches and revisions it is pinned
-    /// to, which the header's second row may cut short.
     pub details: Vec<String>,
 }
 
-/// The name of the file at the end of a path.
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
 impl ReviewDetail {
-    /// What the file picker button says: the file and where it is among the
-    /// review's files ("drafts.rs · file 3/9"). The second is the same with the
-    /// file's whole path, which is what its accessible name and its tooltip say.
-    ///
-    /// It counts no marks: marking files is a help, not a step every review
-    /// has to finish.
     fn picker_label(&self, nav: &NavState) -> (String, String) {
         let path = self
             .selected()
@@ -71,8 +39,6 @@ impl ReviewDetail {
         )
     }
 
-    /// The controls the bar carries in place of the list column: the file
-    /// picker, the Findings and Threads buttons and the overflow menu.
     pub(super) fn render_narrow_controls(
         &self,
         bar: &NarrowBar,
@@ -160,7 +126,6 @@ impl ReviewDetail {
             .collect()
     }
 
-    /// The overflow menu: every control the narrow bar has no room for.
     fn render_overflow(&self, bar: &NarrowBar, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let detail = cx.entity();
         let owner = self.owner.clone();
@@ -288,8 +253,6 @@ impl ReviewDetail {
                 if !details.is_empty() {
                     menu = menu.separator();
                     for (index, line) in details.iter().enumerate() {
-                        // A fact is one line, cut at the menu's width with its
-                        // whole text in a tooltip, never run past the edge.
                         let line = line.clone();
                         menu = menu.item(PopupMenuItem::element(move |_, _| {
                             let tip = line.clone();

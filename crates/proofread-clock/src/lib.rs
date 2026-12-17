@@ -1,29 +1,17 @@
-//! Where the window learns what time it is.
-//!
-//! Relative times ("5 minutes ago") are read against one clock, held as a
-//! global, so a test can hold the moment still and assert the words a reviewer
-//! reads. Without one the system clock answers. A recorded moment is told
-//! absolutely, in UTC, by [`describe_time`] and [`describe_date`], and its day
-//! where the reviewer is by [`describe_local_date`]. A record is
-//! stamped with the system clock's [`now`], which the held clock never changes.
-
 use std::sync::Arc;
 
 use gpui_kit::{App, Global};
 
-/// The moment relative times are measured from.
 #[derive(Clone)]
 pub struct Clock(Arc<dyn Fn() -> i64 + Send + Sync>);
 
 impl Global for Clock {}
 
 impl Clock {
-    /// A clock that always reads `seconds` since the Unix epoch.
     pub fn fixed(seconds: i64) -> Self {
         Self(Arc::new(move || seconds))
     }
 
-    /// The seconds since the Unix epoch the window should measure from.
     pub fn now(cx: &App) -> i64 {
         cx.try_global::<Self>()
             .map_or_else(system_seconds, |clock| (clock.0)())
@@ -38,19 +26,12 @@ fn system_seconds() -> i64 {
         })
 }
 
-/// Seconds since the Unix epoch, from the system clock, for stamping a record.
-///
-/// Unlike [`Clock::now`] it never reads the held clock.
 pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// How long ago `then` was, in the words a reviewer reads.
-///
-/// A moment ahead of `now` (a clock that disagrees with the author's) reads as
-/// "just now" rather than as a time in the future.
 pub fn relative(now: i64, then: i64) -> String {
     let seconds = now.saturating_sub(then).max(0);
     let (count, unit) = match seconds {
@@ -65,7 +46,6 @@ pub fn relative(now: i64, then: i64) -> String {
     format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
-/// A time as the reviewer reads it: UTC, to the minute.
 pub fn describe_time(seconds: u64) -> String {
     let (year, month, day) = civil_date(seconds);
     let rest = seconds % 86_400;
@@ -76,16 +56,11 @@ pub fn describe_time(seconds: u64) -> String {
     )
 }
 
-/// A day as the reviewer reads it where the hour does not matter: "26 Nov 2026"
-/// (UTC).
 pub fn describe_date(seconds: u64) -> String {
     let (year, month, day) = civil_date(seconds);
     format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
 
-/// A day as the reviewer reads it where they are: "26 Nov 2026" in the
-/// system's time zone, so a review made late in the evening is not dated the
-/// next day.
 pub fn describe_local_date(seconds: i64) -> String {
     describe_date_in(seconds, jiff::tz::TimeZone::system())
 }
@@ -107,7 +82,6 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// The year, month and day of a time, in UTC.
 fn civil_date(seconds: u64) -> (i64, i64, i64) {
     let days = (seconds / 86_400) as i64;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).

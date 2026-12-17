@@ -1,28 +1,18 @@
-//! What the workspace knows of coverage, as the reader draws it: each file's
-//! mark, the total and the view that carries them.
-
 use std::collections::{HashMap, HashSet};
 
 use proofread_comparison::FileId;
 use proofread_coverage::{CoverageMode, CoverageSource, Difference, SourceCount};
 use proofread_review_id::ReviewKey;
 
-/// What the workspace knows of one file's coverage, for the row and the header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileMark {
-    /// No mark covers this change.
     Unreviewed,
-    /// A mark covers this change: who made it, and when, and whether
-    /// Proofread's automatic rule made it rather than the reviewer.
     Reviewed {
         who: String,
         when: String,
         automatic: bool,
-        /// The plugin's name when a named plugin's run made the mark.
         plugin: Option<String>,
     },
-    /// A mark exists for an earlier change of this file; it covers nothing here,
-    /// and the file needs another look. `why` is what differs.
     Earlier {
         who: String,
         when: String,
@@ -31,8 +21,6 @@ pub enum FileMark {
 }
 
 impl FileMark {
-    /// What the mark says of who made it and when, in words that do not rest on
-    /// a symbol or a colour.
     pub fn describe(&self) -> String {
         match self {
             Self::Unreviewed => "Not reviewed".to_owned(),
@@ -55,25 +43,20 @@ impl FileMark {
         }
     }
 
-    /// Whether the mark covers the change.
     pub(crate) fn is_reviewed(&self) -> bool {
         matches!(self, Self::Reviewed { .. })
     }
 }
 
-/// The progress the reviewer is shown for the files of the comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub reviewed: usize,
     pub files: usize,
     pub by: Vec<SourceCount>,
-    /// How many files were covered once and now show a different change.
     pub needs_look: usize,
 }
 
 impl Progress {
-    /// The total as the list column's footer says it: `5 of 9 reviewed · 4 by
-    /// you · 1 by Test gaps`, then how many need another look.
     pub fn footer(&self) -> String {
         let mut text = format!("{} of {} reviewed", self.reviewed, self.files);
         for count in &self.by {
@@ -88,7 +71,6 @@ impl Progress {
         text
     }
 
-    /// The total, said with who made the marks.
     pub fn phrase(&self) -> String {
         let noun = if self.files == 1 { "file" } else { "files" };
         let mut text = format!("{} of {} {noun} reviewed", self.reviewed, self.files);
@@ -105,8 +87,6 @@ impl Progress {
     }
 }
 
-/// One source's count as the footer says it, naming who marked the files but
-/// not how: `4 by you`, `1 by Test gaps`.
 fn brief(count: &SourceCount) -> String {
     match &count.source {
         CoverageSource::Reviewer => format!("{} by you", count.files),
@@ -116,10 +96,6 @@ fn brief(count: &SourceCount) -> String {
     }
 }
 
-/// The same count said to the reader at length: `4 by you, manually`.
-///
-/// The last arm is the required wildcard of a non-exhaustive source: a source
-/// a later build adds is shown as its bare count rather than guessed at.
 fn tally(count: &SourceCount) -> String {
     match &count.source {
         CoverageSource::Reviewer => format!("{} by you, manually", count.files),
@@ -129,8 +105,6 @@ fn tally(count: &SourceCount) -> String {
     }
 }
 
-/// Feedback for a coverage operation. File-specific feedback travels with its
-/// destination, even when the reader changes selection without a new snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoverageNotice {
     Review(String),
@@ -155,18 +129,13 @@ impl CoverageNotice {
     }
 }
 
-/// Everything the detail region draws about coverage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoverageView {
     pub mode: CoverageMode,
-    /// Each file's state, by identity. Empty while coverage is off.
     pub marks: HashMap<FileId, FileMark>,
-    /// The files that show as not reviewed because the reviewer unreviewed this
-    /// very change, so analyzers will not mark them until allowed.
     pub held: HashSet<FileId>,
     pub progress: Option<Progress>,
     pub notice: Option<CoverageNotice>,
-    /// The review whose marks these are.
     pub review: Option<ReviewKey>,
 }
 

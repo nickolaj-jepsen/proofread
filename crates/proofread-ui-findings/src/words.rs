@@ -1,13 +1,6 @@
-//! How a finding is worded on its card and wherever else it is named: where it
-//! is, what an update did to it, what it was written on and whose words they
-//! are now.
-
 use proofread_comparison::Side;
 use proofread_review::{Carried, CarriedPlace, Finding, FindingTarget, Shown};
 
-/// Where a finding is, in words: the same phrase the card, the draft list and
-/// the composer use. After an update it says where the finding is in the review
-/// now, or what it was written on when that place could not be found.
 pub fn place(finding: &Finding) -> String {
     match finding.shown() {
         Shown::Comparison => "the whole comparison".to_owned(),
@@ -43,9 +36,6 @@ pub fn place(finding: &Finding) -> String {
     }
 }
 
-/// What an update did to a finding, in plain words, when it did anything a
-/// reader must know: where the line went, or why it could not be found, with
-/// what the line said when it was written.
 pub fn update_note(finding: &Finding) -> Option<String> {
     let reason = finding.unmatched_reason()?;
     let mut text = reason.explanation().to_owned();
@@ -58,9 +48,6 @@ pub fn update_note(finding: &Finding) -> Option<String> {
     Some(text)
 }
 
-/// The revisions a finding was written on, when they are not the ones the
-/// review stands on now. A review of uncommitted files (`of_files`) has no ids
-/// worth naming.
 pub(crate) fn written_on_note(finding: &Finding, of_files: bool) -> Option<String> {
     let carried = finding.carried()?;
     let was = finding.written_against();
@@ -81,7 +68,6 @@ pub(crate) fn written_on_note(finding: &Finding, of_files: bool) -> Option<Strin
     ))
 }
 
-/// A side's name for a reader.
 pub fn side_word(side: Side) -> &'static str {
     match side {
         Side::Original => "original",
@@ -89,8 +75,6 @@ pub fn side_word(side: Side) -> &'static str {
     }
 }
 
-/// What the reviewer did to a contributed finding since it arrived, when they
-/// changed its words. Its attribution is kept.
 pub fn edited_note(finding: &Finding) -> Option<String> {
     let origin = finding.origin()?;
     finding.edited_by_reviewer().then(|| {
@@ -103,7 +87,6 @@ pub fn edited_note(finding: &Finding) -> Option<String> {
     })
 }
 
-/// An action as the reviewer reads it: its name, and who provides it.
 pub fn provided(title: &str, provider: &str) -> String {
     format!("{title} · from {provider} (plugin)")
 }

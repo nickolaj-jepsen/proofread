@@ -1,12 +1,3 @@
-//! The card a finding is shown on in the diff: whose it is, its words in full,
-//! where it stands, an Edit control and a menu for the rest.
-//!
-//! The card is drawn under its line, under its file's header, or pinned above
-//! the first file for a finding on the whole change. It says nothing about
-//! privacy and has no destination control: where findings go is decided once,
-//! when the review is finished. What is sent and what is only a note is the
-//! finish panel's business, not the card's.
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -26,80 +17,50 @@ use proofread_review::{Carried, CarriedPlace, Finding, FindingId, FindingTarget,
 use crate::EditFinding;
 use crate::words::{edited_note, place, provided, update_note, written_on_note};
 
-/// Where one finding stands, ready to draw on its card: the first thing said,
-/// the link when it is on the forge, and what else the reviewer should read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stand {
-    /// "Not sent", "On GitHub since 26 Nov 2026", "Not confirmed".
     pub words: String,
-    /// The address of the review the finding was sent in, when it was.
     pub link: Option<String>,
-    /// The forge's name, for the link's label.
     pub provider: Option<String>,
-    /// Further lines: edited since it was sent, an attempt not confirmed, words
-    /// kept for a new edit.
     pub notes: Vec<String>,
-    /// Whether the review is of uncommitted files, whose revisions have ids the
-    /// reviewer cannot look up.
     pub of_files: bool,
 }
 
-/// The stands of every finding of the open draft.
 pub type Stands = Rc<std::collections::BTreeMap<FindingId, Stand>>;
 
-/// What a card's buttons ask for, by finding.
 pub type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
 
-/// What a card's plugin action buttons ask for, by finding and action key.
 pub(crate) type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
 
-/// One action a loaded plugin offers on a finding: its name, and who provides
-/// it. Core draws the button; the plugin only answers the question it asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionOffer {
-    /// The action's key (`plugin/id`).
     pub key: String,
     pub title: String,
-    /// The name of the plugin that provides it.
     pub provider: String,
 }
 
-/// What each control of a finding's card does.
 #[derive(Clone)]
 pub struct CardHandlers {
     pub edit: FindingHandler,
     pub remove: FindingHandler,
-    /// Place an unmatched line finding on the line selected in the diff.
     pub place: FindingHandler,
-    /// Keep an unmatched finding as it is.
     pub keep: FindingHandler,
-    /// Where each finding stands.
     pub stands: Stands,
-    /// The actions loaded plugins offer on a finding, and what choosing one asks
-    /// for.
     pub offers: Rc<Vec<ActionOffer>>,
     pub run: ActionHandler,
-    /// The key context the Edit control's tooltip reads [`EditFinding`]'s key
-    /// in: the diff's, where the card is drawn.
     pub key_context: &'static str,
 }
 
-/// Where a card is drawn, which decides how it is framed. In the diff the Kit
-/// frames every card itself; in the strip above the first file the card draws
-/// its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
     InDiff,
     Pinned,
 }
 
-/// The identity of a finding's card.
 pub fn card_id(id: &FindingId) -> ElementId {
     ElementId::Name(format!("proofread-finding/{}", id.as_str()).into())
 }
 
-/// What the card calls whose the finding is: "Your finding", or the plugin and
-/// run that contributed it.
 pub fn whose(finding: &Finding) -> String {
     match finding.origin() {
         Some(origin) => format!("From the plugin {}, run {}", origin.title(), origin.run()),
@@ -107,8 +68,6 @@ pub fn whose(finding: &Finding) -> String {
     }
 }
 
-/// The card's title: whose it is, and what it is about when its place is not
-/// plain from where it sits.
 fn title(finding: &Finding) -> String {
     let mut words = whose(finding);
     match finding.shown() {
@@ -120,7 +79,6 @@ fn title(finding: &Finding) -> String {
     words
 }
 
-/// The card's accessible name: whose it is, where it is and the words in full.
 pub fn name(finding: &Finding) -> String {
     match finding.origin() {
         Some(origin) => format!(
@@ -134,7 +92,6 @@ pub fn name(finding: &Finding) -> String {
     }
 }
 
-/// Where a finding was before an update moved it, in words.
 fn moved_note(finding: &Finding) -> Option<String> {
     match finding.carried().map(Carried::place) {
         Some(CarriedPlace::Line {
@@ -145,7 +102,6 @@ fn moved_note(finding: &Finding) -> Option<String> {
     }
 }
 
-/// Draw one finding's card.
 pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = finding.id().clone();
@@ -158,8 +114,6 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         && matches!(finding.target(), FindingTarget::Line(..))
         && !finding.is_kept_unmatched();
     let can_keep = unmatched && !finding.is_kept_unmatched();
-    // What an update did, and what the finding was written on, where the reviewer
-    // reads the finding.
     let notes: Vec<String> = [
         edited_note(finding),
         moved_note(finding),
@@ -195,11 +149,8 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         .min_w_0()
         .text_base()
         .text_color(theme.foreground)
-        // A finding is tinted, as the boards draw it. In the diff it fills the
-        // diff's frame around it (the Kit pads an annotation by three quarters
-        // of a rem); pinned above the diff it carries its own rule.
-        // Its leading edge is in the findings' own colour, so a finding never
-        // reads as part of the code around it.
+        // In the diff it fills the diff's frame around it (the Kit pads an
+        // annotation by three quarters of a rem).
         .when(frame == Frame::InDiff, |this| {
             this.mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
@@ -268,8 +219,6 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                             if !menu_handlers.offers.is_empty() {
                                 menu = menu.separator();
                             }
-                            // A plugin's actions are named with their provider;
-                            // core draws and orders them.
                             for offer in menu_handlers.offers.iter() {
                                 let (run, id, key) = (
                                     menu_handlers.run.clone(),
@@ -370,8 +319,6 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
 mod tests {
     use super::*;
 
-    /// The card's identity is what the diff's annotations and the window's
-    /// tests find it by.
     #[test]
     fn a_card_is_named_after_its_finding() {
         assert_eq!(

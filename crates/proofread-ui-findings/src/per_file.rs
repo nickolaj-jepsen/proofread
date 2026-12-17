@@ -1,8 +1,5 @@
-//! Which findings are about one file, for its row in the changed-file list.
-
 use proofread_review::{FileId, Finding, FindingId};
 
-/// How many of `findings` are about `file`.
 pub fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
     findings
         .iter()
@@ -14,7 +11,6 @@ pub fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
         .count()
 }
 
-/// The identities of the findings that are about `file`.
 pub fn ids_in_file(findings: &[Finding], file: &FileId) -> Vec<FindingId> {
     findings
         .iter()

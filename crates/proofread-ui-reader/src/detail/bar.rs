@@ -1,21 +1,6 @@
-//! The controls above the diff: where the reviewer is and how the diff is read.
-//!
-//! A review that has its file list beside the diff has no bar. Its controls
-//! stand in the empty end of the review header's second line
-//! ([`ReviewDetail::header_controls`]), so the diff starts right under the
-//! header, and what belongs to one file (its path, its counts, its changes and
-//! the steps between them) is in that file's own header, which stays in view
-//! while the file is read. A commit, and a window too narrow for a list, have no
-//! such line and keep one slim bar.
-//!
-//! What a command just said is a line above the diff wherever the controls are.
-//! Each is drawn only while there is something to say.
-
 use super::*;
 
 impl ReviewDetail {
-    /// The controls the review header holds while the file list is beside the
-    /// diff, or nothing while they are in the bar or there is no diff to read.
     pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         if !self.controls_in_header() || self.pending.is_some() || self.error.is_some() {
             return None;
@@ -50,15 +35,10 @@ impl ReviewDetail {
         )
     }
 
-    /// Whether the review header holds the controls: a review whose file list
-    /// is beside the diff.
     fn controls_in_header(&self) -> bool {
         self.files_listed && self.narrow.is_none()
     }
 
-    /// What stands between the header and the diff: the bar, where the header
-    /// does not hold its controls, and what the last command said. Nothing at
-    /// all in a review with nothing to say.
     pub(super) fn render_bar(
         &self,
         nav: NavState,
@@ -79,10 +59,7 @@ impl ReviewDetail {
                 .text_color(muted)
                 .child(words)
         };
-        // A status is said in full on a line that wraps, never cut to fit
-        // beside the controls.
         let mut lines = Vec::new();
-        // What the last finding command said, and the last thread command.
         lines.extend(
             self.notice
                 .clone()
@@ -93,8 +70,6 @@ impl ReviewDetail {
                 .clone()
                 .map(|note| said("proofread-thread-notice", note)),
         );
-        // Which mode is on screen while the reviewer's Split is held back for
-        // the window's width, so the choice and the diff never seem to disagree.
         lines.extend(
             self.split_note()
                 .map(|note| said("proofread-diff-layout-note", note.to_owned())),
@@ -113,7 +88,6 @@ impl ReviewDetail {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                // The bar sits on the boards' panel surface, a step off the diff.
                 .bg(proofread_theme::look(cx).panel)
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -124,7 +98,6 @@ impl ReviewDetail {
         )
     }
 
-    /// The bar's one row of controls.
     fn render_bar_row(&self, nav: &NavState, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let row = div()
             .id("proofread-detail-caption-row")
@@ -140,15 +113,12 @@ impl ReviewDetail {
             .text_size(proofread_theme::SMALL)
             .text_color(cx.theme().muted_foreground);
         if let Some(bar) = &self.narrow {
-            // Its menu holds what there is no room for, the View choices too.
             return row
                 .children(self.render_narrow_controls(bar, nav, cx))
                 .child(div().flex_1())
                 .children(self.finding_menu(cx));
         }
         row.child(
-            // The file picker is the way to any file by name where no list is
-            // beside the diff.
             Button::new("proofread-files-open")
                 .small()
                 .ghost()
@@ -188,7 +158,6 @@ impl ReviewDetail {
         .children(self.finding_menu(cx))
     }
 
-    /// Which of the files the reading position is at.
     fn file_indicator(nav: &NavState) -> impl IntoElement {
         let label = format!("File {} of {}", nav.file, nav.file_count);
         div()
@@ -200,8 +169,6 @@ impl ReviewDetail {
             .child(label)
     }
 
-    /// The lines the whole review adds and removes. How many files it changes is
-    /// beside it, in the file position.
     fn render_totals(totals: ChangeTotals, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         div()
@@ -225,8 +192,6 @@ impl ReviewDetail {
             )
     }
 
-    /// What the last change step did when it left a file, or found no further
-    /// change to go to. A step inside a file moves the mark and says nothing.
     fn crossing_note(&self) -> Option<&'static str> {
         Some(match self.crossed? {
             Crossing::Next => "Moved to the next file",
@@ -248,23 +213,18 @@ impl ReviewDetail {
             .child(note)
     }
 
-    /// The Finding menu, where the comparison on screen takes findings.
     fn finding_menu(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         self.findings
             .is_some()
             .then(|| Self::render_finding_menu(cx.entity(), self.owner.clone()).into_any_element())
     }
 
-    /// The View menu: how the files are shown and how the diff is laid out.
-    /// Each choice is an item, the chosen one checked. They are set once and
-    /// read past, so they take one button and not a row of switches.
     fn render_view_menu(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let detail = cx.entity();
         let single = self.choices.single_file;
         let split = self.choices.split;
         let split_name = self.split_name();
         let continuous_scroll = self.follows_scroll();
-        // The name says what is chosen, as the switches' checked buttons do.
         let mut name = String::from("View");
         if continuous_scroll {
             name.push_str(if single {
@@ -337,7 +297,6 @@ impl ReviewDetail {
     }
 }
 
-/// One compact icon button with an accessible name and tooltip.
 fn nav_button(
     id: &'static str,
     icon: IconName,

@@ -1,28 +1,3 @@
-//! Proofread's look: the layout of the E boards of the layout canvas
-//! (`mockups/proofread.css`, variant E) in the Flexoki palette
-//! (<https://stephango.com/flexoki>): warm ink and paper greys, one
-//! blue accent, Inter and JetBrains Mono, light and dark following the
-//! system. The dark theme takes its colours and syntax roles from the
-//! maintainer's Flexoki desktop theme; the light theme puts the same roles on
-//! Flexoki's paper, in its darker steps. A colour is nudged lighter (dark) or
-//! darker (light) within its hue only where it would miss the contrast the
-//! tests below hold it to.
-//!
-//! The colours live in `theme.json`, two themes in the Kit's own theme-file
-//! format, so no screen sets a colour of its own: every surface, border, text
-//! and state colour is read from the Kit's theme tokens, or from [`Look`] for
-//! the few surfaces the boards draw and the Kit has no token for (the panel
-//! behind the diff, a finding card's tint, a warning chip, the commit graph's
-//! lane colours). The same file
-//! carries the highlight tokens the Kit's syntax colouring resolves against (the
-//! Kit's `syntect` feature is on); a test keeps each token readable on every
-//! line fill.
-//!
-//! Each colour has one job. Green and red are the diff's (and success and
-//! danger); blue, the accent, marks the one default action, links and what is
-//! selected; purple marks the reviewer's own findings. The keyboard's focus is
-//! neutral, and every state that uses a colour also carries a word or symbol.
-
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeRegistry, try_parse_color};
@@ -32,54 +7,31 @@ const THEMES: &str = include_str!("theme.json");
 const LIGHT: &str = "Proofread Light";
 const DARK: &str = "Proofread Dark";
 
-/// The base font size, which is the application's zoom axis: every rem-based
-/// size follows it. It is the boards' body text, so the Kit's controls (two
-/// rems high) are the boards' 24 px rows and buttons. It is set here and not in
-/// the theme file, because a theme file's font size is applied again on every
-/// light or dark change and would undo a zoom.
+/// It is set here and not in the theme file, because a theme file's font size is
+/// applied again on every light or dark change and would undo a zoom.
 pub const BASE_FONT_SIZE: f32 = 12.;
 
-/// Small text: labels, counts, states and secondary lines, the boards' 11 px.
-/// Proofread's screens use it where the Kit's scale would give three quarters
-/// of a rem (9 px), which is below the 11 px floor.
 pub const SMALL: Rems = Rems(11. / 12.);
 
-/// A heading's text: the review's title and a panel's heading, the boards'
-/// 14 px.
 pub const TITLE: Rems = Rems(14. / 12.);
 
-/// The surfaces the boards draw that the Kit has no token for, read from the
-/// `proofread` section of the current theme in `theme.json`.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
-    /// Behind the diff's file cards and on bars: a step off the background.
     pub panel: Hsla,
-    /// A finding card's tint.
     pub note: Hsla,
-    /// What marks the reviewer's own findings: a card's edge and name, and a
-    /// file's count of them. Neither the diff's colours nor the accent.
     pub finding: Hsla,
-    /// A warning chip's fill and its text.
     pub warning_fill: Hsla,
     pub warning_text: Hsla,
-    /// The fill of a range's rows other than the selected one: a pale step of
-    /// the selection's blue (a deep one in dark), set apart from hover's grey
-    /// and from the selection by hue and lightness in both themes.
     pub range_fill: Hsla,
-    /// The commit graph's lines, one colour per lane, repeating from the left.
     pub graph_lanes: [Hsla; GRAPH_LANE_COLOURS],
-    /// The theme these colours were read from.
     theme: &'static str,
 }
 
-/// How many colours the commit graph's lanes take turns with.
 pub const GRAPH_LANE_COLOURS: usize = 6;
 
-/// How strongly a ref pill is tinted with its lane's colour.
 pub const REF_TINT: f32 = 0.18;
 
 impl Look {
-    /// The colour of lane `lane` of the commit graph.
     pub fn lane(&self, lane: usize) -> Hsla {
         self.graph_lanes[lane % GRAPH_LANE_COLOURS]
     }
@@ -87,7 +39,6 @@ impl Look {
 
 impl Global for Look {}
 
-/// The current theme's [`Look`].
 pub fn look(cx: &App) -> Look {
     *cx.global::<Look>()
 }
@@ -130,8 +81,6 @@ fn read_look(name: &'static str) -> Look {
     }
 }
 
-/// Install the themes, make them the light and dark pair, and apply the one
-/// the system is showing.
 pub fn install(cx: &mut App) {
     ThemeRegistry::global_mut(cx)
         .load_themes_from_str(THEMES)
@@ -150,20 +99,13 @@ pub fn install(cx: &mut App) {
     });
     Theme::change(cx.window_appearance(), None, cx);
     restore_selection_fill(cx);
-    // Whoever changes the theme, the system or the Kit's driver, the look and
-    // the selected fill come along.
     cx.observe_global::<Theme>(restore_selection_fill).detach();
 }
 
-/// Give the selected row back the fill the theme file names, and make the
-/// current theme's [`Look`] the one screens read.
-///
 /// The Kit keeps a list's selected fill to a fifth of its colour whenever a
-/// theme is applied, so a fill chosen to read on the sidebar and the list
-/// column came out at about 1.05 to 1 against them in light and barely lifted
-/// in dark. Every row Proofread draws selected reads the token, so the file's
-/// own colour is put back after each change. It changes only what differs: it
-/// runs on every change to the theme, its own included.
+/// theme is applied, so the file's own colour is put back after each change.
+/// It changes only what differs: it runs on every change to the theme, its
+/// own included.
 fn restore_selection_fill(cx: &mut App) {
     let theme = Theme::global(cx);
     let (name, config) = if theme.is_dark() {
@@ -188,11 +130,6 @@ fn restore_selection_fill(cx: &mut App) {
     }
 }
 
-/// The border colour of an outline that is always reserved and shows only while
-/// `has_keyboard`: the focus role, or clear, so focusing never shifts content.
-///
-/// The theme's `ring`, a neutral, and not the accent, which marks the default
-/// action and what is selected: focus is neither.
 pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
         theme.ring
@@ -201,8 +138,6 @@ pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     }
 }
 
-/// Follow the window's light or dark appearance now and whenever the system
-/// changes it.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
     window
@@ -246,9 +181,6 @@ mod tests {
         });
     }
 
-    /// Selected text keeps a light wash over its line in both themes: the Kit
-    /// once held `selection.background` to 30% and now draws it as the theme
-    /// file gives it, so the file gives the 30% itself.
     #[gpui_kit::test]
     fn selected_text_is_a_light_wash_in_both_themes(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -268,7 +200,6 @@ mod tests {
         });
     }
 
-    /// A colour as red, green, blue and alpha, each 0 to 1.
     fn parse(value: &str) -> [f64; 4] {
         let hex = match value {
             "white" => "#ffffff",
@@ -304,13 +235,8 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// The least contrast syntax text keeps on a plain, an added and a removed
-    /// line (the WCAG level for body text).
     const MIN_SYNTAX_CONTRAST: f64 = 4.5;
 
-    /// The least it keeps on the stronger fill that marks the words that differ,
-    /// where the fill is a deliberate emphasis (the WCAG level for large text
-    /// and interface components).
     const MIN_MARKED_CONTRAST: f64 = 3.0;
 
     #[test]
@@ -358,11 +284,6 @@ mod tests {
         }
     }
 
-    /// A graph lane is a line and a node, so it keeps the 3:1 an interface
-    /// component needs on a plain row, the selected row and a range's rows. A
-    /// ref pill on the lane is its tint behind the text colour, and the
-    /// checked-out branch's pill is the lane colour behind the background
-    /// colour: both are text, so both keep 4.5:1.
     #[test]
     fn graph_lane_colours_read_on_plain_and_selected_rows_and_behind_pill_text() {
         let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
@@ -402,7 +323,6 @@ mod tests {
         }
     }
 
-    /// A colour's place in OKLab, for a distance a person sees.
     fn oklab(colour: [f64; 4]) -> [f64; 3] {
         let linear = |c: f64| {
             if c <= 0.04045 {
@@ -427,12 +347,6 @@ mod tests {
         (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
     }
 
-    /// A commit row's four fills (plain, hover, a range's rows, selected) stay
-    /// apart: each non-plain fill differs from the plain row by 1.1:1 in
-    /// luminance, the range and the selected row by 1.15:1, and every pair by
-    /// 0.05 in OKLab, which also counts hue. Text on the range and the selected
-    /// fill keeps the 4.5:1 body text needs, and the pill icon (the lane colour)
-    /// keeps 3:1 on its own tint over each fill.
     #[test]
     fn commit_row_fills_stay_apart_and_keep_their_text_and_pills_readable() {
         let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
@@ -479,7 +393,6 @@ mod tests {
                     );
                 }
             }
-            // A pill's icon is the lane colour on the lane's tint.
             for (state, fill, floor) in [
                 ("plain", plain, 3.),
                 ("hover", hover, 3.),
@@ -519,8 +432,6 @@ mod tests {
         });
     }
 
-    /// A theme change made by anyone, such as the Kit's driver switching to dark,
-    /// brings Proofread's own surfaces and the selected fill along.
     #[gpui_kit::test]
     fn the_look_and_the_selected_fill_follow_any_theme_change(cx: &mut TestAppContext) {
         cx.update(|cx| {

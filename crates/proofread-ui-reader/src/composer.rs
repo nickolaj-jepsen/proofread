@@ -1,11 +1,3 @@
-//! The composer: where a finding is written, under the line it is about.
-//!
-//! It is an editor placed in the diff (under a line, under a file's header, or
-//! in the strip above the diff for the whole change), not a dialog, so the code
-//! stays on screen while the reviewer writes. The workspace owns what is typed
-//! and what the composer does; this module draws one composer from a snapshot
-//! of that and reports what the reviewer asked for.
-
 use std::rc::Rc;
 
 use gpui_kit::component::{
@@ -23,68 +15,43 @@ use gpui_kit::base::StyledExt as _;
 
 use crate::pick::LinePick;
 
-/// What a new finding can be about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// The selected line, or the last line of the selected run.
     Line,
-    /// The file the line is in, or the file on show.
     File,
-    /// The whole change.
     Change,
 }
 
-/// Where a composer is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Site {
-    /// Under a line of a file.
     Line(LinePick),
-    /// Under the header of the file at this path.
     File(String),
-    /// In the strip above the diff.
     Change,
 }
 
-/// The scope switch of a composer that writes a new finding.
 #[derive(Clone, Debug)]
 pub struct Switch {
     pub scope: Scope,
-    /// What the line segment says ("Line 214"), or `None` when there is no line
-    /// to write on.
     pub line: Option<String>,
 }
 
-/// One composer as it is drawn.
 #[derive(Clone)]
 pub struct ComposerView {
     pub input: Entity<TextareaState>,
-    /// "New finding" or "Edit finding".
     pub heading: String,
-    /// Where it sits in the diff.
     pub site: Site,
-    /// The scope switch, for a new finding. An edit keeps its finding's place,
-    /// which it names instead.
     pub switch: Option<Switch>,
-    /// For an edit: where the finding is.
     pub place: Option<String>,
-    /// What the line says, for a finding on a line.
     pub quoted: Option<String>,
-    /// For words a plugin's action suggested: who suggested them.
     pub suggestion: Option<String>,
-    /// Why saving did not work, in words.
     pub problem: Option<String>,
-    /// Whether words are waiting in the place the reviewer may switch to, by
-    /// scope, so the switch can say so.
     pub waiting: Vec<Scope>,
 }
 
-/// What a composer control does when it is used.
 pub(crate) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// What choosing a scope does.
 pub(crate) type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
 
-/// What the composer's controls ask for.
 #[derive(Clone)]
 pub struct Handlers {
     pub scope: ScopeHandler,
@@ -93,10 +60,8 @@ pub struct Handlers {
     pub close: Handler,
 }
 
-/// The identity of the composer's annotation in the diff and of its root.
 pub(crate) const COMPOSER_ID: &str = "proofread-composer";
 
-/// Draw the composer. `sentinel` reports whether it is on screen.
 pub fn render(
     view: &ComposerView,
     handlers: &Handlers,
@@ -105,8 +70,6 @@ pub fn render(
 ) -> AnyElement {
     let theme = cx.theme();
     let scope_buttons = view.switch.as_ref().map(|switch| {
-        // An option is named by its words. That a draft waits there is its
-        // description and its tooltip.
         let segment =
             |id: &'static str, scope: Scope, label: String, available: bool, waiting: bool| {
                 crate::chosen::option(Toggle::new(id).label(label), switch.scope == scope, theme)
@@ -174,7 +137,7 @@ pub fn render(
         .min_w_0()
         .max_w(rems(48.))
         // The text field's Escape reaches here when it has nothing of its own
-        // to dismiss: the composer closes, and what was typed is kept.
+        // to dismiss.
         .on_action(move |_: &Escape, window, cx| close(window, cx))
         .child(sentinel)
         .child(
@@ -228,8 +191,7 @@ pub fn render(
                 .child(quoted)
         }))
         // A finding has no use for a tab character, so Tab and Shift+Tab leave
-        // the field for the next and the previous control (Discard and Save
-        // after it, the scope switch before it).
+        // the field for the next and the previous control.
         .child(
             div()
                 .capture_action(|_: &IndentInline, window, cx| {

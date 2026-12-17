@@ -1,38 +1,23 @@
-//! The two reading controls that act on what the region shows: the chooser
-//! of the comparison tool, drawn only where more than one tool is offered, and
-//! the control that follows the selected file through history.
-
 use super::*;
 
-/// A comparison tool a loaded plugin offers, as the chooser names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolChoice {
-    /// The contribution's stable identity within its plugin.
     pub id: String,
-    /// The title the chooser shows.
     pub title: String,
 }
 
-/// The tools the chooser offers beside the built-in text tool, and the one
-/// that shows the comparison.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ToolChoices {
     tools: Vec<ToolChoice>,
-    /// The selected plugin tool's id, or `None` while the built-in text tool
-    /// shows the comparison.
     selected: Option<String>,
 }
 
-/// The follow-a-file control as the workspace offers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FollowControl {
-    /// Whether the file's history is open now, so the control leaves it.
     pub following: bool,
 }
 
 impl ReviewDetail {
-    /// Say which comparison tools loaded plugins offer, and which one is
-    /// selected: a plugin tool's id, or `None` for the built-in text tool.
     pub fn set_tool_choices(
         &mut self,
         tools: Vec<ToolChoice>,
@@ -46,8 +31,6 @@ impl ReviewDetail {
         }
     }
 
-    /// Say what is known of files whose content is not shown yet: why one could
-    /// not be read, or that it is being read now.
     pub fn set_file_notes(&mut self, notes: FileNotes, cx: &mut Context<Self>) {
         if self.file_notes != notes {
             self.file_notes = notes;
@@ -55,13 +38,10 @@ impl ReviewDetail {
         }
     }
 
-    /// What the bar offers for following the selected file, as last set.
     pub fn follow(&self) -> Option<FollowControl> {
         self.follow
     }
 
-    /// Say whether the bar offers to follow the selected file, or to return from
-    /// following it.
     pub fn set_follow(&mut self, follow: Option<FollowControl>, cx: &mut Context<Self>) {
         if self.follow != follow {
             self.follow = follow;
@@ -69,7 +49,6 @@ impl ReviewDetail {
         }
     }
 
-    /// The control that opens the selected file's history, or returns from it.
     pub(super) fn render_follow_control(
         &self,
         cx: &mut Context<Self>,
@@ -104,12 +83,6 @@ impl ReviewDetail {
         )
     }
 
-    /// The comparison-tool chooser of the bar, after the switches, or nothing
-    /// while the built-in text tool is the only one offered.
-    ///
-    /// The built-in text tool is always present, so the workspace works with no
-    /// plugin; a loaded plugin's contributions appear beside it and are chosen
-    /// explicitly. The palette offers the same choices.
     pub(super) fn render_comparison_tools(
         &self,
         cx: &mut Context<Self>,
