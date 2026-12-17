@@ -6,7 +6,7 @@ use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
 use crate::accounts::{AccountStore, Secret, is_loopback_http};
 
-fn client_for(base: &str) -> reqwest::blocking::ClientBuilder {
+pub(crate) fn client_for(base: &str) -> reqwest::blocking::ClientBuilder {
     use_proxy_for(
         base,
         reqwest::blocking::Client::builder()

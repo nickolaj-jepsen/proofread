@@ -6698,6 +6698,7 @@ version = "0.1.0"
 dependencies = [
  "proofread-forge-protocol",
  "reqwest",
+ "serde_json",
 ]
 
 [[package]]
