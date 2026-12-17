@@ -1589,6 +1589,111 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
     .expect("read the long line");
 }
 
+fn visible_by_label(window: &Window, label: &str) -> Option<ElementSnapshot> {
+    window
+        .find_all_by_label(label)
+        .into_iter()
+        .find(|element| element.visible())
+}
+
+#[gpui_kit::test]
+fn unchanged_lines_far_from_a_change_fold_expand_and_the_arrows_pass_over_them(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    // src/client.rs changes lines 3, 6 and 20 of 40: 10–16 fold.
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(line_top(window, "line 9").is_some(), "context of line 6");
+        assert!(line_top(window, "line 12").is_none(), "folded");
+        let number = visible_by_label(window, "Select Modified line 9").expect("line 9");
+        click_element(window, &number, cx);
+    })
+    .expect("select line 9");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+    })
+    .expect("step down");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-selected-line").as_deref(),
+            Some("Selected: line 17 of src/client.rs (modified side)"),
+            "Down passes over the folded lines to the next one on show"
+        );
+        assert!(
+            line_top(window, "line 12").is_none(),
+            "and leaves them folded"
+        );
+        let fold = visible_by_label(window, "Expand 7 unchanged lines").expect("the fold");
+        click_element(window, &fold, cx);
+    })
+    .expect("expand the fold");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(line_top(window, "line 12").is_some(), "the fold opened");
+    })
+    .expect("read the expanded lines");
+}
+
+#[gpui_kit::test]
+fn a_finding_on_an_expanded_line_keeps_its_fold_open_when_the_diff_is_shown_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let fold = visible_by_label(window, "Expand 7 unchanged lines").expect("the fold");
+        click_element(window, &fold, cx);
+    })
+    .expect("expand the fold");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let number = visible_by_label(window, "Select Modified line 12").expect("line 12");
+        click_element(window, &number, cx);
+    })
+    .expect("select line 12");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("c", cx);
+    })
+    .expect("open the composer");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Folded away", cx);
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("save the finding");
+    let card = "Your finding on line 12 of src/client.rs (modified side): Folded away";
+    settle_until(cx, handle, |window, _| {
+        support::find_all_by_name(window, card)
+            .iter()
+            .any(|element| element.visible())
+    });
+    // Reading one file at a time hands the files to the diff again, which
+    // folds every unchanged run back up.
+    cx.update_window(handle, |_, window, cx| {
+        support::read_single_file(window, cx)
+    })
+    .expect("read one file at a time");
+    settle_until(cx, handle, |window, _| {
+        support::find_all_by_name(window, card)
+            .iter()
+            .any(|element| element.visible())
+            && line_top(window, "line 12").is_some()
+    });
+}
+
 fn change_position(window: &Window) -> String {
     support::change_indicator(window).unwrap_or_default()
 }

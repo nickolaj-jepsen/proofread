@@ -26,8 +26,6 @@ impl ComparisonTool for TextComparisonTool {
 /// rather than a minimal diff, keeping the built-in tool's memory bounded.
 const MAX_LCS_CELLS: usize = 4_000_000;
 
-const CONTEXT_LINES: usize = 3;
-
 fn prepare_file(file: &ChangedFile) -> PreparedFile {
     if !side_is_text(file.original()) || !side_is_text(file.modified()) {
         return PreparedFile::unsupported(
@@ -179,7 +177,8 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
     let original_lines = split_lines(original);
     let modified_lines = split_lines(modified);
     let mut changes = Vec::new();
-    for hunk in hunks(diff_script(&original_lines, &modified_lines)) {
+    let steps = diff_script(&original_lines, &modified_lines);
+    if let Some(hunk) = whole_file_hunk(&steps) {
         patch.push_str(&hunk.header);
         patch.push('\n');
         for line in &hunk.lines {
@@ -363,105 +362,61 @@ struct Hunk {
     changed: Vec<ChangedLines>,
 }
 
-fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
-    let changes: Vec<usize> = steps
-        .iter()
-        .enumerate()
-        .filter(|(_, step)| step.is_change())
-        .map(|(ix, _)| ix)
-        .collect();
-    let Some(&first) = changes.first() else {
-        return Vec::new();
-    };
+/// The lines of context kept after the last change, as many as the diff view
+/// shows around a change, so the file never ends in a fold: the end of the
+/// diff is marked under its last line, which a fold would hide.
+const TRAILING_CONTEXT: usize = 3;
 
-    let mut ranges = Vec::new();
-    let (mut start, mut last) = (first, first);
-    for &change in &changes[1..] {
-        if change - last <= 2 * CONTEXT_LINES + 1 {
-            last = change;
-        } else {
-            ranges.push((
-                start.saturating_sub(CONTEXT_LINES),
-                last + CONTEXT_LINES + 1,
+/// One hunk from the first line of the file to just past its last change, so
+/// the diff view folds the unchanged runs before and between changes and can
+/// expand them. Files too large to compare line by line are already a whole
+/// replacement, so this costs no more than the file itself.
+fn whole_file_hunk(steps: &[Step<'_>]) -> Option<Hunk> {
+    let last_change = steps.iter().rposition(Step::is_change)?;
+    let steps = &steps[..(last_change + TRAILING_CONTEXT + 1).min(steps.len())];
+    let mut old_count = 0;
+    let mut new_count = 0;
+    let mut lines = Vec::with_capacity(steps.len());
+    let mut changed = Vec::new();
+    // The run of changed lines being read: where it starts on each side and
+    // how many lines of each it has so far.
+    let mut run: Option<(usize, usize, usize, usize)> = None;
+    let mut close_run = |run: &mut Option<(usize, usize, usize, usize)>| {
+        if let Some((old_at, new_at, old_len, new_len)) = run.take() {
+            changed.push(ChangedLines::new(
+                LineSpan::new(if old_len == 0 { old_at - 1 } else { old_at }, old_len),
+                LineSpan::new(if new_len == 0 { new_at - 1 } else { new_at }, new_len),
             ));
-            (start, last) = (change, change);
+        }
+    };
+    for step in steps {
+        match step {
+            Step::Equal(line) => {
+                close_run(&mut run);
+                old_count += 1;
+                new_count += 1;
+                push_line(&mut lines, ' ', *line);
+            }
+            Step::Delete(line) => {
+                run.get_or_insert((old_count + 1, new_count + 1, 0, 0)).2 += 1;
+                old_count += 1;
+                push_line(&mut lines, '-', *line);
+            }
+            Step::Insert(line) => {
+                run.get_or_insert((old_count + 1, new_count + 1, 0, 0)).3 += 1;
+                new_count += 1;
+                push_line(&mut lines, '+', *line);
+            }
         }
     }
-    ranges.push((
-        start.saturating_sub(CONTEXT_LINES),
-        (last + CONTEXT_LINES + 1).min(steps.len()),
-    ));
-
-    ranges
-        .into_iter()
-        .map(|(start, end)| {
-            let mut old_before = 0;
-            let mut new_before = 0;
-            for step in &steps[..start] {
-                match step {
-                    Step::Equal(_) => {
-                        old_before += 1;
-                        new_before += 1;
-                    }
-                    Step::Delete(_) => old_before += 1,
-                    Step::Insert(_) => new_before += 1,
-                }
-            }
-            let mut old_count = 0;
-            let mut new_count = 0;
-            let mut lines = Vec::new();
-            let mut changed = Vec::new();
-            // The run of changed lines being read: where it starts on each
-            // side and how many lines of each it has so far.
-            let mut run: Option<(usize, usize, usize, usize)> = None;
-            let mut close_run = |run: &mut Option<(usize, usize, usize, usize)>| {
-                if let Some((old_at, new_at, old_len, new_len)) = run.take() {
-                    changed.push(ChangedLines::new(
-                        LineSpan::new(if old_len == 0 { old_at - 1 } else { old_at }, old_len),
-                        LineSpan::new(if new_len == 0 { new_at - 1 } else { new_at }, new_len),
-                    ));
-                }
-            };
-            for step in &steps[start..end] {
-                match step {
-                    Step::Equal(line) => {
-                        close_run(&mut run);
-                        old_count += 1;
-                        new_count += 1;
-                        push_line(&mut lines, ' ', *line);
-                    }
-                    Step::Delete(line) => {
-                        let at = (old_before + old_count + 1, new_before + new_count + 1);
-                        run.get_or_insert((at.0, at.1, 0, 0)).2 += 1;
-                        old_count += 1;
-                        push_line(&mut lines, '-', *line);
-                    }
-                    Step::Insert(line) => {
-                        let at = (old_before + old_count + 1, new_before + new_count + 1);
-                        run.get_or_insert((at.0, at.1, 0, 0)).3 += 1;
-                        new_count += 1;
-                        push_line(&mut lines, '+', *line);
-                    }
-                }
-            }
-            close_run(&mut run);
-            let old_start = if old_count == 0 {
-                old_before
-            } else {
-                old_before + 1
-            };
-            let new_start = if new_count == 0 {
-                new_before
-            } else {
-                new_before + 1
-            };
-            Hunk {
-                header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
-                lines,
-                changed,
-            }
-        })
-        .collect()
+    close_run(&mut run);
+    let old_start = usize::from(old_count > 0);
+    let new_start = usize::from(new_count > 0);
+    Some(Hunk {
+        header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
+        lines,
+        changed,
+    })
 }
 
 fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
@@ -646,6 +601,36 @@ mod tests {
             })
             .collect();
         assert_eq!(spans, vec![(3, 1, 3, 1), (6, 2, 6, 2), (11, 0, 12, 1)]);
+    }
+
+    fn numbered(count: usize, changed: Option<usize>) -> String {
+        (1..=count)
+            .map(|line| match changed {
+                Some(at) if at == line => "changed\n".to_owned(),
+                _ => format!("line {line}\n"),
+            })
+            .collect()
+    }
+
+    fn hunk_headers(patch: &str) -> Vec<&str> {
+        patch
+            .lines()
+            .filter(|line| line.starts_with("@@ "))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_is_patched_from_its_start_to_just_past_its_last_change() {
+        let original = numbered(40, None);
+        let modified = numbered(40, Some(20));
+        let prepared = TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+        let file = &prepared.files()[0];
+        assert_eq!(hunk_headers(file.patch()), vec!["@@ -1,23 +1,23 @@"]);
+        let change = &file.changes()[0];
+        assert_eq!(
+            (change.original().start(), change.modified().start()),
+            (20, 20)
+        );
     }
 
     #[test]
