@@ -4772,3 +4772,49 @@ fn marked_files(window: &gpui_kit::Window) -> usize {
         .filter(|control| control.checked() == Some(true))
         .count()
 }
+
+/// In a review the palette starts with what a reviewer does there; in the
+/// repository view it starts as it always does.
+#[gpui_kit::test]
+fn the_palette_lists_the_review_commands_first_while_a_review_is_open(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    let first_rows = |window: &mut Window, cx: &mut gpui_kit::App| {
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let mut rows: Vec<_> = window
+            .elements()
+            .into_iter()
+            .filter_map(|element| {
+                let id = match element.path().last()? {
+                    gpui_kit::ElementId::Name(name) => {
+                        name.strip_prefix("proofread-command/")?.to_owned()
+                    }
+                    _ => return None,
+                };
+                Some((element.bounds().top(), id))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("a position"));
+        rows.into_iter()
+            .map(|(_, id)| id)
+            .take(5)
+            .collect::<Vec<_>>()
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            first_rows(window, cx),
+            [
+                "write-line-finding",
+                "write-file-finding",
+                "write-comparison-finding",
+                "mark-reviewed",
+                "unreview",
+            ]
+        );
+        window.press("escape", cx);
+    })
+    .expect("the palette in a review");
+}

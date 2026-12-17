@@ -523,6 +523,19 @@ commands! {
         |_, _, cx| close_guard::request_close_of_every_window(cx);
 }
 
+/// What a reviewer does in a review, in the order the palette lists it before
+/// everything else while a review is open and the command can run.
+const IN_A_REVIEW: [&str; 8] = [
+    "write-line-finding",
+    "write-file-finding",
+    "write-comparison-finding",
+    "mark-reviewed",
+    "unreview",
+    "next-finding",
+    "submit-review",
+    "update-review",
+];
+
 /// The windows whose palette Ctrl+K opens.
 #[derive(Default)]
 struct PaletteTargets(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
@@ -622,9 +635,25 @@ impl Proofread {
         self.open_picker(PickerKind::Commands, window, cx);
     }
 
-    /// Every command, as the palette lists it: the registry in order, then the
-    /// sources and accounts that exist only while something is loaded.
+    /// Every command, as the palette lists it: in a review, what a reviewer does
+    /// there first; then the registry in order and the sources and accounts that
+    /// exist only while something is loaded.
     pub(super) fn command_choices(&self, cx: &App) -> Vec<(String, CommandChoice)> {
+        let mut choices = self.every_command(cx);
+        if self.review.findings.draft().is_some() {
+            // A stable sort: the rest keeps the order it has everywhere.
+            choices.sort_by_key(|(_, choice)| match choice.target {
+                CommandTarget::Registered(id) if choice.unavailable.is_none() => IN_A_REVIEW
+                    .iter()
+                    .position(|first| *first == id)
+                    .unwrap_or(IN_A_REVIEW.len()),
+                _ => IN_A_REVIEW.len(),
+            });
+        }
+        choices
+    }
+
+    fn every_command(&self, cx: &App) -> Vec<(String, CommandChoice)> {
         let mut choices: Vec<(String, CommandChoice)> = COMMANDS
             .iter()
             .map(|command| {
@@ -777,6 +806,13 @@ mod tests {
             missing.is_empty(),
             "bound to a key but not in the command registry: {missing:#?}"
         );
+    }
+
+    #[test]
+    fn what_the_palette_lists_first_in_a_review_is_registered() {
+        for id in IN_A_REVIEW {
+            assert!(COMMANDS.iter().any(|command| command.id == id), "{id}");
+        }
     }
 
     #[gpui_kit::test]
