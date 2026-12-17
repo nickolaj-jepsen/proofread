@@ -131,17 +131,56 @@ fn open(cx: &mut TestAppContext, path: &Path) -> AnyWindowHandle {
 }
 
 fn click_row(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
+    press_row(cx, handle, label, gpui_kit::MouseButton::Left);
+}
+
+fn press_row(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    label: &str,
+    button: gpui_kit::MouseButton,
+) {
     cx.update_window(handle, |_, window, cx| {
         let center = rows(window)
             .iter()
-            .find(|row| row.label().is_some_and(|found| found.starts_with(label)))
+            .find(|row| row.label().is_some_and(|found| found.contains(label)))
             .unwrap_or_else(|| panic!("{label} is a row: {:?}", labels(window)))
             .bounds()
             .center();
-        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
-        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_down(center, button, cx);
+        window.pointer_up(center, button, cx);
     })
     .expect("press a row");
+}
+
+/// A linked worktree on the first commit with an edit of its own, beside an
+/// edit in the main checkout. The directory lives as long as what is returned.
+fn side_tree(fixture: &Fixture) -> tempfile::TempDir {
+    let root = fixture
+        .repository
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .and_then(|head| head.parent(0))
+        .expect("the first commit");
+    fixture
+        .repository
+        .branch("side", &root, false)
+        .expect("a branch");
+    let reference = fixture
+        .repository
+        .find_reference("refs/heads/side")
+        .expect("the branch");
+    let elsewhere = tempfile::tempdir().expect("a temporary directory");
+    let linked = elsewhere.path().join("side-tree");
+    let mut options = git2::WorktreeAddOptions::new();
+    options.reference(Some(&reference));
+    fixture
+        .repository
+        .worktree("side-tree", &linked, Some(&options))
+        .expect("a linked worktree");
+    std::fs::write(linked.join("notes.txt"), "alpha\nin the side tree\n").expect("an edit");
+    fixture.write("notes.txt", "alpha\nbeta\nin the main tree\n");
+    elsewhere
 }
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
@@ -292,30 +331,7 @@ fn what_is_read_stays_until_it_is_updated(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn another_worktrees_changes_stand_on_its_own_commit(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
-    let root = fixture
-        .repository
-        .head()
-        .and_then(|head| head.peel_to_commit())
-        .and_then(|head| head.parent(0))
-        .expect("the first commit");
-    fixture
-        .repository
-        .branch("side", &root, false)
-        .expect("a branch");
-    let reference = fixture
-        .repository
-        .find_reference("refs/heads/side")
-        .expect("the branch");
-    let elsewhere = tempfile::tempdir().expect("a temporary directory");
-    let linked = elsewhere.path().join("side-tree");
-    let mut options = git2::WorktreeAddOptions::new();
-    options.reference(Some(&reference));
-    fixture
-        .repository
-        .worktree("side-tree", &linked, Some(&options))
-        .expect("a linked worktree");
-    std::fs::write(linked.join("notes.txt"), "alpha\nin the side tree\n").expect("an edit");
-    fixture.write("notes.txt", "alpha\nbeta\nin the main tree\n");
+    let _elsewhere = side_tree(&fixture);
 
     let handle = open(cx, fixture.path());
     settle_until(cx, handle, "both rows", |window| rows(window).len() == 4);
@@ -525,6 +541,119 @@ mod review {
                 assert!(shows(window, "Findings · 1"));
             })
             .expect("the review as it was");
+    }
+
+    const MENU_ITEM: &str = "proofread-review-preset/uncommitted";
+
+    fn menu_item(window: &Window) -> Option<String> {
+        label_of(window, MENU_ITEM)
+    }
+
+    #[gpui_kit::test]
+    fn a_right_click_on_the_row_reviews_its_changes_without_selecting_it(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.change_both();
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
+        click_row(cx, handle, "Add a line");
+        settle_until(cx, handle, "the commit", |window| {
+            shows(window, "End of the commit")
+        });
+        press_row(
+            cx,
+            handle,
+            "Uncommitted changes",
+            gpui_kit::MouseButton::Right,
+        );
+        settle_until(cx, handle, "the row's menu", |window| {
+            menu_item(window).is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(menu_item(window).as_deref(), Some("Review changes"));
+            assert!(
+                window.try_find("proofread-uncommitted-header").is_none(),
+                "the commit stays the one being read"
+            );
+            let row = rows(window)
+                .into_iter()
+                .find(|row| {
+                    row.label()
+                        .is_some_and(|label| label.starts_with("Uncommitted"))
+                })
+                .expect("the row");
+            assert_eq!(
+                row.selected(),
+                Some(true),
+                "the row the menu is of is marked"
+            );
+            window.click(MENU_ITEM, cx);
+        })
+        .expect("choose Review changes");
+        settle_until(cx, handle, "the review", |window| {
+            label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+                && shows(window, "staged line")
+                && shows(window, "unstaged line")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_key_opens_the_selected_rows_menu(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.change_both();
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
+        click_row(cx, handle, "Uncommitted changes");
+        settle_until(cx, handle, "the changes", |window| {
+            window.try_find(REVIEW).is_some()
+        });
+        for key in ["shift-f10", "menu"] {
+            cx.update_window(handle, |_, window, cx| window.press(key, cx))
+                .expect("press the menu key");
+            settle_until(cx, handle, key, |window| menu_item(window).is_some());
+            cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+                .expect("close the menu");
+            settle_until(cx, handle, "Esc closes the menu", |window| {
+                menu_item(window).is_none()
+            });
+        }
+        cx.update_window(handle, |_, window, cx| window.press("shift-f10", cx))
+            .expect("open the menu again");
+        settle_until(cx, handle, "the menu", |window| menu_item(window).is_some());
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+            .expect("choose what is highlighted");
+        settle_until(cx, handle, "the review", |window| {
+            label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_right_click_in_the_sidebar_reviews_that_worktrees_changes(cx: &mut TestAppContext) {
+        const SIDE_ROW: &str = "proofread-sidebar-uncommitted/side-tree";
+        let fixture = Fixture::new();
+        let _elsewhere = side_tree(&fixture);
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "both rows", |window| rows(window).len() == 4);
+        cx.update_window(handle, |_, window, cx| {
+            support::show_sidebar(window, cx);
+            window.render_frame(cx);
+            window.right_click(SIDE_ROW, cx);
+        })
+        .expect("ask for the worktree row's menu");
+        settle_until(cx, handle, "the row's menu", |window| {
+            menu_item(window).is_some()
+        });
+        click(cx, handle, MENU_ITEM);
+        settle_until(cx, handle, "the worktree's review", |window| {
+            label_of(window, TITLE).is_some()
+                && shows(window, "in the side tree")
+                && !shows(window, "in the main tree")
+        });
     }
 
     #[gpui_kit::test]

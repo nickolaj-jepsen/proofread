@@ -100,6 +100,7 @@ pub(super) enum Action {
     ToggleHidden(String),
     CheckOut(String),
     CopyName(String),
+    Uncommitted(ComparisonId),
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +123,7 @@ pub(super) enum Entry {
     Pull(PullFound),
     Slot(String),
     Command(BranchCommand),
+    Uncommitted(Result<Action, String>),
 }
 
 #[derive(Clone, Debug)]
@@ -473,6 +475,8 @@ const COMPARING_WITH_LOCAL: &str = "Comparing with the local branch\u{2026}";
 
 const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
 
+const UNCOMMITTED_ITEM: &str = "proofread-review-preset/uncommitted";
+
 fn waiting_for_answer(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Note(words) => words == LOOKING_FOR_BRANCHES,
@@ -606,6 +610,22 @@ fn fill_tracked(
                 note: command.action.as_ref().err().cloned(),
             },
             &command.action,
+            view,
+            highlight,
+        ),
+        Entry::Uncommitted(action) => choice(
+            menu,
+            Row {
+                id: UNCOMMITTED_ITEM.to_owned(),
+                part: "uncommitted".to_owned(),
+                label: "Review changes".to_owned(),
+                count: None,
+                note: Some(match action {
+                    Ok(_) => "Every file, staged or not".to_owned(),
+                    Err(reason) => reason.clone(),
+                }),
+            },
+            action,
             view,
             highlight,
         ),
@@ -875,6 +895,7 @@ impl Highlight {
                 Entry::Item(item) => item.action.is_ok().then(|| item.id()),
                 Entry::Pull(_) => Some("proofread-review-preset/pull".to_owned()),
                 Entry::Command(command) => command.action.is_ok().then(|| command.id()),
+                Entry::Uncommitted(action) => action.is_ok().then(|| UNCOMMITTED_ITEM.to_owned()),
                 Entry::Note(_) | Entry::Slot(_) | Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
@@ -1042,6 +1063,29 @@ pub(super) fn branch_row_menu(
         })
     };
     live_menu(menu, window, cx, view, entries, None)
+}
+
+/// The menu of an "Uncommitted changes" row. `target` is the history row to
+/// mark while the menu is up, and `None` for a row in the sidebar.
+pub(super) fn uncommitted_row_menu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    view: &Entity<Proofread>,
+    id: ComparisonId,
+    target: Option<String>,
+) -> PopupMenu {
+    let entries: EntriesFor = {
+        let view = view.clone();
+        Rc::new(move |cx: &mut App| {
+            let action = match view.read(cx).uncommitted_row_unavailable(&id, cx) {
+                Some(reason) => Err(reason),
+                None => Ok(Action::Uncommitted(id.clone())),
+            };
+            vec![Entry::Uncommitted(action)]
+        })
+    };
+    live_menu(menu, window, cx, view, entries, target)
 }
 
 pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> AnyElement {
@@ -1595,6 +1639,7 @@ impl Proofread {
                 Entry::Note(_)
                 | Entry::Slot(_)
                 | Entry::Command(_)
+                | Entry::Uncommitted(_)
                 | Entry::Separator
                 | Entry::Heading(_) => None,
             });
@@ -1833,6 +1878,7 @@ impl Proofread {
                     self.choose_checkout(tip, cx);
                 }
             }
+            Action::Uncommitted(id) => self.review_uncommitted_of(&id, window, cx),
             action => self.start_review_action(action, window, cx),
         }
     }
@@ -1856,7 +1902,10 @@ impl Proofread {
         self.leave_resume(cx);
         match action {
             Action::Start(_) | Action::Pull(_) => {}
-            Action::ToggleHidden(_) | Action::CopyName(_) | Action::CheckOut(_) => {}
+            Action::ToggleHidden(_)
+            | Action::CopyName(_)
+            | Action::CheckOut(_)
+            | Action::Uncommitted(_) => {}
             Action::NewSince { branch, since } => self.review_new_since(&branch, since, window, cx),
             Action::Branch(name) => {
                 let tip = self

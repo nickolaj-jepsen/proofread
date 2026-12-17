@@ -176,33 +176,64 @@ impl Proofread {
             .is_some_and(|branch| branch.of_uncommitted())
     }
 
-    fn checkout_to_review(&self, cx: &App) -> Option<std::path::PathBuf> {
+    /// The checkout the window's own command reviews: the one on screen, or
+    /// else the one this window is in.
+    fn checkout_to_review(&self, cx: &App) -> Option<ComparisonId> {
         let local = self.local.read(cx);
         match self.shown_uncommitted() {
-            Some(view) => local
-                .dirty_checkout(&view.id)
-                .map(|checkout| checkout.path().to_path_buf()),
+            Some(view) => local.dirty_checkout(&view.id),
             None => local
                 .checkouts()
                 .iter()
-                .find(|checkout| checkout.is_current() && checkout.dirty().is_some())
-                .map(|checkout| checkout.path().to_path_buf()),
+                .find(|checkout| checkout.is_current() && checkout.dirty().is_some()),
         }
+        .map(|checkout| checkout.id().clone())
     }
 
     pub(super) fn review_uncommitted_unavailable(&self, cx: &App) -> Option<String> {
-        if self.local.read(cx).host().is_remote() {
+        self.uncommitted_unavailable(self.checkout_to_review(cx).as_ref(), cx)
+    }
+
+    /// Why the changes of the checkout a row stands for cannot be reviewed.
+    pub(super) fn uncommitted_row_unavailable(
+        &self,
+        id: &ComparisonId,
+        cx: &App,
+    ) -> Option<String> {
+        self.uncommitted_unavailable(Some(id), cx)
+    }
+
+    fn uncommitted_unavailable(&self, id: Option<&ComparisonId>, cx: &App) -> Option<String> {
+        let local = self.local.read(cx);
+        if local.host().is_remote() {
             return Some("Uncommitted changes are reviewed on this machine only.".to_owned());
         }
-        self.checkout_to_review(cx)
+        id.and_then(|id| local.dirty_checkout(id))
             .is_none()
             .then(|| "Nothing is uncommitted here.".to_owned())
     }
 
     pub(super) fn review_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.checkout_to_review(cx) else {
+        if let Some(id) = self.checkout_to_review(cx) {
+            self.review_uncommitted_of(&id, window, cx);
+        }
+    }
+
+    pub(super) fn review_uncommitted_of(
+        &mut self,
+        id: &ComparisonId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self
+            .local
+            .read(cx)
+            .dirty_checkout(id)
+            .map(|checkout| checkout.path().to_path_buf())
+        else {
             return;
         };
+        let asked_of = id.clone();
         let visit = self.visit;
         let asked_from = self.selected.clone();
         self.keeping_uncommitted = Some(cx.spawn_in(window, async move |this, cx| {
@@ -221,10 +252,13 @@ impl Proofread {
                 match kept {
                     Ok(request) => this.open_uncommitted_review(request, window, cx),
                     Err(message) => {
+                        // Said in the header only when the header on screen is
+                        // of the checkout that was asked for.
+                        let shown = this
+                            .shown_uncommitted()
+                            .is_some_and(|view| view.id == asked_of);
                         match &mut this.uncommitted {
-                            Some(view) if this.selected.as_ref() == Some(&view.id) => {
-                                view.refused = Some(message);
-                            }
+                            Some(view) if shown => view.refused = Some(message),
                             _ => this.history_notice = Some(message),
                         }
                         cx.notify();

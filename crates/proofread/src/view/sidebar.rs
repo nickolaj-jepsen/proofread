@@ -897,6 +897,10 @@ impl Proofread {
             }
             _ => None,
         };
+        let uncommitted = match &row.action {
+            RowAction::Uncommitted(id) => Some(id.clone()),
+            _ => None,
+        };
         if row.heading {
             return self.render_heading_row(row, label, is_cursor, drawn, cx);
         }
@@ -1033,6 +1037,21 @@ impl Proofread {
                 });
             },
         );
+        if let Some(id) = uncommitted {
+            return row
+                .when(is_cursor, |this| this.track_focus(&menu_focus))
+                .context_menu(move |menu, window, cx| {
+                    super::review_menu::uncommitted_row_menu(
+                        menu,
+                        window,
+                        cx,
+                        &view,
+                        id.clone(),
+                        None,
+                    )
+                })
+                .into_any_element();
+        }
         let Some((commit, name)) = menu else {
             return row.into_any_element();
         };
@@ -1181,12 +1200,17 @@ impl Proofread {
         let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
             return;
         };
-        let on_branch = rows.iter().any(|row| {
+        let has_menu = rows.iter().any(|row| {
             row.id == id
-                && matches!(&row.action, RowAction::Branch(tip)
-                    if matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking))
+                && match &row.action {
+                    RowAction::Branch(tip) => {
+                        matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking)
+                    }
+                    RowAction::Uncommitted(_) => true,
+                    RowAction::Worktree { .. } | RowAction::Group(_) => false,
+                }
         });
-        if on_branch {
+        if has_menu {
             self.sidebar.menu_focus.focus(window, cx);
             window.dispatch_action(Box::new(ShowContextMenu), cx);
         }

@@ -786,8 +786,12 @@ pub fn unread_row(index: usize, window: &Window) -> AnyElement {
 
 pub struct UncommittedSelection {
     pub selected: bool,
+    pub menu_target: bool,
     pub list_has_keyboard: bool,
     pub on_select: SelectHandler,
+    pub menu: MenuBuilder,
+    /// As [`RowMenus::keyboard`]: held by the row while it is selected.
+    pub keyboard: Option<FocusHandle>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -805,8 +809,11 @@ pub fn uncommitted_row(
     let rem = window.rem_size();
     let UncommittedSelection {
         selected,
+        menu_target,
         list_has_keyboard,
         on_select,
+        menu,
+        keyboard,
     } = selection;
     let chosen = id.clone();
     div()
@@ -814,7 +821,7 @@ pub fn uncommitted_row(
         .role(Role::ListItem)
         .test_support()
         .aria_label(format!("{title} · {meta}"))
-        .aria_selected(selected)
+        .aria_selected(selected || menu_target)
         .flex_shrink_0()
         .w_full()
         .h(rem * ROW_HEIGHT_REMS)
@@ -826,13 +833,13 @@ pub fn uncommitted_row(
         .relative()
         .text_color(theme.foreground)
         .map(|this| {
-            if selected {
+            if selected || menu_target {
                 this.bg(theme.list_active)
             } else {
                 this.hover(|style| style.bg(theme.list_hover))
             }
         })
-        .when(selected && list_has_keyboard, |this| {
+        .when(menu_target || (selected && list_has_keyboard), |this| {
             this.child(
                 div()
                     .absolute()
@@ -879,6 +886,10 @@ pub fn uncommitted_row(
                 ),
         )
         .on_click(move |_: &ClickEvent, window, cx| on_select(&chosen, window, cx))
+        .when_some(selected.then_some(keyboard).flatten(), |this, focus| {
+            this.track_focus(&focus)
+        })
+        .context_menu(move |popup, window, cx| menu(popup, window, cx))
         .into_any_element()
 }
 

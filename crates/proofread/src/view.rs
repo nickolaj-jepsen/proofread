@@ -4318,8 +4318,23 @@ impl Proofread {
                                 gutter_lanes,
                                 history::UncommittedSelection {
                                     selected: selected.as_ref() == Some(id),
+                                    menu_target: menu_target.as_deref() == Some(id.as_str()),
                                     list_has_keyboard,
                                     on_select: on_select.clone(),
+                                    menu: {
+                                        let (view, id) = (view.clone(), id.clone());
+                                        Rc::new(move |menu, window, cx| {
+                                            review_menu::uncommitted_row_menu(
+                                                menu,
+                                                window,
+                                                cx,
+                                                &view,
+                                                id.clone(),
+                                                Some(id.as_str().to_owned()),
+                                            )
+                                        })
+                                    },
+                                    keyboard: Some(keyboard.clone()),
                                 },
                                 window,
                                 cx,
