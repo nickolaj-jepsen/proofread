@@ -1,18 +1,4 @@
-//! Signing in on the forge's own page: the OAuth 2.0 device authorization
-//! grant (RFC 8628), as GitHub and others offer it to an application that has
-//! no browser of its own.
-//!
-//! The host asks the forge for a code ([`request_code`]), shows the reviewer
-//! the short user code and the page to enter it on, and asks again every few
-//! seconds whether it was approved ([`poll`]). The approved token is kept in
-//! the [`AccountStore`] here, bound to the origin of the provider's API address
-//! like a pasted one, and is never returned: no caller of this module, the
-//! window and the plugin included, holds it. The device code that stands for
-//! the sign-in while it waits is a [`Secret`] too.
-//!
-//! Nothing here is GitHub's by name. The addresses, the application's public
-//! client id and the scope are what a provider declared; no client secret is
-//! sent, because a desktop application cannot keep one.
+//! The OAuth 2.0 device authorization grant (RFC 8628).
 
 use std::fmt;
 use std::time::Duration;
@@ -20,38 +6,24 @@ use std::time::Duration;
 use crate::accounts::{AccountStore, Secret, token_origin};
 use crate::exchange::client_for;
 
-/// The longest endpoint or page address accepted.
 const MAX_ADDRESS: usize = 300;
-/// The longest client id accepted.
 const MAX_CLIENT: usize = 100;
-/// The longest scope accepted.
 const MAX_SCOPE: usize = 200;
-/// The longest user code shown to the reviewer.
 const MAX_USER_CODE: usize = 32;
-/// The longest device code kept while waiting.
 const MAX_DEVICE_CODE: usize = 512;
-/// The most bytes of an answer read: these answers are a few short fields.
 const MAX_ANSWER: u64 = 16 * 1024;
-/// The wait between two polls when the forge names none (RFC 8628, 3.2).
+/// RFC 8628 §3.2.
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
-/// How much longer to wait after the forge said `slow_down` without naming a
-/// new interval (RFC 8628, 3.5).
+/// RFC 8628 §3.5.
 const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
-/// The longest wait between two polls.
 const MAX_INTERVAL: Duration = Duration::from_secs(60);
-/// How long a code lasts when the forge says nothing.
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(15 * 60);
-/// The longest the host waits for an approval, whatever the forge says.
 const MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
-/// The grant type of a device-code token request.
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
-/// Where and as which application a provider's reviewers sign in.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceEndpoints {
-    /// The device authorization endpoint, where a code is asked for.
     code: String,
-    /// The token endpoint, where the approval is asked about.
     token: String,
     client: String,
     scope: String,
@@ -69,9 +41,6 @@ impl fmt::Debug for DeviceEndpoints {
     }
 }
 
-/// Whether `address` is one the host may post a sign-in to: `https`, or `http`
-/// on this computer's loopback host, with no user name, password, query or
-/// fragment.
 fn is_endpoint(address: &str) -> bool {
     address.len() <= MAX_ADDRESS
         && !address.contains(char::is_whitespace)
@@ -81,8 +50,6 @@ fn is_endpoint(address: &str) -> bool {
 }
 
 impl DeviceEndpoints {
-    /// Checks what a provider declared: two endpoint addresses, its
-    /// application's public client id and the scope it asks for.
     pub fn new(code: &str, token: &str, client: &str, scope: &str) -> Result<Self, String> {
         if !is_endpoint(code) || !is_endpoint(token) {
             return Err(format!(
@@ -113,9 +80,6 @@ impl DeviceEndpoints {
         })
     }
 
-    /// The same sign-in at another origin: each endpoint keeps its path and
-    /// takes the scheme, host and port of `origin`. A host decision, for a
-    /// self-hosted instance or a test server, as the API address override is.
     pub fn at_origin(&self, origin: &str) -> Result<Self, String> {
         let origin = reqwest::Url::parse(origin.trim())
             .map_err(|_| "the sign-in address is not an address".to_owned())?;
@@ -137,7 +101,6 @@ impl DeviceEndpoints {
     }
 }
 
-/// A sign-in the forge started and the reviewer has yet to approve.
 pub struct Pending {
     device_code: Secret,
     user_code: String,
@@ -160,47 +123,35 @@ impl fmt::Debug for Pending {
 }
 
 impl Pending {
-    /// The short code the reviewer types on the forge's page.
     pub fn user_code(&self) -> &str {
         &self.user_code
     }
 
-    /// The forge's page the code is entered on.
     pub fn page(&self) -> &str {
         &self.page
     }
 
-    /// How long to wait before the first poll.
     pub fn interval(&self) -> Duration {
         self.interval
     }
 
-    /// How long the code lasts.
     pub fn lifetime(&self) -> Duration {
         self.lifetime
     }
 }
 
-/// What one poll found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Poll {
-    /// Not approved yet, or the forge could not be reached this time: ask
-    /// again after the same interval.
     Waiting,
-    /// The forge asked to be polled less often: ask again after this interval.
     SlowDown(Duration),
-    /// Approved: the account is kept.
     Connected,
-    /// The sign-in ended without an account, in words for the reviewer.
     Failed(String),
 }
 
-/// A field of an answer as a string, when it is one.
 fn text<'a>(answer: &'a serde_json::Value, field: &str) -> Option<&'a str> {
     answer.get(field).and_then(serde_json::Value::as_str)
 }
 
-/// A field of an answer as a number of seconds, when it is one.
 fn seconds(answer: &serde_json::Value, field: &str) -> Option<Duration> {
     answer
         .get(field)
@@ -208,8 +159,8 @@ fn seconds(answer: &serde_json::Value, field: &str) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// The error code of an answer, when it names one in plain characters. It is
-/// the forge's text, so only a short code is ever repeated to the reviewer.
+/// Only a short plain code: the reviewer is shown it, and it is the forge's
+/// text.
 fn error_code(answer: &serde_json::Value) -> Option<&str> {
     text(answer, "error").filter(|code| {
         !code.is_empty()
@@ -220,8 +171,8 @@ fn error_code(answer: &serde_json::Value) -> Option<&str> {
     })
 }
 
-/// Posts `form` to `address` and reads the JSON it answers, whatever the
-/// status: GitHub answers a refusal with `200`, the standard with `400`.
+/// Reads the JSON whatever the status: GitHub refuses with `200`, RFC 6749 with
+/// `400`.
 fn post(address: &str, form: &[(&str, &str)]) -> Result<serde_json::Value, String> {
     use std::io::Read as _;
 
@@ -256,8 +207,6 @@ fn post(address: &str, form: &[(&str, &str)]) -> Result<serde_json::Value, Strin
         .ok_or_else(|| format!("the forge's answer could not be read (HTTP {status})"))
 }
 
-/// Says why the forge refused to start a sign-in or to finish one, for the
-/// error codes RFC 6749 and RFC 8628 name and the ones GitHub adds.
 fn refusal(code: Option<&str>) -> String {
     match code {
         Some("device_flow_disabled") => {
@@ -277,8 +226,8 @@ fn refusal(code: Option<&str>) -> String {
     }
 }
 
-/// Asks the forge for a code the reviewer can approve. This runs on a
-/// background thread.
+/// Blocks on network I/O. No client secret is sent: a desktop app cannot keep
+/// one.
 pub fn request_code(endpoints: &DeviceEndpoints) -> Result<Pending, String> {
     let mut form = vec![("client_id", endpoints.client.as_str())];
     if !endpoints.scope.is_empty() {
@@ -327,9 +276,8 @@ pub fn request_code(endpoints: &DeviceEndpoints) -> Result<Pending, String> {
     })
 }
 
-/// Asks the forge whether `pending` was approved, and when it was, keeps the
-/// token as `provider`'s account bound to the origin of `base`, the API address
-/// the provider uses now. This runs on a background thread.
+/// Blocks on network I/O. An approved token goes into `accounts`, bound to the
+/// origin of `base`, and is never returned.
 pub fn poll(
     endpoints: &DeviceEndpoints,
     pending: &Pending,

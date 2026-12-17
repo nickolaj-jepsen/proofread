@@ -30,14 +30,7 @@ impl ExtensionSources {
         self
     }
 
-    /// Send a forge provider's sign-in to `origin` instead of the origin the
-    /// provider declared, keeping the declared paths.
-    ///
-    /// Like [`with_forge_api_base`](Self::with_forge_api_base), it is the
-    /// host's decision, for a self-hosted instance or a test server. A
-    /// provider whose API address the host moved offers no sign-in unless its
-    /// sign-in was moved too: a token approved by the declared forge is not
-    /// one for another address.
+    /// The declared sign-in endpoints keep their paths.
     pub fn with_forge_sign_in_origin(
         mut self,
         provider: impl Into<String>,
@@ -93,7 +86,6 @@ impl ExtensionSources {
         &self.forge_api_bases
     }
 
-    /// The sign-in origins the host overrides, by provider id.
     pub fn forge_sign_in_origins(&self) -> &BTreeMap<String, String> {
         &self.forge_sign_in_origins
     }

@@ -194,21 +194,15 @@ pub struct ExtensionHost {
     sending: Option<Task<()>>,
     submitting: Option<Task<()>>,
     journal: Option<SubmissionJournal>,
-    /// The sign-in on a forge's page in progress, or the one that just ended.
     /// Dropping it stops asking the forge.
     sign_in: Option<SignInRun>,
 }
 
-/// Where a sign-in on the forge's page stands, for the window to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeSignIn {
-    /// Asking the forge for a code.
     Starting,
-    /// Waiting for the reviewer to enter `code` on `page` and approve it.
     Waiting { code: String, page: String },
-    /// Approved: the account is kept.
     Connected,
-    /// Ended without an account, in words for the reviewer.
     Failed(String),
 }
 
@@ -787,22 +781,12 @@ impl ExtensionHost {
         self.forge.borrow().connect_account(provider, token)
     }
 
-    /// Whether the reviewer can sign in to the provider's account on the
-    /// forge's own page instead of pasting a token.
     pub fn forge_offers_sign_in(&self, provider: &str) -> bool {
         self.forge.borrow().sign_in(provider).is_some()
     }
 
-    /// Start signing in to the provider's account on the forge's page,
-    /// replacing any sign-in in progress.
-    ///
-    /// The host asks the forge for a code, then asks every few seconds whether
-    /// the reviewer approved it, until the code expires. An approved token is
-    /// kept like a pasted one, for the API address the provider uses now; it
-    /// never reaches the window or the provider. [`forge_sign_in`] says where
-    /// the sign-in stands.
-    ///
-    /// [`forge_sign_in`]: Self::forge_sign_in
+    /// The approved token is kept like a pasted one; it never reaches the
+    /// window or the provider.
     pub fn start_forge_sign_in(
         &mut self,
         provider: &str,
@@ -880,7 +864,6 @@ impl ExtensionHost {
         Ok(())
     }
 
-    /// Where the sign-in for the provider stands, when one was started.
     pub fn forge_sign_in(&self, provider: &str) -> Option<&ForgeSignIn> {
         self.sign_in
             .as_ref()
@@ -888,8 +871,6 @@ impl ExtensionHost {
             .map(|run| &run.state)
     }
 
-    /// Stop the sign-in in progress, or forget the one that ended. The forge
-    /// is asked nothing more; a code already approved there is left unused.
     pub fn end_forge_sign_in(&mut self, cx: &mut Context<Self>) {
         if self.sign_in.take().is_some() {
             cx.notify();

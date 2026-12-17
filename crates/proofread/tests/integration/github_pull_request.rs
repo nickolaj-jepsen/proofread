@@ -53,7 +53,6 @@ struct Environment {
     api: String,
     extra_api: Vec<(String, String)>,
     bundled: Option<PathBuf>,
-    /// Whether the host moves the GitHub provider's sign-in to `api` too.
     sign_in_here: bool,
 }
 
@@ -116,9 +115,7 @@ impl Environment {
         self
     }
 
-    /// Bundle a copy of the repository's plugins whose GitHub provider has an
-    /// OAuth app, so it declares a sign-in on GitHub's page. With `here` the
-    /// host moves that sign-in to the local endpoint along with the API.
+    /// With `here`, the host moves the sign-in to the stand-in too.
     fn with_github_sign_in(mut self, here: bool) -> Self {
         let bundled = self.directory.path().join("bundled");
         if self.bundled.is_none() {
@@ -6406,8 +6403,6 @@ mod commit_menu {
     }
 }
 
-/// Signing in on GitHub's page instead of pasting a token: the device flow, at
-/// the local endpoint standing in for GitHub.
 mod sign_in {
     use std::time::Duration;
 
@@ -6415,8 +6410,8 @@ mod sign_in {
 
     use super::*;
 
-    /// As [`settle_until`], with the clock moving a second each round, so the
-    /// host's waits between two polls pass.
+    /// The host waits between polls on the test clock, which only moves when
+    /// advanced.
     fn settle_polling(
         cx: &mut TestAppContext,
         handle: AnyWindowHandle,
@@ -6442,7 +6437,6 @@ mod sign_in {
         panic!("the workspace did not reach the expected state; alerts: {alerts:?}");
     }
 
-    /// Open the private pull request and the account dialog it asks for.
     fn open_account_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         cx.update_window(handle, |_, window, cx| {
             open_pull_request(window, cx, PR_URL)
@@ -6507,7 +6501,6 @@ mod sign_in {
             Some(SIGN_IN_CODE),
             "the code is copied for GitHub's page"
         );
-        // Still waiting: the reviewer has not approved it.
         cx.executor().advance_clock(Duration::from_secs(3));
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
@@ -6625,8 +6618,6 @@ mod sign_in {
         .unwrap();
     }
 
-    /// A sign-in declared for github.com is not offered while the API is
-    /// somewhere else: its token would be kept for that other address.
     #[gpui_kit::test]
     fn no_sign_in_is_offered_when_only_the_api_address_was_moved(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()])

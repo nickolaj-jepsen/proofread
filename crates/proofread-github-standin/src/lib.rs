@@ -198,29 +198,21 @@ struct Inner {
     waiting_delays: BTreeMap<(String, String), Duration>,
     report: Option<Report>,
     content_delay: Duration,
-    /// The sign-in on GitHub's page, when the endpoint offers one.
     sign_in: Option<SignIn>,
 }
 
-/// The stand-in's sign-in on GitHub's page (the device flow): one code, and
-/// the token it gives once the test approves it.
 struct SignIn {
     token: String,
     state: SignInState,
 }
 
-/// Where the stand-in's sign-in stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SignInState {
-    /// The reviewer has not acted on GitHub's page yet.
     Pending,
-    /// The reviewer approved the code.
     Approved,
-    /// The reviewer cancelled on GitHub's page.
     Denied,
 }
 
-/// The code the stand-in's sign-in asks the reviewer to enter.
 pub const SIGN_IN_CODE: &str = "PROO-FRED";
 
 /// What [`GitHub::reporting`] is told: each request, and the status it was
@@ -316,10 +308,8 @@ impl GitHub {
         self
     }
 
-    /// Offer a sign-in on GitHub's page at `/login/device/code` and
-    /// `/login/oauth/access_token`: it gives `token` once
-    /// [`set_sign_in`](Self::set_sign_in) approves it, and asks to be polled
-    /// every second.
+    /// Serve the device flow, asking to be polled every second; it gives
+    /// `token` once [`set_sign_in`](Self::set_sign_in) approves it.
     pub fn signing_in(self, token: &str) -> Self {
         self.inner.lock().unwrap().sign_in = Some(SignIn {
             token: token.to_owned(),
@@ -328,7 +318,6 @@ impl GitHub {
         self
     }
 
-    /// Approve or cancel the sign-in on GitHub's page, as the reviewer would.
     pub fn set_sign_in(&self, state: SignInState) {
         if let Some(sign_in) = &mut self.inner.lock().unwrap().sign_in {
             sign_in.state = state;
@@ -1325,7 +1314,7 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
 }
 
 /// `@me` is nobody without credentials, so an anonymous search is refused.
-/// The device flow, as GitHub answers it: a refusal is a `200` with `error`.
+/// GitHub answers a refusal with `200` and `error`.
 fn route_sign_in(inner: &Inner, request: &Received, segments: &[&str]) -> Answer {
     let Some(sign_in) = &inner.sign_in else {
         return not_found();

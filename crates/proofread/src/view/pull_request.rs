@@ -10,7 +10,6 @@ pub(super) struct AccountDialog {
     problem: Option<String>,
     pub(super) for_waiting: bool,
     _subscription: Subscription,
-    /// Follows a sign-in on the forge's page, which ends in the host.
     _sign_in: Subscription,
 }
 
@@ -141,8 +140,7 @@ impl Proofread {
                      {title} names none, so this account cannot be connected."
                 ),
             };
-            // `Some(state)` when the provider offers a sign-in on its page:
-            // where the one started from this dialog stands, if any.
+            // None: no sign-in offered. Some(None): offered, not started.
             let sign_in = host
                 .forge_offers_sign_in(&state.provider)
                 .then(|| host.forge_sign_in(&state.provider).cloned());
@@ -276,16 +274,11 @@ impl Proofread {
         }
     }
 
-    /// The account is kept, pasted or signed in: close the dialog and go back
-    /// to what asked for it.
     fn account_kept(&mut self, for_waiting: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions
             .update(cx, |host, cx| host.end_forge_sign_in(cx));
         self.account = None;
         window.close_dialog(cx);
-        // An account connected for a reply leads back to that reply, with the
-        // words the reviewer had written; the pull request itself is not
-        // opened again.
         if for_waiting {
             self.refresh_waiting(cx);
             cx.notify();
@@ -293,9 +286,6 @@ impl Proofread {
         }
         match self.review.discussion.after_account.take() {
             Some(thread) => self.reply_to_thread(Some(thread), window, cx),
-            // An account connected from the Finish review panel leads back to
-            // it, with the verdict and summary that were there; the pull
-            // request is already open.
             None if std::mem::take(&mut self.review.submission.returning_after_account) => {
                 self.open_submission(window, cx)
             }
@@ -306,7 +296,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Start signing in on the forge's page for the dialog's provider.
     fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &mut self.account else {
             return;
@@ -323,8 +312,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The host moved a sign-in on: once the account is kept, carry on as a
-    /// pasted token does; otherwise draw where it stands.
     fn follow_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &self.account else {
             return;
@@ -341,8 +328,6 @@ impl Proofread {
         }
     }
 
-    /// The dialog's sign-in on the forge's page: a button to start it, then the
-    /// code to enter and the page to enter it on while the host waits.
     fn render_sign_in(
         &self,
         this: Entity<Proofread>,

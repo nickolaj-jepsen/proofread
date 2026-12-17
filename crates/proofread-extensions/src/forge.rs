@@ -126,8 +126,6 @@ pub(crate) struct ProviderOptions {
     pub(crate) hosts: Vec<String>,
     pub(crate) api_base: Option<String>,
     pub(crate) source: Option<bool>,
-    /// How a reviewer signs in on the forge's own page instead of pasting a
-    /// token.
     pub(crate) sign_in: Option<DeviceEndpoints>,
 }
 
@@ -188,7 +186,6 @@ impl ProviderOptions {
     }
 }
 
-/// Reads a provider's `sign_in` option: `{ code, token, client, scope? }`.
 fn sign_in(value: &gpui_shell::HostValue) -> Result<DeviceEndpoints, String> {
     let Some(fields) = value.as_object() else {
         return Err("`sign_in` must be an object".to_owned());
@@ -392,7 +389,6 @@ pub(crate) struct ForgeState {
     last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
-    /// The origins the host moves providers' sign-ins to, by provider id.
     sign_in_overrides: BTreeMap<String, String>,
     threads: Option<ForgeThreads>,
     threads_job: Option<discussion::Job>,
@@ -428,7 +424,6 @@ impl ForgeState {
         self.api_overrides = api_overrides;
     }
 
-    /// Tells the bridge which origins the host moves providers' sign-ins to.
     pub(crate) fn configure_sign_in(&mut self, overrides: BTreeMap<String, String>) {
         self.sign_in_overrides = overrides;
     }
@@ -1006,11 +1001,8 @@ impl ForgeState {
         }
     }
 
-    /// How a reviewer of `provider` signs in on the forge's page now, when
-    /// they can: the provider declared a sign-in, its account would be kept
-    /// for an address a token may be sent to, and when the host moved the API
-    /// address it moved the sign-in too. A sign-in declared for the forge's
-    /// own address would hand a token for it to another one.
+    /// None when the host moved the API address but not the sign-in: the
+    /// declared forge's token would be kept for an address it was not made for.
     pub(crate) fn sign_in(&self, provider: &str) -> Option<DeviceEndpoints> {
         let declared = self.provider(provider)?.sign_in.as_ref()?;
         self.account_origin(provider)?;
@@ -1021,8 +1013,6 @@ impl ForgeState {
         }
     }
 
-    /// What a sign-in for `provider` needs: where to sign in, where to keep
-    /// the account and the API address it is kept for.
     pub(crate) fn sign_in_job(
         &self,
         provider: &str,
@@ -1949,8 +1939,6 @@ mod tests {
         assert!(state.sign_in("github").is_some());
         assert!(state.sign_in("other").is_none());
 
-        // The API moved and the sign-in did not: a token approved by the
-        // declared forge would be kept for another address.
         state.api_overrides =
             BTreeMap::from([("github".to_owned(), "https://ghe.example/api/v3".to_owned())]);
         assert!(state.sign_in("github").is_none());
