@@ -23,3 +23,5 @@ Use the pinned development shell (`nix develop`). [README.md](README.md) is the 
 
 For GPUI work, follow the [coding guide](.agents/skills/gpui-kit/SKILL.md) and, for interface changes, the [design guide](.agents/skills/gpui-kit-design-guides/SKILL.md). Reuse the physical-input helpers in `crates/proofread/tests/integration/support/` for interaction tests. Keep shared instructions in version control; a fresh checkout should not need private agent notes.
 To run and drive the app headlessly (pictures, clicks, keys), use the [session skill](.agents/skills/proofread-session/SKILL.md).
+
+The README holds launch, file locations, limits and keys. Do not describe screens, messages or states there or in a module header; add a line only for a new key, file on disk, limit, or a trap the app cannot show.
