@@ -165,7 +165,7 @@ impl ReviewDetail {
         cx.notify();
     }
 
-    /// Say what the last thread command said, in the bar above the diff.
+    /// Say what the last thread command said, above the diff.
     pub fn set_thread_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         if self.thread_note != note {
             self.thread_note = note;

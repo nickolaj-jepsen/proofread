@@ -453,9 +453,8 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
                     .find("proofread-file-indicator")
                     .label()
                     .map(str::to_owned),
-                window
-                    .find("proofread-change-indicator")
-                    .label()
+                support::change_indicator(window)
+                    .as_deref()
                     .map(str::to_owned),
             )
         })
@@ -544,7 +543,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             "the file the reviewer was reading is restored"
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
+            support::change_indicator(window).as_deref(),
             change_before.as_deref(),
             "the change inside that file is restored, not reset to the first"
         );

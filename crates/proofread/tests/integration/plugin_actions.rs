@@ -522,7 +522,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     settle_until(cx, handle, |window| {
         (label_of(window, "proofread-file-indicator").is_some()
             || window.try_find("proofread-narrow-file-picker").is_some())
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
 }
 
@@ -949,7 +949,7 @@ fn a_pull_request_filter_does_not_follow_the_other_branch_chosen_after_it(cx: &m
     })
     .expect("choose the other branch");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && window.try_find("proofread-file-indicator").is_some()
     });
     cx.update_window(handle, |_, window, _| {
@@ -1645,7 +1645,7 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
         click(cx, handle, row);
     }
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_titlebar_clean(window, "local review");

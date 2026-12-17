@@ -3440,7 +3440,7 @@ fn handoff_preview(window: &gpui_kit::Window) -> String {
 fn reading_position(window: &gpui_kit::Window) -> (Option<String>, Option<String>) {
     (
         label_of(window, "proofread-file-indicator"),
-        label_of(window, "proofread-change-indicator"),
+        support::change_indicator(window),
     )
 }
 
@@ -5246,8 +5246,12 @@ mod decisive_journey {
 
         // The reading place and the diff choices, as they are left.
         press(cx, handle, "]");
-        click(cx, handle, "proofread-files-view-single");
-        click(cx, handle, "proofread-diff-layout-split");
+        cx.update_window(handle, |_, window, cx| {
+            support::choose_reading(window, cx, "proofread-files-view-single");
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
+        })
+        .expect("choose how the diff is read");
+        cx.run_until_parked();
         show_draft(cx, handle);
         let place = cx
             .update_window(handle, |_, window, _| {

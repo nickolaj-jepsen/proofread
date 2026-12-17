@@ -3446,7 +3446,7 @@ fn an_added_and_a_deleted_file_keep_their_missing_side_explicit(cx: &mut TestApp
             "a deleted file has no modified side to present"
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
+            support::change_indicator(window).as_deref(),
             Some("Change 1 of 1")
         );
 
@@ -3482,10 +3482,10 @@ fn a_pure_rename_is_presented_as_a_rename_instead_of_an_empty_change(cx: &mut Te
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some("Renamed notes.txt → journal.txt · same content on both sides"),
-            "the moved file names both paths and states the content is unchanged"
+        let said = support::file_header_says(window, "journal.txt");
+        assert!(
+            said.contains("notes.txt → journal.txt") && said.contains("Renamed, no content change"),
+            "the moved file names both paths and states the content is unchanged: {said}"
         );
         assert!(
             window.try_find("proofread-detail-error").is_none(),
@@ -3513,10 +3513,10 @@ fn a_mode_only_change_states_the_old_and_new_mode(cx: &mut TestAppContext) {
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some("mode 100644 → 100755 · same content on both sides"),
-            "both modes are named instead of the file looking unchanged"
+        let said = support::file_header_says(window, "tool.sh");
+        assert!(
+            said.contains("mode 100644 → 100755") && said.contains("content unchanged"),
+            "both modes are named instead of the file looking unchanged: {said}"
         );
     })
     .expect("render the Proofread window");
@@ -3565,8 +3565,9 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
             "a small binary is carried as approved bytes, not described as unloaded: {summary}"
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some("Not shown as text")
+            support::change_indicator(window),
+            None,
+            "there is no changed line to count"
         );
         assert!(
             window.try_find("proofread-comparison-empty").is_none(),
@@ -3593,7 +3594,7 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
             Some("File 1 of 1")
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
+            support::change_indicator(window).as_deref(),
             Some("Change 1 of 1")
         );
         assert!(
@@ -3643,12 +3644,11 @@ fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut Tes
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some(
-                "Renamed records/x\\376.record → records/x\\375.record · same content on both sides"
-            ),
-            "both raw paths are named, so the rename does not look like no change"
+        let said = support::file_header_says(window, "records/x\\375.record");
+        assert!(
+            said.contains("records/x\\376.record → records/x\\375.record")
+                && said.contains("Renamed, no content change"),
+            "both raw paths are named, so the rename does not look like no change: {said}"
         );
         assert!(
             window.try_find("proofread-detail-error").is_none(),
@@ -3696,7 +3696,7 @@ fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContex
             Some("File 1 of 1")
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
+            support::change_indicator(window).as_deref(),
             Some("Change 1 of 1")
         );
         assert!(
@@ -3765,7 +3765,7 @@ fn file_and_change(window: &gpui_kit::Window) -> (Option<String>, Option<String>
     };
     (
         label("proofread-file-indicator"),
-        label("proofread-change-indicator"),
+        support::change_indicator(window),
     )
 }
 
@@ -4826,8 +4826,8 @@ mod stacked {
         })
         .expect("choose the feature");
         settle_until(cx, handle, |window, _| {
-            window.try_find("proofread-branch-review").is_some()
-                && window.try_find("proofread-files-view").is_some()
+            window.try_find("proofread-branch-title").is_some()
+                && window.try_find("proofread-review-controls").is_some()
         });
         cx.update_window(handle, |_, window, _| {
             assert!(

@@ -383,7 +383,7 @@ fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppCo
 fn choose_commits_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::open_list_tab(window, cx, 3);
+        support::show_commits(window, cx);
         window.render_frame(cx);
     })
     .expect("choose the Commits tab");
@@ -491,7 +491,7 @@ fn the_features_commits_are_a_tab_and_open_on_their_own(cx: &mut TestAppContext)
     .expect("open the commits");
 
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref()
                 == Some("Propose every kind of change")
     });
@@ -650,9 +650,8 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
                 &[
                     "proofread-narrow-file-picker",
                     "proofread-narrow-findings",
-                    "proofread-narrow-threads",
                     "proofread-narrow-overflow",
-                    "proofread-next-change",
+                    "proofread-finding-menu",
                 ],
             );
             let region = window.find("proofread-comparison-region").bounds();
@@ -1295,7 +1294,7 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
             before,
             "the same pinned revisions, the same file and the same position"
         );
-        assert!(window.try_find("proofread-branch-review").is_some());
+        assert!(window.try_find("proofread-branch-title").is_some());
         assert!(
             window.try_find("proofread-detail-error").is_none()
                 && window.try_find("proofread-files-unavailable").is_none(),
@@ -1577,6 +1576,10 @@ fn the_page_home_and_end_keys_scroll_the_diff_and_the_arrows_move_the_selected_l
     pick_file(cx, handle, "zz/bulk.txt");
     cx.update_window(handle, |_, window, cx| {
         support::read_single_file(window, cx);
+    })
+    .expect("read one file at a time");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let start = line_top(window, "bulk 1").expect("the first line is on screen");
         window.press("escape", cx);
@@ -1657,7 +1660,7 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
 }
 
 fn change_position(window: &Window) -> String {
-    label_of(window, "proofread-change-indicator").unwrap_or_default()
+    support::change_indicator(window).unwrap_or_default()
 }
 
 fn change_note(window: &Window) -> String {
@@ -1708,10 +1711,10 @@ fn a_change_is_a_run_of_changed_lines_marked_in_the_diff_and_leaving_the_file_is
 
         window.press("n", cx);
         window.render_frame(cx);
-        assert!(
-            change_note(window).contains("n opens the next file"),
-            "the last change says that the next step leaves the file: {}",
-            change_note(window)
+        assert_eq!(
+            change_note(window),
+            "",
+            "a step inside the file says nothing: it takes no line from the diff"
         );
 
         window.press("n", cx);
@@ -1744,15 +1747,14 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
                 "{gone}: the permanent line of key hints is gone"
             );
         }
-        assert!(
-            label_of(window, "proofread-files-view").is_some_and(|name| name.ends_with("· Key: O")),
-            "the switch between Continuous and Single file names its key"
-        );
-        assert!(
-            label_of(window, "proofread-diff-layout")
-                .is_some_and(|name| name.ends_with("· Key: V")),
-            "the switch between Unified and Split names its key"
-        );
+        window.click("proofread-diff-view-menu", cx);
+        window.render_frame(cx);
+        for heading in ["How files are shown · O", "Diff layout · V"] {
+            assert!(
+                window.find_by_label(heading).visible(),
+                "the View menu names the key of each choice: {heading}"
+            );
+        }
         // `?` no longer opens a line of hints.
         window.press("escape", cx);
         window.press("?", cx);
@@ -1760,6 +1762,41 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
         assert!(window.try_find("proofread-keys-hint").is_none());
     })
     .expect("the keys on their controls");
+}
+
+/// The View menu is in the review header, above the diff. A choice made there
+/// leaves the keyboard with its button, and the diff's keys must go on working.
+#[gpui_kit::test]
+fn the_diffs_keys_work_right_after_a_choice_in_the_view_menu(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::read_single_file(window, cx);
+    })
+    .expect("choose Single file");
+    // The menu closes and gives the keyboard back when the choice is done.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let file = file_position(window);
+        window.press("]", cx);
+        window.render_frame(cx);
+        assert_ne!(file_position(window), file, "] goes to the next file");
+        window.press("v", cx);
+        window.render_frame(cx);
+        assert!(support::is_chosen(window, "proofread-diff-layout-split"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-main-area").focused(),
+            Some(true),
+            "Escape goes to the file list and Enter from it to the diff"
+        );
+    })
+    .expect("read on after a choice");
 }
 
 #[gpui_kit::test]
@@ -2660,12 +2697,16 @@ fn the_column_has_tabs_with_counts_and_the_files_are_grouped_by_directory(cx: &m
     tall(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        for tab in ["Files · 9", "Findings · 0", "Threads · 0"] {
-            assert!(
-                !window.find_all_by_label(tab).is_empty(),
-                "the strip names {tab}"
-            );
-        }
+        let strip: Vec<_> = window
+            .find_all_by_role(Role::Tab)
+            .into_iter()
+            .filter_map(|tab| tab.label().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            strip,
+            ["Files · 9", "Findings · 0", "Commits · 1"],
+            "a local review has no forge, so no Threads tab"
+        );
         assert_eq!(
             window.find_all_by_label("Files · 9")[0].selected(),
             Some(true),
@@ -2893,15 +2934,14 @@ fn the_header_names_the_selected_file_so_a_scrolled_viewport_is_not_mistaken_for
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-selected-path").as_deref(),
+            support::read_path(window).as_deref(),
             Some("src/client.rs"),
             "the header says which file it is about"
         );
-        assert!(window.find("proofread-selected-path").visible());
         window.press("]", cx);
         window.render_frame(cx);
         assert_ne!(
-            label_of(window, "proofread-selected-path").as_deref(),
+            support::read_path(window).as_deref(),
             Some("src/client.rs"),
             "and follows the selection"
         );
@@ -2972,18 +3012,19 @@ mod one_file_at_a_time {
                 "{when}: the heading of {path} is not in the pane of {own}"
             );
         }
-        assert_eq!(
-            shown_path(window).as_deref(),
-            Some(own),
-            "{when}: the header names the file whose lines are on screen"
-        );
+        if let Some(shown) = shown_path(window) {
+            assert_eq!(
+                shown, own,
+                "{when}: the file that is named is the file shown"
+            );
+        }
     }
 
     /// The path the bar names as the file on screen: its own path beside the
     /// list, and in a narrow window the file picker button's accessible name
     /// ("Go to file · docs/handbook.md · file 3/9").
     fn shown_path(window: &Window) -> Option<String> {
-        label_of(window, "proofread-selected-path").or_else(|| {
+        support::read_path(window).or_else(|| {
             let name = label_of(window, "proofread-narrow-file-picker")?;
             let named = name.strip_prefix("Go to file · ")?;
             Some(named.split(" · file ").next()?.to_owned())
@@ -3165,16 +3206,26 @@ mod one_file_at_a_time {
         let viewport = window.viewport_size();
         let rem = window.rem_size();
         assert!(
-            note.bounds().left() >= pane.left() && note.bounds().right() <= pane.right(),
-            "the note is inside the pane: {:?} in {pane:?}",
+            note.bounds().left() >= px(0.) && note.bounds().right() <= viewport.width,
+            "the note is inside the window: {:?} in {viewport:?}",
             note.bounds()
         );
         assert!(note.bounds().bottom() <= viewport.height);
-        assert!(
-            note.bounds().size.width >= pane.size.width - rem * 4.,
-            "the note has the pane's width to itself, so none of it is cut off: {:?} in {pane:?}",
-            note.bounds()
-        );
+        // Beside the list it is in the review header, on one line as wide as its
+        // words; in a narrow window it has the pane's width to wrap in.
+        if note.bounds().top() >= pane.top() {
+            assert!(
+                note.bounds().size.width >= pane.size.width - rem * 4.,
+                "none of the note is cut off: {:?} in {pane:?}",
+                note.bounds()
+            );
+        } else {
+            assert!(
+                note.bounds().size.width >= rem * 0.35 * text.chars().count() as f32,
+                "none of the note is cut off: {:?}",
+                note.bounds()
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -3795,7 +3846,12 @@ mod narrow_window {
             "proofread-main-area",
             "proofread-detail-caption",
         ] {
-            let bounds = window.find(id).bounds();
+            // Beside the list the review header holds the bar's controls.
+            let Some(region) = window.try_find(id) else {
+                assert_eq!(id, "proofread-detail-caption", "{when}: {id} is drawn");
+                continue;
+            };
+            let bounds = region.bounds();
             assert!(
                 bounds.left() >= px(-1.)
                     && bounds.right() <= viewport.width + px(1.)
@@ -3949,7 +4005,6 @@ mod narrow_window {
                     "proofread-finish-review",
                     "proofread-branch-target",
                     "proofread-branch-feature",
-                    "proofread-revision-update",
                 ];
                 for id in controls {
                     let bounds = window.find(id).bounds();
@@ -4321,7 +4376,7 @@ mod narrow_window {
             assert_eq!(window.find("proofread-main-area").focused(), Some(true));
         })
         .expect("in the diff");
-        press_bar(cx, handle, "proofread-narrow-threads");
+        press_bar(cx, handle, "proofread-narrow-findings");
         cx.update_window(handle, |_, window, cx| {
             assert!(window.find("proofread-list-column").visible());
             window.press("escape", cx);

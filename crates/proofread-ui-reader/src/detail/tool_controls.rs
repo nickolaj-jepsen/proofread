@@ -1,4 +1,4 @@
-//! The diff bar's two controls that act on what the region shows: the chooser
+//! The two reading controls that act on what the region shows: the chooser
 //! of the comparison tool, drawn only where more than one tool is offered, and
 //! the control that follows the selected file through history.
 

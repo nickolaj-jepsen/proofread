@@ -2,7 +2,8 @@
 //!
 //! A tab is one entry: a [`ColumnTab`] (its name and its token in saved state),
 //! the count the strip shows beside it, and one arm of [`Proofread::column_body`]
-//! that draws its body. The strip shows [`ColumnTab::STRIP`]; the "more" menu
+//! that draws its body. The strip shows [`ColumnTab::STRIP`], without
+//! Threads where a review can have none; the "more" menu
 //! lists [`Proofread::more_entries`], and choosing an entry opens that tab in the
 //! same column with no tab selected in the strip. A view that joins the column
 //! adds a variant, a name, an arm of the body and, when it lives under "more",
@@ -136,8 +137,10 @@ impl Proofread {
     /// The column's tabs as the review on screen has them.
     fn tab_entries(&self, cx: &App) -> Vec<TabEntry> {
         let commits = self.commits_on_strip();
+        let threads = self.threads_on_strip();
         ColumnTab::STRIP
             .into_iter()
+            .filter(|tab| *tab != ColumnTab::Threads || threads)
             .chain(commits.then_some(ColumnTab::Commits))
             .map(|tab| TabEntry {
                 tab,
@@ -171,6 +174,13 @@ impl Proofread {
                 .map(|ready| ready.commits().len()),
             ColumnTab::PluginRuns => None,
         }
+    }
+
+    /// Whether the review has a forge to keep threads: a local branch review has
+    /// none, and is not given an empty place to look for them. The tab stays
+    /// while it is open, as one saved by an earlier version may be.
+    pub(super) fn threads_on_strip(&self) -> bool {
+        self.is_forge_review() || self.review.column.tab == ColumnTab::Threads
     }
 
     /// Whether Commits is a tab of the strip: in a local branch review it is,

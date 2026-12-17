@@ -565,38 +565,34 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Every button of the diff bar sits on one row inside it: none is pushed to a
-/// second line and none is cut off at its end.
-fn assert_diff_bar_on_one_row(window: &Window, context: &str) {
-    let bar = window.find("proofread-detail-caption").bounds();
-    let buttons: Vec<_> = window
-        .find_all_by_role(gpui_kit::Role::Button)
-        .into_iter()
-        .filter(|button| button.visible() && bar.intersects(&button.bounds()))
-        .collect();
-    assert!(
-        buttons.len() >= 3,
-        "{context}: the diff bar has its controls: {}",
-        buttons.len()
-    );
-    let row = buttons[0].bounds().center().y;
-    for button in &buttons {
-        let bounds = button.bounds();
+/// Every control that says how the diff is read is one row inside `holder`:
+/// none is pushed to a second line and none is cut off at its end.
+fn assert_controls_on_one_row(window: &Window, holder: &'static str, ids: &[&str], context: &str) {
+    let holder = window.find(holder).bounds();
+    let row = window.find(ids[0].to_owned()).bounds().center().y;
+    for id in ids {
+        let bounds = window.find(id.to_string()).bounds();
         assert!(
             (bounds.center().y - row).abs() <= px(2.),
-            "{context}: {:?} sits on the bar's one row: {bounds:?} vs a centre at {row:?}",
-            button.label()
+            "{context}: {id} sits on the one row: {bounds:?} vs a centre at {row:?}"
         );
         assert!(
-            bounds.left() >= bar.left() - px(1.) && bounds.right() <= bar.right() + px(1.),
-            "{context}: {:?} is inside the bar: {bounds:?} vs {bar:?}",
-            button.label()
+            bounds.left() >= holder.left() - px(1.) && bounds.right() <= holder.right() + px(1.),
+            "{context}: {id} is inside: {bounds:?} vs {holder:?}"
         );
     }
 }
 
+/// The controls of a review beside its list, in the review header.
+const IN_THE_HEADER: [&str; 4] = [
+    "proofread-branch-comparison",
+    "proofread-file-indicator",
+    "proofread-diff-view-menu",
+    "proofread-finding-menu",
+];
+
 #[gpui_kit::test]
-fn at_1000_by_700_the_diff_bar_keeps_its_controls_on_one_row(cx: &mut TestAppContext) {
+fn the_reading_controls_keep_to_one_row_in_a_commit_and_in_a_review(cx: &mut TestAppContext) {
     let fixture = topic_repository();
     let handle = open_topic_repository(cx, &fixture, size(px(1000.), px(700.)));
     settle_until(cx, handle, |window, _| {
@@ -605,86 +601,89 @@ fn at_1000_by_700_the_diff_bar_keeps_its_controls_on_one_row(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_diff_bar_on_one_row(window, "a commit in the repository view");
+        assert_controls_on_one_row(
+            window,
+            "proofread-detail-caption",
+            &[
+                "proofread-files-open",
+                "proofread-previous-file",
+                "proofread-next-file",
+                "proofread-file-indicator",
+                "proofread-diff-view-menu",
+            ],
+            "a commit in the repository view",
+        );
     })
     .expect("render the repository view");
 
     review_topic(cx, handle);
+    for window_size in [size(px(1000.), px(700.)), size(px(1260.), px(675.))] {
+        cx.simulate_window_resize(handle, window_size);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_controls_on_one_row(
+                window,
+                "proofread-review-header",
+                &IN_THE_HEADER,
+                "a branch review",
+            );
+        })
+        .expect("render the branch review");
+    }
+}
+
+/// In a review beside its list nothing stands between the header and the first
+/// file: no bar, no line of ids, no line of hints.
+#[gpui_kit::test]
+fn the_diff_of_a_review_starts_right_under_its_header(cx: &mut TestAppContext) {
+    let fixture = topic_repository();
+    let handle = open_topic_repository(cx, &fixture, size(px(1260.), px(675.)));
+    review_topic(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_diff_bar_on_one_row(window, "a branch review");
-        // The switches the bar has no room for are still one click away.
+        assert!(window.try_find("proofread-detail-caption").is_none());
+        let header = window.find("proofread-review-header").bounds();
+        let diff = window.find("diff-body").bounds();
         assert!(
-            window.try_find("proofread-diff-layout-split").is_some()
-                || window.try_find("proofread-diff-view-menu").is_some(),
-            "the diff layout stays reachable from the bar"
+            diff.top() - header.bottom() <= px(2.),
+            "the diff at {diff:?} follows the header at {header:?}"
         );
     })
     .expect("render the branch review");
 }
 
-/// Resizing changes where choices live, not which ones the reviewer made.
+/// Resizing changes where the choices live, not which ones the reviewer made.
 #[gpui_kit::test]
-fn the_diff_switches_stay_inline_until_the_bar_needs_the_view_menu(cx: &mut TestAppContext) {
+fn how_the_diff_is_read_survives_a_window_too_narrow_for_the_list(cx: &mut TestAppContext) {
     let fixture = topic_repository();
     let normal = size(px(1260.), px(675.));
     let handle = open_topic_repository(cx, &fixture, normal);
     review_topic(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        if !region_shown(window, "proofread-sidebar") {
-            window.press("ctrl-b", cx);
-            window.render_frame(cx);
-        }
-        assert!(region_shown(window, "proofread-sidebar"));
-        assert!(window.try_find("proofread-diff-view-menu").is_none());
-        window.click("proofread-files-view-single", cx);
-        assert_eq!(
-            window.find("proofread-files-view-single").checked(),
-            Some(true)
-        );
-        assert_diff_bar_on_one_row(window, "the default window");
-        // Keep the file list beside the diff; a hidden list has its own More menu.
-        window.press("ctrl-b", cx);
-        window.simulate_next_frame(cx);
+        support::read_single_file(window, cx);
+        assert!(support::is_chosen(window, "proofread-files-view-single"));
     })
-    .unwrap();
-
-    cx.simulate_window_resize(handle, size(px(880.), px(700.)));
+    .expect("choose Single file");
+    cx.simulate_window_resize(handle, size(px(640.), px(480.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.simulate_next_frame(cx) > 0,
-            "folding must schedule its own redraw"
-        );
         window.render_frame(cx);
-        assert_diff_bar_on_one_row(window, "the narrower pane");
-        assert!(support::is_chosen(window, "proofread-files-view-single"));
-        assert!(window.try_find("proofread-files-view-single").is_none());
-        window.click("proofread-diff-view-menu", cx);
-        assert!(window.find_by_label("How files are shown · O").visible());
-        assert!(window.find_by_label("Diff layout · V").visible());
-        window.press("down", cx);
-        window.press("enter", cx);
+        assert!(
+            window.try_find("proofread-diff-view-menu").is_none(),
+            "the narrow bar's own menu holds the choices"
+        );
+        assert!(window.try_find("proofread-narrow-overflow").is_some());
     })
-    .unwrap();
-    cx.run_until_parked();
+    .expect("render the narrow window");
     cx.simulate_window_resize(handle, normal);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.simulate_next_frame(cx) > 0,
-            "expanding must schedule its own redraw"
-        );
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-files-view-continuous").checked(),
-            Some(true)
-        );
-        assert!(window.try_find("proofread-diff-view-menu").is_none());
+        assert!(support::is_chosen(window, "proofread-files-view-single"));
     })
-    .unwrap();
+    .expect("render the wide window again");
 }
 
 #[gpui_kit::test]
@@ -740,7 +739,8 @@ fn the_review_headers_buttons_are_at_least_the_small_tier(cx: &mut TestAppContex
         window.render_frame(cx);
         // The Kit's small tier is a button one and a half rems high.
         let small = window.rem_size() * 1.5;
-        for region in ["proofread-review-header", "proofread-detail-caption"] {
+        {
+            let region = "proofread-review-header";
             let area = window.find(region).bounds();
             let buttons: Vec<_> = window
                 .find_all_by_role(gpui_kit::Role::Button)

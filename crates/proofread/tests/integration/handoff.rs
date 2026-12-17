@@ -1485,7 +1485,7 @@ fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> An
     }
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
     handle
 }
@@ -2051,7 +2051,7 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
     });
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-branch-review").is_some(),
+            window.try_find("proofread-branch-title").is_some(),
             "Done leaves the review on screen"
         );
     })
@@ -2075,7 +2075,7 @@ fn a_finished_local_review_returns_to_the_repository_from_the_receipt(cx: &mut T
     click(cx, handle, "proofread-finish-back-to-repository");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_none()
-            && window.try_find("proofread-branch-review").is_none()
+            && window.try_find("proofread-branch-title").is_none()
             && support::can_compare(window)
     });
 }
@@ -2194,7 +2194,7 @@ fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) ->
     let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
             && window
                 .try_find("proofread-sidebar-ref/refs/heads/main")
                 .is_some()

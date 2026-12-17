@@ -2589,7 +2589,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     .expect("choose the feature");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
 }
 
@@ -2658,7 +2658,7 @@ fn open_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 fn change_position(window: &gpui_kit::Window) -> String {
-    label_of(window, "proofread-change-indicator").unwrap_or_default()
+    support::change_indicator(window).unwrap_or_default()
 }
 
 /// Start the application on `root`, as the next run does.
@@ -2701,7 +2701,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
 
     // Nothing is chosen again: the same comparison, mode, file and change.
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 3 of 3")
     });
     restarted
@@ -2761,7 +2761,7 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
     // One scroll: the place is restored.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 3 of 3")
     });
 
@@ -2778,7 +2778,7 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
     // One file at a time: the place and both choices are restored.
     let (mut again, handle) = restart(&mut restarted, &root);
     settle_until(&mut again, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 3 of 3")
     });
     again
@@ -2860,7 +2860,7 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(900.)),
     );
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     });
     restarted
         .update_window(handle, |_, window, _| {
@@ -2875,7 +2875,7 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
     let (mut again, handle) = restart(&mut restarted, &root);
     again.simulate_window_resize(handle, minimum);
     settle_until(&mut again, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     });
     again.simulate_window_resize(
         handle,
@@ -2917,7 +2917,7 @@ fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     // No close path at all: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-files-coverage").is_some()
     });
     restarted
@@ -2953,7 +2953,7 @@ fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWin
 /// Wait for the resumed review to be on screen at the second change.
 fn settle_on_second_change(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 2 of 3")
     });
 }
@@ -3382,7 +3382,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
     // The next run resumes C, and shows only C's finding.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some() && sees(window, "Findings · 1")
+        window.try_find("proofread-branch-title").is_some() && sees(window, "Findings · 1")
     });
     open_draft(&mut restarted, handle);
     restarted
@@ -3407,7 +3407,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
 
     let (mut again, handle) = restart(&mut restarted, &root);
     settle_until(&mut again, handle, |window| {
-        window.try_find("proofread-branch-review").is_some() && sees(window, "Findings · 1")
+        window.try_find("proofread-branch-title").is_some() && sees(window, "Findings · 1")
     });
     open_draft(&mut again, handle);
     again
@@ -3985,7 +3985,7 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
     // No close path at all: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-update-summary").is_some()
     });
@@ -4390,7 +4390,7 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
     // still names the review.
     support::run_command_via(cx, handle, "back to the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && window.try_find("proofread-sidebar").is_some()
     });
     cx.update_window(handle, |_, window, _| {
@@ -4782,7 +4782,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     // Nor does a commit of the feature, which would leave the review behind.
     let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
     cx.update_window(handle, |_, window, cx| {
-        support::open_list_tab(window, cx, 3);
+        support::show_commits(window, cx);
         window.render_frame(cx);
     })
     .expect("open the commits");
@@ -4793,7 +4793,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     cx.run_until_parked();
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-branch-review").is_some(),
+            window.try_find("proofread-branch-title").is_some(),
             "the review is still on screen"
         );
         assert_eq!(
@@ -4815,7 +4815,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
         .expect("choose the commit again");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")
     });
     assert!(
@@ -4840,7 +4840,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     })
     .expect("choose the other saved review");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-branch-feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
@@ -4892,7 +4892,7 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
     restore_drafts(&root, aside);
     start_comparison(cx, handle, "main", "extra");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-branch-feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
@@ -4934,7 +4934,7 @@ fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-branch-review").is_some(),
+            window.try_find("proofread-branch-title").is_some(),
             "the review on screen stayed"
         );
         assert_eq!(composer_words(window).as_deref(), Some("Half a thought"));
@@ -4958,7 +4958,7 @@ fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
     support::run_command_via(cx, handle, "Open sample review");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-sample-notice").is_some()
-            && window.try_find("proofread-branch-review").is_none()
+            && window.try_find("proofread-branch-title").is_none()
     });
     assert_eq!(
         drafts_text(&root).matches("Half a thought").count(),
@@ -4985,24 +4985,24 @@ fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppCont
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    // The Threads view belongs to the review on screen, not to the window.
+    // The Commits view belongs to the review on screen, not to the window.
     cx.update_window(handle, |_, window, cx| {
-        support::open_list_tab(window, cx, 2);
+        support::show_commits(window, cx);
     })
-    .expect("open the threads");
+    .expect("open the commits");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-threads-none").is_some(),
-            "the threads view is open"
+            window.try_find("proofread-branch-commits").is_some(),
+            "the commits view is open"
         );
     })
-    .expect("the threads view");
+    .expect("the commits view");
 
     start_comparison(cx, handle, "main", "extra");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-branch-feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
@@ -5011,7 +5011,7 @@ fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-threads-none").is_none(),
+            window.try_find("proofread-branch-commits").is_none(),
             "the comparison opened at the files, not where the last review was"
         );
     })
@@ -5040,7 +5040,7 @@ fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut
     support::run_command_via(cx, handle, "Open sample review");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-sample-notice").is_some()
-            && window.try_find("proofread-branch-review").is_none()
+            && window.try_find("proofread-branch-title").is_none()
     });
     assert!(
         !records_a_review(&root),
@@ -5061,7 +5061,7 @@ fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     review_and_mark(cx, handle, "topic", NOW - 3_600);
     press(cx, handle, "ctrl-b");
     cx.update_window(handle, |_, window, cx| {
-        support::open_list_tab(window, cx, 3);
+        support::show_commits(window, cx);
         window.render_frame(cx);
     })
     .expect("open the commits");
@@ -5070,7 +5070,7 @@ fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
         .expect("open the review's commit");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")
     });
     assert!(
@@ -5206,7 +5206,7 @@ fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) 
     .expect("choose the feature by keyboard");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_none()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-branch-feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
@@ -5466,7 +5466,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     support::open_list_tab_in(cx, handle, 2);
     set_clock(cx, NOW);
     cx.update_window(handle, |_, window, _| {
-        assert!(open_tab(window, "Threads"));
+        assert!(open_tab(window, "Commits"));
     })
     .expect("the second review's tab");
 
@@ -5489,7 +5489,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     .expect("choose the second review");
     settle_until(cx, handle, |window| {
         label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review extra into main")
-            && open_tab(window, "Threads")
+            && open_tab(window, "Commits")
     });
 }
 
@@ -5638,7 +5638,7 @@ fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(cx: &m
         })
         .expect("choose the review");
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     });
     open_draft(&mut restarted, handle);
     restarted
@@ -5688,7 +5688,7 @@ fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
     restarted
         .update_window(handle, |_, window, _| {
             assert!(
-                window.try_find("proofread-branch-review").is_none(),
+                window.try_find("proofread-branch-title").is_none(),
                 "a review that cannot be reopened is not half-opened"
             );
         })
@@ -5843,7 +5843,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     cx.update_window(handle, |_, window, _| {
         let named = label_of(window, TITLE_BAR_REVIEW).unwrap_or_default();
         assert!(
-            named.contains("#12") && window.try_find("proofread-branch-review").is_none(),
+            named.contains("#12") && window.try_find("proofread-branch-title").is_none(),
             "the pull request is the review on screen: {named:?}"
         );
         assert_eq!(
@@ -5853,7 +5853,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
         );
         assert_eq!(thread_tabs(window), ["Threads · 1"], "and it has a thread");
         assert!(
-            label_of(window, "proofread-change-indicator")
+            support::change_indicator(window)
                 .is_some_and(|label| label.starts_with("Change 2 of 3")),
             "the reviewer is reading the second change"
         );
@@ -5902,7 +5902,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             "the pull request is still the review on screen"
         );
         assert!(
-            window.try_find("proofread-branch-review").is_none(),
+            window.try_find("proofread-branch-title").is_none(),
             "a branch that could not be left the review for is not started"
         );
         assert_eq!(
@@ -5928,7 +5928,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             "the pull request's mark is untouched"
         );
         assert!(
-            label_of(window, "proofread-change-indicator")
+            support::change_indicator(window)
                 .is_some_and(|label| label.starts_with("Change 2 of 3")),
             "and so is the place it was reading"
         );
@@ -5947,7 +5947,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     })
     .expect("choose the branch again");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
             && label_of(window, TITLE_BAR_REVIEW)
@@ -6005,7 +6005,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     cx.update_window(handle, |_, window, cx| window.click(row, cx))
         .expect("return to the pull request");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-review-title").as_deref()
                 == Some("Add the pull request reader")
     });
@@ -6017,7 +6017,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
         );
         assert_eq!(thread_tabs(window), ["Threads · 1"], "and its thread");
         assert!(
-            label_of(window, "proofread-change-indicator")
+            support::change_indicator(window)
                 .is_some_and(|label| label.starts_with("Change 2 of 3")),
             "and the place it was reading"
         );

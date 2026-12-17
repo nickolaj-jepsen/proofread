@@ -3114,7 +3114,8 @@ fn a_review_opens_with_modes_unknown_when(
         window.press("]", cx);
         window.press("]", cx);
         window.render_frame(cx);
-        let caption = label_of(window, "proofread-change-indicator").expect("a caption");
+        window.render_frame(cx);
+        let caption = support::file_header_says(window, "tools/build.sh");
         assert!(
             caption.contains("No lines changed") && caption.contains("modes not known"),
             "no lines changed is not offered as the whole truth: {caption}"
@@ -4519,11 +4520,7 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             .center()
             .y
             .as_f32();
-        for id in [
-            "proofread-review-detail",
-            "proofread-revision-update",
-            "proofread-finish-review",
-        ] {
+        for id in ["proofread-review-detail", "proofread-finish-review"] {
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
@@ -4531,16 +4528,14 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             );
         }
         // Line 1 is the title and its actions; line 2 says what it is made of.
-        for id in ["proofread-revision-update", "proofread-finish-review"] {
-            assert!(
-                (window.find(id).bounds().center().y.as_f32() - line).abs() < 2.,
-                "{id} is on the title's line"
-            );
-        }
-        assert_eq!(
-            window.find("proofread-revision-update").disabled(),
-            Some(true),
-            "the pull request has not moved"
+        let finish = window.find("proofread-finish-review").bounds();
+        assert!(
+            (finish.center().y.as_f32() - line).abs() < 2.,
+            "Finish review… is on the title's line"
+        );
+        assert!(
+            window.try_find("proofread-revision-update").is_none(),
+            "the pull request has not moved, so nothing is there to update"
         );
         // "Finish review…" opens the panel.
         window.click("proofread-finish-review", cx);

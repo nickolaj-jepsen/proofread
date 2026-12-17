@@ -360,7 +360,7 @@ impl Proofread {
 
     /// `f`: the next finding after the chosen one, in the order the tab lists
     /// them. With none chosen it is the first; after the last it wraps to the
-    /// first and says so in the diff bar's notice.
+    /// first and says so in a notice above the diff.
     ///
     /// On a commit, which has no draft, it does nothing.
     pub(super) fn step_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -687,37 +687,35 @@ impl Proofread {
         None
     }
 
-    /// The header's command to bring the review to the newer revision. It is
-    /// always there, so the row does not change shape when a revision arrives,
-    /// and it says why it cannot be used when there is nothing to update to.
-    pub(super) fn render_update_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The header's command to bring the review to the newer revision: there
+    /// while there is one to go to or the review is on its way to it. The chip
+    /// beside it announces the revision, and says so when a branch is gone and
+    /// nothing is left to update to.
+    pub(super) fn render_update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let working = self.review.pending_update.is_some()
             || self.review.revisions.update == Progress::Working;
-        let unavailable = if working {
-            Some("The review is being updated.".to_owned())
+        if !working && commands::update_review_unavailable(self, cx).is_some() {
+            return None;
+        }
+        let tip = if working {
+            "The review is being updated."
         } else {
-            commands::update_review_unavailable(self, cx)
+            "Replace this review with the newer revision. Your findings are kept."
         };
-        let tip = match &unavailable {
-            Some(why) => why.clone(),
-            None => {
-                "Replace this review with the newer revision. Your findings are kept.".to_owned()
-            }
-        };
-        Button::new("proofread-revision-update")
+        let button = Button::new("proofread-revision-update")
             .small()
             .outline()
             .flex_shrink_0()
             .label("Update review…")
-            .disabled(unavailable.is_some())
+            .disabled(working)
             .accessibility_label("Update review to the newer revision")
             .tooltip_with_action(
                 tip,
                 &crate::UpdateReview,
                 Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_review(cx)))
-            .into_any_element()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_review(cx)));
+        Some(button.into_any_element())
     }
 
     fn dismiss_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {

@@ -327,7 +327,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     .expect("choose the feature");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
 }
 
@@ -644,7 +644,7 @@ fn a_finding_on_the_whole_comparison_is_pinned_and_listed_in_the_findings_tab(
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("proofread-draft-panel").is_none(),
-            "nothing but the header, the bar and the pinned strip sits above the diff"
+            "nothing but the header and the pinned strip sits above the diff"
         );
         assert!(window.try_find("proofread-whole-change").is_none());
     })
@@ -1278,7 +1278,7 @@ fn the_findings_tab_leads_to_each_finding_where_it_was_written(cx: &mut TestAppC
     })
     .expect("go to the line finding");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-selected-path").as_deref() == Some("src/lib.rs")
+        support::read_path(window).as_deref() == Some("src/lib.rs")
             && sees(
                 window,
                 "Your finding on line 3 of src/lib.rs (modified side): A line of the library",
@@ -1288,7 +1288,8 @@ fn the_findings_tab_leads_to_each_finding_where_it_was_written(cx: &mut TestAppC
     // And with the pointer, for a finding about a file with no diff.
     click(cx, handle, "proofread-finding-row/finding-2");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-selected-path").as_deref() == Some("moved.txt")
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 3 of 3")
+            && window.try_find("proofread-file-path/moved.txt").is_some()
             && sees(window, "Your finding on file moved.txt: About the rename")
     });
 }
@@ -1395,11 +1396,8 @@ fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_s
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
                 label_of(window, "proofread-branch-feature"),
                 label_of(window, "proofread-file-indicator"),
-                label_of(window, "proofread-change-indicator"),
-                window
-                    .find("proofread-comparison-target")
-                    .label()
-                    .map(str::to_owned),
+                support::change_indicator(window),
+                label_of(window, "proofread-branch-target"),
             )
         })
         .expect("before");
@@ -1428,11 +1426,8 @@ fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_s
             finding_input(window).and_then(|input| input.value().map(str::to_owned)),
             label_of(window, "proofread-branch-feature"),
             label_of(window, "proofread-file-indicator"),
-            label_of(window, "proofread-change-indicator"),
-            window
-                .find("proofread-comparison-target")
-                .label()
-                .map(str::to_owned),
+            support::change_indicator(window),
+            label_of(window, "proofread-branch-target"),
         );
         assert_eq!(
             after.1.as_deref(),
@@ -1903,7 +1898,7 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-file-indicator").is_some()
     });
     cx.run_until_parked();
@@ -2382,10 +2377,8 @@ mod composer {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
         let position = |cx: &mut TestAppContext| {
-            cx.update_window(handle, |_, window, _| {
-                label_of(window, "proofread-change-indicator")
-            })
-            .expect("the change indicator")
+            cx.update_window(handle, |_, window, _| support::change_indicator(window))
+                .expect("the change indicator")
         };
         let before = position(cx);
         press(cx, handle, "shift-c");
@@ -2664,7 +2657,7 @@ mod composer {
             .update_window(handle, |_, window, _| {
                 (
                     label_of(window, "proofread-file-indicator"),
-                    label_of(window, "proofread-change-indicator"),
+                    support::change_indicator(window),
                     label_of(window, "proofread-selected-line")
                         .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
                     support::is_chosen(window, "proofread-files-view-continuous"),
@@ -2687,7 +2680,7 @@ mod composer {
             );
             let after = (
                 label_of(window, "proofread-file-indicator"),
-                label_of(window, "proofread-change-indicator"),
+                support::change_indicator(window),
                 label_of(window, "proofread-selected-line")
                     .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
                 support::is_chosen(window, "proofread-files-view-continuous"),
@@ -2863,7 +2856,7 @@ mod composer {
 
     /// Whether the branch review on screen is still the one the window shows.
     fn still_reading_the_branch(window: &Window) -> bool {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     }
 
     #[gpui_kit::test]
@@ -3860,12 +3853,12 @@ mod findings_tab {
         })
         .expect("one file at a time");
         settle_until(cx, handle, |window, _| {
-            label_of(window, "proofread-selected-path").as_deref() == Some("src/lib.rs")
+            support::read_path(window).as_deref() == Some("src/lib.rs")
         });
         show_findings(cx, handle);
         click_row(cx, handle, "finding-1");
         settle_until(cx, handle, |window, _| {
-            label_of(window, "proofread-selected-path").as_deref() == Some("src/more.rs")
+            support::read_path(window).as_deref() == Some("src/more.rs")
                 && window.try_find("proofread-finding/finding-1").is_some()
         });
     }

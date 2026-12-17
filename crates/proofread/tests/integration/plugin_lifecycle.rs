@@ -443,7 +443,7 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
             Some("File 1 of 2"),
             "the supplied comparison is presented with both of its files"
         );
-        assert!(window.find("proofread-next-change").visible());
+        assert!(window.find("proofread-next-file").visible());
     })
     .unwrap();
 

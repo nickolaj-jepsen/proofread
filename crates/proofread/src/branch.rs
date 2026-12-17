@@ -211,33 +211,6 @@ fn scope_choices(since: &SavedSince, cx: &mut Context<Proofread>) -> AnyElement 
         .into_any_element()
 }
 
-/// One labelled fact of the band, readable as a single accessible line.
-///
-/// `full` is the longer form hovering reveals: a revision shown by its short id
-/// has its whole id there.
-fn fact(
-    id: &'static str,
-    text: String,
-    full: Option<String>,
-    cx: &Context<Proofread>,
-) -> AnyElement {
-    div()
-        .id(id)
-        .when_some(full, |this, full| {
-            this.tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-            })
-        })
-        .role(Role::Label)
-        .test_support()
-        .flex_shrink_0()
-        .aria_label(text.clone())
-        .text_size(proofread_theme::SMALL)
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-        .into_any_element()
-}
-
 /// The commits the feature added, as a bounded list of their own.
 ///
 /// Each row is a commit a reviewer can open on its own: that leaves the
@@ -398,93 +371,58 @@ pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
     ]
 }
 
-/// The band above a branch comparison.
+/// The band above a branch comparison: the choice between the whole review and
+/// what is new since the reviewer's last read, while there is that choice.
 ///
-/// It names what is on screen: the scope, when there is one, the two sides of
-/// the comparison and how many files it changes. The merge base, the full ids
-/// and the choices about the comparison are in [`comparison_menu`], so the band
-/// says nothing the header does.
+/// Everything else about the comparison is in [`comparison_menu`] and the
+/// header, so a review with nothing new has no band.
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
-    let request = review.request();
-    let scope = review.since().map(|since| scope_choices(since, cx));
-    let theme = cx.theme();
-    let mode = request.mode();
-    let kind = review_kind(request);
-    let title = review_name::title(
-        &kind,
-        &review
-            .ready_comparison()
-            .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
-            .unwrap_or_default(),
-    );
-    let target_line = match &review.state {
-        BranchState::Ready(ready) => format!(
+    let Some(since) = review.since() else {
+        return div().into_any_element();
+    };
+    div()
+        .id("proofread-branch-scope")
+        .test_support()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .px_3()
+        .py_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(scope_choices(since, cx))
+        .into_any_element()
+}
+
+/// The two sides of the comparison on screen, which a scope narrows, and the
+/// whole ids behind their short ones once it is ready.
+fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
+    let mode = review.request().mode();
+    let BranchState::Ready(ready) = &review.state else {
+        let state = match &review.state {
+            BranchState::Preparing => "is being read",
+            _ => "is not available",
+        };
+        return (
+            format!("The {} comparison {state}", mode.label().to_lowercase()),
+            None,
+        );
+    };
+    let shown = review.shown_request();
+    let from = match shown.mode() {
+        BranchComparisonMode::MergeBase => {
+            format!("the merge base {}", ready.merge_base().unwrap_or("none"))
+        }
+        BranchComparisonMode::TipToTip => format!("the tip {}", shown.base().id()),
+    };
+    (
+        format!(
             "{} → {}",
             ready.comparison().original().label(),
             ready.comparison().modified().label()
         ),
-        BranchState::Preparing => format!("{} comparison…", mode.label()),
-        BranchState::Failed => format!("{} comparison · not available", mode.label()),
-    };
-    let files = match &review.state {
-        BranchState::Ready(ready) => Some(match ready.comparison().files().len() {
-            1 => "1 changed file".to_owned(),
-            count => format!("{count} changed files"),
-        }),
-        _ => None,
-    };
-    // The full ids behind the short ones of the comparison's own line, of the
-    // comparison that is shown.
-    let target_ids = match (&review.state, review.shown_request()) {
-        (BranchState::Ready(ready), shown) => Some(format!(
-            "From {} to {}",
-            match shown.mode() {
-                BranchComparisonMode::MergeBase =>
-                    format!("the merge base {}", ready.merge_base().unwrap_or("none")),
-                BranchComparisonMode::TipToTip => format!("the tip {}", shown.base().id()),
-            },
-            shown.head().id()
-        )),
-        _ => None,
-    };
-    div()
-        .id("proofread-branch-review")
-        .role(Role::Group)
-        .test_support()
-        .aria_label(format!("Branch review: {title}"))
-        .flex_shrink_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x_3()
-        .gap_y_1()
-        .px_3()
-        .py_1()
-        .border_b_1()
-        .border_color(theme.border)
-        .children(scope)
-        .child(
-            div()
-                .id("proofread-comparison-target")
-                .role(Role::Label)
-                .test_support()
-                .flex_shrink(1.)
-                .min_w_0()
-                .aria_label(target_line.clone())
-                .when_some(target_ids, |this, ids| {
-                    this.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(ids.clone()).build(window, cx)
-                    })
-                })
-                .truncate()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(target_line),
-        )
-        .when_some(files, |this, text| {
-            this.child(fact("proofread-branch-files", text, None, cx))
-        })
-        .into_any_element()
+        Some(format!("From {from} to {}", shown.head().id())),
+    )
 }
 
 /// The header's **Comparison…**: what the review is made of, which is more than
@@ -503,6 +441,7 @@ pub(crate) fn comparison_menu(
         Some(id) => id.to_owned(),
         None => String::new(),
     });
+    let (sides, sides_in_full) = shown_sides(review);
     let pinned = review.pinned_by_id();
     let mode = request.mode();
     let theme = cx.theme();
@@ -581,6 +520,21 @@ pub(crate) fn comparison_menu(
                 .flex_col()
                 .gap_2()
                 .min_w(gpui_kit::rems(16.))
+                .child(
+                    div()
+                        .id("proofread-comparison-target")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(sides.clone())
+                        .when_some(sides_in_full.clone(), |this, ids| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(ids.clone())
+                                    .build(window, cx)
+                            })
+                        })
+                        .text_color(foreground)
+                        .child(sides.clone()),
+                )
                 .child(
                     div()
                         .id("proofread-branch-merge-base")

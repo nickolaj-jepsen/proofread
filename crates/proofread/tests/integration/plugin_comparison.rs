@@ -389,7 +389,7 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             window.try_find("proofread-unsupported-artifacts").is_none(),
             "no band above the diff repeats what the file's header says"
         );
-        window.click("proofread-next-change", cx);
+        support::click_next_change(window, cx);
         window.render_frame(cx);
         window.render_frame(cx);
         let summary = window
@@ -412,17 +412,15 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             );
         }
 
-        // Change navigation into the artifact file says so in the caption too.
-        window.click("proofread-next-change", cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
+        // The text file has one change, so the step went on into the artifact.
         assert_eq!(
             window.find("proofread-file-indicator").label(),
             Some("File 2 of 2")
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some("Not shown as text")
+            support::change_indicator(window),
+            None,
+            "there is no changed line to count"
         );
 
         // An artifact-only comparison is not an empty or unchanged diff.
@@ -433,8 +431,9 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
                 .visible()
         );
         assert_eq!(
-            window.find("proofread-change-indicator").label(),
-            Some("Not shown as text")
+            support::change_indicator(window),
+            None,
+            "there is no changed line to count"
         );
     })
     .unwrap();

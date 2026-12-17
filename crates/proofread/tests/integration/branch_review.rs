@@ -359,12 +359,16 @@ fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext)
         window.render_frame(cx);
         assert!(window.try_find("proofread-thread-notice").is_none());
         assert!(window.try_find("proofread-reply-editor").is_none());
-        // The Threads tab says why it is empty.
-        window.within("proofread-list-tabs").click(2usize, cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.try_find("proofread-threads-none").is_some());
-        assert!(window.try_find("proofread-threads-refresh").is_none());
+        // No tab leads to threads the review cannot have.
+        assert!(
+            !window
+                .find_all_by_role(gpui_kit::Role::Tab)
+                .iter()
+                .any(|tab| tab
+                    .label()
+                    .is_some_and(|label| label.starts_with("Threads"))),
+            "a local review has no Threads tab"
+        );
         // The palette says why the thread commands cannot run here.
         window.press("ctrl-k", cx);
         window.render_frame(cx);
@@ -645,7 +649,7 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
     });
     compare(cx, handle, "main", "topic");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
     cx.update_window(handle, |_, window, cx| {
@@ -676,7 +680,7 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
     })
     .expect("go back to the repository by its name");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref()
                 == Some("Land unrelated work")
     });
@@ -695,7 +699,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     click_commit(cx, handle, &fixture.t1, "Topic one");
     compare(cx, handle, "main", "topic");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && window
                 .try_find("proofread-file-reviewed/base.txt")
                 .is_some()
@@ -769,7 +773,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("go back to the repository by its name");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref() == Some("Topic one")
             && (visible_label(window, "Collapse base.txt")
                 || visible_label(window, "Expand base.txt"))
@@ -814,7 +818,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("return to the review");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-file-indicator").is_some()
             && label_of(window, "proofread-files-coverage")
                 .is_some_and(|footer| footer.starts_with("1 of ") && footer.contains("1 by you"))
@@ -856,13 +860,13 @@ fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
     // place to the changed files.
     let commit = format!("proofread-branch-commit/{}", fixture.topic_tip);
     cx.update_window(handle, |_, window, cx| {
-        support::open_list_tab(window, cx, 3);
+        support::show_commits(window, cx);
         window.render_frame(cx);
         window.click(commit.clone(), cx);
     })
     .expect("open the feature's commit");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref()
                 == Some("Propose the feature")
     });
@@ -1066,9 +1070,8 @@ fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
         notice(window).as_deref() == Some(expected.as_str())
     });
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(
-            window.find("proofread-revision-update").disabled(),
-            Some(true),
+        assert!(
+            window.try_find("proofread-revision-update").is_none(),
             "there is nothing to update to"
         );
         window.press("ctrl-shift-u", cx);
@@ -1547,7 +1550,7 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
     })
     .expect("go back");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none() && sidebar_shown(window)
+        window.try_find("proofread-branch-title").is_none() && sidebar_shown(window)
     });
     press_key(cx, handle, "ctrl-b");
     cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
@@ -1628,7 +1631,6 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             "proofread-branch-target",
             "proofread-branch-feature",
             "proofread-branch-comparison",
-            "proofread-revision-update",
             "proofread-finish-review",
         ] {
             let bounds = window.find(id).bounds();
@@ -1638,12 +1640,10 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             );
         }
         // Line 1 is the title and its actions; line 2 is the muted detail.
-        for id in ["proofread-revision-update", "proofread-finish-review"] {
-            assert!(
-                (header_center_y(window, id) - line).abs() < 2.,
-                "{id} is on the title's line"
-            );
-        }
+        assert!(
+            (header_center_y(window, "proofread-finish-review") - line).abs() < 2.,
+            "Finish review… is on the title's line"
+        );
         assert!(
             header_center_y(window, "proofread-branch-feature") > line + 4.,
             "the detail is the second line"
@@ -1653,10 +1653,9 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             window.find("proofread-main-area").bounds().origin.y >= header.bottom(),
             "the header is above the regions"
         );
-        assert_eq!(
-            window.find("proofread-revision-update").disabled(),
-            Some(true),
-            "there is nothing to update to yet"
+        assert!(
+            window.try_find("proofread-revision-update").is_none(),
+            "there is nothing to update to yet, so no command says so"
         );
     })
     .expect("the header");
@@ -1869,7 +1868,7 @@ fn a_commit_review_with_a_very_long_subject_keeps_the_title_bar_in_one_row(
     })
     .expect("choose This commit only");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
     });
     let wide_commands = cx
         .update_window(handle, |_, window, cx| {
@@ -1951,7 +1950,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         );
         window.click("proofread-review-preset/commit", cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-branch-review").is_none());
+        assert!(window.try_find("proofread-branch-title").is_none());
     })
     .expect("the root commit's menu");
     press_key(cx, handle, "escape");
@@ -1980,10 +1979,11 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     })
     .expect("choose This commit only");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        ensure_comparison(window, cx);
         assert!(
             label_of(window, "proofread-review-detail")
                 .is_some_and(|line| line.contains(&short(&fixture.topic_tip))),
@@ -2052,7 +2052,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     })
     .expect("go back to the repository by its name");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
     });
     open_menu_listing(
         cx,
@@ -2066,15 +2066,14 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     })
     .expect("choose This commit only again");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
-            && visible_label(window, "Findings · 1")
+        window.try_find("proofread-branch-title").is_some() && visible_label(window, "Findings · 1")
     });
 
     // The next run reopens the same review with its finding.
     let mut restarted = cx.new_app();
     let handle = open_with_state(&mut restarted, root.path());
     settle_until(&mut restarted, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-review-detail")
                 .is_some_and(|line| line.contains(&short(&fixture.topic_tip)))
             && visible_label(window, "Findings · 1")
@@ -2088,7 +2087,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         })
         .expect("go back to the repository by its name");
     settle_until(&mut restarted, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
     });
     click_commit(
         &mut restarted,
@@ -2334,7 +2333,7 @@ fn back_to_repository(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     })
     .expect("go back to the repository by its name");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_none()
+        window.try_find("proofread-branch-title").is_none()
     });
 }
 
@@ -3885,7 +3884,7 @@ fn a_commit_reviews_header_has_no_chips_whole_ids_or_update_and_comparison_holds
     })
     .expect("choose This commit alone");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-branch-review").is_some()
+        window.try_find("proofread-branch-title").is_some()
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
     render_settled(cx, handle);
@@ -3962,7 +3961,6 @@ fn a_branch_reviews_comparison_holds_the_merge_base_the_ids_and_the_base_switch(
                 .is_some()
         );
         assert!(window.try_find("proofread-revision-check").is_some());
-        assert!(window.try_find("proofread-revision-update").is_some());
     })
     .expect("the branch's comparison");
 }

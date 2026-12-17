@@ -359,7 +359,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     .expect("choose the feature");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
 }
 
@@ -1717,7 +1717,7 @@ fn automatically(row: &str) -> String {
 /// screen is marked on leaving it.
 fn review_automatically(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     review_topic(cx, handle, fixture);
-    click_id(cx, handle, "proofread-files-view-single");
+    read_as(cx, handle, Scroll::Single);
     settle_frames(cx, handle);
 }
 
@@ -2419,13 +2419,16 @@ enum Scroll {
     Single,
 }
 
-/// Choose how the diff is read, as the diff bar's switch does.
+/// Choose how the diff is read, as the View menu does.
 fn read_as(cx: &mut TestAppContext, handle: AnyWindowHandle, scroll: Scroll) {
     let id = match scroll {
         Scroll::Continuous => "proofread-files-view-continuous",
         Scroll::Single => "proofread-files-view-single",
     };
-    click_id(cx, handle, id);
+    cx.update_window(handle, |_, window, cx| {
+        support::choose_reading(window, cx, id)
+    })
+    .expect("choose how the files are shown");
     settle_frames(cx, handle);
 }
 
@@ -3535,7 +3538,7 @@ fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_fil
         cx.update_window(handle, |_, window, _| {
             (
                 selected_row(window),
-                label_of(window, "proofread-change-indicator"),
+                support::change_indicator(window),
                 label_of(window, "proofread-file-indicator"),
             )
         })

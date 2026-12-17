@@ -409,7 +409,7 @@ fn hiding_a_remote_ref_changes_its_history_and_a_remote_range_is_reviewable(
     click(cx, handle, "proofread-range-review");
     assert!(
         settle_until(cx, handle, |window| window
-            .try_find("proofread-branch-review")
+            .try_find("proofread-branch-title")
             .is_some()
             && label_of(window, "proofread-file-indicator").as_deref()
                 == Some("File 1 of 1")),
@@ -507,7 +507,7 @@ fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &m
     let handle = restart_remote(&mut next, &state, connector);
     assert!(
         settle_until(&mut next, handle, |window| {
-            window.try_find("proofread-branch-review").is_some()
+            window.try_find("proofread-branch-title").is_some()
                 && label_of(window, "proofread-files-coverage").is_some()
         }),
         "the remote review is open again"
@@ -557,7 +557,7 @@ fn new_since_reopens_the_remote_review_with_its_finding(cx: &mut TestAppContext)
     )));
     click(cx, handle, "proofread-titlebar-repository");
     assert!(settle_until(cx, handle, |window| window
-        .try_find("proofread-branch-review")
+        .try_find("proofread-branch-title")
         .is_none()));
     extend_branch(&repo, "topic", "more.txt", "new work\n");
     let mut next = cx.new_app();
@@ -762,7 +762,7 @@ fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
     next.run_until_parked();
     next.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-branch-review").is_none(),
+            window.try_find("proofread-branch-title").is_none(),
             "the local review is not shown under the remote repository"
         );
         assert!(
@@ -828,7 +828,7 @@ fn a_remote_branch_review_compares_two_branches(cx: &mut TestAppContext) {
     }
     assert!(
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-branch-review").is_some()
+            window.try_find("proofread-branch-title").is_some()
                 && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
         }),
         "the branch review shows the feature's one file"
@@ -1096,7 +1096,7 @@ fn a_restored_review_whose_host_is_unreachable_opens_with_its_finding_and_retrie
     // The failed reopen showed the Findings tab, which stays.
     assert!(
         settle_until(&mut next, handle, |window| {
-            window.try_find("proofread-branch-review").is_some()
+            window.try_find("proofread-branch-title").is_some()
                 && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
                 && shows(window, "Findings · 1")
         }),
@@ -1136,7 +1136,7 @@ fn a_review_saved_while_its_host_was_unreachable_comes_back_once_it_is_reachable
     let handle = restart_remote(&mut online, &state, connector);
     assert!(
         settle_until(&mut online, handle, |window| {
-            window.try_find("proofread-branch-review").is_some()
+            window.try_find("proofread-branch-title").is_some()
                 && label_of(window, "proofread-files-coverage").is_some()
         }),
         "the remote review is open again: {}",
@@ -1507,7 +1507,7 @@ fn a_failed_save_after_the_remote_form_validated_dismisses_the_form(cx: &mut Tes
             "the keyboard is in the words that could not be kept"
         );
         assert!(
-            window.try_find("proofread-branch-review").is_some(),
+            window.try_find("proofread-branch-title").is_some(),
             "the review on screen stayed"
         );
     })
@@ -1914,7 +1914,7 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
     let handle = restart_remote(&mut online, &state, connector);
     assert!(
         settle_until(&mut online, handle, |window| {
-            window.try_find("proofread-branch-review").is_some() && shows(window, "Findings · 1")
+            window.try_find("proofread-branch-title").is_some() && shows(window, "Findings · 1")
         }),
         "the review chosen while the host was down is open again: {saved}"
     );

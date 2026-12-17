@@ -656,7 +656,7 @@ impl Proofread {
                 },
             ));
         }
-        // The diff bar's chooser of the comparison tool is drawn only where a
+        // The chooser of the comparison tool is drawn only where a
         // plugin offers a second tool; the palette offers the same choices.
         let (tools, selection) = {
             let host = self.extensions.read(cx);

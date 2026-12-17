@@ -1,13 +1,15 @@
-//! The review's header: one row between the title bar and the regions.
+//! The review's header: two rows between the title bar and the regions.
 //!
 //! It says what is being reviewed (the title, the pull request's number, the
 //! target and feature branch, the revisions the review is pinned to) and carries
 //! what the whole review is asked to do: a newer revision announced as a chip
-//! beside **Update review…**, and **Finish review…**, the one primary button on
-//! the screen while no finding is being written. Anything else a review has to
-//! say sits in the chip, in the list column's footer or at the file it concerns,
-//! never in a strip above the diff, so the diff starts directly under this row
-//! and the bar that belongs to it.
+//! beside **Update review…**, which is there only when there is one, and
+//! **Finish review…**, the one primary button on the screen while no finding is
+//! being written. Its second row ends with how the diff is read: the review's
+//! size, the file the reviewer is at, the View menu and the Finding menu.
+//! Anything else a review has to say sits in the chip, in the list column's
+//! footer or at the file it concerns, never in a strip above the diff, so the
+//! diff starts directly under this header.
 
 use super::*;
 
@@ -49,7 +51,25 @@ impl Proofread {
             _ => return None,
         };
         let status = self.render_revision_status(cx);
-        let update = moves.then(|| self.render_update_button(cx));
+        // How the diff is read, beside what is read. They go with the diff: the
+        // Finish review panel may take a narrow window's whole width.
+        let reading = (!self.finish_is_open(cx) || self.finish_fits(window))
+            .then(|| {
+                self.detail
+                    .update(cx, |detail, cx| detail.header_controls(cx))
+            })
+            .flatten()
+            // A control that was used keeps the keyboard, so the keys of the
+            // diff go on from here: they are the diff's controls, drawn above it.
+            .map(|controls| {
+                div()
+                    .key_context(DETAIL_KEY_CONTEXT)
+                    .on_action(cx.listener(|this, _: &FocusFileList, window, cx| {
+                        this.focus_file_list(window, cx);
+                    }))
+                    .child(controls)
+            });
+        let update = moves.then(|| self.render_update_button(cx)).flatten();
         // The one primary button is filled, and the Kit marks a filled button's
         // focus with a faint line inside it. The keyboard's place must be as
         // plain here as on every other control, so the ring is drawn around it.
@@ -150,7 +170,9 @@ impl Proofread {
                         .min_w_0()
                         .overflow_hidden()
                         .children(facts)
-                        .children(comparison),
+                        .children(comparison)
+                        .child(div().flex_1())
+                        .children(reading),
                 )
                 .into_any_element(),
         )

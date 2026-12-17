@@ -119,7 +119,7 @@ pub fn start_comparison(window: &mut Window, cx: &mut App) {
 #[allow(dead_code)]
 pub fn can_compare(window: &Window) -> bool {
     window.try_find("proofread-titlebar-repository").is_some()
-        || window.try_find("proofread-branch-review").is_some()
+        || window.try_find("proofread-branch-title").is_some()
 }
 
 /// The accessible name of the palette's row `id` once `query` is typed, or
@@ -287,7 +287,7 @@ pub fn no_ref_marked(window: &Window) -> bool {
             .any(|row| row.selected() == Some(true) && !in_sidebar(row, worktree))
 }
 
-/// Choose an entry of the diff bar's Finding menu as a reviewer does: 0 writes
+/// Choose an entry of the Finding menu as a reviewer does: 0 writes
 /// on the selected line, 1 on the file, 2 on the whole change (which has no key).
 #[allow(dead_code)]
 pub fn finding_menu(window: &mut Window, cx: &mut App, index: usize) {
@@ -311,8 +311,7 @@ pub fn show_sidebar(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The words of a diff bar choice, by its button's id: the same words name
-/// its entry in the bar's View menu.
+/// The words of a View menu choice, by the name a test gives it.
 #[allow(dead_code)]
 fn choice_words(choice_id: &str) -> &'static str {
     match choice_id {
@@ -320,19 +319,14 @@ fn choice_words(choice_id: &str) -> &'static str {
         "proofread-files-view-single" => "Single file",
         "proofread-diff-layout-unified" => "Unified",
         "proofread-diff-layout-split" => "Split",
-        other => panic!("not a choice of the diff bar: {other}"),
+        other => panic!("not a choice of the View menu: {other}"),
     }
 }
 
-/// Make a choice of the diff bar as a reviewer does: press its button, or,
-/// where the bar has no room for the switches, its entry in the View menu.
+/// Choose how the diff is read as a reviewer does, in the View menu. The menu
+/// closes when the update that chose is over: park before the next key or click.
 #[allow(dead_code)]
 pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
-    if window.try_find(choice_id.to_owned()).is_some() {
-        window.click(choice_id.to_owned(), cx);
-        window.render_frame(cx);
-        return;
-    }
     let words = choice_words(choice_id);
     let find = |window: &Window| {
         window
@@ -362,27 +356,97 @@ pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
     window.render_frame(cx);
 }
 
+/// The header of the file the reading position is at, by the status that says
+/// which of its changes is the current one: its id and its words. A file with
+/// no changed lines has none.
+fn current_change(window: &Window) -> Option<(String, String)> {
+    window.elements().into_iter().find_map(|element| {
+        let path = match element.path().last()? {
+            gpui_kit::ElementId::Name(name) => name.strip_prefix("proofread-file-change/")?,
+            _ => return None,
+        };
+        (element.role() == Some(Role::Status))
+            .then(|| Some((path.to_owned(), element.label()?.to_owned())))?
+    })
+}
+
+/// Which change of its file the reviewer is on ("Change 2 of 3"), as the header
+/// of the file being read says it.
+#[allow(dead_code)]
+pub fn change_indicator(window: &Window) -> Option<String> {
+    current_change(window).map(|(_, words)| words)
+}
+
+/// The file the reading position is at and everything its header says of the
+/// change: its path (or both of a rename), the kind of change, what a change
+/// with no text means and why there is none.
+#[allow(dead_code)]
+pub fn file_header_says(window: &Window, path: &str) -> String {
+    [
+        "proofread-file-path",
+        "proofread-file-banner",
+        "proofread-header-note",
+        "proofread-no-text-diff",
+    ]
+    .into_iter()
+    .filter_map(|part| {
+        let said = window.find_all(format!("{part}/{path}"));
+        said.first()?.label().map(str::to_owned)
+    })
+    .filter(|said| !said.is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ")
+}
+
+/// The path of the file being read: the one whose header is drawn in the diff
+/// and says it is current, or the one the notice of a file with no text names.
+#[allow(dead_code)]
+pub fn read_path(window: &Window) -> Option<String> {
+    window
+        .try_find("proofread-selected-path")
+        .and_then(|path| path.label().map(str::to_owned))
+        .or_else(|| current_change(window).map(|(path, _)| path))
+}
+
+/// Go to the next change with the pointer: the control in the header of the
+/// file being read.
+#[allow(dead_code)]
+pub fn click_next_change(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    let (path, _) = current_change(window).expect("a file with changes is being read");
+    let step = format!("Next change in {path}");
+    let body = window.find("diff-body").bounds();
+    // While the header is pinned, its own row may still be laid out above the
+    // diff: the one a reviewer sees is inside it.
+    let center = window
+        .find_all_by_label(&step)
+        .into_iter()
+        .map(|button| button.bounds().center())
+        .rfind(|center| body.contains(center))
+        .unwrap_or_else(|| panic!("`{step}` is on screen"));
+    window.pointer_move(center, None, cx);
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+    window.render_frame(cx);
+}
+
 /// Read one file at a time, as a reviewer does: the "Single file" choice of
-/// the diff bar.
+/// the View menu.
 #[allow(dead_code)]
 pub fn read_single_file(window: &mut Window, cx: &mut App) {
     choose_reading(window, cx, "proofread-files-view-single");
 }
 
-/// Read every file in one scroll: the "Continuous" choice of the diff bar.
+/// Read every file in one scroll: the "Continuous" choice of the View menu.
 #[allow(dead_code)]
 pub fn read_continuously(window: &mut Window, cx: &mut App) {
     choose_reading(window, cx, "proofread-files-view-continuous");
 }
 
-/// Whether the diff bar's choice `choice_id` is the chosen one of its switch:
-/// its button is checked, or, where the switches are in the View menu, the
-/// menu's name says it.
+/// Whether `choice_id` is what the View menu has chosen: the menu's name says
+/// it.
 #[allow(dead_code)]
 pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
-    if let Some(button) = window.try_find(choice_id.to_owned()) {
-        return button.checked() == Some(true);
-    }
     let words = choice_words(choice_id);
     window
         .try_find("proofread-diff-view-menu")
@@ -440,6 +504,13 @@ pub fn show_threads(window: &mut Window, cx: &mut App) {
     } else {
         open_list_tab(window, cx, 2);
     }
+}
+
+/// The Commits tab of a local branch review, which has no Threads tab before
+/// it.
+#[allow(dead_code)]
+pub fn show_commits(window: &mut Window, cx: &mut App) {
+    open_list_tab(window, cx, 2);
 }
 
 /// The Files tab, opened.
@@ -573,8 +644,13 @@ pub fn findings_tab_label(window: &Window) -> Option<String> {
 /// the padding.
 #[allow(dead_code)]
 pub fn focus_main_area(window: &mut Window, cx: &mut App) {
+    // Beside its list a review has no bar: the corner is the diff's own.
+    let region = match window.try_find("proofread-detail-caption") {
+        Some(_) => "proofread-detail-caption",
+        None => "proofread-main-area",
+    };
     window.click_at(
-        "proofread-detail-caption",
+        region,
         gpui_kit::point(gpui_kit::px(2.), gpui_kit::px(2.)),
         cx,
     );

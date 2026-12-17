@@ -29,6 +29,8 @@ pub enum NarrowAsk {
 pub struct NarrowBar {
     /// How many findings the draft holds.
     pub findings: usize,
+    /// Whether the review has a forge that keeps threads on it.
+    pub has_threads: bool,
     /// How many threads the forge has on the review, once they are known.
     pub threads: Option<usize>,
     /// The file filter's control as the list's header words it ("Show: all"),
@@ -135,22 +137,25 @@ impl ReviewDetail {
                 }))
                 .into_any_element()
         };
-        vec![
-            picker,
-            counted(
-                "proofread-narrow-findings",
-                "Findings",
-                Some(bar.findings),
-                NarrowAsk::Findings,
-            ),
+        let findings = counted(
+            "proofread-narrow-findings",
+            "Findings",
+            Some(bar.findings),
+            NarrowAsk::Findings,
+        );
+        let threads = bar.has_threads.then(|| {
             counted(
                 "proofread-narrow-threads",
                 "Threads",
                 bar.threads,
                 NarrowAsk::Threads,
-            ),
-            self.render_overflow(bar, cx),
-        ]
+            )
+        });
+        [picker, findings]
+            .into_iter()
+            .chain(threads)
+            .chain([self.render_overflow(bar, cx)])
+            .collect()
     }
 
     /// The overflow menu: every control the narrow bar has no room for.

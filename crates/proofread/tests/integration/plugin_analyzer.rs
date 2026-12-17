@@ -526,7 +526,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     }
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-file-indicator").is_some()
-            && window.try_find("proofread-branch-review").is_some()
+            && window.try_find("proofread-branch-title").is_some()
     });
 }
 
@@ -1503,7 +1503,7 @@ fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_revie
     .unwrap();
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-branch-review").is_none());
+        assert!(window.try_find("proofread-branch-title").is_none());
     })
     .unwrap();
     // The same review opened again says nothing of the run that was on the
@@ -2187,7 +2187,7 @@ fn the_keyboard_alone_runs_an_analyzer_and_reaches_its_findings(cx: &mut TestApp
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-selected-path").as_deref() == Some("src/lib.rs")
+        support::read_path(window).as_deref() == Some("src/lib.rs")
     });
 }
 
