@@ -1,32 +1,17 @@
-//! Opening a pull request from its address, and connecting the account a
-//! private one needs.
-//!
-//! The address is asked for in the workspace's picker; the account has its own
-//! small dialog. They never talk to
-//! a forge: the address goes to the extension host, which hands it to the
-//! provider that opens links from that host, and the access token goes to the
-//! host, which keeps it. The provider's answer comes back as the same review
-//! data every source supplies, so the history, the metadata band and the
-//! reading workspace are the ones every review uses.
-
 use gpui_kit::Focusable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use proofread_extensions::{ForgeFailure, ForgeFailureKind};
 
 use super::*;
 
-/// The account dialog: the provider being connected and the token field.
 pub(super) struct AccountDialog {
     provider: String,
     input: Entity<InputState>,
     problem: Option<String>,
-    /// The dialog was opened from the sidebar's waiting list, which is read
-    /// again once the account is kept; no pull request is opened again.
     pub(super) for_waiting: bool,
     _subscription: Subscription,
 }
 
-/// What a forge notice offers the reviewer to do next.
 #[derive(Clone, Copy)]
 pub(super) enum ForgeAction {
     ConnectAccount,
@@ -35,21 +20,12 @@ pub(super) enum ForgeAction {
 }
 
 impl Proofread {
-    /// Ask for a pull request address and open it, in the same picker as every
-    /// other choice of what to review.
-    ///
-    /// Enter and the Review button reach the same command, and the picker stays
-    /// open with its reason when the address cannot be opened.
     pub(super) fn open_pull_request_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picker(PickerKind::PullRequest, window, cx);
     }
 
-    /// Hand the typed address to the extension host.
-    ///
-    /// Returns whether the review on screen was left for the address. The words
-    /// in an open editor reach the draft before the host is asked for anything:
-    /// a request under way cannot be taken back, and words that cannot be kept
-    /// leave the address dialog, the review and the keyboard as they were.
+    /// The words in an open editor reach the draft before the host is asked for
+    /// anything: a request under way cannot be taken back.
     pub(super) fn submit_pull_request(
         &mut self,
         address: String,
@@ -76,11 +52,6 @@ impl Proofread {
             .update(cx, |host, cx| host.open_forge_review(&address, cx));
         match opened {
             Ok(provider) => {
-                // The review that was on screen is taken down like any visit's:
-                // the words are already with its draft, so only what belonged to
-                // it goes, and the forge source is entered with its own inputs.
-                // The reset happens before the source is entered, so the plugin
-                // offer that belongs to the pull request is the one that stays.
                 self.change_source_kept(ActiveSource::Forge { provider }, window, cx);
                 cx.notify();
                 true
@@ -96,7 +67,6 @@ impl Proofread {
         }
     }
 
-    /// Ask for the access token the provider's account needs.
     pub(super) fn open_account_dialog(
         &mut self,
         provider: String,
@@ -255,7 +225,6 @@ impl Proofread {
             })
     }
 
-    /// Give the typed token to the extension host and open the address again.
     fn submit_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &self.account else {
             return;
@@ -270,9 +239,6 @@ impl Proofread {
             Ok(()) => {
                 self.account = None;
                 window.close_dialog(cx);
-                // An account connected for a reply leads back to that reply,
-                // with the words the reviewer had written; the pull request
-                // itself is not opened again.
                 if for_waiting {
                     self.refresh_waiting(cx);
                     cx.notify();
@@ -280,9 +246,6 @@ impl Proofread {
                 }
                 match self.review.discussion.after_account.take() {
                     Some(thread) => self.reply_to_thread(Some(thread), window, cx),
-                    // An account connected from the Finish review panel leads
-                    // back to it, with the verdict and summary that were
-                    // there; the pull request is already open.
                     None if std::mem::take(&mut self.review.submission.returning_after_account) => {
                         self.open_submission(window, cx)
                     }
@@ -302,8 +265,6 @@ impl Proofread {
         }
     }
 
-    /// The history region's notice for a forge request that has not produced a
-    /// review: waiting, or why it ended, with what the reviewer can do next.
     pub(super) fn forge_request_notice(
         &self,
         provider: &str,

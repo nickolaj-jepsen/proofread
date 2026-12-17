@@ -1,13 +1,3 @@
-//! Invoking a plugin's finding action on one finding, and applying what it
-//! answers.
-//!
-//! The card, the draft row and the chooser are the workspace's; a plugin only
-//! answers one question about one finding with one inert effect from a closed
-//! set. Applying that effect is the workspace's own act: a suggestion opens the
-//! finding's own editor and changes nothing until the reviewer saves, and a copy
-//! puts text on the clipboard. Nothing an action answers selects, sends,
-//! exports, marks coverage, updates the review or creates or removes a finding.
-
 use proofread_extensions::{ActionEffect, ActionState, ActionSubject};
 use proofread_review::{FindingId, handoff_finding};
 
@@ -17,8 +7,6 @@ use proofread_ui_findings::finding_card::ActionOffer;
 use proofread_ui_findings::words as finding_words;
 
 impl Proofread {
-    /// The actions loaded plugins offer on a finding, while a draft is open. A
-    /// plugin that is not loaded (not approved, or disabled) offers none.
     pub(super) fn finding_action_offers(&self, cx: &App) -> Vec<ActionOffer> {
         if self.review.findings.draft().is_none() {
             return Vec::new();
@@ -35,15 +23,12 @@ impl Proofread {
             .collect()
     }
 
-    /// Show the cards the actions that are on offer now.
     pub(super) fn sync_finding_actions(&mut self, cx: &mut Context<Self>) {
         let offers = self.finding_action_offers(cx);
         self.detail
             .update(cx, |detail, cx| detail.set_finding_actions(offers, cx));
     }
 
-    /// Ask a plugin's action about one finding. Nothing changes until it
-    /// answers, and then only by the effect the workspace applies.
     pub(super) fn run_finding_action(&mut self, id: &FindingId, key: &str, cx: &mut Context<Self>) {
         let Some(offer) = self
             .finding_action_offers(cx)
@@ -119,7 +104,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Apply what the invoked action answered, or say why nothing was changed.
     pub(super) fn advance_finding_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_finding_actions(cx);
         let Some(pending) = self.review.action.pending.clone() else {
@@ -208,7 +192,6 @@ impl Proofread {
         }
     }
 
-    /// End the invocation, and say how it ended when there are words for it.
     fn finish_finding_action(&mut self, words: String, cx: &mut Context<Self>) {
         self.review.action.pending = None;
         if !words.is_empty() {
@@ -219,8 +202,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open the chooser of finding actions: every action on every finding, each
-    /// by name and provider.
     pub(super) fn open_finding_action_picker(
         &mut self,
         window: &mut Window,
@@ -248,7 +229,6 @@ impl Proofread {
         self.open_picker(PickerKind::FindingAction, window, cx);
     }
 
-    /// The chooser's rows: each action on each finding.
     pub(super) fn finding_action_rows(&self, cx: &App) -> Vec<PickerRow> {
         let offers = self.finding_action_offers(cx);
         let Some(draft) = self.review.findings.draft() else {

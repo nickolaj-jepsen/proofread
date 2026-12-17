@@ -1,10 +1,3 @@
-//! Writing, placing and keeping findings in the workspace.
-//!
-//! The workspace owns the open draft; the detail region draws the findings it
-//! is given and reports what the reviewer asked for. Every command here is a
-//! change to local state and nothing else: no request is made, nothing is sent,
-//! and no file is marked read.
-
 use proofread_review::{ComparisonContext, FindingId, ReviewKey};
 use proofread_review_id::branch_draft_key;
 
@@ -15,23 +8,12 @@ use proofread_ui_reader::detail::{DetailAsk, DetailEvent};
 use proofread_ui_reader::pick::LinePick;
 
 impl Proofread {
-    /// The review the workspace shows, when it is one a draft can belong to:
-    /// a branch comparison of a local repository, or a pull request.
-    ///
-    /// A single commit, the sample and a list of several reviews have no draft:
-    /// a finding needs a review it can be a private part of.
-    ///
-    /// A review that is being brought back after a restart, and cannot be shown
-    /// yet or at all, keeps the draft it had: the draft belongs to the review,
-    /// not to a comparison that has been read.
     pub(super) fn review_scope(&self, cx: &App) -> Option<ReviewScope> {
         self.shown_scope(cx).or_else(|| self.resume_scope())
     }
 
-    /// The draft of the review that is on screen, and only that one.
     pub(super) fn shown_scope(&self, cx: &App) -> Option<ReviewScope> {
         if let Some(branch) = &self.review.branch {
-            // The review's own request names it, whatever scope is shown.
             branch.ready_comparison()?;
             let request = branch.request();
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
@@ -65,18 +47,12 @@ impl Proofread {
         })
     }
 
-    /// Open the draft of the review on screen, and hand its findings to the
-    /// detail region. Cheap when nothing changed.
     pub(super) fn sync_findings(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
         if self.review.findings.follow(scope) {
-            // What was said about the review that was closed or replaced is not
-            // said about this one: the draft's and the coverage's own notices
-            // are dropped by their `follow`, and these are the window's.
             self.review.analyzers.clear_status();
             self.review.runs.reset();
             self.review.file_filter.note = None;
-            // A composer belongs to the review it was opened in.
             self.push_composer(cx);
         }
         self.push_findings(cx);
@@ -89,9 +65,6 @@ impl Proofread {
             .draft()
             .map(|draft| draft.findings().to_vec());
         let stands = self.review.findings.stands(self.reviewing_uncommitted());
-        // The review the reader's controls are drawn for, handed over with what
-        // they act on: an ask drawn from one review is judged by this key, not
-        // by whichever review is open when it arrives.
         let owner = self.review.findings.key().cloned();
         self.detail.update(cx, |detail, cx| {
             detail.set_owner(owner);
@@ -104,13 +77,10 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether the open draft is not the one of the review on screen.
     pub(super) fn findings_are_stale(&self, cx: &App) -> bool {
         self.review.findings.scope() != self.review_scope(cx).as_ref()
     }
 
-    /// Whether `owner` names the review whose draft is open.
-    ///
     /// A control drawn for one review can be clicked after another has been
     /// opened: the region hands the ask back in the name of the review whose
     /// drawing made it, and draft-local names (`finding-1`, a path, a thread
@@ -119,16 +89,12 @@ impl Proofread {
         self.review.findings.key() == owner
     }
 
-    /// Answer what the detail region asked about findings.
     pub(super) fn on_detail_event(
         &mut self,
         ask: &DetailAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // What names a place in one review's draft is answered only by that
-        // review. Everything else is about how the reviewer reads, or carries
-        // the review it belongs to itself.
         if ask.event.names_a_draft_target() && !self.owns_draft(ask.review.as_ref()) {
             return;
         }
@@ -186,8 +152,6 @@ impl Proofread {
         }
     }
 
-    /// The comparison on screen as a finding records it, once there is a draft
-    /// to write in.
     pub(super) fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
         self.sync_findings(cx);
         // The draft is followed for a review being brought back as well as for
@@ -202,7 +166,6 @@ impl Proofread {
                 cx.notify();
                 return None;
             }
-            // A commit has no findings: the key that writes one does nothing.
             if self.reading_a_commit() {
                 return None;
             }
@@ -236,20 +199,14 @@ impl Proofread {
         ))
     }
 
-    /// Write a finding on the whole change.
     pub(super) fn write_on_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.compose(Scope::Change, None, window, cx);
     }
 
-    /// Write a finding on the file the diff shows, whatever kind of change it is.
     pub(super) fn write_on_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.compose(Scope::File, None, window, cx);
     }
 
-    /// Write a finding on a line: the one given, or the one selected in the diff.
-    ///
-    /// With nothing selected the first line of the change the reviewer is on is
-    /// selected first, and the composer opens under it.
     pub(super) fn write_on_line(
         &mut self,
         pick: Option<LinePick>,
@@ -259,10 +216,6 @@ impl Proofread {
         self.compose(Scope::Line, pick, window, cx);
     }
 
-    /// Place an unmatched finding on the line the reviewer selected in the diff.
-    ///
-    /// The reviewer chooses; nothing is guessed. The finding keeps what it was
-    /// written on as history, and the new place is a new anchor.
     pub(super) fn place_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         let Some(against) = self.current_context(cx) else {
             return;
@@ -313,8 +266,6 @@ impl Proofread {
         self.push_findings(cx);
     }
 
-    /// Keep an unmatched finding as it is: still a line finding, labelled, and
-    /// not placed anywhere.
     pub(super) fn keep_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         if self.review.findings.keep_unmatched(id).is_ok()
             && self.review.findings.notice().is_none()
@@ -326,7 +277,6 @@ impl Proofread {
         self.push_findings(cx);
     }
 
-    /// The comparison on screen as the findings now stand on it.
     pub(super) fn current_context(&self, cx: &App) -> Option<ComparisonContext> {
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison()?;
@@ -342,7 +292,6 @@ impl Proofread {
             if self.review.column.findings.chosen.as_ref() == Some(id) {
                 self.review.column.findings.chosen = None;
             }
-            // The notice from the save, when it failed, is the one to keep.
             if self.review.findings.notice().is_none() {
                 self.review.findings.say("Finding removed.");
             }

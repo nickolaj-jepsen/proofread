@@ -1,18 +1,3 @@
-//! Finish review: the window's side of the agent handoff.
-//!
-//! The handoff side of the panel is the entity's (`finish_handoff.rs`): it
-//! keeps what the last copy or save said and the outcome's typing pause, draws
-//! the side, and runs Copy and Save on the document it was pushed. What stays
-//! here is what needs the draft, the review on screen or the extension host:
-//! which review a handoff describes, which format it is asked of, what the host
-//! was last asked, the ticks and the outcome the draft keeps, and the
-//! [`HandoffInputs`] the panel draws from.
-//!
-//! The host is asked to prepare the document again when a tick, the outcome
-//! (after the panel's pause in typing), the format or the review changes, and
-//! an answer for a request that is no longer the one the panel describes is
-//! never previewed, copied or saved.
-
 use proofread_clock::describe_time;
 use proofread_comparison::BranchComparisonMode;
 use proofread_extensions::{HandoffDocument, HandoffFormat, HandoffState};
@@ -26,16 +11,10 @@ use super::finish_handoff::{HandoffInputs, HandoffRow, Subject};
 use super::finish_panel::FinishDestination;
 use super::*;
 
-/// What the window remembers about handing findings off.
 #[derive(Default)]
 pub(super) struct HandoffUi {
-    /// The format the reviewer chose, when more than one is available.
     format: Option<String>,
-    /// What the review on screen is, as the document will say it, or why it
-    /// cannot be said. Read when the side is shown and when the review moves.
     subject: Option<Result<Subject, String>>,
-    /// The revisions `subject` was read at, so a moved review is noticed
-    /// without reading the repository again.
     revisions: Option<HandoffRevisions>,
     /// The format and the request the host was last asked about. It is asked
     /// again only when what the reviewer has decided differs, so a failure is
@@ -44,12 +23,10 @@ pub(super) struct HandoffUi {
 }
 
 impl Proofread {
-    /// How many findings are in the handoff's selection.
     fn selected_for_handoff(&self) -> usize {
         self.review.findings.selected(Destination::Handoff).len()
     }
 
-    /// A tick in the panel: leave the finding out of the handoff, or put it back.
     pub(super) fn toggle_handoff_tick(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         let result = match self.review.findings.inclusion(Destination::Handoff, id) {
             Some(Inclusion::In) => self.review.findings.leave_out(Destination::Handoff, id),
@@ -64,11 +41,8 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The revisions of the review on screen, as a handoff states them, or why
-    /// they cannot be stated yet.
     fn handoff_revisions(&self, cx: &App) -> Result<HandoffRevisions, String> {
         if let Some(branch) = &self.review.branch {
-            // The review's own comparison, whatever scope is shown.
             let Some(ready) = branch.own_comparison() else {
                 return Err("The comparison is still being read.".to_owned());
             };
@@ -121,7 +95,6 @@ impl Proofread {
         })
     }
 
-    /// Which repository the review on screen is, in terms a recipient can use.
     fn handoff_repository(&self, cx: &App) -> Result<HandoffRepository, String> {
         if self.review.branch.is_some() {
             let Some(summary) = self.local.read(cx).summary() else {
@@ -197,16 +170,11 @@ impl Proofread {
         })
     }
 
-    /// The identity and revisions of the review on screen, as a handoff states
-    /// them, or why it cannot be stated yet.
     pub(super) fn handoff_subject(&self, cx: &App) -> Result<Subject, String> {
         let revisions = self.handoff_revisions(cx)?;
         let repository = self.handoff_repository(cx)?;
         Ok((repository, revisions))
     }
-    /// The handoff was copied: its findings are handed off, so the next one
-    /// starts without them. They stay ticked, with the preview, until the panel
-    /// is opened anew.
     pub(super) fn mark_handoff_copied(&mut self) {
         let handed: Vec<_> = self
             .review
@@ -223,8 +191,6 @@ impl Proofread {
         }
     }
 
-    /// The format the handoff is asked of: the reviewer's choice when there is
-    /// one, otherwise the first available.
     fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {
         let formats = self.extensions.read(cx).handoff_formats();
         self.review
@@ -236,8 +202,6 @@ impl Proofread {
             .cloned()
     }
 
-    /// The request the panel describes now: the ticked findings, the outcome,
-    /// and the review as it was last read.
     fn desired_handoff(&self) -> Result<HandoffRequest, String> {
         let Some(subject) = &self.review.handoff.subject else {
             return Err("The handoff is not prepared yet.".to_owned());
@@ -258,16 +222,12 @@ impl Proofread {
         .map_err(|problem| problem.message())
     }
 
-    /// What the host should be asked for: the format and the request, when both
-    /// can be had.
     fn wanted_handoff(&self, cx: &App) -> Option<(String, HandoffRequest)> {
         let request = self.desired_handoff().ok()?;
         let format = self.handoff_format(cx)?;
         Some((format.id().to_owned(), request))
     }
 
-    /// The document that answers what the panel describes now, and only that:
-    /// an answer for another selection, outcome or review is never returned.
     fn current_handoff(&self, cx: &App) -> Option<HandoffDocument> {
         let wanted = self.desired_handoff().ok()?;
         match self.extensions.read(cx).handoff_state() {
@@ -277,14 +237,11 @@ impl Proofread {
             _ => None,
         }
     }
-    /// Whether the panel is open on the handoff side.
     fn handoff_side_open(&self, cx: &App) -> bool {
         let panel = self.review.finish.read(cx);
         panel.is_open() && panel.destination() == FinishDestination::Handoff
     }
 
-    /// The outcome changed: the draft keeps it, and the panel is told whether
-    /// it could, and waits for the reviewer to pause.
     pub(super) fn outcome_changed(&mut self, typed: &str, cx: &mut Context<Self>) {
         let kept = self.review.findings.set_outcome(typed).is_ok();
         self.review
@@ -293,8 +250,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Forget what the side asked, so it asks afresh when it is shown again
-    /// (which is how a failed format is retried).
     pub(super) fn reset_handoff(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.review.handoff;
         state.subject = None;
@@ -304,8 +259,6 @@ impl Proofread {
             .update(cx, |host, cx| host.release_handoff(cx));
     }
 
-    /// Let go of the document the host holds, when the side is left or the panel
-    /// closes. The ticks and the outcome stay.
     pub(super) fn release_handoff_side(&mut self, cx: &mut Context<Self>) {
         self.review.handoff.asked = None;
         self.review
@@ -315,8 +268,6 @@ impl Proofread {
             .update(cx, |host, cx| host.release_handoff(cx));
     }
 
-    /// Whether the side shows something other than what the reviewer has
-    /// decided since it last asked: the draw then asks.
     pub(super) fn handoff_is_stale(&self, cx: &App) -> bool {
         if !self.handoff_side_open(cx) || self.review.finish.read(cx).handoff_typing_pending() {
             return false;
@@ -332,8 +283,6 @@ impl Proofread {
             || self.review.finish.read(cx).handoff_previewed() != shown
     }
 
-    /// Make the format prepare what the panel describes now, and show it in the
-    /// preview only once it is the answer to exactly that.
     pub(super) fn advance_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.handoff_side_open(cx) || self.review.finish.read(cx).handoff_typing_pending() {
             return;
@@ -368,8 +317,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open Finish review on the handoff side, or say why there is nothing to
-    /// hand off.
     pub(super) fn open_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         if self.review.findings.draft().is_none() {
@@ -383,7 +330,6 @@ impl Proofread {
         self.open_finish_panel_on(FinishDestination::Handoff, window, cx);
     }
 
-    /// Choose the next available format. Only offered when there are several.
     pub(super) fn next_handoff_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let formats = self.extensions.read(cx).handoff_formats();
         if formats.len() < 2 {
@@ -401,7 +347,6 @@ impl Proofread {
         self.advance_handoff(window, cx);
     }
 
-    /// What the handoff side draws and decides on that the window holds.
     pub(super) fn handoff_inputs(&self, cx: &App) -> HandoffInputs {
         let host = self.extensions.read(cx);
         let provider = self.opened_provider_title(cx);
@@ -420,9 +365,6 @@ impl Proofread {
                             .findings
                             .inclusion(Destination::Handoff, &id)
                             .is_some_and(|state| state == Inclusion::In);
-                        // A handoff records no delivery, so a finding the forge
-                        // has is as good as any; a line that was not found is
-                        // quoted as it was written.
                         let mut notes = Vec::new();
                         if let Some((record, _)) = self.review.findings.standing(&id).sent.last() {
                             notes.push(format!(
@@ -470,14 +412,7 @@ impl Proofread {
             },
             unprepared: self.desired_handoff().err(),
             writing_open: self.writing_is_open(),
-            // Words kept with Esc are not a finding, and a review that still
-            // holds them is not finished: the receipt says so, while a handoff
-            // with findings to carry is unaffected.
             unsaved_draft: !self.review.findings.unsaved_places().is_empty(),
-            // A local branch review is finished by its coverage, so the panel is
-            // told what coverage says of it, and whether what is on screen is the
-            // whole review: a branch narrowed to what is new since last time has
-            // marks only for that part.
             local: self.review.branch.is_some(),
             narrowed: self
                 .review

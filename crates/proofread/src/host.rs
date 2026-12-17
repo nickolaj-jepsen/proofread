@@ -1,11 +1,3 @@
-//! The host layer: where a repository's reads run.
-//!
-//! A repository is on this machine or on another host reached over ssh. Each
-//! read here mirrors one `proofread_git` function: on this machine it calls
-//! that function, and on another host it asks the helper there
-//! ([`proofread_remote_client`]). Either way the call blocks, so it is made on
-//! the background executor, as local reads always have been.
-
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
@@ -22,22 +14,16 @@ use proofread_remote_client::{
     Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
 };
 
-/// Why Check out is not offered for a repository on another host: those are
-/// read-only for now.
 pub(crate) const CHECKOUT_NOT_REMOTE: &str =
     "Check out isn't available for remote repositories yet.";
 
-/// Where a repository is: a folder on this machine, or on another host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepositoryLocation {
-    /// A folder on this machine.
     Local(PathBuf),
-    /// A folder on a host reached over ssh.
     Remote(RemoteLocation),
 }
 
 impl RepositoryLocation {
-    /// The repository's path on its own host.
     pub fn path(&self) -> &Path {
         match self {
             Self::Local(path) => path,
@@ -45,7 +31,6 @@ impl RepositoryLocation {
         }
     }
 
-    /// The alias of the host the repository is on, when it is not this machine.
     pub fn host(&self) -> Option<&str> {
         match self {
             Self::Local(_) => None,
@@ -53,11 +38,6 @@ impl RepositoryLocation {
         }
     }
 
-    /// Where a saved checkout is: `path` on `host`, or on this machine without
-    /// one. `repository` is the identity saved beside it, which must name the
-    /// same host: a path is only ever opened on the machine its identity says,
-    /// so a document that disagrees with itself, or a remote identity with no
-    /// host, opens nothing.
     pub(crate) fn saved(repository: &str, host: Option<&str>, path: &Path) -> Option<Self> {
         let named = proofread_git::RepositoryId::host_named(repository);
         match host {
@@ -70,7 +50,6 @@ impl RepositoryLocation {
         }
     }
 
-    /// How the location is written: the path, or `ssh://<alias><path>`.
     pub fn display(&self) -> String {
         match self {
             Self::Local(path) => path.display().to_string(),
@@ -79,12 +58,9 @@ impl RepositoryLocation {
     }
 }
 
-/// Where the open repository's reads run.
 #[derive(Clone)]
 pub(crate) enum RepositoryHost {
-    /// On this machine, through `proofread_git`.
     Local,
-    /// Through the helper on `alias`.
     Remote {
         hosts: Arc<RemoteHosts>,
         alias: Alias,
@@ -92,7 +68,6 @@ pub(crate) enum RepositoryHost {
 }
 
 impl RepositoryHost {
-    /// The host `location` is on, reached through `hosts`.
     pub(crate) fn of(location: &RepositoryLocation, hosts: &Arc<RemoteHosts>) -> Self {
         match location {
             RepositoryLocation::Local(_) => Self::Local,
@@ -103,7 +78,6 @@ impl RepositoryHost {
         }
     }
 
-    /// The host's alias, when the reads run on another host.
     pub(crate) fn alias(&self) -> Option<&Alias> {
         match self {
             Self::Local => None,
@@ -111,19 +85,14 @@ impl RepositoryHost {
         }
     }
 
-    /// Whether the reads run on another host.
     pub(crate) fn is_remote(&self) -> bool {
         matches!(self, Self::Remote { .. })
     }
 
-    /// `proofread_git::open` of `path` on this host, named as this machine
-    /// knows it (a remote repository's identity carries its host).
     pub(crate) fn open(&self, path: &Path) -> RepositoryOpen {
         self.open_reporting(path, &Setup::quiet())
     }
 
-    /// [`Self::open`], telling `setup` when the host is set up first, as when
-    /// its helper is installed.
     fn open_reporting(&self, path: &Path, setup: &Setup<'_>) -> RepositoryOpen {
         match self {
             Self::Local => proofread_git::open(path),
@@ -133,15 +102,10 @@ impl RepositoryHost {
         }
     }
 
-    /// Open `path` on a thread of its own, and wait for how it went.
-    ///
     /// Not on the background executor: the first connect to a host, or the
     /// first after an update, installs the helper and holds its thread for as
     /// long as the upload takes, while the executor's threads serve every
-    /// other read. `setting_up` is called when the host is being set up
-    /// first; when it returns false the wait is abandoned and the answer is
-    /// none. A thread that ends without answering, as a panic does, comes to
-    /// [`Self::open_without_answer`].
+    /// other read.
     pub(crate) async fn open_on_thread(
         &self,
         path: PathBuf,
@@ -173,8 +137,6 @@ impl RepositoryHost {
         Some(self.open_without_answer(&path))
     }
 
-    /// What an open on a thread of its own comes to when the thread ends
-    /// without answering, as a panic does.
     fn open_without_answer(&self, path: &Path) -> proofread_git::RepositoryOpen {
         let host = self
             .alias()
@@ -185,8 +147,6 @@ impl RepositoryHost {
         }
     }
 
-    /// The repositories near a folder that is not one. Only asked on this
-    /// machine: a remote folder that cannot be opened shows its problem alone.
     pub(crate) fn nearby(&self, path: &Path) -> Option<Nearby> {
         match self {
             Self::Local => proofread_git::nearby(path),
@@ -194,10 +154,6 @@ impl RepositoryHost {
         }
     }
 
-    /// One page of the history `scope` names: a ref's own commits, or the
-    /// graph of the tips that are not hidden. The hidden refs are sent with
-    /// every page, the first and each load-more alike, so a remote host walks
-    /// the same graph this one would.
     pub(crate) fn read_history_scoped(
         &self,
         path: &Path,
@@ -213,8 +169,6 @@ impl RepositoryHost {
         }
     }
 
-    /// `proofread_git::read_new_since`: how `tip` compares with the head of an
-    /// earlier review (`was`).
     pub(crate) fn read_new_since(
         &self,
         path: &Path,
@@ -227,8 +181,6 @@ impl RepositoryHost {
         }
     }
 
-    /// `proofread_git::read_commit_holding`: which of `branches` hold
-    /// `commit`, and how each stands against `default`.
     pub(crate) fn read_commit_holding(
         &self,
         path: &Path,
@@ -244,8 +196,6 @@ impl RepositoryHost {
         }
     }
 
-    /// `proofread_git::commits_between`: how many commits `tip` reaches that
-    /// `base` does not.
     pub(crate) fn commits_between(
         &self,
         path: &Path,
@@ -330,9 +280,6 @@ impl RepositoryHost {
         }
     }
 
-    /// The repository's remotes, or why its host could not be asked. This
-    /// waits on the other host for a remote repository, so it is made on the
-    /// background executor.
     pub(crate) fn read_remotes(&self, path: &Path) -> Result<Vec<RemoteAddress>, String> {
         match self {
             Self::Local => Ok(proofread_git::read_remotes(path)),
@@ -342,9 +289,6 @@ impl RepositoryHost {
         }
     }
 
-    /// One side of one file of a review, which a remote review left unloaded
-    /// when it was past the helper's budget. A review read on this machine
-    /// never leaves one, so there is nothing to read.
     pub(crate) fn read_side(
         &self,
         path: &Path,
@@ -360,21 +304,15 @@ impl RepositoryHost {
     }
 }
 
-/// What an open made on its own thread says while it runs.
 pub(crate) enum OpenProgress {
-    /// The host is being set up: its helper is installed first.
     SettingUp,
-    /// The open's outcome, the last message.
     Opened(RepositoryOpen),
 }
 
-/// The receiving end of messages sent from another thread, read on the UI
-/// thread with [`Mailbox::next`].
 pub(crate) struct Mailbox<T> {
     shared: Arc<Mutex<Shared<T>>>,
 }
 
-/// The sending end of a [`Mailbox`]; dropping it closes the mailbox.
 struct Sender<T> {
     shared: Arc<Mutex<Shared<T>>>,
 }
@@ -432,8 +370,6 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Mailbox<T> {
-    /// The next message, or none once the sender is gone and every message
-    /// has been read.
     pub(crate) async fn next(&self) -> Option<T> {
         poll_fn(|context| {
             let mut shared = lock(&self.shared);
@@ -454,7 +390,6 @@ impl<T> Mailbox<T> {
 mod tests {
     use super::*;
 
-    /// A saved path is opened on the machine its identity names, or nowhere.
     #[test]
     fn a_saved_path_is_only_opened_on_the_host_its_identity_names() {
         let path = Path::new("/srv/app");

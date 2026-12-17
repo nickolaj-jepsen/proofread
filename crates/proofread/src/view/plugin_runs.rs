@@ -1,17 +1,3 @@
-//! The Plugin runs view of the list column, and what the "more" menu shows of
-//! it.
-//!
-//! The view is one column of three parts: one line of what the last run said,
-//! the analyzers the loaded plugins provide (each with its Run button), and the
-//! runs kept with the review. Inspecting a run and the undo preview replace the
-//! runs in the same column and have a way back. The palette's **Run an
-//! analyzer…** and **Plugin runs…** both open this view; the first also puts the
-//! keyboard on the first analyzer's Run.
-//!
-//! While a run is going, or ended while the view was not open, the "more" menu
-//! says so in its accessible name and carries a mark, so it shows from the other
-//! tabs.
-
 use gpui_kit::{ElementId, Role, div};
 
 use super::column::ColumnTab;
@@ -19,7 +5,6 @@ use super::runs::RunsMode;
 use super::*;
 
 impl Proofread {
-    /// Open the Plugin runs view and put the keyboard on its first control.
     pub(super) fn open_plugin_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         self.sync_coverage(cx);
@@ -31,7 +16,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The body of the Plugin runs tab.
     pub(super) fn plugin_runs_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .flex()
@@ -44,7 +28,6 @@ impl Proofread {
         if let Some(status) = self.render_analyzer_status(cx) {
             body = body.child(status);
         }
-        // Inspecting or undoing a run is the whole view: the analyzers wait.
         if self.review.runs.mode == RunsMode::List {
             body = body.child(self.analyzers_section(cx));
         }
@@ -57,7 +40,6 @@ impl Proofread {
             .flex_1()
             .min_h_0()
             .child(body.child(runs))
-            // The way back and the way on stay in view while the run scrolls.
             .children(actions.map(|actions| {
                 div()
                     .flex_shrink_0()
@@ -70,7 +52,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// One line of what the last run said: a failure is announced as an alert.
     fn render_analyzer_status(&self, cx: &App) -> Option<AnyElement> {
         let (text, alert) = self.review.analyzers.status()?.clone();
         let theme = cx.theme();
@@ -93,8 +74,6 @@ impl Proofread {
         )
     }
 
-    /// What the "more" menu says of runs, in words: `None` when nothing is going
-    /// and nothing ended unseen.
     pub(super) fn plugin_runs_activity(&self) -> Option<String> {
         let (running, unseen) = self.review.analyzers.activity();
         let mut parts = Vec::new();
@@ -113,15 +92,11 @@ impl Proofread {
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
-    /// How many plugin runs need the reviewer's eye: those going and the
-    /// results not yet seen.
     pub(super) fn plugin_runs_count(&self) -> usize {
         let (running, unseen) = self.review.analyzers.activity();
         running + unseen
     }
 
-    /// The count on the "more" menu's button while runs need the reviewer's
-    /// eye, with the words in its accessible name.
     pub(super) fn plugin_runs_mark(&self, cx: &App) -> Option<AnyElement> {
         let words = self.plugin_runs_activity()?;
         let theme = cx.theme();

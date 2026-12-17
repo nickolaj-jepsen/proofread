@@ -1,12 +1,3 @@
-//! The narrow window: a review whose list column has given its place to the
-//! diff, and the controls that keep everything the column held within reach.
-//!
-//! Which window is narrow is derived, not stored: a review keeps its list
-//! column beside the diff while the window can give the column its own minimum
-//! ([`HISTORY_MIN_WIDTH`](crate::HISTORY_MIN_WIDTH)) and the diff its useful
-//! width ([`DIFF_USEFUL_WIDTH`](crate::DIFF_USEFUL_WIDTH)) after the sidebar has
-//! taken its share. Both are rems, so zooming moves the threshold with the text.
-
 use gpui_kit::base::Placement;
 
 use super::column::ColumnTab;
@@ -14,9 +5,6 @@ use super::*;
 use proofread_ui_reader::detail::{NarrowAsk, NarrowBar};
 
 impl Proofread {
-    /// Whether the window can keep a review's list column beside a diff of
-    /// useful width: the column at its own minimum and the diff at its own, after
-    /// what the sidebar takes.
     pub(super) fn list_column_fits(&self, window: &Window) -> bool {
         let rem = window.rem_size();
         let sidebar = if self.sidebar_shown() {
@@ -24,16 +12,11 @@ impl Proofread {
         } else {
             gpui_kit::Pixels::ZERO
         };
-        // A pixel of slack: widths are fractional and a window exactly at the
-        // threshold is not narrower than it.
         window.viewport_size().width - sidebar
             >= HISTORY_MIN_WIDTH.to_pixels(rem) + crate::DIFF_USEFUL_WIDTH.to_pixels(rem)
                 - gpui_kit::px(1.) // house-lint: allow raw-px a pixel of slack for fractional widths
     }
 
-    /// The least the main area keeps while a list column is beside it: a
-    /// review's diff must stay useful, a commit's may be as narrow as the
-    /// region itself allows.
     pub(super) fn main_area_floor(files_navigator: bool) -> Rems {
         if files_navigator {
             crate::DIFF_USEFUL_WIDTH
@@ -43,8 +26,6 @@ impl Proofread {
     }
 }
 
-/// The widest the list opened over the diff is, so that a window a little
-/// wider than the minimum keeps part of the diff in sight beside it.
 const NARROW_LIST_WIDTH: Rems = rems(30.);
 
 /// What the Kit's sheet spends on its title row, which the list under it must
@@ -52,14 +33,10 @@ const NARROW_LIST_WIDTH: Rems = rems(30.);
 const SHEET_TITLE_HEIGHT: Rems = rems(3.2);
 
 impl Proofread {
-    /// Whether this window is a narrow one: a review is open and its list
-    /// column has given its place to the diff.
     pub(super) fn narrow_review(&self, window: &Window, cx: &App) -> bool {
         self.files_navigator(cx) && !self.list_column_fits(window)
     }
 
-    /// What the narrow bar holds, or nothing while the list column is beside the
-    /// diff.
     pub(super) fn narrow_bar(&self, window: &Window, cx: &App) -> Option<NarrowBar> {
         if !self.narrow_review(window, cx) {
             return None;
@@ -82,8 +59,6 @@ impl Proofread {
         })
     }
 
-    /// The follow-a-file control as the narrow menu holds it: its name, and why
-    /// it is unavailable when it is, in the words the command gives.
     fn narrow_follow(&self, cx: &App) -> (String, Option<String>) {
         match self.follow_control(cx) {
             Some(control) if control.following => ("Return to review".to_owned(), None),
@@ -98,7 +73,6 @@ impl Proofread {
         }
     }
 
-    /// The facts of the review the header's second row may cut short, whole.
     fn review_details(&self, cx: &App) -> Vec<String> {
         match self.selected_entry(cx) {
             Some(SelectedEntry::Branch) => self
@@ -112,8 +86,6 @@ impl Proofread {
         }
     }
 
-    /// Open one of the list column's views over the diff, and give it the
-    /// keyboard.
     pub(super) fn open_narrow_list(
         &mut self,
         tab: ColumnTab,
@@ -127,9 +99,6 @@ impl Proofread {
         }
         self.review.narrow_list = true;
         let this = cx.entity();
-        // The Kit's sheet is the drawer of a window: it takes the keyboard, Esc
-        // closes it and it dims what it covers. The same list column is drawn in
-        // it, so every view keeps its ids, its keys and its tests.
         window.open_sheet_at(Placement::Left, cx, move |sheet, window, cx| {
             let width = NARROW_LIST_WIDTH
                 .to_pixels(window.rem_size())
@@ -153,9 +122,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open a view of the list column and give it the keyboard, where the
-    /// window has room for it: beside the diff, or over it in a narrow window.
-    /// This is the one way to open a tab of the column.
     pub(super) fn show_list(
         &mut self,
         tab: ColumnTab,
@@ -170,8 +136,6 @@ impl Proofread {
         }
     }
 
-    /// The list column as the sheet draws it: its own pane, with the keys of the
-    /// window, so a key does what it does beside the diff.
     fn render_narrow_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.render_history_pane(window, cx).into_any_element();
         let list = div()
@@ -191,7 +155,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// Close the list over the diff and leave the keyboard with the diff.
     pub(super) fn close_narrow_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.review.narrow_list {
             return;
@@ -204,15 +167,11 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Keep the list over the diff in step with the window: it ends when the
-    /// reviewer dismissed it, and when the window grew wide enough to keep the
-    /// column beside the diff.
     pub(super) fn sync_narrow_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.review.narrow_list {
             return;
         }
         if !window.has_active_sheet(cx) {
-            // Esc, the close button or a click outside: the diff has the keyboard.
             self.review.narrow_list = false;
             self.detail_focus.focus(window, cx);
         } else if !self.narrow_review(window, cx) {
@@ -227,7 +186,6 @@ impl Proofread {
         }
     }
 
-    /// Answer what the narrow bar asked for.
     pub(super) fn on_narrow_ask(
         &mut self,
         ask: NarrowAsk,

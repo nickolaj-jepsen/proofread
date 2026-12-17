@@ -1,15 +1,3 @@
-//! Content a remote review left unloaded, read when its file is opened.
-//!
-//! The helper keeps a commit or branch review's loaded content within one
-//! frame; the sides after that arrive unloaded with a `ReadLater`. When the
-//! reviewer is at such a file, or it is painted, this asks the helper for the
-//! side by itself (`Request::ReadSide`) and shows the review again with the
-//! text in it, where the reviewer is. A side that cannot be read says why
-//! where its content would be, with Retry, and is not asked for again until
-//! the reviewer retries or the repository is opened again. An answer for a
-//! comparison that is no longer on screen is dropped: the side is asked for
-//! again when its comparison is shown again.
-
 use std::collections::HashMap;
 
 use proofread_comparison::{ComparisonId, Content, FileId};
@@ -18,10 +6,8 @@ use proofread_ui_reader::detail::{FileNote, FileNotes};
 
 use super::*;
 
-/// One side of one file of the comparison on screen.
 type SideKey = (ComparisonId, FileId, ReviewSide);
 
-/// The reads that are running, and the ones that failed with why.
 #[derive(Default)]
 pub(super) struct RemoteSides {
     reading: HashMap<SideKey, Task<()>>,
@@ -29,7 +15,6 @@ pub(super) struct RemoteSides {
 }
 
 impl RemoteSides {
-    /// What the reader says of the files whose sides are being read or failed.
     pub(super) fn notes(&self) -> FileNotes {
         let mut notes = FileNotes::default();
         for (comparison, file, _) in self.reading.keys() {
@@ -44,15 +29,11 @@ impl RemoteSides {
         notes
     }
 
-    /// Forget every read and failure: the repository is opened again.
     pub(super) fn forget(&mut self) {
         self.reading.clear();
         self.failed.clear();
     }
 
-    /// Keep only the reads and failures of `shown`: a read for a comparison the
-    /// reviewer left gives its slot up, and is asked for again when that
-    /// comparison is shown again.
     fn keep_only(&mut self, shown: Option<&ComparisonId>) {
         self.reading
             .retain(|(comparison, _, _), _| Some(comparison) == shown);
@@ -61,15 +42,12 @@ impl RemoteSides {
     }
 }
 
-/// Whether `side` is still waiting for its content to be read later.
 fn waits(side: &proofread_comparison::FileSide) -> bool {
     side.version()
         .and_then(|version| version.content().as_unloaded())
         .is_some_and(|unloaded| unloaded.later().is_some())
 }
 
-/// The object `side` holds, as the review stated it, so the helper reads it
-/// alone.
 fn blob_of(side: &proofread_comparison::FileSide) -> Option<SideBlob> {
     let version = side.version()?;
     Some(SideBlob {
@@ -86,12 +64,9 @@ fn read_nothing(content: &Content) -> bool {
         .is_some_and(|unloaded| unloaded.later().is_some())
 }
 
-/// The most sides read at once: scrolling fast through a long review asks for
-/// what is near the view, not for every file it passed.
 const READS_AT_ONCE: usize = 3;
 
 impl Proofread {
-    /// The review the comparison on screen belongs to, as the helper reads it.
     fn side_review(&self, cx: &App) -> Option<SideReview> {
         if self.active != Some(ActiveSource::Local) {
             return None;
@@ -119,7 +94,6 @@ impl Proofread {
         })
     }
 
-    /// Read the sides of the files near the view that the helper left unloaded.
     pub(super) fn read_shown_remote_sides(&mut self, cx: &mut Context<Self>) {
         let shown = self
             .detail
@@ -135,7 +109,6 @@ impl Proofread {
         }
     }
 
-    /// Start reads for the waiting sides near the view, up to the slots free.
     fn ask_for_remote_sides(&mut self, cx: &mut Context<Self>) {
         let host = self.local.read(cx).host().clone();
         if !host.is_remote() {
@@ -205,26 +178,18 @@ impl Proofread {
         }
     }
 
-    /// Ask again for every side that could not be read: the reviewer pressed
-    /// Retry.
     pub(super) fn retry_remote_sides(&mut self, cx: &mut Context<Self>) {
         self.remote_sides.failed.clear();
         self.push_reader_plugin_inputs(cx);
         self.ask_for_remote_sides(cx);
     }
 
-    /// Put the side the helper read in place, where the reviewer is: the same
-    /// file and change, scroll and collapse, and a visit to the file goes on. A side
-    /// that could not be read says why; the slot it held is given to the next
-    /// side waiting.
     fn finish_remote_side(
         &mut self,
         key: SideKey,
         content: Result<Content, String>,
         cx: &mut Context<Self>,
     ) {
-        // A read that was given up (its comparison left, or the repository
-        // opened again) is not this one's to finish.
         if self.remote_sides.reading.remove(&key).is_none() {
             return;
         }
@@ -264,7 +229,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Put `content` in the side `key` names of the comparison on screen.
     fn show_remote_side(&mut self, key: &SideKey, content: Content, cx: &mut Context<Self>) {
         let (_, file, side) = key;
         let updated = {
@@ -281,8 +245,6 @@ impl Proofread {
             };
             shown.with_file(changed.with_content(original, modified))
         };
-        // The file is put in place where the reviewer is; only a comparison the
-        // reader cannot update that way is shown again.
         if self
             .detail
             .update(cx, |detail, cx| detail.fill_file(&updated, file, cx))

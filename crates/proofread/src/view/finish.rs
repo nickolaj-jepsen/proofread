@@ -1,48 +1,3 @@
-//! Finish review: the panel down the right side of the window.
-//!
-//! The panel is the one place a review ends. For a GitHub review it holds the
-//! whole submission: the account and head the review is attached to, the
-//! verdict, the summary, the findings as GitHub will receive them, and the
-//! button that sends. The diff and the list column stay usable beside it.
-//!
-//! The extension host prepares and sends; this module is where the reviewer
-//! chooses and decides. Everything here is explicit:
-//!
-//! - Which findings go to GitHub is the reviewer's selection, kept in the
-//!   private draft: every finding the forge does not have is ticked, and
-//!   unticking one leaves it out of this destination only. A line finding that
-//!   has no place in the updated review cannot be ticked.
-//! - The verdict is chosen, never defaulted. It is independent of coverage and
-//!   of how many findings are ticked: Approve needs no text, and Comment or
-//!   Request changes with nothing ticked needs a summary.
-//! - What the panel shows is the prepared request. The provider is asked to
-//!   prepare it when the verdict or a tick changes and after a pause in typing
-//!   the summary, and the groups are drawn from what it prepared. The host reads
-//!   where the pull request is when it prepares and again when the reviewer
-//!   sends; a moved pull request pauses the submission.
-//! - Sending is the confirmation: the button is the panel's primary and its
-//!   chord is Ctrl+Shift+Enter. It is unavailable, with the reason beside it,
-//!   while there is nothing it could send.
-//! - What came of it is said as it is: submitted, not accepted and why, or not
-//!   known. A failure keeps the draft, the summary, the verdict and the ticks,
-//!   and is never shown as success.
-//! - A review the forge accepted is a finished state, not a form: the heading
-//!   says what was done, the receipt is one short line pointing at the
-//!   publication history that holds the exact record, nothing of it can be
-//!   edited, and Done leaves. Another review is started on purpose.
-//!
-//! The panel is the entity [`FinishPanel`] (`finish_panel.rs`), which keeps
-//! its own state and draws itself from what the window pushes into it. This
-//! module is the window's side: it opens and closes the panel, pushes
-//! [`FinishInputs`], applies each [`FinishEvent`] the panel reports to the
-//! draft, the publication history and the host, and follows the submission
-//! the host has in flight. The handoff side is the panel's too
-//! (`finish_handoff.rs`); what it asks of the draft and the host is the
-//! window's (`finish_handoff_window.rs`).
-//!
-//! None of this touches coverage: a finding, a summary and a verdict mark no
-//! file.
-
 use proofread_ui_findings::words as finding_words;
 use std::rc::Rc;
 
@@ -65,19 +20,13 @@ use crate::scope::ReviewScope;
 use proofread_clock::describe_time;
 use proofread_keys::key_text;
 
-/// What the window remembers about finishing a review beside the panel's own
-/// state: what it asked the host for, and where the reviewer went.
 #[derive(Default)]
 pub(super) struct SubmissionState {
-    /// The draft whose findings are in a review that was confirmed and is on
-    /// its way, so an answer is applied to the draft that sent it and no other.
     in_flight: Option<ReviewScope>,
     /// The provider and address the attempt was prepared for. Leaving the
     /// review resets the visit, but not the attempt: its answer still belongs
     /// here only when the host's submission names the same place.
     attempt: Option<(String, String)>,
-    /// The reviewer left the panel to connect an account, and is brought back
-    /// to it, with the verdict and summary they had, once one is connected.
     pub(super) returning_after_account: bool,
     /// The submission the provider was last asked to prepare. A request is made
     /// again only when what the reviewer has decided differs from it, so a
@@ -85,8 +34,6 @@ pub(super) struct SubmissionState {
     requested: Option<Submission>,
 }
 
-/// The panel of a review that has just been put on screen: closed, reporting
-/// to this window.
 pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> (Entity<FinishPanel>, Subscription) {
     let this = cx.weak_entity();
     let intents: FinishIntents = Rc::new(move |event, window, cx| {
@@ -94,15 +41,11 @@ pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> (Entity<FinishPan
             .ok();
     });
     let panel = cx.new(|cx| FinishPanel::new(intents, cx));
-    // The window draws the panel from its own render: draw it again when the
-    // panel changes by itself (a typing pause ending, a save finishing).
     let observer = cx.observe(&panel, |_, _, cx| cx.notify());
     (panel, observer)
 }
 
 impl Proofread {
-    /// Show the publication history: open the panel on the GitHub review and
-    /// scroll it to the history section.
     pub(super) fn open_finish_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         if !self.is_forge_review() || self.review.findings.draft().is_none() {
@@ -113,16 +56,12 @@ impl Proofread {
             cx.notify();
             return;
         }
-        // The history is GitHub's: a branch review has none, so the command
-        // says so there instead of opening the handoff side.
         self.open_finish_panel_on(FinishDestination::GitHub, window, cx);
         self.review.finish.read(cx).show_history();
         cx.notify();
     }
 
-    /// Apply what the reviewer asked for in the panel, at once, inside the
-    /// click or key that asked, as the window's own handlers did when it drew
-    /// the panel itself. The panel is not being updated while this runs.
+    /// The panel is not being updated while this runs.
     fn apply_finish_event(
         &mut self,
         event: FinishEvent,
@@ -178,13 +117,11 @@ impl Proofread {
         }
     }
 
-    /// Give the keyboard to the panel.
     fn focus_finish(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.review.finish.read(cx).focus_handle().clone();
         focus.focus(window, cx);
     }
 
-    /// The reviewer checked the pull request and says what is there.
     fn settle_by_reviewer(&mut self, settle: Settle, window: &mut Window, cx: &mut Context<Self>) {
         let Settle { id, on_forge } = settle;
         let id = id.as_str();
@@ -197,8 +134,6 @@ impl Proofread {
         {
             Ok(ids) => {
                 if on_forge {
-                    // It is there, so its findings are sent, and are no longer
-                    // chosen for a second submission.
                     self.review.findings.settle_send_again(&ids);
                     self.review.findings.say(format!(
                         "Recorded as sent, by you: Proofread could not confirm it with \
@@ -210,9 +145,6 @@ impl Proofread {
                          selected as they were.",
                     );
                 }
-                // What is prepared no longer matches what is decided. An
-                // active receipt is not a form, so settling an older record
-                // leaves it as it is.
                 if self.review.finish.read(cx).workflow().is_composing() {
                     self.review.finish.update(cx, |panel, _| panel.settled());
                 }
@@ -220,26 +152,18 @@ impl Proofread {
             }
             Err(why) => self.review.findings.say(why),
         }
-        // The button that was pressed is gone: the keyboard stays in the panel.
         self.focus_finish(window, cx);
         cx.notify();
     }
 
-    /// Whether the review on screen is a pull request, whose forge a review can
-    /// be submitted to.
     pub(super) fn is_forge_review(&self) -> bool {
         self.review.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
     }
 
-    /// Whether a finding or a reply is open in its editor.
-    ///
-    /// Sending waits for it, so nothing the reviewer is still writing is left
-    /// out of what is sent without their knowing.
     pub(super) fn writing_is_open(&self) -> bool {
         self.composer_open() || self.discussion_editor_open()
     }
 
-    /// A tick in the panel: leave the finding out of the review, or put it back.
     fn toggle_tick(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         if !self.review.finish.read(cx).workflow().is_composing() {
             return;
@@ -257,8 +181,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// "Send again…": put a finding GitHub already has back into the review, on
-    /// purpose. The row then carries the warning that this posts a second copy.
     fn send_again(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         if !self.review.finish.read(cx).workflow().is_composing() {
             return;
@@ -275,7 +197,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open Finish review, or say why there is nothing to finish.
     pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         let say = |this: &mut Self, words: &str, cx: &mut Context<Self>| {
@@ -290,9 +211,6 @@ impl Proofread {
                 cx,
             );
         }
-        // A review with no GitHub review to send (a local branch, or a provider
-        // that takes none) still opens the panel: on the handoff side, with the
-        // GitHub side shown disabled and why.
         let destination = if self.github_unavailable(cx).is_some() {
             FinishDestination::Handoff
         } else {
@@ -301,8 +219,6 @@ impl Proofread {
         self.open_finish_panel_on(destination, window, cx);
     }
 
-    /// Why a GitHub review cannot be sent from the review on screen, or `None`
-    /// when it can be.
     pub(super) fn github_unavailable(&self, cx: &App) -> Option<String> {
         if self.review.branch.is_some() {
             return Some(
@@ -319,9 +235,6 @@ impl Proofread {
         self.extensions.read(cx).forge_submit_support().err()
     }
 
-    /// Open the panel on `destination`, or move an open one to it. A history
-    /// that cannot be read does not stop it opening: the panel says why nothing
-    /// can be sent, and shows the history's problem.
     pub(super) fn open_finish_panel_on(
         &mut self,
         destination: FinishDestination,
@@ -329,7 +242,6 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         if self.finish_is_open(cx) {
-            // Already open: the keyboard goes to it, on the side asked for.
             self.set_destination(destination, window, cx);
             self.focus_finish(window, cx);
             return;
@@ -337,8 +249,6 @@ impl Proofread {
         self.review.findings.clear_notice();
         self.review.findings.settle_hand_again();
         self.review.submission.requested = None;
-        // The verdict kept with the draft comes back, unless the provider no
-        // longer offers it: none is chosen for the reviewer.
         let kept = self
             .review
             .findings
@@ -377,8 +287,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Choose a verdict: the panel keeps it, and the draft keeps what the
-    /// panel took.
     pub(super) fn choose_verdict(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
         let panel = self.review.finish.read(cx);
         if !panel.is_open()
@@ -411,7 +319,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether the confirmed review is being checked or sent.
     fn sending(&self, cx: &App) -> bool {
         matches!(
             self.extensions.read(cx).forge_submission(),
@@ -425,8 +332,6 @@ impl Proofread {
         )
     }
 
-    /// Choose the destination. Each side keeps its own ticks and its own text;
-    /// changing the side changes neither.
     pub(super) fn set_destination(
         &mut self,
         destination: FinishDestination,
@@ -454,8 +359,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The submission as the draft, the verdict and the pinned revisions say
-    /// it, or what stops it.
     fn plan_submission(&self, cx: &App) -> Result<Submission, Vec<String>> {
         let Some(verdict) = self.review.finish.read(cx).verdict() else {
             return Err(vec!["Choose a verdict first.".to_owned()]);
@@ -476,8 +379,6 @@ impl Proofread {
         .map_err(|problems| problems.iter().map(SubmissionProblem::message).collect())
     }
 
-    /// Whether the panel is waiting to ask the provider to prepare what the
-    /// reviewer has decided since it last asked.
     pub(super) fn finish_is_stale(&self, cx: &App) -> bool {
         let state = &self.review.submission;
         let panel = self.review.finish.read(cx);
@@ -493,7 +394,6 @@ impl Proofread {
                 .is_ok_and(|plan| state.requested.as_ref() != Some(&plan))
     }
 
-    /// Whether the provider can be asked to prepare a review at all.
     fn finish_is_askable(&self, cx: &App) -> bool {
         let host = self.extensions.read(cx);
         let Some((provider, _)) = host.forge_opened_address() else {
@@ -504,7 +404,6 @@ impl Proofread {
             && self.review.findings.ledger().problem().is_none()
     }
 
-    /// Ask the provider to prepare the review the panel describes now.
     pub(super) fn prepare_finish(&mut self, cx: &mut Context<Self>) {
         if !self.finish_is_open(cx)
             || !self.review.finish.read(cx).workflow().is_composing()
@@ -516,8 +415,6 @@ impl Proofread {
             return;
         };
         self.review.submission.requested = Some(submission.clone());
-        // The attempt, if it is confirmed, is recorded against this review's
-        // history, and is settled there whatever is on screen when it ends.
         if let Some(scope) = self.review.findings.scope() {
             self.review
                 .findings
@@ -583,8 +480,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Prepare the request again by hand, after it failed or the pull request
-    /// moved and was updated. A delayed request on the receipt changes nothing.
     fn prepare_again(&mut self, cx: &mut Context<Self>) {
         if !self.review.finish.read(cx).workflow().is_composing() {
             return;
@@ -598,7 +493,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Why the review cannot be sent now, in words, or `None` when it can.
     fn send_blocker(&self, cx: &App) -> Option<String> {
         if self.review.finish.read(cx).destination() != FinishDestination::GitHub {
             return Some("Choose the GitHub review to send one.".to_owned());
@@ -640,7 +534,6 @@ impl Proofread {
         }
     }
 
-    /// Where the submission stands.
     fn stage(&self, cx: &App) -> Stage {
         let state = self.review.finish.read(cx);
         if let Some(sent) = state.accepted() {
@@ -657,12 +550,7 @@ impl Proofread {
         let ours = self.attempt_is_ours(host.forge_submission_address().as_ref());
         match submission {
             None => Stage::Idle,
-            Some(_) if !ours => {
-                // What the host is preparing or sending belongs to another
-                // visit's attempt: this review has asked for nothing. Its
-                // history is settled where the answer is read.
-                Stage::Idle
-            }
+            Some(_) if !ours => Stage::Idle,
             Some(ForgeSubmission::Checking { before_send: true }) => {
                 Stage::Sending("Checking that the pull request has not moved before sending.")
             }
@@ -685,8 +573,6 @@ impl Proofread {
         }
     }
 
-    /// The reviewer sent: the host reads the head once more and, if the pull
-    /// request has not moved, sends the review once.
     pub(super) fn send_review(&mut self, cx: &mut Context<Self>) {
         if !self.finish_is_open(cx)
             || !self.review.finish.read(cx).workflow().is_composing()
@@ -698,11 +584,7 @@ impl Proofread {
             .update(cx, |host, cx| host.confirm_forge_submission(cx));
     }
 
-    /// Another review, after this one was sent: the panel shows its form again,
-    /// with nothing chosen for the reviewer, and the host prepares what they
-    /// decide next. Nothing is sent until they choose and confirm again.
     fn start_another_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Only the receipt offers this: a delayed click in the form is not one.
         if self.review.finish.read(cx).workflow().is_composing() {
             return;
         }
@@ -719,12 +601,8 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Close the panel and leave the review for the repository it was opened
-    /// from, as "Back to the repository" does from the history.
     fn leave_for_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.review.branch.is_none() {
-            // A pull request has no repository on screen to go back to; Done
-            // stays the way out and says nothing it cannot do.
             self.close_submission(window, cx);
             return;
         }
@@ -732,11 +610,7 @@ impl Proofread {
         self.back_to_repository(window, cx);
     }
 
-    /// Close the panel. The summary, the verdict and the ticks stay; nothing is
-    /// sent.
     pub(super) fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Opened and closed: the reviewer has seen what the update took out of
-        // the selection.
         self.review.findings.acknowledge_released();
         self.review.finish.update(cx, |panel, _| panel.close());
         self.release_handoff_side(cx);
@@ -762,10 +636,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether the window is wide enough for the panel beside the list column
-    /// and the diff at its own minimum: the panel takes room from the diff's
-    /// comfortable width, and gives the whole window back to it when even that
-    /// does not fit.
     pub(super) fn finish_fits(&self, window: &Window) -> bool {
         let rem = window.rem_size();
         let taken = if self.sidebar_shown() {
@@ -779,12 +649,10 @@ impl Proofread {
                 + crate::FINISH_MIN_WIDTH.to_pixels(rem)
     }
 
-    /// Whether the panel is open.
     pub(super) fn finish_is_open(&self, cx: &App) -> bool {
         self.review.finish.read(cx).is_open()
     }
 
-    /// Why a verdict cannot be chosen by key now, for the palette.
     pub(super) fn finish_is_closed_reason(&self, cx: &App) -> Option<String> {
         if !self.finish_is_open(cx) {
             return Some("Open Finish review first.".to_owned());
@@ -797,13 +665,11 @@ impl Proofread {
         None
     }
 
-    /// Why the review cannot be sent by key now, for the palette.
     pub(super) fn send_unavailable(&self, cx: &App) -> Option<String> {
         self.finish_is_closed_reason(cx)
             .or_else(|| self.send_blocker(cx))
     }
 
-    /// Open the account dialog from the panel, which stays where it is.
     fn connect_from_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let provider = self
             .extensions
@@ -816,10 +682,6 @@ impl Proofread {
         }
     }
 
-    /// Whether the host's submission, at `address`, is the attempt this visit
-    /// prepared: the same review, provider and address. Leaving a review resets
-    /// the visit but not the attempt, so a new visit must not take another
-    /// one's answer for its own.
     fn attempt_is_ours(&self, address: Option<&(String, String)>) -> bool {
         let Some(address) = address else {
             return false;
@@ -835,16 +697,11 @@ impl Proofread {
                 .is_some_and(|open| open.same_review(sent_from))
     }
 
-    /// Take what the host learned about the review in flight.
     pub(super) fn advance_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (state, address) = {
             let host = self.extensions.read(cx);
             (host.forge_submission(), host.forge_submission_address())
         };
-        // Whether the attempt in flight belongs to the review this visit shows.
-        // Leaving that review resets its submission state but not the journal,
-        // so an answer must still settle there without being spoken on whatever
-        // review is on screen now.
         let ours = self.attempt_is_ours(address.as_ref());
         // What came of a review that was sent is written down before anything
         // is said about it.
@@ -853,10 +710,6 @@ impl Proofread {
             return;
         };
         if !ours {
-            // The answer belongs to another visit's attempt. Its history was
-            // settled above; nothing of it may reach this review's panel, draft
-            // or notice. A terminal answer is forgotten here so it is not read
-            // again on every notification.
             if !matches!(
                 state,
                 ForgeSubmission::Confirm(_)
@@ -884,9 +737,6 @@ impl Proofread {
                     .zip(self.review.findings.scope())
                     .is_some_and(|(sent_from, open)| sent_from.same_review(open));
                 if same_draft {
-                    // The private originals stay as they are; only the choice of
-                    // them for this review is released, so a second submission
-                    // does not send them again by default.
                     self.review.findings.settle_send_again(&ids);
                     let _ = self.review.findings.set_summary("");
                     self.review.findings.set_verdict(None);
@@ -905,7 +755,6 @@ impl Proofread {
                 if !self.finish_is_open(cx) {
                     self.review.findings.say(words);
                 } else {
-                    // The result is read where the reviewer is.
                     self.focus_finish(window, cx);
                 }
                 self.extensions
@@ -924,8 +773,6 @@ impl Proofread {
                         .update(cx, |panel, _| panel.hold_outcome());
                 }
                 if !self.finish_is_open(cx) {
-                    // The panel was closed while the review was on its way: say
-                    // what came of it where the reviewer is looking.
                     if let Some(words) = self.outcome_words(&state, cx) {
                         self.review.findings.say(words);
                     }
@@ -940,8 +787,6 @@ impl Proofread {
         }
     }
 
-    /// Settle the attempt this process sent, in the history it was written to.
-    ///
     /// The answer is applied to that attempt and no other, in that review's
     /// history, whichever review is on screen now. A review that stopped being
     /// followed with no answer read is not confirmed: it may have arrived.
@@ -997,8 +842,6 @@ impl Proofread {
         Some(key)
     }
 
-    /// What came of a submission that did not end in one, in words, with what
-    /// the reviewer can do next.
     fn outcome_words(&self, state: &ForgeSubmission, cx: &App) -> Option<String> {
         let address = self
             .extensions
@@ -1059,9 +902,6 @@ impl Proofread {
         })
     }
 
-    /// The findings of the draft, grouped by how GitHub receives them. A ticked
-    /// finding is read from the prepared request when there is one that is
-    /// current, so the groups are what will be sent.
     fn finish_groups(&self, prepared: Option<&PreparedSubmission>, cx: &App) -> Groups {
         let mut groups = Groups::default();
         let Some(draft) = self.review.findings.draft() else {
@@ -1085,8 +925,6 @@ impl Proofread {
                 again: None,
             };
             let standing = self.review.findings.standing(&id);
-            // A finding GitHub has stays in its own group, ticked or not: the
-            // reviewer who put it back on purpose still sees that it is a copy.
             let sent = standing.sent.last().map(|(record, _)| {
                 format!(
                     "sent {} with {}",
@@ -1201,17 +1039,12 @@ impl Proofread {
         groups
     }
 
-    /// The panel, or nothing while it is closed. The panel draws itself where
-    /// the window puts it.
     pub(super) fn render_finish_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.review
             .finish
             .update(cx, |panel, cx| panel.render_panel(cx))
     }
 
-    /// Push what the panel draws, while it is open. The window calls this at
-    /// the start of each frame, so a frame drawn right after a click or a host
-    /// change shows what the window holds now.
     pub(super) fn push_finish_inputs(&self, cx: &mut Context<Self>) {
         if !self.finish_is_open(cx) {
             return;
@@ -1222,8 +1055,6 @@ impl Proofread {
             .update(cx, |panel, _| panel.set_inputs(inputs));
     }
 
-    /// What the panel draws that the window holds: the provider, the draft's
-    /// findings in their groups, where the submission stands and the history.
     fn finish_inputs(&self, cx: &App) -> FinishInputs {
         let host = self.extensions.read(cx);
         let (repository, title) = host
@@ -1292,8 +1123,6 @@ mod tests {
 
     use super::*;
 
-    /// The production window on empty extension sources, with the temporary
-    /// directories it reads from kept alive for the whole test.
     fn open_window(
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<Proofread>) {
@@ -1330,8 +1159,6 @@ mod tests {
         .expect("the Proofread window");
     }
 
-    /// A draft with one finding, so a tick or "Send again" has something to
-    /// change if a handler lets it.
     fn seed(cx: &mut TestAppContext, view: &Entity<Proofread>) -> FindingId {
         cx.update(|cx| {
             view.update(cx, |view, _| {
@@ -1362,17 +1189,11 @@ mod tests {
         })
     }
 
-    /// A receipt is not a form: intents a frame queued before the forge
-    /// accepted the review are not applied when they arrive after it. The same
-    /// intents are applied while the reviewer is writing, so the test cannot
-    /// pass by never reaching the handlers.
     #[gpui_kit::test]
     fn a_delayed_edit_changes_nothing_while_the_receipt_is_shown(cx: &mut TestAppContext) {
         let (_directory, handle, view) = open_window(cx);
         let finding = seed(cx, &view);
 
-        // The panel is open on the form, and the request it would send is the
-        // one the receipt will supersede.
         let plan = cx
             .update_window(handle, |_, window, cx| {
                 view.update(cx, |view, cx| {
@@ -1386,7 +1207,6 @@ mod tests {
                         panel.open(summary, String::new(), window, cx);
                         panel.choose_verdict(Verdict::Comment, None);
                     });
-                    // A "Send again" or a tick would change this finding.
                     view.review
                         .findings
                         .leave_out(Destination::Forge, &finding)
@@ -1400,7 +1220,6 @@ mod tests {
 
         cx.update(|cx| {
             view.update(cx, |view, cx| {
-                // Hold the receipt's edit policy while the delayed events arrive.
                 view.review
                     .finish
                     .update(cx, |panel, _| panel.hold_receipt_for_test());
@@ -1445,8 +1264,6 @@ mod tests {
             })
         });
 
-        // The handlers are real: the same intents do change the form while
-        // the reviewer is composing.
         cx.update(|cx| {
             view.update(cx, |view, cx| {
                 view.review
@@ -1496,8 +1313,6 @@ mod tests {
         );
     }
 
-    /// "Start another review" belongs to the receipt it ends: a delayed click
-    /// while the reviewer is writing does not clear their form.
     #[gpui_kit::test]
     fn start_another_applies_only_to_the_receipt(cx: &mut TestAppContext) {
         let (_directory, handle, view) = open_window(cx);
@@ -1523,8 +1338,6 @@ mod tests {
             .expect("the Proofread window");
         assert!(cx.update(|cx| view.read(cx).review.findings.draft().is_some()));
 
-        // While composing, the delayed click changes neither the prepared
-        // request nor the chosen verdict.
         dispatch(cx, handle, &view, FinishEvent::StartAnother);
         cx.update(|cx| {
             let view = view.read(cx);
@@ -1536,7 +1349,6 @@ mod tests {
             assert!(view.review.finish.read(cx).workflow().is_composing());
         });
 
-        // The receipt offers it: there it starts a fresh form.
         cx.update(|cx| {
             view.update(cx, |view, cx| {
                 view.review

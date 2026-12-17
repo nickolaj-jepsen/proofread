@@ -1,20 +1,3 @@
-//! What a plugin run did and what is left of it: the words Inspect uses, and
-//! the plan Undo run follows. Both are pure: they read the run's record, the
-//! draft, the coverage record and the publication standing, and decide; the
-//! workspace applies the plan.
-//!
-//! A run's effects are found by **attribution**, never by the comparison on
-//! screen: a finding carries the run that last contributed it, a coverage mark
-//! carries the run that made it, and the run's record carries what each
-//! finding was before an update or withdrawal. So Inspect and Undo work after
-//! a restart, after the review was updated, and when the plugin is gone.
-//!
-//! Undo reverses only what is still attributable to the run and that the
-//! reviewer has not made their own. Anything the reviewer touched since (edited,
-//! selected, sent, re-marked, unreviewed) or a later run changed is kept, with
-//! the reason. Nothing here, and nothing an undo does, reads or changes a
-//! publication record or anything on GitHub.
-
 use crate::words::plural;
 use proofread_comparison::short_revision;
 use proofread_ui_findings::words as finding_words;
@@ -26,29 +9,19 @@ use proofread_review::{FileId, Finding, FindingId, ReviewDraft, RunEffect, RunOu
 use crate::standing::Standing;
 use proofread_clock::describe_time;
 
-/// Everything outside the run's record that its effects are judged against.
 pub(crate) struct World<'a> {
     pub(crate) draft: &'a ReviewDraft,
-    /// The publication standing of each finding of the draft.
     pub(crate) standings: &'a BTreeMap<FindingId, Standing>,
     pub(crate) coverage: Option<&'a ReviewCoverage>,
-    /// The change each file of the comparison on screen shows now.
     pub(crate) changes: &'a dyn Fn(&FileId) -> Option<ChangeIdentity>,
-    /// The title of the provider of the review on screen, for the words that
-    /// say what an undo does not change.
     pub(crate) provider_title: &'a str,
 }
 
-/// What the reviewer has done to a finding since it was contributed, in words
-/// that say it as a state and as a reason to keep it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mine {
     pub(crate) edited: bool,
-    /// One sentence per confirmed publication, without the closing note.
     pub(crate) sent: Vec<String>,
-    /// One sentence per attempt that is not confirmed.
     pub(crate) unconfirmed: Vec<String>,
-    /// The provider of the review these states are about.
     pub(crate) provider: String,
 }
 
@@ -57,7 +30,6 @@ impl Mine {
         self.edited || !self.sent.is_empty() || !self.unconfirmed.is_empty()
     }
 
-    /// The states as phrases, for Inspect.
     fn states(&self, link: bool) -> Vec<String> {
         let mut states = Vec::new();
         if self.edited {
@@ -73,8 +45,6 @@ impl Mine {
         states
     }
 
-    /// The reasons an undo keeps the finding. Anything sent or not confirmed
-    /// says that undoing a run changes nothing on the provider.
     fn reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.edited {
@@ -96,7 +66,6 @@ impl Mine {
     }
 }
 
-/// What the reviewer did to `finding`.
 pub(crate) fn mine(finding: &Finding, world: &World) -> Mine {
     let mut mine = Mine {
         edited: finding.edited_by_reviewer(),
@@ -124,24 +93,15 @@ pub(crate) fn mine(finding: &Finding, world: &World) -> Mine {
     mine
 }
 
-/// How a mark of the run stands now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarkNow {
-    /// Still the run's own mark, for the change the review shows.
     Standing,
-    /// Still the run's own mark, for an earlier change of the file.
     Earlier,
-    /// The reviewer made the file theirs.
     Yours,
-    /// Proofread's automatic rule marked it.
     Automatic,
-    /// Another run of a plugin has it.
     Later(String, u64),
-    /// The reviewer unreviewed it.
     Unreviewed,
-    /// Nobody's mark covers it.
     Gone,
-    /// Coverage could not be read.
     Unknown,
 }
 
@@ -197,17 +157,12 @@ impl MarkNow {
     }
 }
 
-/// Ends the line about an effect whose thing is already gone, so that it is
-/// told as "Nothing to undo" and not as something that was kept.
 const NOTHING_TO_UNDO: &str = ", so there is nothing to undo";
 
-/// Whether an undo line says there was nothing to undo, not that something was
-/// kept.
 pub(crate) fn is_nothing_to_undo(line: &str) -> bool {
     line.ends_with(NOTHING_TO_UNDO)
 }
 
-/// An undo line with the word that is true of it.
 pub(crate) fn kept_words(line: &str) -> String {
     if is_nothing_to_undo(line) {
         format!("Nothing to undo: {line}")
@@ -232,12 +187,10 @@ fn place_of(finding: &Finding) -> String {
     finding_words::place(finding)
 }
 
-/// The finding the record's effect is about, as the draft has it now.
 fn finding_of<'a>(world: &'a World, id: &FindingId) -> Option<&'a Finding> {
     world.draft.finding(id)
 }
 
-/// Another run that withdrew the finding, from the records.
 fn withdrawn_by_later(world: &World, id: &FindingId, after: u64) -> Option<(String, u64)> {
     world.draft.runs().iter().find_map(|other| {
         if other.number <= after {
@@ -252,7 +205,6 @@ fn withdrawn_by_later(world: &World, id: &FindingId, after: u64) -> Option<(Stri
     })
 }
 
-/// What happened to a finding the run added or updated, now.
 fn finding_states(run: &RunRecord, id: &FindingId, wrote: &str, world: &World) -> Vec<String> {
     let Some(finding) = finding_of(world, id) else {
         if let Some((title, number)) = withdrawn_by_later(world, id, run.number) {
@@ -291,31 +243,24 @@ fn finding_states(run: &RunRecord, id: &FindingId, wrote: &str, world: &World) -
     states
 }
 
-/// One thing the run did, with its state now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) symbol: &'static str,
     pub(crate) what: String,
-    /// What the plugin wrote, when it wrote words.
     pub(crate) wrote: Option<String>,
-    /// How it stands now, one state each.
     pub(crate) states: Vec<String>,
 }
 
-/// A run's effects as Inspect shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Inspection {
     pub(crate) heading: String,
     pub(crate) facts: Vec<String>,
     pub(crate) entries: Vec<Entry>,
     pub(crate) refused: Vec<String>,
-    /// Said when the record has no itemized effects.
     pub(crate) details: Option<String>,
-    /// What undoing it did, when it was undone.
     pub(crate) undone: Vec<String>,
 }
 
-/// The words of a run's outcome.
 pub(crate) fn outcome_words(run: &RunRecord) -> String {
     match &run.outcome {
         RunOutcome::Applied => "applied".to_owned(),
@@ -325,7 +270,6 @@ pub(crate) fn outcome_words(run: &RunRecord) -> String {
     }
 }
 
-/// The counts of a run, in words.
 pub(crate) fn counts(run: &RunRecord) -> String {
     let mut parts = Vec::new();
     let mut part = |count: usize, one: &str, many: &str| {
@@ -360,7 +304,6 @@ pub(crate) fn counts(run: &RunRecord) -> String {
     }
 }
 
-/// One row of the runs list, in one line of words.
 pub(crate) fn row(run: &RunRecord) -> String {
     let mut text = format!(
         "{} (plugin {}) \u{b7} run {} \u{b7} {} \u{b7} {} \u{b7} {}",
@@ -377,7 +320,6 @@ pub(crate) fn row(run: &RunRecord) -> String {
     text
 }
 
-/// Inspect one run: each effect with its state now.
 pub(crate) fn inspect(run: &RunRecord, world: &World) -> Inspection {
     let mut facts = vec![
         format!("{} (plugin {})", run.title, run.plugin),
@@ -645,28 +587,17 @@ fn entry_of(run: &RunRecord, effect: &RunEffect, world: &World) -> Entry {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Undo.
-
-/// One step an undo takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// Remove a finding the run added.
     RemoveFinding(FindingId),
-    /// Put a finding the run updated back as it was.
     RestoreRevised(Box<Finding>),
-    /// Put a finding the run withdrew back as it was.
     PutBack(Box<Finding>),
-    /// Remove a mark the run made.
     RemoveMark(FileId),
 }
 
-/// What undoing a run will do and what it keeps, with the reasons.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// Each step, with the line the preview and the outcome say.
     pub(crate) steps: Vec<(Step, String)>,
-    /// What is kept, one line each, with the reason.
     pub(crate) kept: Vec<String>,
 }
 
@@ -690,8 +621,6 @@ fn joined(reasons: &[String]) -> String {
     reasons.join("; ")
 }
 
-/// Plan the undo of `run`: what is still attributable and untouched goes; the
-/// rest stays, with why.
 pub(crate) fn plan_undo(run: &RunRecord, world: &World) -> Plan {
     let mut plan = Plan::default();
     let mut handled_findings: Vec<FindingId> = Vec::new();
@@ -825,8 +754,6 @@ pub(crate) fn plan_undo(run: &RunRecord, world: &World) -> Plan {
             _ => {}
         }
     }
-    // Whatever is still attributed to the run and was not itemized (a record
-    // that kept no details, or past its bound).
     let blind = run.effects.is_none() && run.findings_updated > 0;
     for finding in world.draft.findings() {
         if !attributed(finding) || handled_findings.contains(finding.id()) {
@@ -1069,7 +996,6 @@ mod tests {
                 Step::PutBack(Box::new(withdrawn.clone()))
             ]
         );
-        // Contributed again by a later run: the withdrawn one is not put back.
         add(&mut draft, "again", "w", 3);
         let plan = plan_undo(&run, &world(&draft, &standings, None, &here));
         assert_eq!(plan.steps.len(), 1);
@@ -1078,7 +1004,6 @@ mod tests {
             "{:?}",
             plan.kept
         );
-        // The reviewer edited the updated finding: kept as it is now.
         draft.edit(&id, "mine").unwrap();
         let plan = plan_undo(&run, &world(&draft, &standings, None, &here));
         assert!(plan.steps.is_empty());
@@ -1162,7 +1087,6 @@ mod tests {
         marked(&mut coverage, "a.txt", lint(1));
         marked(&mut coverage, "b.txt", lint(1));
         marked(&mut coverage, "c.txt", lint(1));
-        // The reviewer takes b over, and unreviews c.
         marked(&mut coverage, "b.txt", CoverageSource::Reviewer);
         coverage
             .unmark_by_reviewer(
@@ -1200,12 +1124,9 @@ mod tests {
         assert!(!is_nothing_to_undo(&plan.kept[0]));
         assert!(kept_words(&plan.kept[1]).starts_with("Nothing to undo: "));
         assert!(kept_words(&plan.kept[0]).starts_with("Kept: "));
-        // The review moved to another change of a.txt: still the run's mark,
-        // for an earlier change, and still undone.
         let other = |_: &FileId| Some(change("b.txt"));
         let plan = plan_undo(&run, &world(&draft, &standings, Some(&coverage), &other));
         assert_eq!(plan.mark_files(), vec![FileId::new("a.txt")]);
-        // Another run's mark is not this run's.
         marked(&mut coverage, "a.txt", lint(1));
         let other_run = record(2, Some(Vec::new()));
         let plan = plan_undo(

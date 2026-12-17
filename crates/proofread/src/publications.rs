@@ -1,24 +1,3 @@
-//! What this device sent to a forge, apart from the private originals.
-//!
-//! A submission attempt record holds the *published copy*: the exact summary
-//! and comments as they were sent, where, against which revisions, as which
-//! account, and when. It is written once and never recomputed from a finding, so editing or removing the
-//! private original leaves it as it was. Nothing here retracts anything on the
-//! forge: deleting a finding, or a record, changes only this device.
-//!
-//! The records and the file they are kept in (`publications/<digest>.json`,
-//! versioned, bounded, replaced atomically; an unreadable file is kept as it
-//! is and reported, never read as empty) belong to `proofread-review-store`.
-//! Here are the words a record reads in, and the journal and ledger the
-//! window keeps.
-//!
-//! An attempt is written *before* its request leaves the application
-//! ([`State::Pending`]) and settled when the answer arrives. An attempt found
-//! unsettled when a review is opened was cut off (the application ended while
-//! the forge held the answer) and is [`State::NotConfirmed`]: it is not known
-//! whether the forge received it. Only the reviewer can settle that, after
-//! checking the pull request; it is never guessed.
-
 use proofread_comparison::Side;
 use proofread_review::{FindingId, ReviewKey};
 use proofread_review_store::{
@@ -29,12 +8,10 @@ use crate::review_files;
 use crate::standing::Standing;
 use crate::state::StateStore;
 
-/// The publication records that belong to the application state at `state`.
 pub(crate) fn beside(state: &StateStore) -> PublicationStore {
     PublicationStore::new(review_files::beside(state, PublicationStore::DIRECTORY))
 }
 
-/// Where it went, in words.
 pub(crate) fn place_words(place: &Place) -> String {
     match place {
         Place::Comparison => "the whole comparison, in the summary".to_owned(),
@@ -46,8 +23,6 @@ pub(crate) fn place_words(place: &Place) -> String {
     }
 }
 
-/// How a record reads at the top of a history row: a symbol and words, so a
-/// state is never colour alone.
 pub(crate) fn state_words(record: &SubmissionAttempt) -> String {
     let title = &record.provider_title;
     match (record.state, record.by) {
@@ -67,8 +42,6 @@ pub(crate) fn state_words(record: &SubmissionAttempt) -> String {
     }
 }
 
-/// The symbol that goes with [`state_words`] in a history row, as the name of
-/// one of the Kit's icons.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StateSymbol {
     Sent,
@@ -76,7 +49,6 @@ pub(crate) enum StateSymbol {
     NotConfirmed,
 }
 
-/// Which symbol a record's row carries.
 pub(crate) fn state_symbol(record: &SubmissionAttempt) -> StateSymbol {
     match record.state {
         State::Confirmed => StateSymbol::Sent,
@@ -85,40 +57,25 @@ pub(crate) fn state_symbol(record: &SubmissionAttempt) -> StateSymbol {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The journal: the one place attempts are written and settled.
-
-/// How an attempt ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The forge accepted it.
     Confirmed {
         review_id: Option<String>,
         url: Option<String>,
         at: u64,
     },
-    /// The forge answered and did not accept it.
     NotSubmitted(String),
-    /// No answer was read.
     NotConfirmed(String),
 }
 
 #[derive(Default)]
 struct Inner {
     store: Option<PublicationStore>,
-    /// The review the next attempt belongs to.
     aimed: Option<ReviewKey>,
-    /// The attempt this process has sent and not yet settled, and whose
-    /// history it belongs to. An answer settles this one and no other.
     in_flight: Option<(String, ReviewKey)>,
     sequence: u64,
 }
 
-/// Records an attempt before it is sent and settles it when it ends.
-///
-/// It is shared with the extension host, which calls [`Self::record`] before
-/// the request leaves, and with the window, which settles the attempt when the
-/// host reports what came of it.
 #[derive(Clone, Default)]
 pub(crate) struct Journal(std::rc::Rc<std::cell::RefCell<Inner>>);
 
@@ -131,12 +88,10 @@ impl Journal {
         self.0.borrow().store.clone()
     }
 
-    /// Say which review the next attempt belongs to.
     pub(crate) fn aim(&self, key: ReviewKey) {
         self.0.borrow_mut().aimed = Some(key);
     }
 
-    /// The attempt this process has not heard the end of.
     pub(crate) fn in_flight(&self) -> Option<(String, ReviewKey)> {
         self.0.borrow().in_flight.clone()
     }
@@ -208,8 +163,6 @@ impl Journal {
         Ok(())
     }
 
-    /// Settle the attempt in flight, in the history it was written to, whatever
-    /// review is open now. Returns that history's key and what is now in it.
     pub(crate) fn settle(
         &self,
         outcome: Outcome,
@@ -252,7 +205,6 @@ impl Journal {
     }
 }
 
-/// What the open review's history says, kept for drawing.
 pub(crate) struct Ledger {
     journal: Journal,
     key: Option<ReviewKey>,
@@ -280,8 +232,6 @@ impl Ledger {
         &self.journal
     }
 
-    /// Read the history of `key`, or none when no review is open. An attempt
-    /// this process did not send and nothing settled is not confirmed.
     pub(crate) fn follow(&mut self, key: Option<ReviewKey>) {
         self.key = key;
         self.reload();
@@ -303,8 +253,6 @@ impl Ledger {
         self.problem = loaded.problem;
     }
 
-    /// Take the records a change to the history of `key` left, when that is the
-    /// open review's; a change to another review's changes nothing on screen.
     pub(crate) fn adopt(&mut self, key: &ReviewKey, records: Vec<SubmissionAttempt>) {
         if self.key.as_ref() == Some(key) {
             self.records = records;
@@ -325,7 +273,6 @@ impl Ledger {
         Standing::of(&self.records, finding)
     }
 
-    /// The attempts nothing has settled, which the reviewer must look at.
     pub(crate) fn uncertain(&self) -> Vec<&SubmissionAttempt> {
         self.records
             .iter()
@@ -333,7 +280,6 @@ impl Ledger {
             .collect()
     }
 
-    /// The reviewer checked the pull request and says what is there.
     pub(crate) fn settle_by_reviewer(
         &mut self,
         id: &str,
@@ -425,7 +371,6 @@ mod tests {
         assert!(standing.edited_since("changed afterwards"));
         assert!(standing.resend_warning().unwrap().contains("second copy"));
 
-        // An attempt that is not confirmed is not "sent".
         let uncertain = Standing::of(&[record("b", State::NotConfirmed)], &id);
         assert!(!uncertain.was_sent());
         assert!(
@@ -435,11 +380,9 @@ mod tests {
                 .contains("may have reached")
         );
 
-        // A refused attempt is neither.
         let refused = Standing::of(&[record("c", State::NotSubmitted)], &id);
         assert!(!refused.was_sent() && refused.uncertain.is_empty());
 
-        // Sent twice lists both.
         let twice = Standing::of(
             &[record("a", State::Confirmed), record("d", State::Confirmed)],
             &id,
@@ -476,7 +419,6 @@ mod tests {
             .unwrap();
         journal.0.borrow_mut().in_flight = Some(("sent".to_owned(), key.clone()));
 
-        // The reviewer has moved to another review when the answer comes.
         let mut ledger = Ledger::new(journal.clone());
         ledger.follow(Some(other.clone()));
         let (settled_key, result) = journal
@@ -510,9 +452,6 @@ mod path_pin {
 
     use super::*;
 
-    /// The file a review lives in is a promise to earlier builds: a changed
-    /// digest or name would orphan what is already on disk. Through
-    /// composition: `publications/<digest>.json` beside the workspace file.
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
         let dir = tempfile::tempdir().unwrap();

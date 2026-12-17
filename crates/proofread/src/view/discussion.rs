@@ -1,31 +1,3 @@
-//! Reading a pull request's GitHub threads and replying in them.
-//!
-//! The extension host fetches the discussion and prepares replies; this module
-//! is where the reviewer sees and decides. A thread is a card in the diff at its
-//! line (`proofread_ui_discussion::thread_card`), a row in the Threads tab of the list column, and
-//! the reply is written under it. Everything here is explicit:
-//!
-//! - A reply is a **reply**, never a finding. It has its own action ("Reply on
-//!   GitHub…"), its own field, and its own words about where it goes. Writing a
-//!   private finding on a thread's line sends nothing.
-//! - Unsent reply text is the reviewer's private text. It is kept on this
-//!   device beside the review's draft on every change, so closing the field,
-//!   switching files or restarting keeps it.
-//! - Nothing is posted until the reviewer has read what it says and confirmed.
-//!   The confirmation leads with who posts it, on which pull request and at
-//!   which line, says that posting is public and that nothing has been sent yet,
-//!   and shows exactly the words, once. The account on this device, the
-//!   destination in full and the request itself are a disclosure away, as the
-//!   review submission panel keeps its raw request: there to check and never in
-//!   the way of the decision. Only then does the host send the one request,
-//!   once.
-//! - What came of it is said as it is: posted, not posted and why, or not
-//!   known. A failure is never shown as success, and it keeps the text.
-//! - There is no way to resolve, reopen, edit or delete: Proofread does none of
-//!   those.
-//!
-//! None of this touches coverage: reading a thread or replying marks no file.
-
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -54,30 +26,17 @@ use proofread_ui_discussion::discussion::{
 use proofread_ui_discussion::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
 use proofread_ui_reader::detail::DetailEvent;
 
-/// What the workspace holds about the discussion of the review on screen.
 #[derive(Default)]
 pub(super) struct DiscussionState {
-    /// The reviewer's unsent replies of this review.
     pub(super) replies: Replies,
-    /// The thread `t` last stepped to, which the reply command acts on.
     cursor: Option<ThreadId>,
-    /// What became of the last reply to each thread.
     outcomes: BTreeMap<ThreadId, ReplyOutcome>,
-    /// What the thread commands last said.
     notice: Option<String>,
-    /// The reply field, while one is open.
     editor: Option<ReplyEditor>,
-    /// Whether the open reply's confirmation shows its technical details: the
-    /// account, the destination and the request it will make.
     details_open: bool,
-    /// A reply waiting for an account to be connected.
     pub(super) after_account: Option<ThreadId>,
-    /// What was last handed to the detail region, so an unchanged discussion
-    /// costs nothing.
     pushed: Option<Signature>,
-    /// Whether the detail region was last given a reply to show.
     reply_pushed: bool,
-    /// Bumped by this module's own changes.
     local: u64,
 }
 
@@ -88,7 +47,6 @@ struct Signature {
     comparison: Option<ComparisonId>,
 }
 
-/// The field of one reply, while it is open.
 struct ReplyEditor {
     thread: ThreadId,
     input: Entity<TextareaState>,
@@ -96,8 +54,6 @@ struct ReplyEditor {
     _subscription: Subscription,
 }
 
-/// A recorded send that was never confirmed, as the thread card says it: the
-/// card reads the moment, the account and the text, not the stored record.
 fn unconfirmed(attempt: &ReplyAttempt, looks_posted: bool) -> UnconfirmedReply {
     UnconfirmedReply {
         started_at: attempt.at,
@@ -108,7 +64,6 @@ fn unconfirmed(attempt: &ReplyAttempt, looks_posted: bool) -> UnconfirmedReply {
 }
 
 impl Proofread {
-    /// The discussion as the host has it, when this review has one.
     pub(super) fn threads_state(&self, cx: &App) -> Option<ForgeThreads> {
         if !matches!(self.active, Some(ActiveSource::Forge { .. })) {
             return None;
@@ -128,8 +83,6 @@ impl Proofread {
             .is_some_and(|entry| entry.supports(ForgeCapability::Reply))
     }
 
-    /// The loaded provider that opened the review on screen, if it is by
-    /// address.
     pub(super) fn opened_provider(
         &self,
         cx: &App,
@@ -141,8 +94,6 @@ impl Proofread {
             .find(|entry| entry.id() == provider)
     }
 
-    /// The title of the provider that opened the review, for a sentence that
-    /// must name it.
     pub(super) fn opened_provider_title(&self, cx: &App) -> String {
         self.opened_provider(cx).map_or_else(
             || "The provider".to_owned(),
@@ -150,8 +101,6 @@ impl Proofread {
         )
     }
 
-    /// The provider to name when there may be no review open yet: the one that
-    /// opened the review on screen, else the first loaded forge provider.
     pub(super) fn hint_provider_title(&self, cx: &App) -> String {
         self.opened_provider(cx)
             .or_else(|| {
@@ -164,17 +113,12 @@ impl Proofread {
             .map_or_else(|| "A forge".to_owned(), |entry| entry.title().to_owned())
     }
 
-    /// Every thread of the discussion placed on the comparison on screen, in
-    /// reading order: the files in their order, lines within a file, then
-    /// threads that are not on this comparison.
     pub(super) fn shown_threads(&self, cx: &App) -> Option<Vec<ShownThread>> {
         let set = self.thread_set(cx)?;
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison().cloned()?;
         let replyable = self.provider_replies(cx);
         let provider = self.opened_provider_title(cx);
-        // A provider that threads but does not take replies says so on every
-        // thread instead of silently offering no reply.
         let reply_unsupported = self
             .opened_provider(cx)
             .filter(|entry| !entry.supports(ForgeCapability::Reply))
@@ -243,14 +187,12 @@ impl Proofread {
         }
     }
 
-    /// Whether the detail region shows a discussion other than the current one.
     pub(super) fn discussion_is_stale(&self, cx: &App) -> bool {
         self.review.discussion.pushed.as_ref() != Some(&self.discussion_signature(cx))
             || self.replies_are_stale(cx)
     }
 
     fn replies_are_stale(&self, cx: &App) -> bool {
-        // Replies belong to the review on screen, like its draft.
         let scope = self.review_scope(cx);
         self.discussion_scope_differs(scope.as_ref())
     }
@@ -259,8 +201,6 @@ impl Proofread {
         self.review.discussion.replies_scope() != scope
     }
 
-    /// Why `t` and the reply command have nothing to act on, or `None` when
-    /// there are threads to go to.
     pub(super) fn threads_unavailable(&self, cx: &App) -> Option<String> {
         let provider = self.hint_provider_title(cx);
         match self.threads_state(cx) {
@@ -284,11 +224,7 @@ impl Proofread {
         }
     }
 
-    /// Bring the detail region, and the unsent replies, up to the discussion
-    /// and the review on screen.
     pub(super) fn sync_discussion(&mut self, cx: &mut Context<Self>) {
-        // Nothing of the discussion or the replies changed: the reader already
-        // holds what the review now says.
         if !self.discussion_is_stale(cx) {
             return;
         }
@@ -310,7 +246,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether a reply is being written: its field or its confirmation is open.
     pub(super) fn discussion_editor_open(&self) -> bool {
         self.review.discussion.editor.is_some()
     }
@@ -332,7 +267,6 @@ impl Proofread {
         self.thread_set(cx)?.thread(id).cloned()
     }
 
-    /// Read the threads again.
     pub(super) fn refresh_discussion(&mut self, cx: &mut Context<Self>) {
         if self.threads_state(cx).is_none() {
             let provider = self.hint_provider_title(cx);
@@ -348,7 +282,6 @@ impl Proofread {
         self.touch_discussion(cx);
     }
 
-    /// Choose a thread, which the reply command then acts on.
     pub(super) fn select_thread(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
         if self.review.discussion.cursor.as_ref() != Some(id) {
             self.review.discussion.cursor = Some(id.clone());
@@ -356,10 +289,7 @@ impl Proofread {
         }
     }
 
-    /// Go to the next thread, in reading order, and say which one it is. After
-    /// the last it goes back to the first, and says so.
     pub(super) fn step_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A branch review and a commit have no threads: nothing happens.
         let Some(state) = self.threads_state(cx) else {
             return;
         };
@@ -404,7 +334,6 @@ impl Proofread {
         if revealed {
             self.detail_focus.focus(window, cx);
         } else {
-            // It has no place in the review as pinned: the tab is where it is.
             note.push_str(". It has no place in this review's diff; it is in the Threads tab.");
             self.show_list(ColumnTab::Threads, window, cx);
         }
@@ -415,7 +344,6 @@ impl Proofread {
         self.sync_discussion(cx);
     }
 
-    /// Answer what a thread card asked for.
     pub(super) fn on_thread_event(
         &mut self,
         event: &DetailEvent,
@@ -436,8 +364,6 @@ impl Proofread {
         true
     }
 
-    /// The reply asks for an account: the existing connection opens, and leads
-    /// back to this reply with its text.
     fn connect_for_reply(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         let provider = self
             .extensions
@@ -450,8 +376,6 @@ impl Proofread {
         }
     }
 
-    /// The reviewer checked the thread and says what became of a reply whose
-    /// send was never confirmed. Nothing is ever sent from here.
     fn settle_reply(&mut self, id: &ThreadId, how: ReplySettle, cx: &mut Context<Self>) {
         let provider = self.opened_provider_title(cx);
         let kept = match how {
@@ -467,7 +391,6 @@ impl Proofread {
             .as_ref()
             .is_some_and(|editor| &editor.thread == id)
         {
-            // What the field held was settled: it is no longer open.
             self.review.discussion.editor = None;
             self.extensions
                 .update(cx, |host, cx| host.cancel_forge_write(cx));
@@ -490,8 +413,6 @@ impl Proofread {
         self.touch_discussion(cx);
     }
 
-    /// Start or continue a reply in a thread: the given one, or the one `t` last
-    /// went to.
     pub(super) fn reply_to_thread(
         &mut self,
         id: Option<ThreadId>,
@@ -538,13 +459,11 @@ impl Proofread {
             return;
         }
         if self.review.discussion.editor.is_some() {
-            // One reply at a time: the other keeps its text.
             self.close_reply_editor(window, cx);
         }
         self.review.discussion.notice = None;
         self.review.discussion.cursor = Some(id.clone());
         self.review.discussion.outcomes.remove(&id);
-        // The field sits under the thread: where it is drawn is where it opens.
         let placement = self
             .detail
             .read(cx)
@@ -582,48 +501,44 @@ impl Proofread {
                 .default_value(text)
         });
         let thread = id.clone();
-        let subscription =
-            cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
-                match event {
-                    // Ctrl+Enter asks to review the reply; plain Enter is a new
-                    // line, and neither posts anything.
-                    InputEvent::PressEnter {
-                        secondary: true, ..
-                    } => this.review_reply(window, cx),
-                    InputEvent::Change => {
-                        let typed = input.read(cx).value().to_string();
-                        if !this.review.discussion.replies.set(&thread, &typed) {
-                            this.review.discussion.notice = Some(
-                                "This reply could not be kept on this device. It stays in the \
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.review_reply(window, cx),
+                InputEvent::Change => {
+                    let typed = input.read(cx).value().to_string();
+                    if !this.review.discussion.replies.set(&thread, &typed) {
+                        this.review.discussion.notice = Some(
+                            "This reply could not be kept on this device. It stays in the \
                                  field for this session."
-                                    .to_owned(),
-                            );
-                        }
-                        if let Some(editor) = &mut this.review.discussion.editor {
-                            editor.problem = None;
-                        }
-                        this.review.discussion.local += 1;
-                        this.push_reply(cx);
-                        window.refresh();
-                        cx.notify();
+                                .to_owned(),
+                        );
                     }
-                    _ => {}
+                    if let Some(editor) = &mut this.review.discussion.editor {
+                        editor.problem = None;
+                    }
+                    this.review.discussion.local += 1;
+                    this.push_reply(cx);
+                    window.refresh();
+                    cx.notify();
                 }
-            });
+                _ => {}
+            },
+        );
         self.review.discussion.editor = Some(ReplyEditor {
             thread: id,
             input,
             problem: None,
             _subscription: subscription,
         });
-        // A reply the reviewer opens leads with who posts it and where; the
-        // details of the request are there when they are asked for.
         self.review.discussion.details_open = false;
     }
 
-    /// Put the keyboard in the reply: its text field, or its confirmation. The
-    /// card may not be on screen yet, and the window lets go of a keyboard held
-    /// by what is not drawn: the detail puts it back.
+    /// The card may not be on screen yet, and the window lets go of a keyboard
+    /// held by what is not drawn: the detail puts it back.
     fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.review.discussion.editor else {
             return;
@@ -634,7 +549,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// What the card under the thread draws of the open reply.
     fn reply_view(&self, this: Entity<Self>, cx: &App) -> Option<ReplyView> {
         let editor = self.review.discussion.editor.as_ref()?;
         let thread = editor.thread.clone();
@@ -650,8 +564,6 @@ impl Proofread {
             .and_then(|reviews| {
                 reviews.reviews().first().map(|review| {
                     (
-                        // The provider's plumbing is not the reviewer's: the
-                        // review is named as the header names it.
                         super::review_header::forge_review_name(review.metadata()),
                         review.metadata().title().to_owned(),
                     )
@@ -690,9 +602,6 @@ impl Proofread {
             })
             .unwrap_or_default();
         let destination = format!("{repository} “{title}” · the thread on {place}, {started_by}");
-        // Opening and closing what the confirmation keeps behind its
-        // disclosure changes only the card under the thread, which the
-        // workspace hands to the detail again.
         let details: ToggleHandler = {
             let this = this.downgrade();
             Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -751,7 +660,6 @@ impl Proofread {
         })
     }
 
-    /// Give the detail region, and the Threads tab, the reply as it is now.
     fn push_reply(&mut self, cx: &mut Context<Self>) {
         let view = self.reply_view(cx.entity(), cx);
         if view.is_none() && !self.review.discussion.reply_pushed {
@@ -763,8 +671,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Ask GitHub's provider to describe the reply, so the reviewer can read it
-    /// before anything is sent.
     fn review_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.review.discussion.editor else {
             return;
@@ -807,8 +713,6 @@ impl Proofread {
                 self.touch_discussion(cx);
             }
             Err(ReplyRefusal::AccountRequired) => {
-                // Posting is done as an account. The words are kept; the field
-                // says so and links to the account dialog.
                 let provider = self.opened_provider_title(cx);
                 self.set_reply_problem(
                     &format!(
@@ -833,8 +737,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The reviewer confirmed: the host sends the prepared reply, once.
-    ///
     /// Before the request leaves, the attempt is written beside the reply, so a
     /// restart, a lost answer or a crash all leave the reply marked as possibly
     /// sent. A send that cannot be recorded is not made.
@@ -876,7 +778,6 @@ impl Proofread {
             .update(cx, |host, cx| host.confirm_forge_write(cx));
     }
 
-    /// Go back from the confirmation to the text, sending nothing.
     fn back_to_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.discussion.details_open = false;
         self.extensions
@@ -887,7 +788,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Close the field. The text stays; nothing is sent.
     fn close_reply_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.discussion.editor = None;
         self.review.discussion.details_open = false;
@@ -898,9 +798,6 @@ impl Proofread {
             .update(cx, |detail, cx| detail.focus_diff(window, cx));
     }
 
-    /// Take what the host learned about the reply in flight: what GitHub
-    /// answered becomes what the thread says, and the card under the thread
-    /// shows what the host holds now.
     pub(super) fn advance_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.take_host_reply(window, cx);
         self.push_reply(cx);
@@ -927,8 +824,6 @@ impl Proofread {
                 (thread, ReplyOutcome::NotPrepared(message))
             }
             ForgeWrite::Confirm(_) => {
-                // The confirmation owns the keyboard, so Ctrl+Shift+Enter posts
-                // and Esc goes back; it is not the field's text box any more.
                 if !self.review.reply_focus.contains_focused(window, cx) {
                     self.review.reply_focus.focus(window, cx);
                 }
@@ -942,8 +837,6 @@ impl Proofread {
         if sent {
             self.review.discussion.replies.clear(&thread);
         } else if !matches!(outcome, ReplyOutcome::Unknown(_)) {
-            // The forge answered and did not take it, or it never left: the
-            // attempt recorded before sending was not one.
             self.review.discussion.replies.forget_attempt(&thread);
         }
         let in_field = self
@@ -965,7 +858,6 @@ impl Proofread {
                 .update(cx, |detail, cx| detail.focus_diff(window, cx));
         }
         self.review.discussion.outcomes.insert(thread, outcome);
-        // The host has said all it will; clear it so the next reply is new.
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
         self.touch_discussion(cx);
@@ -974,7 +866,6 @@ impl Proofread {
         }
     }
 
-    /// Go to a thread: select it and show its place.
     fn show_thread(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.review.discussion.cursor = Some(id.clone());
         self.review.discussion.local += 1;
@@ -997,11 +888,6 @@ impl Proofread {
         self.sync_discussion(cx);
     }
 
-    /// The Threads tab: every thread with its place, its comment count and its
-    /// first words; choosing one goes to it in the diff. A thread with no place
-    /// in the review as pinned is drawn here in full, with what it was written
-    /// on, so it can be read and replied to. The states of the reading are said
-    /// in words, and reading again is a control of the tab.
     pub(super) fn threads_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.threads_state(cx) else {
             return self.threads_note(
@@ -1232,7 +1118,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// A sentence of the Threads tab: what state the reading is in.
     fn threads_note(&self, id: &'static str, text: String, alert: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         div()
@@ -1253,7 +1138,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// One thread as a row of the Threads tab, with a way to it.
     fn thread_row(&self, shown: &ShownThread, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let id = shown.thread.id().clone();

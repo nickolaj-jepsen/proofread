@@ -1,12 +1,3 @@
-//! What the repository's checkouts have not committed: the counts each one
-//! stands at, the rows they take in the graph, and the one comparison of them
-//! being prepared.
-//!
-//! The counts are read again as the window's slow clock ticks, so they are read
-//! off the UI thread, one read at a time, and a read that was slow is not
-//! repeated until a multiple of the time it took has passed. Only checkouts on
-//! this machine are read.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,12 +11,9 @@ use super::*;
 /// How many times as long as a read of the counts took the next one waits.
 const REST: u32 = 10;
 
-/// One row of the graph, in the order they are drawn.
 #[derive(Clone)]
 pub(crate) enum HistoryRow {
-    /// The commit at this place in the history read so far.
     Commit { index: usize, graph: GraphRow },
-    /// What a checkout has not committed, above the commit it stands on.
     Uncommitted { id: ComparisonId, graph: GraphRow },
 }
 
@@ -37,7 +25,6 @@ impl HistoryRow {
     }
 }
 
-/// What one checkout of the open repository had uncommitted when last read.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CheckoutChanges {
     id: ComparisonId,
@@ -48,7 +35,6 @@ pub(crate) struct CheckoutChanges {
 }
 
 impl CheckoutChanges {
-    /// The identity of its row and of its selection.
     pub(crate) fn id(&self) -> &ComparisonId {
         &self.id
     }
@@ -57,13 +43,10 @@ impl CheckoutChanges {
         &self.path
     }
 
-    /// Whether it is the checkout this window has open.
     pub(crate) fn is_current(&self) -> bool {
         self.current
     }
 
-    /// What its changes are called: the checkout is named only when it is not
-    /// the one this window has open.
     pub(crate) fn title(&self) -> String {
         if self.current {
             "Uncommitted changes".to_owned()
@@ -72,12 +55,10 @@ impl CheckoutChanges {
         }
     }
 
-    /// The counts, or why they could not be read.
     pub(crate) fn changes(&self) -> Result<&UncommittedChanges, &str> {
         self.changes.as_ref().map_err(String::as_str)
     }
 
-    /// The counts, when there is anything to count.
     pub(crate) fn dirty(&self) -> Option<&UncommittedChanges> {
         self.changes
             .as_ref()
@@ -86,7 +67,6 @@ impl CheckoutChanges {
     }
 }
 
-/// `3 staged · 5 unstaged · 1 in conflict`, without what there is none of.
 pub(crate) fn counts(changes: &UncommittedChanges) -> String {
     [
         (changes.staged(), "staged"),
@@ -100,7 +80,6 @@ pub(crate) fn counts(changes: &UncommittedChanges) -> String {
     .join(" · ")
 }
 
-/// The comparison of a checkout's changes that was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UncommittedRequest {
     pub(crate) id: ComparisonId,
@@ -108,14 +87,11 @@ pub(crate) struct UncommittedRequest {
     pub(crate) side: UncommittedSide,
 }
 
-/// What the owner keeps of the checkouts' uncommitted changes.
 #[derive(Default)]
 pub(super) struct Uncommitted {
-    /// The repository and checkout the counts were read for.
     context: Option<String>,
     checkouts: Vec<CheckoutChanges>,
     counting: Option<Task<()>>,
-    /// When a tick may read the counts again.
     rested: Option<Instant>,
     preparing: Option<(ReadId, UncommittedRequest)>,
     task: Option<Task<()>>,
@@ -128,11 +104,8 @@ impl Uncommitted {
     }
 }
 
-/// The rows standing in the graph: each one's identity and the commit it is on.
 pub(super) type Standing = Vec<(ComparisonId, String)>;
 
-/// Add a page's commits to the history and the graph, each under what stands
-/// on it.
 pub(super) fn append(
     history: &mut Vec<HistoryEntry>,
     graph: &mut Vec<HistoryRow>,
@@ -168,7 +141,6 @@ fn lay(
 }
 
 impl LocalGit {
-    /// What each checkout of the open repository has uncommitted, as last read.
     pub(crate) fn checkouts(&self) -> &[CheckoutChanges] {
         if self.uncommitted.context.is_some() && self.uncommitted.context == self.catalog_key() {
             &self.uncommitted.checkouts
@@ -177,7 +149,6 @@ impl LocalGit {
         }
     }
 
-    /// The checkout whose changes `id` names, while it has any.
     pub(crate) fn dirty_checkout(&self, id: &ComparisonId) -> Option<&CheckoutChanges> {
         self.checkouts()
             .iter()
@@ -201,7 +172,6 @@ impl LocalGit {
             .collect()
     }
 
-    /// The rows of the graph read so far, in order.
     pub(crate) fn graph_rows(&self) -> &[HistoryRow] {
         match &self.state {
             LocalRepositoryState::Open { graph, .. } => graph,
@@ -209,7 +179,6 @@ impl LocalGit {
         }
     }
 
-    /// What each row of the graph selects, in order.
     pub(crate) fn row_order(&self) -> Vec<ComparisonId> {
         let entries = self.history_entries();
         self.graph_rows()
@@ -223,8 +192,6 @@ impl LocalGit {
             .collect()
     }
 
-    /// Draw the graph again for the rows that stand in it now. The commits are
-    /// the ones already read.
     fn lay_graph_again(&mut self) {
         let standing = self.standing();
         let LocalRepositoryState::Open {
@@ -246,8 +213,6 @@ impl LocalGit {
         }
     }
 
-    /// Count what the checkouts have not committed, unless a count is running
-    /// or the last one was slow and is still being rested from.
     pub(crate) fn tick_uncommitted(&mut self, cx: &mut Context<Self>) {
         if self
             .uncommitted
@@ -258,7 +223,6 @@ impl LocalGit {
         }
     }
 
-    /// Count what the checkouts have not committed, unless a count is running.
     pub(crate) fn count_uncommitted(&mut self, cx: &mut Context<Self>) {
         if self.uncommitted.counting.is_some() || self.host.is_remote() {
             return;
@@ -319,16 +283,12 @@ impl LocalGit {
         self.uncommitted.counting = None;
         self.uncommitted.rested = Some(Instant::now() + took * REST);
         if self.catalog_key().as_deref() != Some(context.as_str()) {
-            // Another checkout was opened meanwhile, so this one's is still to
-            // be read.
             self.count_uncommitted(cx);
             return;
         }
         self.keep_checkouts(context, checkouts, cx);
     }
 
-    /// Take over new counts, and say so only when something changed: this runs
-    /// every few seconds.
     fn keep_checkouts(
         &mut self,
         context: String,
@@ -350,8 +310,6 @@ impl LocalGit {
         cx.notify();
     }
 
-    /// Prepare one side of a checkout's uncommitted changes. A result for a
-    /// request that was replaced, or for another repository, is dropped.
     pub(crate) fn request_uncommitted(
         &mut self,
         request: UncommittedRequest,

@@ -1,19 +1,3 @@
-//! "Waiting for your review": the sidebar's first section, which lists the open
-//! pull requests whose review is requested from the connected account, for the
-//! open repository's forge remote.
-//!
-//! The list is the forge provider's `list` operation, asked for the repository
-//! the remote names (its web address, with any credential removed). The
-//! extension host makes the provider's reads with the account's token; this
-//! module only decides what to ask, when, and what to say. A read starts when
-//! the repository opens, when the window is activated and on request, and runs
-//! beside the rest of the window: the host answers when it can, and an answer
-//! for a repository or a read that is no longer current is dropped there.
-//!
-//! While the list cannot be shown the picker says why in one row: reading, no
-//! account connected (choosing it connects one), or could not be read
-//! (choosing it reads again).
-
 use std::path::PathBuf;
 
 use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, WaitingReview};
@@ -22,23 +6,15 @@ use proofread_remote_client::Alias;
 
 use super::*;
 
-/// What the section remembers: the remotes of the repository it was last read
-/// for, or why they could not be read, so a render never reads configuration.
 #[derive(Default)]
 pub(super) struct WaitingState {
     remotes: Option<(RepositoryKey, Result<Vec<RemoteAddress>, String>)>,
-    /// The read of the remotes that is under way, and whose repository it is.
     reading: Option<(RepositoryKey, Task<()>)>,
 }
 
-/// Which repository a read of remotes is for: the host (none for this machine)
-/// and the path on it. A path alone would take one host's repository for
-/// another's.
 type RepositoryKey = (Option<Alias>, PathBuf);
 
 impl WaitingState {
-    /// What the last read of remotes found, when it was the repository
-    /// `key`'s: another repository's remotes say nothing about this one.
     fn read_for(&self, key: Option<&RepositoryKey>) -> Option<&Result<Vec<RemoteAddress>, String>> {
         self.remotes
             .as_ref()
@@ -46,7 +22,6 @@ impl WaitingState {
             .map(|(_, remotes)| remotes)
     }
 
-    /// The remotes last read, when they are the repository `key`'s.
     pub(super) fn remotes_of(&self, key: &RepositoryKey) -> Option<&[RemoteAddress]> {
         self.remotes
             .as_ref()
@@ -54,8 +29,6 @@ impl WaitingState {
             .and_then(|(_, remotes)| remotes.as_deref().ok())
     }
 
-    /// Why the repository `key`'s remotes could not be read, when its last
-    /// read failed.
     pub(super) fn remotes_problem(&self, key: &RepositoryKey) -> Option<&str> {
         self.remotes
             .as_ref()
@@ -65,15 +38,12 @@ impl WaitingState {
     }
 }
 
-/// Who is asked about the open repository, if anybody.
 enum Target {
-    /// No remote of the repository is on a host a provider opens links from.
     NoForgeRemote,
-    /// The repository's remotes could not be read, and why: its host failed.
     Unreadable(String),
-    /// A provider owns the remote's host but does not declare `list`.
-    NotListed { title: String },
-    /// A provider that lists, and the repository's web address.
+    NotListed {
+        title: String,
+    },
     Provider {
         id: String,
         title: String,
@@ -82,14 +52,10 @@ enum Target {
 }
 
 impl Proofread {
-    /// The provider that owns the open repository's remote, and the repository
-    /// as its web address. A remote called `origin` is the one asked first.
     fn waiting_target(&self, cx: &App) -> Option<Target> {
         self.forge_target(ForgeCapability::List, cx)
     }
 
-    /// The provider that owns the open repository's remote and declares
-    /// `capability`, with the repository as its web address.
     fn forge_target(&self, capability: ForgeCapability, cx: &App) -> Option<Target> {
         let key = self.repository_key(cx);
         let remotes = match self.waiting.read_for(key.as_ref())? {
@@ -142,17 +108,12 @@ impl Proofread {
         })
     }
 
-    /// The open repository's host and path, which name it for a read of its
-    /// remotes.
     pub(super) fn repository_key(&self, cx: &App) -> Option<RepositoryKey> {
         let local = self.local.read(cx);
         let summary = local.summary()?;
         Some((local.host().alias().cloned(), summary.path().to_path_buf()))
     }
 
-    /// Read the open repository's remotes in the background, and keep them
-    /// when the repository is still the one on screen. With `ask_again`, the provider is asked once they are known, whatever it
-    /// was asked before.
     fn read_waiting_remotes(
         &mut self,
         key: RepositoryKey,
@@ -198,7 +159,6 @@ impl Proofread {
         self.waiting.reading = Some((key, task));
     }
 
-    /// The name of the forge that offers the repository's pull requests.
     pub(super) fn pull_provider_title(&self, cx: &App) -> Option<String> {
         match self.forge_target(ForgeCapability::Pull, cx)? {
             Target::Provider { title, .. } => Some(title),
@@ -206,8 +166,6 @@ impl Proofread {
         }
     }
 
-    /// The provider and repository (a web address) to ask which pull request
-    /// a branch has, when the repository's forge declares `pull`.
     pub(super) fn pull_target(&self, cx: &App) -> Option<(String, String)> {
         match self.forge_target(ForgeCapability::Pull, cx)? {
             Target::Provider { id, repository, .. } => Some((id, repository)),
@@ -215,8 +173,6 @@ impl Proofread {
         }
     }
 
-    /// Read the open repository's remotes once per repository the window is
-    /// showing, and ask the provider about it.
     pub(super) fn note_repository_for_waiting(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.repository_key(cx) else {
             return;
@@ -231,14 +187,9 @@ impl Proofread {
             return;
         }
         self.read_waiting_remotes(key, false, cx);
-        // Until this repository's remotes are read, nothing is asked or shown
-        // about the forge of the repository before it.
         self.sync_waiting(cx);
     }
 
-    /// Ask the provider about the open repository when it has not been asked
-    /// yet, and let go of an answer that belongs to nothing on screen. Called
-    /// wherever what is known may have changed: a repository, a loaded plugin.
     pub(super) fn sync_waiting(&mut self, cx: &mut Context<Self>) {
         match self.waiting_target(cx) {
             Some(Target::Provider { id, repository, .. }) => {
@@ -260,13 +211,10 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Read the list again: the remotes may have changed too.
     pub(super) fn refresh_waiting(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.repository_key(cx) else {
             return;
         };
-        // The remotes known now name the repository the provider is asked
-        // about at once; the read below only corrects it when they changed.
         let known = self.waiting.remotes_of(&key).is_some();
         if known && let Some(Target::Provider { id, repository, .. }) = self.waiting_target(cx) {
             self.extensions.update(cx, |host, cx| {
@@ -277,7 +225,6 @@ impl Proofread {
         self.read_waiting_remotes(key, !known, cx);
     }
 
-    /// Why the list cannot be read now, for the palette.
     pub(super) fn waiting_unavailable(&self, cx: &App) -> Option<String> {
         if self.local.read(cx).summary().is_none() {
             return Some("Open a repository first.".to_owned());
@@ -294,12 +241,6 @@ impl Proofread {
         }
     }
 
-    /// What the review picker says, as one row under Needs you, while the
-    /// pull requests waiting for the reviewer cannot be listed: reading them,
-    /// an account to connect, or a read that failed. Choosing it does what it
-    /// says. Nothing when the list is read (its rows say it), or when there is
-    /// nothing to do about it: no forge remote, or a provider that does not
-    /// list.
     pub(super) fn waiting_status_row(&self, cx: &App) -> Option<PickerRow> {
         let row = |label: String, choice: PickerChoice| PickerRow {
             id: "proofread-waiting-status".to_owned(),
@@ -357,9 +298,6 @@ impl Proofread {
         }
     }
 
-    /// The pull requests waiting for the reviewer that have no review in
-    /// progress: one that has is under Reviews in progress, and is not listed a
-    /// second time here.
     pub(super) fn waiting_reviews(&self, cx: &App) -> Vec<WaitingReview> {
         let read = self.extensions.read(cx).forge_waiting();
         let Some(ForgeWaiting::Loaded(list)) = read.as_ref().map(|read| read.state()) else {
@@ -381,8 +319,6 @@ impl Proofread {
             .collect()
     }
 
-    /// The pull requests waiting for the reviewer, as the picker for a pull
-    /// request offers them beside the address the reviewer may type.
     pub(super) fn waiting_rows(&self, cx: &App) -> Vec<PickerRow> {
         self.waiting_reviews(cx)
             .into_iter()
@@ -403,8 +339,6 @@ impl Proofread {
             .collect()
     }
 
-    /// Ask for an account from the review picker, and read the list once it is
-    /// kept.
     pub(super) fn connect_account_for_waiting(
         &mut self,
         provider: String,
@@ -418,7 +352,6 @@ impl Proofread {
     }
 }
 
-/// Whether two pull request addresses name the same one.
 fn same_address(left: &str, right: &str) -> bool {
     let plain = |address: &str| {
         address

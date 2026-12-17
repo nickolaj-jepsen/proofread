@@ -1,18 +1,3 @@
-//! The list column of a review: its tabs and the body of the one that is open.
-//!
-//! A tab is one entry: a [`ColumnTab`] (its name and its token in saved state),
-//! the count the strip shows beside it, and one arm of [`Proofread::column_body`]
-//! that draws its body. The strip shows [`ColumnTab::STRIP`], without
-//! Threads where a review can have none; the "more" menu
-//! lists [`Proofread::more_entries`], and choosing an entry opens that tab in the
-//! same column with no tab selected in the strip. A view that joins the column
-//! adds a variant, a name, an arm of the body and, when it lives under "more",
-//! an entry; nothing else in the column changes.
-//!
-//! Which tab is open belongs to the review: it is saved with the review (the
-//! workspace file for a restart, the review's own record for a switch), so
-//! either brings the same tab back.
-
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -21,28 +6,18 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use super::*;
 use crate::branch;
 
-/// The views of the list column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ColumnTab {
-    /// The review's changed files: the map of the change.
     Files,
-    /// The review's findings: the draft, in the order they are read.
     Findings,
-    /// The forge's threads on the review.
     Threads,
-    /// The review's description and commits: a tab of a local branch review,
-    /// and under "more" for the rest.
     Commits,
-    /// The analyzers the loaded plugins provide and the runs kept with the
-    /// review, under "more".
     PluginRuns,
 }
 
 impl ColumnTab {
-    /// The tabs of the strip, in order. Views under "more" are not here.
     pub(super) const STRIP: [Self; 3] = [Self::Files, Self::Findings, Self::Threads];
 
-    /// What the tab is called, on the strip and in the "more" menu.
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Files => "Files",
@@ -53,7 +28,6 @@ impl ColumnTab {
         }
     }
 
-    /// The name saved state knows the tab by.
     pub(super) fn token(self) -> &'static str {
         match self {
             Self::Files => "files",
@@ -64,8 +38,6 @@ impl ColumnTab {
         }
     }
 
-    /// The tab a saved token names. A token from another build opens the first
-    /// tab.
     pub(super) fn from_token(token: Option<&str>) -> Self {
         [
             Self::Files,
@@ -80,11 +52,8 @@ impl ColumnTab {
     }
 }
 
-/// What the column shows of the review on screen.
 pub(super) struct ColumnState {
-    /// The open tab.
     pub(super) tab: ColumnTab,
-    /// What the Findings tab keeps: the chosen finding and its list.
     pub(super) findings: super::findings_tab::FindingsTabState,
 }
 
@@ -97,7 +66,6 @@ impl Default for ColumnState {
     }
 }
 
-/// The name filter's text field, held by the window.
 pub(super) struct NameFilter {
     pub(super) input: Entity<InputState>,
     pub(super) _subscription: Subscription,
@@ -106,8 +74,6 @@ pub(super) struct NameFilter {
 impl NameFilter {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Proofread>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
-        // The list narrows as the reviewer types: the view draws again with
-        // every change of the text.
         let _subscription = cx.observe(&input, |_, _, cx| cx.notify());
         Self {
             input,
@@ -115,26 +81,21 @@ impl NameFilter {
         }
     }
 
-    /// What the reviewer has typed.
     pub(super) fn query(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 }
 
-/// One tab of the strip as it is drawn.
 struct TabEntry {
     tab: ColumnTab,
-    /// What follows the name; `None` while the count is not known yet.
     count: Option<usize>,
 }
 
-/// One item of the "more" menu.
 pub(super) struct MoreEntry {
     pub(super) tab: ColumnTab,
 }
 
 impl Proofread {
-    /// The column's tabs as the review on screen has them.
     fn tab_entries(&self, cx: &App) -> Vec<TabEntry> {
         let commits = self.commits_on_strip();
         let threads = self.threads_on_strip();
@@ -149,7 +110,6 @@ impl Proofread {
             .collect()
     }
 
-    /// The count a tab shows: what it lists.
     pub(super) fn tab_count_of(&self, tab: ColumnTab, cx: &App) -> Option<usize> {
         match tab {
             ColumnTab::Files => Some(self.detail.read(cx).file_entries().len()),
@@ -161,9 +121,7 @@ impl Proofread {
             ),
             ColumnTab::Threads => match self.threads_state(cx) {
                 Some(proofread_extensions::ForgeThreads::Loaded(set)) => Some(set.threads().len()),
-                // Still reading, or unreadable: the body says which.
                 Some(_) => None,
-                // A review with no forge has no threads.
                 None => Some(0),
             },
             ColumnTab::Commits => self
@@ -176,22 +134,17 @@ impl Proofread {
         }
     }
 
-    /// Whether the review has a forge to keep threads: a local branch review has
-    /// none, and is not given an empty place to look for them. The tab stays
-    /// while it is open, as one saved by an earlier version may be.
+    /// The tab stays while it is open, as one saved by an earlier version may
+    /// be.
     pub(super) fn threads_on_strip(&self) -> bool {
         self.is_forge_review() || self.review.column.tab == ColumnTab::Threads
     }
 
-    /// Whether Commits is a tab of the strip: in a local branch review it is,
-    /// and a pull request keeps it under "more".
     fn commits_on_strip(&self) -> bool {
         self.review.branch.is_some() && !self.reviewing_uncommitted()
     }
 
-    /// The views the "more" menu opens in the column.
     pub(super) fn more_entries(&self) -> Vec<MoreEntry> {
-        // What is not committed has no commits to list.
         let listed = self.commits_on_strip() || self.reviewing_uncommitted();
         let commits = (!listed).then_some(MoreEntry {
             tab: ColumnTab::Commits,
@@ -204,27 +157,21 @@ impl Proofread {
             .collect()
     }
 
-    /// Open one view in the column, and say so to the state file.
     pub(super) fn set_column_tab(&mut self, tab: ColumnTab, cx: &mut Context<Self>) {
         if tab == ColumnTab::Commits && matches!(self.active, Some(ActiveSource::Forge { .. })) {
-            // The commits are read the first time they are wanted, and a
-            // provider that does not list them is never asked.
             self.extensions
                 .update(cx, |host, cx| host.show_forge_commits(cx));
         }
         if tab == ColumnTab::PluginRuns {
-            // Its results are on screen.
             self.review.analyzers.mark_seen();
         }
         if self.review.column.tab != tab {
             self.review.column.tab = tab;
-            // The tab is part of the review the state file keeps.
             self.note_review(cx);
         }
         cx.notify();
     }
 
-    /// The tab strip and the "more" menu, drawn in the column's heading.
     pub(super) fn render_column_heading(&self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.tab_entries(cx);
         let open = self.review.column.tab;
@@ -233,10 +180,6 @@ impl Proofread {
             .position(|entry| entry.tab == open)
             .unwrap_or(usize::MAX);
         let tabs: Vec<ColumnTab> = entries.iter().map(|entry| entry.tab).collect();
-        // The open tab is filled grey, as the boards draw it: the Kit's plain
-        // tab takes its fill from the theme's active tab token. (The pill's fill
-        // is the accent, which would make a tab louder than the screen's one
-        // primary.)
         let strip = TabBar::new("proofread-list-tabs")
             .small()
             .selected_index(selected)
@@ -322,7 +265,6 @@ impl Proofread {
 }
 
 impl Proofread {
-    /// The body of the open view, and the footer every view shares.
     pub(super) fn column_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.review.column.tab {
             ColumnTab::Files => self.files_body(window, cx),
@@ -352,12 +294,10 @@ impl Proofread {
             .min_w_0()
             .min_h_0()
             .child(body)
-            // What the last update did, in the column's footer.
             .children(self.render_revision_summary(cx))
             .into_any_element()
     }
 
-    /// A line of words standing where a view has nothing to list.
     pub(super) fn column_note(id: &'static str, text: String, cx: &App) -> AnyElement {
         div()
             .id(id)
@@ -373,8 +313,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// The Commits view: the review's description, then its commits, with the
-    /// states each has (reading, unreadable with a retry, cut off, not listed).
     fn commits_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .id("proofread-commits-tab")
@@ -437,10 +375,6 @@ impl Proofread {
         body.into_any_element()
     }
 
-    /// The footer of the Files view: the coverage total, with whose marks make
-    /// it up, once anything is marked or needs another look. Nothing while
-    /// coverage is Off or no file carries a mark: a review that does not use
-    /// marks is never told how many it has not made.
     pub(super) fn render_coverage_footer(&self, cx: &App) -> Option<AnyElement> {
         let progress = self
             .detail

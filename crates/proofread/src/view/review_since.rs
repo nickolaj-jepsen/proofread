@@ -1,12 +1,3 @@
-//! What a branch gained since the reviewer last reviewed it.
-//!
-//! The Review menu's *New since your last review* and, later, the sidebar's
-//! quiet "3 new" are both this: the newest review record on the branch that
-//! holds work, its head, and how that head compares with the branch's tip now.
-//! The records are in memory; the comparison walks the commit graph, so it is
-//! read on the background executor ([`Proofread::prepare_since`]) and answered
-//! from the cache ([`Proofread::since_of`]).
-
 use proofread_git::{NewSince, RefKind, RefTip};
 use proofread_review_index::KnownReview;
 use proofread_workspace_store::{SavedBranch, SavedSubject};
@@ -15,48 +6,31 @@ use crate::host::RepositoryHost;
 
 use super::*;
 
-/// Which review *New since your last review* updates.
 enum Found {
-    /// The branch's review on screen.
     Open,
-    /// Its newest saved review.
     Saved(Box<KnownReview>),
-    /// None: a new review, into the default branch.
     New(BranchRequest),
 }
 
-/// What a branch gained since the reviewer's last review of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Since {
-    /// The full name of the branch.
     pub(super) branch: String,
-    /// The full id of its tip when this was read.
     pub(super) tip: String,
-    /// The full id of the head of the review it is counted from.
     pub(super) head: String,
-    /// The day of that review as the reviewer reads it ("9 Dec").
     pub(super) reviewed_on: String,
-    /// How many commits the tip has that the head does not.
     pub(super) count: usize,
-    /// Whether the head is no longer part of the branch.
     pub(super) rewritten: bool,
-    /// When that review was last touched, to tell the newest from the rest.
     pub(super) touched: i64,
 }
 
-/// The review the comparison starts from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LastReview {
     head: String,
     touched: i64,
 }
 
-/// What one read was made from: a different tip or head makes it stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SinceKey {
-    /// The repository the branch is in. The same path on another host is
-    /// another repository, and its branches' counts are its own: a count read
-    /// on one host is never shown for the other.
     repository: String,
     path: std::path::PathBuf,
     branch: String,
@@ -65,14 +39,11 @@ struct SinceKey {
 }
 
 impl SinceKey {
-    /// Whether `other` is about the same branch of the same repository.
     fn same_branch(&self, other: &SinceKey) -> bool {
         self.repository == other.repository && self.branch == other.branch
     }
 }
 
-/// What the keys were last worked out from: while none of it changes, the
-/// keys are the same and are not worked out again.
 #[derive(Debug, PartialEq, Eq)]
 struct SinceInputs {
     path: std::path::PathBuf,
@@ -81,21 +52,15 @@ struct SinceInputs {
     reviews: u64,
 }
 
-/// The reads of every branch, of the open repository, that has a review with
-/// work: one per branch, and none for a branch that has no such review.
 #[derive(Default)]
 pub(super) struct SinceReads {
     inputs: Option<SinceInputs>,
     reads: Vec<SinceRead>,
 }
 
-/// The read of one branch against the head of its last review.
 struct SinceRead {
-    /// What is asked now.
     key: SinceKey,
     task: Option<Task<()>>,
-    /// The last read that landed, and what it was read for: it stays shown
-    /// while a newer one is under way, so a count does not blink off.
     landed: Option<(SinceKey, Result<NewSince, String>)>,
 }
 
@@ -114,7 +79,6 @@ impl SinceRead {
         })
     }
 
-    /// Whether what landed is what is asked now.
     fn current(&self) -> bool {
         self.landed
             .as_ref()
@@ -122,8 +86,6 @@ impl SinceRead {
     }
 }
 
-/// The name a saved review counts as on: a named-branch review its feature,
-/// any other where it was chosen.
 fn on_name(saved: &SavedBranch) -> Option<&str> {
     match &saved.shape {
         Some(shape) if shape.preset != proofread_comparison::ReviewPreset::Branch => {
@@ -133,9 +95,6 @@ fn on_name(saved: &SavedBranch) -> Option<&str> {
     }
 }
 
-/// The newest review of each branch (by short name) in `repository` that
-/// holds work: a finding or a mark. A review that was only looked at is not
-/// one.
 fn last_reviews<'a>(
     records: &'a [KnownReview],
     repository: &str,
@@ -167,7 +126,6 @@ fn last_reviews<'a>(
     last
 }
 
-/// "9 Dec": the day without its year, where the reviewer is.
 fn day(seconds: i64) -> String {
     let date = proofread_clock::describe_local_date(seconds);
     date.rsplit_once(' ')
@@ -179,9 +137,6 @@ fn is_branch(tip: &RefTip) -> bool {
         && !tip.name().ends_with("/HEAD")
 }
 
-/// Read, on the background executor, how far `key`'s tip is past its head.
-/// `host` is where the repository lives, chosen once for this read: the same
-/// call reads this machine or asks another host.
 fn read_since(key: SinceKey, host: RepositoryHost, cx: &mut Context<Proofread>) -> Task<()> {
     let answered = key.clone();
     cx.spawn(async move |this, cx| {
@@ -208,11 +163,6 @@ fn read_since(key: SinceKey, host: RepositoryHost, cx: &mut Context<Proofread>) 
 }
 
 impl Proofread {
-    /// Start reading, for every branch that has a review with work, how far it
-    /// has moved since that review, unless that is known or under way. The
-    /// graph is walked on the background executor. Nothing is worked out
-    /// again while the branches, the review records and the repository stay
-    /// as they were.
     pub(super) fn prepare_since(&mut self, cx: &mut Context<Self>) {
         let local = self.local.read(cx);
         let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
@@ -251,8 +201,6 @@ impl Proofread {
             refs: catalog.refs().to_vec(),
             reviews: self.reviews.generation(),
         });
-        // A branch of another repository, or one whose review lost its work,
-        // has nothing to say any more.
         self.since
             .reads
             .retain(|read| keys.iter().any(|key| key.same_branch(&read.key)));
@@ -280,12 +228,6 @@ impl Proofread {
         }
     }
 
-    /// *New since your last review*: Update review on the branch's own review
-    /// (`branch` is a full name), then the scope on. The review on screen, or
-    /// else the newest saved one of the branch, is that review, with its own
-    /// target and mode; it is opened first when it is not on screen. Only a
-    /// branch with no review of its own gets a new one, into the default
-    /// branch at both tips. No separate review is made.
     pub(super) fn review_new_since(
         &mut self,
         branch: &str,
@@ -335,16 +277,11 @@ impl Proofread {
                 self.continue_new_since(cx);
             }
             Found::Saved(known) => {
-                // A review whose words could not be kept is still the one on
-                // screen, and the newer comparison is not its.
                 if self.open_review(*known, window, cx) {
                     self.review.new_since = true;
                 }
             }
             Found::New(request) => {
-                // A branch with no review of its own gets one: the words in an
-                // open editor reach the draft first, and a refusal keeps the
-                // review on screen with its editor.
                 if !matches!(
                     self.change_to_branch(request, Some(since), window, cx),
                     Ok(true)
@@ -356,8 +293,6 @@ impl Proofread {
         }
     }
 
-    /// The newest saved review of the branch `display` in `repository` that
-    /// can be reopened, other than an earlier build's since-review.
     fn newest_review_of(&self, repository: &str, display: &str) -> Option<KnownReview> {
         self.reviews
             .known()
@@ -377,7 +312,6 @@ impl Proofread {
             .cloned()
     }
 
-    /// The read of `branch` in the open repository.
     fn since_read(&self, branch: &str, cx: &App) -> Option<&SinceRead> {
         let local = self.local.read(cx);
         let repository = local.summary()?.id().as_str();
@@ -387,18 +321,10 @@ impl Proofread {
             .find(|read| read.key.repository == repository && read.key.branch == branch)
     }
 
-    /// What `branch` (a full reference name) gained since the review of it
-    /// that holds work, once [`Self::prepare_since`] has read it. `None` when
-    /// it has no such review, or no read is in yet or it failed. While the
-    /// branch is read again, the last read stands.
-    ///
-    /// This is the count a branch row shows as "3 new".
     pub(super) fn since_of(&self, branch: &str, cx: &App) -> Option<Since> {
         self.since_read(branch, cx)?.since()
     }
 
-    /// *Review what's new* on `branch`: what the branch's *New since your last
-    /// review* item does, from a row or a key. False when it gained nothing.
     pub(super) fn review_whats_new_of(
         &mut self,
         branch: &str,
@@ -421,7 +347,6 @@ impl Proofread {
         true
     }
 
-    /// The local branch with new commits whose review was touched last.
     pub(super) fn newest_updated_branch(&self, cx: &App) -> Option<String> {
         self.all_since(cx)
             .into_iter()
@@ -430,7 +355,6 @@ impl Proofread {
             .map(|since| since.branch)
     }
 
-    /// The commits the local branches gained since their reviews, summed.
     pub(super) fn updated_total(&self, cx: &App) -> usize {
         self.all_since(cx)
             .iter()
@@ -439,8 +363,6 @@ impl Proofread {
             .sum()
     }
 
-    /// Every branch's [`Since`] of the open repository that is read for its
-    /// tip and review as they are now: what the Review menu offers.
     pub(super) fn all_since(&self, cx: &App) -> Vec<Since> {
         let local = self.local.read(cx);
         let Some(repository) = local.summary().map(|summary| summary.id().as_str()) else {

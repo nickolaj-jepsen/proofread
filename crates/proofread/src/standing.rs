@@ -1,17 +1,10 @@
-//! What this device knows of one finding's publication, from the records.
-//!
-//! A leaf: `runs`, `findings` and `publications` all read a finding's
-//! standing, and none of them owns it.
-
 use proofread_review::FindingId;
 use proofread_review_store::{PublishedCopy, SubmissionAttempt};
 
-/// What one finding's standing is, from the records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Standing {
     /// Each confirmed publication that carries it, oldest first.
     pub(crate) sent: Vec<(SubmissionAttempt, PublishedCopy)>,
-    /// Each attempt that may have carried it and is not confirmed.
     pub(crate) uncertain: Vec<SubmissionAttempt>,
 }
 
@@ -31,17 +24,14 @@ impl Standing {
         standing
     }
 
-    /// Whether the finding went to the forge, as far as is known.
     pub(crate) fn was_sent(&self) -> bool {
         !self.sent.is_empty()
     }
 
-    /// Whether the finding's words are not the words last sent.
     pub(crate) fn edited_since(&self, text: &str) -> bool {
         self.sent.last().is_some_and(|(_, copy)| copy.text != text)
     }
 
-    /// What the reviewer must read before sending it again, when anything.
     pub(crate) fn resend_warning(&self) -> Option<String> {
         let mut words = Vec::new();
         if let Some((record, _)) = self.sent.last() {

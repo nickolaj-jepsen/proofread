@@ -1,16 +1,8 @@
-//! A line that says something is being read, with the Kit's indeterminate
-//! indicator beside the words.
-//!
-//! The words stay: the indicator says that it is moving, the words say what is
-//! being waited for, so neither is the only way to tell.
-
 use gpui_kit::ElementId;
 use gpui_kit::component::spinner::Spinner;
 
 use super::*;
 
-/// A status line named `id`: the indicator, then `words`. The caller adds the
-/// padding that fits where the line stands.
 pub(super) fn busy_line(
     id: impl Into<ElementId>,
     words: impl Into<String>,

@@ -1,19 +1,3 @@
-//! Inspecting and undoing a plugin run, in the Plugin runs view of the list
-//! column.
-//!
-//! The view lists every run kept with the draft of the review on screen, newest
-//! first. **Inspect** opens one run in the same column and shows its effects one
-//! by one with their state now, and **Undo run…** shows exactly what will be
-//! undone and what will be kept, and why, before one explicit confirmation. An
-//! undo reverses only what is still attributable to the run and untouched since;
-//! it never selects, submits or exports anything, and it never reads or changes a
-//! publication record, so it cannot imply that anything was taken back from
-//! GitHub.
-//!
-//! Each of the three states has its own buttons in the column, with a way back:
-//! Back to runs from Inspect, Cancel from the undo preview. Nothing is undone by
-//! leaving the view.
-
 use crate::words::plural;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,7 +11,6 @@ use super::*;
 use crate::findings::{DraftUndo, Finish, past};
 use crate::runs::{self, Plan, Step, World};
 
-/// What the runs part of the view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunsMode {
     List,
@@ -35,10 +18,8 @@ pub(super) enum RunsMode {
     Undo(u64),
 }
 
-/// What the workspace remembers about the runs part of the view.
 pub(super) struct RunsUi {
     pub(super) mode: RunsMode,
-    /// What the last undo could not do, shown in the view until it changes.
     problem: Vec<String>,
     focus: Rc<RefCell<Vec<(String, FocusHandle)>>>,
 }
@@ -52,7 +33,6 @@ impl RunsUi {
         }
     }
 
-    /// Show the list again, because the review that was inspected is gone.
     pub(super) fn reset(&mut self) {
         self.mode = RunsMode::List;
         self.problem.clear();
@@ -70,8 +50,6 @@ impl RunsUi {
 }
 
 impl Proofread {
-    /// Evaluate `read` against the draft, coverage and publications of the review
-    /// on screen. `None` when no review is open.
     fn with_run_world<R>(
         &self,
         cx: &App,
@@ -103,8 +81,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Put the keyboard on the primary control of what the view shows: the
-    /// first analyzer's Run, else the newest run's Inspect, in the list.
     pub(super) fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = match self.review.runs.mode {
             RunsMode::List => {
@@ -140,7 +116,6 @@ impl Proofread {
         handle.focus(window, cx);
     }
 
-    /// What undoing `number` would do, as it stands now.
     fn undo_plan(&self, number: u64, cx: &App) -> Option<Plan> {
         self.with_run_world(cx, |draft, world| {
             let run = draft.run(number)?;
@@ -149,7 +124,6 @@ impl Proofread {
         .flatten()
     }
 
-    /// Undo run `number` once, as the reviewer confirmed.
     fn undo_run(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         self.sync_coverage(cx);
@@ -331,9 +305,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// The runs part of the Plugin runs view: the list of runs kept with the
-    /// review, or one run inspected, or the undo preview of one; and, for the
-    /// last two, the buttons that go back or go on, which stay in view.
     pub(super) fn runs_section(&self, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let mode = self.review.runs.mode;
         let mut content = div()

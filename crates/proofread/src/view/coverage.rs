@@ -1,11 +1,3 @@
-//! Marking files reviewed in the workspace.
-//!
-//! Coverage is the reviewer's own record of progress through a review. Only the
-//! commands here change it: choosing a file, reading it, stepping through its
-//! changes, writing a finding and opening the draft are not coverage
-//! operations. Every command is a change to local state and nothing else; no
-//! request is made and nothing is sent to a forge.
-
 use proofread_coverage::{ChangeIdentity, CoverageError, CoverageMode, CoverageSource};
 use proofread_review::FileId;
 
@@ -13,11 +5,6 @@ use super::*;
 use proofread_ui_reader::coverage::FileMark;
 
 impl Proofread {
-    /// Whether what coverage knows is not what the screen shows: another
-    /// review, or another comparison of it.
-    ///
-    /// The window no longer asks this to repair a frame: it is kept for the
-    /// tests that hold the handover to account at the events that change it.
     #[cfg(test)]
     pub(super) fn coverage_is_stale(&self, cx: &App) -> bool {
         self.review.coverage.scope() != self.review_scope(cx).as_ref()
@@ -25,26 +12,16 @@ impl Proofread {
                 != self.covered_comparison(cx).as_ref().map(|c| c.id())
     }
 
-    /// The comparison whose files coverage is about: the one on screen, when it
-    /// is a review's. A review being brought back has none yet.
     #[cfg(test)]
     fn covered_comparison(&self, cx: &App) -> Option<proofread_review::Comparison> {
         self.shown_scope(cx)?;
         self.detail.read(cx).comparison().cloned()
     }
 
-    /// Open the marks of the review on screen and hand them to the detail
-    /// region. Cheap when nothing changed.
     pub(super) fn sync_coverage(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
         self.review.coverage.follow(scope);
-        // Only a review that is shown has files to cover; one being brought
-        // back keeps its marks on disk until it is.
         let shown = self.shown_scope(cx).is_some();
-        // The comparison is borrowed for this one step: learning names its
-        // files and copies their identities, and it copies nothing at all when
-        // the comparison is already the one coverage follows. Every mark would
-        // otherwise copy the diff's files here.
         let comparison = self.detail.read(cx).comparison();
         self.review.coverage.learn(comparison.filter(|_| shown));
         self.push_coverage(cx);
@@ -58,11 +35,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The reviewer moved off a file whose end the automatic rule saw: mark it,
-    /// for the change that was on screen, unless it is already reviewed.
-    ///
-    /// Made at the moment of leaving and only while Automatic is still the
-    /// mode, in the review the file was left in.
     pub(super) fn mark_left_file(
         &mut self,
         review: &proofread_review::ReviewKey,
@@ -82,13 +54,6 @@ impl Proofread {
         }
     }
 
-    /// Mark the selected file reviewed and go to the next file that is not.
-    ///
-    /// The next file is the next one after this in the list that is not already
-    /// reviewed. The list is never wrapped: at the end the reviewer stays on
-    /// the file and is told so, and told how many earlier files are still not
-    /// reviewed. A file that is already reviewed gets no second mark; the
-    /// command still moves on.
     pub(super) fn mark_reviewed_and_next(&mut self, cx: &mut Context<Self>) {
         self.sync_coverage(cx);
         if !self.review.coverage.is_active() {
@@ -121,8 +86,6 @@ impl Proofread {
             self.review.coverage.mark_of(&file),
             Some(FileMark::Reviewed { .. })
         ) {
-            // The mark could not be made or kept; the notice says why, and the
-            // reviewer stays where they are.
             self.push_coverage(cx);
             return;
         }
@@ -139,9 +102,6 @@ impl Proofread {
         let is_reviewed = |coverage: &crate::coverage::Coverage, id: &FileId| {
             matches!(coverage.mark_of(id), Some(FileMark::Reviewed { .. }))
         };
-        // With a file filter on, `r` stays inside the files that are listed and
-        // says when not reviewed files are hidden: it never silently leaves the
-        // filter or skips what the reviewer cannot see.
         let listed: Vec<bool> = {
             let detail = self.detail.read(cx);
             ids.iter().map(|id| detail.lists_file(id)).collect()
@@ -188,9 +148,6 @@ impl Proofread {
         self.push_coverage(cx);
     }
 
-    /// Mark files reviewed, or remove their marks, from the file tree, without
-    /// moving the reading position: a checkbox acts on its own row, or on every
-    /// file of a folder.
     pub(super) fn mark_files(&mut self, ids: &[FileId], reviewed: bool, cx: &mut Context<Self>) {
         self.sync_coverage(cx);
         if !self.review.coverage.is_active() {
@@ -219,7 +176,6 @@ impl Proofread {
         self.push_coverage(cx);
     }
 
-    /// Let analyzers mark `file` again, after the reviewer unreviewed it.
     pub(super) fn allow_analyzers(&mut self, file: &FileId, cx: &mut Context<Self>) {
         self.sync_coverage(cx);
         let path = self
@@ -236,7 +192,6 @@ impl Proofread {
         self.push_coverage(cx);
     }
 
-    /// Remove the mark of the selected file, without moving.
     pub(super) fn unmark_reviewed(&mut self, cx: &mut Context<Self>) {
         self.sync_coverage(cx);
         if !self.review.coverage.is_active() {

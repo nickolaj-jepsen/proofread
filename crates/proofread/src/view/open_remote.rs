@@ -1,12 +1,3 @@
-//! The "Remote repository" form: a host and an absolute path on it.
-//!
-//! The two fields are checked here, as the command line's address is, before
-//! anything is read: a host that ssh would take for an option, or a path that
-//! is not absolute, is refused beside the fields and opens nothing. A good pair
-//! is read through the host layer like any other repository, and the form
-//! stays open, with its input, until the repository opens or the reviewer
-//! leaves it.
-
 use gpui_kit::Focusable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use proofread_remote_client::{Alias, RemoteLocation};
@@ -15,18 +6,15 @@ use super::open_repository::OpenOrigin;
 use super::*;
 use crate::host::RepositoryLocation;
 
-/// The form's two fields and what it has to say.
 pub(super) struct RemoteForm {
     host: Entity<InputState>,
     path: Entity<InputState>,
     problem: Option<String>,
-    /// The repository is being read: the form takes no second submission.
     opening: bool,
     _subscriptions: [Subscription; 2],
 }
 
 impl Proofread {
-    /// Ask for a host and a path on it.
     pub(super) fn open_remote_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = cx.new(|cx| InputState::new(window, cx).placeholder("devbox"));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("/home/me/project"));
@@ -158,14 +146,12 @@ impl Proofread {
             })
     }
 
-    /// Drop the form, and the read it started if it is still under way.
     fn leave_remote_form(&mut self) {
         if self.remote.take().is_some_and(|form| form.opening) {
             self.opening_repository = None;
         }
     }
 
-    /// Open what the fields name, or say beside them why it cannot be.
     fn submit_remote_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.remote else {
             return;
@@ -195,8 +181,6 @@ impl Proofread {
         }
     }
 
-    /// The repository could not be opened: say why beside the fields, which
-    /// keep what was typed.
     pub(super) fn remote_form_failed(
         &mut self,
         problem: String,

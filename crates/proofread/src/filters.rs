@@ -1,29 +1,14 @@
-//! Plugin-provided file filters on a branch review's changed-file list: the
-//! words that say what a filter hides, and the counts behind them.
-//!
-//! A filter only narrows what the list shows. Coverage, findings, selections
-//! and the draft are about every file of the review, so whatever a filter hides
-//! is counted here, in the same line that says the list is narrowed: a file
-//! that is not reviewed, needs another look, carries a finding or changed in an
-//! update is never silently out of sight.
-
 use proofread_extensions::FilterSubject;
 use proofread_review::FileId;
 
-/// What the reviewer needs to know of one file to be told it is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Facts {
-    /// The file has no mark covering its change (and coverage is on).
     pub(crate) unreviewed: bool,
-    /// An earlier change of the file was marked; this one needs another look.
     pub(crate) needs_look: bool,
-    /// How many private findings are about the file.
     pub(crate) findings: usize,
-    /// The file changed in the update just made.
     pub(crate) updated: bool,
 }
 
-/// What the files a filter hides add up to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Hidden {
     pub(crate) files: usize,
@@ -34,7 +19,6 @@ pub(crate) struct Hidden {
 }
 
 impl Hidden {
-    /// Counts the hidden files among `files`, each as `(listed, facts)`.
     pub(crate) fn of(files: impl IntoIterator<Item = (bool, Facts)>) -> Self {
         let mut hidden = Self::default();
         for (listed, facts) in files {
@@ -50,7 +34,6 @@ impl Hidden {
         hidden
     }
 
-    /// The hidden files' facts as a sentence, or why there is nothing to say.
     pub(crate) fn sentence(&self) -> String {
         if self.files == 0 {
             return "Every file is listed.".to_owned();
@@ -86,17 +69,14 @@ impl Hidden {
     }
 }
 
-/// The line that says the list is narrowed, and by what.
 pub(crate) fn summary(shown: usize, total: usize, title: &str, provider: &str) -> String {
     format!("Showing {shown} of {total} files · filter: {title} (plugin {provider})")
 }
 
-/// A choice as the chooser names it: the filter, and who provides it.
 pub(crate) fn option_label(title: &str, provider: &str) -> String {
     format!("{title} · from {provider} (plugin)")
 }
 
-/// `text` cut to at most `max` characters, with an ellipsis when it was cut.
 pub(crate) fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
@@ -105,7 +85,6 @@ pub(crate) fn short(text: &str, max: usize) -> String {
     format!("{kept}…")
 }
 
-/// The words for `r` when it cannot move on inside the listed files.
 pub(crate) fn hidden_unreviewed_phrase(count: usize) -> String {
     match count {
         0 => String::new(),
@@ -118,29 +97,17 @@ pub(crate) fn hidden_unreviewed_phrase(count: usize) -> String {
     }
 }
 
-/// A filter the reviewer chose: what asked, what it was asked about and what it
-/// answered.
 pub(crate) struct Active {
-    /// The filter's key (`plugin/id`).
     pub(crate) key: String,
     pub(crate) title: String,
-    /// The name of the plugin that provides it.
     pub(crate) provider: String,
-    /// The comparison and files it was asked about.
     pub(crate) subject: FilterSubject,
-    /// The files it keeps, once it answered.
     pub(crate) keeps: Option<std::collections::BTreeSet<FileId>>,
 }
 
-/// What the workspace remembers about file filters.
-///
-/// A filter is a reading aid of the window it was chosen in: it is not saved
-/// with the review, so a restart lists every file.
 #[derive(Default)]
 pub(crate) struct FilterUi {
     pub(crate) active: Option<Active>,
-    /// What was last said about the filter: that it went away, failed or moved
-    /// the selection.
     pub(crate) note: Option<String>,
 }
 

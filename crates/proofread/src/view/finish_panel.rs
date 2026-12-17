@@ -1,22 +1,3 @@
-//! The Finish review panel as its own entity: what it keeps, what it is given,
-//! what it draws and what it reports.
-//!
-//! [`FinishPanel`] holds the panel's own state (the side shown, the verdict,
-//! what was said, the summary editor, the scroll, the keyboard focus and what
-//! GitHub last accepted from it). The window pushes a [`FinishInputs`] snapshot
-//! of everything else it draws (the provider, the findings in their groups,
-//! where the submission stands, the publication history) at the start of each
-//! frame, and applies what the reviewer asks for, reported as a
-//! [`FinishEvent`] through the [`FinishIntents`] handler it supplies, to the
-//! private draft and the extension host. The panel holds neither the window
-//! nor the host.
-//!
-//! The window draws the panel by calling [`FinishPanel::render_panel`] where
-//! the panel goes, so the element tree, its ids and the focus order are the
-//! ones the window drew itself. The handoff side is the panel's too: its state
-//! and drawing are in `finish_handoff.rs`, and what it draws that the window
-//! holds arrives in [`FinishInputs::handoff`].
-
 use crate::words::plural;
 use proofread_comparison::short_revision;
 use std::cell::Cell;
@@ -48,139 +29,78 @@ use super::finish_handoff::{HandoffInputs, HandoffPane, HandoffSide};
 use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
 use proofread_keys::{bound_key, key_cap};
 
-/// How long the summary must stay still before the request is prepared again.
 pub(crate) const SUMMARY_PAUSE: Duration = Duration::from_millis(700);
 
-/// Where the review being finished goes. The reviewer picks one at the top of
-/// the panel and the rest of the panel is about that destination only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum FinishDestination {
-    /// A review on the pull request's forge.
     #[default]
     GitHub,
-    /// A handoff to an agent.
     Handoff,
 }
 
-/// What the reviewer asks for in the panel. The window applies each one to
-/// the draft, the publication history and the host, inside the click or key
-/// that asked, as its own handlers did when it drew the panel itself.
 pub(super) enum FinishEvent {
-    /// Show the other side of the panel.
     Destination(FinishDestination),
-    /// Close the panel; the verdict, the summary and the ticks stay.
     Close,
-    /// Connect an account from the panel, which stays where it is.
     Connect,
-    /// Choose a verdict.
     Verdict(Verdict),
-    /// The summary's text changed to this.
     Summary(String),
-    /// Leave a finding out of the review, or put it back.
     Tick(FindingId),
-    /// Put a finding the forge has already back into the review, on purpose.
     SendAgain(FindingId),
-    /// A record that was not confirmed is on the forge, or is not.
     Settle(Settle),
-    /// Prepare the request again by hand.
     PrepareAgain,
-    /// Update the review to the pull request's new head.
     UpdateReview,
-    /// Send the review.
     Send,
-    /// Start another review after the forge accepted the last: the finished
-    /// state goes and nothing is chosen for the reviewer.
     StartAnother,
-    /// Close the panel and leave the review for the repository it was opened
-    /// from.
     BackToRepository,
-    /// Leave a finding out of the handoff, or put it back.
     HandoffTick(FindingId),
-    /// The requested outcome's text changed to this.
     HandoffOutcome(String),
-    /// Use the next handoff format.
     HandoffNextFormat,
-    /// Put the previewed handoff on the clipboard, if it can be at this moment.
     HandoffCopy,
-    /// Ask where to save the previewed handoff and write it, if it can be at
-    /// this moment.
     HandoffSave,
 }
 
-/// How the panel reports a [`FinishEvent`]. The window supplies it; the panel
-/// calls it from outside its own update, so the window may read and update
-/// the panel while it applies the event.
+/// The panel calls it from outside its own update, so the window may read and
+/// update the panel while it applies the event.
 pub(super) type FinishIntents = Rc<dyn Fn(FinishEvent, &mut Window, &mut App)>;
 
-/// What the panel draws that it does not keep itself, pushed by the window at
-/// the start of each frame while the panel is open.
 #[derive(Default)]
 pub(super) struct FinishInputs {
-    /// The title of the provider that opened the review.
     pub(super) provider_title: String,
-    /// Why a GitHub review cannot be sent from the review on screen.
     pub(super) github_unavailable: Option<String>,
-    /// The repository's name and the pull request's title.
     pub(super) repository: String,
     pub(super) title: String,
-    /// The verdicts the provider takes.
     pub(super) supported: Vec<Verdict>,
-    /// Where the submission stands.
     pub(super) stage: Stage,
-    /// The head revision the review is attached to.
     pub(super) head: String,
-    /// Earlier attempts that may have reached the forge.
     pub(super) uncertain: Vec<SubmissionAttempt>,
-    /// What an update took out of the selection, in words.
     pub(super) narrowed: Option<String>,
-    /// The draft's findings, grouped by how GitHub receives them.
     pub(super) groups: Groups,
-    /// The publication history's records, oldest first, and why it could not
-    /// be read or kept, when it could not.
     pub(super) records: Vec<SubmissionAttempt>,
     pub(super) history_problem: Option<String>,
-    /// Why the review cannot be sent now, or `None` when it can.
     pub(super) blocker: Option<String>,
-    /// Whether the host paused the submission because the pull request moved.
     pub(super) paused: bool,
-    /// What the handoff side draws that the window holds, while that side is
-    /// shown.
     pub(super) handoff: HandoffInputs,
 }
 
-/// The panel's fields while it is open: the summary and the subscription that
-/// reports what is typed, and the handoff side's fields.
 pub(super) struct Editors {
     summary: Entity<TextareaState>,
     _subscription: Subscription,
-    /// The handoff side's outcome and preview fields.
     pub(super) handoff: HandoffPane,
 }
 
-/// What the panel is for right now: the form the reviewer writes, or the
-/// receipt of the review the forge accepted. Asked once, before anything that
-/// decides what the panel is, so a delayed verdict, tick, summary or history
-/// settlement cannot turn the receipt back into a form or the form into one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum FinishWorkflow {
-    /// The form: a verdict, summary and ticks may change.
     Composing,
-    /// The receipt: this review is finished. Only Done, Start another review
-    /// and the publication history act on it.
     Sent(Box<SentReview>),
-    /// Exercise delayed intents without a live forge. Receipt rendering and
-    /// history use an accepted review in the submission integration tests.
     #[cfg(test)]
     HeldReceipt,
 }
 
 impl FinishWorkflow {
-    /// Whether the reviewer is writing this review.
     pub(super) fn is_composing(&self) -> bool {
         matches!(self, Self::Composing)
     }
 
-    /// The review the forge accepted, while its receipt is shown.
     pub(super) fn sent(&self) -> Option<&SentReview> {
         match self {
             Self::Composing => None,
@@ -191,96 +111,59 @@ impl FinishWorkflow {
     }
 }
 
-/// The Finish review panel: what it keeps between frames, and between being
-/// closed and opened again on the same review.
 pub(super) struct FinishPanel {
-    /// The editors, while the panel is open.
     pub(super) open: Option<Editors>,
     destination: FinishDestination,
-    /// The reviewer's explicit choice. Nothing is chosen until they choose.
     verdict: Option<Verdict>,
-    /// Why the last attempt did not start, in words.
     problem: Option<String>,
-    /// What the panel is for: its form, or the receipt of the review the forge
-    /// last accepted from this window. This is the one value asked before a
-    /// verdict, summary, tick or settlement changes anything.
     workflow: FinishWorkflow,
-    /// The scrolling body of the panel, so a command can bring the history
-    /// section into view.
     scroll: ScrollHandle,
-    /// Set by the command that shows the history: the next draw scrolls the
-    /// panel to that section once.
     show_history: Cell<bool>,
-    /// Why the accepted review could not be written down, when it could not.
     record_problem: Option<String>,
-    /// Counts the changes of the summary, so only the last one's pause counts.
     typing: u64,
-    /// Whether the summary changed in the last [`SUMMARY_PAUSE`].
     typing_pending: bool,
-    /// Whether the prepared request is shown as the provider will receive it.
     raw_open: bool,
     /// Set when a request was not accepted or got no answer: what the attempt
     /// left in the history changes what is ticked, and the request is not
     /// prepared again, and the outcome not hidden, until the reviewer decides
     /// something.
     hold: bool,
-    /// Keyboard ownership of the panel.
     focus: FocusHandle,
     pub(super) inputs: FinishInputs,
     intents: FinishIntents,
-    /// What the handoff side keeps: the last copy or save's words and the
-    /// outcome's typing pause.
     pub(super) handoff: HandoffSide,
 }
 
-/// One finding as the panel lists it.
 pub(super) struct Row {
     pub(super) id: FindingId,
     pub(super) place: String,
     pub(super) text: String,
     pub(super) ticked: bool,
-    /// What the reviewer must read before this one goes: it is on GitHub
-    /// already and was put back in on purpose.
     pub(super) warning: Option<String>,
-    /// The forge has this finding already and it is not in the review: it is
-    /// put in only by "Send again…", whose words are these.
     pub(super) again: Option<String>,
 }
 
-/// The findings, grouped by how GitHub receives them.
 #[derive(Default)]
 pub(super) struct Groups {
     pub(super) lines: Vec<Row>,
     pub(super) body: Vec<Row>,
-    /// Findings GitHub already has, each saying when it was sent.
     pub(super) already: Vec<Row>,
-    /// Findings carried by an attempt that may have reached GitHub.
     pub(super) not_confirmed: Vec<(Row, String)>,
     pub(super) cannot: Vec<(Row, String)>,
 }
 
-/// Where a submission stands in the panel.
 #[derive(Default)]
 pub(super) enum Stage {
-    /// No account is connected: nothing can be prepared.
     NoAccount,
-    /// Nothing has been asked of the provider yet.
     #[default]
     Idle,
-    /// Reading where the pull request is, or preparing the request.
     Working(&'static str),
-    /// The confirmed request is on its way.
     Sending(&'static str),
-    /// The request is prepared. `current` is whether it is still what the
-    /// reviewer has decided.
     Ready {
         prepared: Box<PreparedSubmission>,
         current: bool,
     },
-    /// The pull request moved, preparing failed, or the forge did not accept or
-    /// did not answer.
     Outcome(String),
-    /// The forge accepted the review.
     Accepted(Box<SentReview>),
 }
 
@@ -292,7 +175,6 @@ pub(super) fn side_words(side: Side) -> &'static str {
 }
 
 impl FinishPanel {
-    /// A closed panel that reports through `intents`.
     pub(super) fn new(intents: FinishIntents, cx: &mut Context<Self>) -> Self {
         Self {
             open: None,
@@ -314,12 +196,10 @@ impl FinishPanel {
         }
     }
 
-    /// What the panel draws next, from the window.
     pub(super) fn set_inputs(&mut self, inputs: FinishInputs) {
         self.inputs = inputs;
     }
 
-    /// Whether the panel is open.
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -341,7 +221,6 @@ impl FinishPanel {
         self.workflow = FinishWorkflow::HeldReceipt;
     }
 
-    /// What the panel is for right now.
     pub(super) fn workflow(&self) -> &FinishWorkflow {
         &self.workflow
     }
@@ -354,20 +233,15 @@ impl FinishPanel {
         self.hold
     }
 
-    /// Keyboard ownership of the panel.
     pub(super) fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
 
-    /// The summary field, while the panel is open.
     pub(super) fn summary(&self) -> Option<&Entity<TextareaState>> {
         self.open.as_ref().map(|open| &open.summary)
     }
 
-    /// The panel opens: at its top, with nothing said, on `destination`. The
-    /// verdict kept with the draft (`kept`) comes back when none is chosen.
     pub(super) fn reset(&mut self, destination: FinishDestination, kept: Option<Verdict>) {
-        // A panel opens at its top, wherever it was scrolled to when it closed.
         self.scroll.set_offset(gpui_kit::point(
             gpui_kit::Pixels::ZERO,
             gpui_kit::Pixels::ZERO,
@@ -386,8 +260,6 @@ impl FinishPanel {
         }
     }
 
-    /// Make the panel's editors: the summary, holding `summary`, and the
-    /// handoff side's fields, the outcome holding `outcome`.
     pub(super) fn open(
         &mut self,
         summary: String,
@@ -400,8 +272,6 @@ impl FinishPanel {
                 .placeholder("Summary of your review (optional)")
                 .default_value(summary)
         });
-        // Reported from outside the panel's update, so the window can keep the
-        // text and then tell the panel whether it could.
         let intents = self.intents.clone();
         let subscription =
             window.subscribe(&input, cx, move |input, event: &InputEvent, window, cx| {
@@ -418,7 +288,6 @@ impl FinishPanel {
         });
     }
 
-    /// The panel closes. The summary, the verdict and the ticks stay.
     pub(super) fn close(&mut self) {
         self.open = None;
         self.typing_pending = false;
@@ -426,25 +295,19 @@ impl FinishPanel {
         self.inputs = FinishInputs::default();
     }
 
-    /// Change the side shown.
     pub(super) fn set_destination(&mut self, destination: FinishDestination) {
         self.destination = destination;
     }
 
-    /// Scroll to the history section in the next draw.
     pub(super) fn show_history(&self) {
         self.show_history.set(true);
     }
 
-    /// What is ticked changed: what was prepared is no longer it. The workflow
-    /// is untouched: only accepting a review or starting another changes it.
     pub(super) fn selection_changed(&mut self) {
         self.raw_open = false;
         self.hold = false;
     }
 
-    /// Choose `verdict`, unless the provider refuses it (`refusal`, in words).
-    /// Returns the verdict the window keeps with the draft.
     pub(super) fn choose_verdict(
         &mut self,
         verdict: Verdict,
@@ -464,9 +327,6 @@ impl FinishPanel {
         Some(verdict)
     }
 
-    /// The summary changed, and the window could keep it (`kept`) or not: the
-    /// request is prepared again once the reviewer pauses, and until then it
-    /// is out of date.
     pub(super) fn summary_changed(&mut self, kept: bool, cx: &mut Context<Self>) {
         if !kept {
             self.problem = Some("This summary is too long to keep or send.".to_owned());
@@ -490,34 +350,27 @@ impl FinishPanel {
         cx.notify();
     }
 
-    /// Say why the last attempt did not start, or nothing.
     pub(super) fn set_problem(&mut self, problem: Option<String>) {
         self.problem = problem;
     }
 
-    /// The request is prepared again by hand.
     pub(super) fn prepare_again(&mut self) {
         self.typing_pending = false;
         self.hold = false;
     }
 
-    /// The forge accepted `sent`.
     pub(super) fn accept(&mut self, sent: SentReview) {
         self.verdict = None;
         self.problem = None;
         self.typing_pending = false;
         self.raw_open = false;
         self.workflow = FinishWorkflow::Sent(Box::new(sent));
-        // The receipt heads the finished panel: show it, wherever the reviewer
-        // had scrolled to while they decided.
         self.scroll.set_offset(gpui_kit::point(
             gpui_kit::Pixels::ZERO,
             gpui_kit::Pixels::ZERO,
         ));
     }
 
-    /// Another review is started after this one was sent: the finished state is
-    /// cleared, and nothing is chosen for the reviewer, who decides afresh.
     pub(super) fn start_another(&mut self) {
         self.workflow = FinishWorkflow::Composing;
         self.record_problem = None;
@@ -532,24 +385,18 @@ impl FinishPanel {
         ));
     }
 
-    /// The forge did not accept the request or did not answer.
     pub(super) fn hold_outcome(&mut self) {
         self.hold = true;
     }
 
-    /// The reviewer settled a record: what is prepared no longer matches what
-    /// is decided. The workflow is untouched: an older record being settled
-    /// cannot turn an active receipt back into a form.
     pub(super) fn settled(&mut self) {
         self.hold = false;
     }
 
-    /// Why the accepted review could not be written down.
     pub(super) fn set_record_problem(&mut self, words: String) {
         self.record_problem = Some(words);
     }
 
-    /// A handler that reports `event` from outside the panel's update.
     pub(super) fn on<E: ?Sized + 'static, F: Fn() -> FinishEvent + 'static>(
         &self,
         event: F,
@@ -558,13 +405,11 @@ impl FinishPanel {
         move |_: &E, window: &mut Window, cx: &mut App| intents(event(), window, cx)
     }
 
-    /// What the history section calls when the reviewer settles a record.
     fn settle_handler(&self) -> SettleHandler {
         let intents = self.intents.clone();
         Rc::new(move |settle, window, cx| intents(FinishEvent::Settle(settle), window, cx))
     }
 
-    /// The panel, or nothing while it is closed.
     pub(super) fn render_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.open.as_ref()?;
         let destination = self.destination;
@@ -575,10 +420,6 @@ impl FinishPanel {
         };
         let provider = self.inputs.provider_title.clone();
         let github_unavailable = self.inputs.github_unavailable.clone();
-        // What the panel is now: a review the forge accepted says so where its
-        // name was, so a finished review never reads as a form waiting to be
-        // filled in. A local review with nothing left to hand off says the
-        // same: its coverage is what finishes it.
         let accepted = match (destination, &self.inputs.stage) {
             (FinishDestination::GitHub, Stage::Accepted(sent)) => Some(sent.as_ref()),
             _ => None,
@@ -595,15 +436,9 @@ impl FinishPanel {
         } else {
             "Close; the verdict, the summary and the ticks are kept"
         };
-        // A local review with nothing to hand off has one destination and
-        // nothing to send: a disabled provider tab and advice to hand findings
-        // to an agent would only point at a handoff there is nothing to make.
         let destinations = !(destination == FinishDestination::Handoff
             && self.inputs.handoff.local
             && self.inputs.handoff.nothing_to_hand_off());
-        // A destination is named by its words and says for itself whether it
-        // is the chosen one; one that cannot be chosen is disabled, and its
-        // description points at the reason shown under the switch.
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
             let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
             proofread_ui_reader::chosen::option(
@@ -764,10 +599,6 @@ impl FinishPanel {
         )
     }
 
-    /// The GitHub side of the panel: its body, top to bottom, and its foot.
-    ///
-    /// What the reviewer must act on comes first, so it is never below the fold
-    /// of a small window; the findings come last.
     fn finish_github(
         &self,
         panel: &Editors,
@@ -790,9 +621,6 @@ impl FinishPanel {
             _ => None,
         };
         let head = inputs.head.clone();
-        // The review the forge accepted: the panel is then a finished state, not
-        // a form. The verdict and the summary are cleared when it is accepted,
-        // so the form would otherwise read as input that was lost.
         let accepted = match stage {
             Stage::Accepted(sent) => Some(sent.as_ref()),
             _ => None,
@@ -826,10 +654,6 @@ impl FinishPanel {
         };
         let mut body: Vec<AnyElement> = Vec::new();
 
-        // Which account the review is posted as, and which head it is attached
-        // to: before it is sent, it says what will happen, never that it has.
-        // Once it is sent, the exact head is the publication history's and this
-        // line would only repeat it.
         if accepted.is_none() {
             let account = match &stage {
                 Stage::Ready { prepared, .. } => prepared.account().map(str::to_owned),
@@ -853,9 +677,6 @@ impl FinishPanel {
                 .into_any_element(),
             );
         }
-        // What the forge accepted, where the reviewer's eyes are. It is short on
-        // purpose: the record of exactly what was sent is the publication
-        // history's, below, and a receipt that repeated it would bury it.
         if accepted.is_some() {
             let words = accepted_receipt();
             body.push(
@@ -902,8 +723,6 @@ impl FinishPanel {
         if let Some(problem) = &state.problem {
             body.push(note("proofread-finish-problem", problem.clone(), true).into_any_element());
         }
-        // An earlier attempt that may have reached GitHub is said before
-        // anything else is sent: the reviewer checks the pull request first.
         let uncertain = &inputs.uncertain;
         if !uncertain.is_empty() {
             let attempts: Vec<String> = uncertain
@@ -942,12 +761,7 @@ impl FinishPanel {
             );
         }
 
-        // The verdict and the summary: what the reviewer decides before the
-        // review is sent. A review the forge accepted has neither: its verdict
-        // and summary were cleared, and an empty form would read as input lost.
         if accepted.is_none() {
-            // The verdict: three explicit choices, none preselected. A verdict the
-            // provider did not declare is shown and unavailable, never hidden.
             let choices = Verdict::ALL.map(|choice| {
                 let chosen = verdict == Some(choice);
                 let available = supported.contains(&choice);
@@ -1050,7 +864,6 @@ impl FinishPanel {
                 );
             }
 
-            // The summary.
             body.push(
                 div()
                     .flex()
@@ -1069,8 +882,6 @@ impl FinishPanel {
                     )
                     .into_any_element(),
             );
-            // A summary has no use for a tab character, so Tab and Shift+Tab leave
-            // the field for the next and the previous control, as in any form.
             body.push(
                 div()
                     .capture_action(|_: &IndentInline, window, cx| {
@@ -1091,12 +902,8 @@ impl FinishPanel {
             );
         }
 
-        // The findings, in full, as GitHub receives them.
         let groups = &inputs.groups;
         let ticked = |rows: &[Row]| rows.iter().filter(|row| row.ticked).count();
-        // The findings and their ticks are the next review's: a review the forge
-        // accepted cannot be changed, only started again. What was sent is in the
-        // publication history below, exactly as it was.
         if accepted.is_none() {
             let heading = |id: &'static str, words: &str, rows: &[Row]| {
                 let all = rows.len();
@@ -1164,8 +971,6 @@ impl FinishPanel {
                 }
             }
             if !groups.already.is_empty() {
-                // Every finding here is on the provider already; which of them were
-                // put back on purpose is said by the rows, not by a count.
                 let said = format!("Already on {provider_title} · {}", groups.already.len());
                 body.push(
                     div()
@@ -1229,7 +1034,6 @@ impl FinishPanel {
             }
         }
 
-        // The prepared request, exactly as it will be sent.
         if state.raw_open
             && let Some(prepared) = prepared_current
         {
@@ -1260,7 +1064,6 @@ impl FinishPanel {
             );
         }
 
-        // What was sent before, below what is about to be sent.
         let history_at = body.len();
         body.push(finish_history(
             &HistoryView {
@@ -1275,13 +1078,9 @@ impl FinishPanel {
             state.scroll.scroll_to_item(history_at);
         }
 
-        // The foot: what the request is, why it cannot be sent, or what came of
-        // it, and the buttons.
         let blocker = &inputs.blocker;
         let mut foot = div().flex().flex_col().gap_2().min_w_0();
         foot = match &stage {
-            // What the forge accepted is said in the body, above the findings it
-            // made. The foot holds only the way out.
             Stage::Accepted(_) => foot,
             Stage::Outcome(words) => {
                 let paused = inputs.paused;
@@ -1325,9 +1124,6 @@ impl FinishPanel {
             foot = foot.child(note("proofread-finish-blocked", why.clone(), false));
         }
 
-        // A review the forge accepted ends the panel's work here. Done leaves;
-        // the review can be looked at; and a second review is started on
-        // purpose, never by choosing a verdict in an empty form.
         if let Some(sent) = accepted {
             let url = sent.url().and_then(web_address).map(str::to_owned);
             foot = foot.child(
@@ -1389,9 +1185,6 @@ impl FinishPanel {
             ),
         };
         let key = key_cap(&crate::SendReview, cx);
-        // The row wraps: the three controls and the send button's key are wider
-        // than a narrow panel, and a button cut off at the panel's edge cannot
-        // be read or pressed.
         foot = foot.child(
             div()
                 .flex()
@@ -1443,8 +1236,6 @@ impl FinishPanel {
         (body, foot.into_any_element())
     }
 
-    /// One finding: its tick, its place and its words in full, and when it
-    /// cannot be sent, the reason instead of a tick.
     fn finish_row(
         &self,
         row: &Row,
@@ -1544,8 +1335,6 @@ fn web_address(url: &str) -> Option<&str> {
     plain.then_some(url)
 }
 
-/// A verdict as a finished review states it: what happened, not what the
-/// reviewer chose. "Approve" is a choice; "Approved" is what was done.
 fn sent_verdict(sent: &SentReview) -> &'static str {
     match sent.verdict() {
         Verdict::Comment => "Commented",
@@ -1554,10 +1343,6 @@ fn sent_verdict(sent: &SentReview) -> &'static str {
     }
 }
 
-/// The panel's heading once the forge accepted the review: what was done and
-/// what it carried, so the finished state is read at a glance. A review with
-/// nothing attached says it was submitted; it never reads as a review that sent
-/// nothing.
 pub(super) fn sent_heading(sent: &SentReview) -> String {
     let comments = sent
         .findings()
@@ -1578,15 +1363,10 @@ pub(super) fn sent_heading(sent: &SentReview) -> String {
     format!("{} · {carried}", sent_verdict(sent))
 }
 
-/// What the panel says under a review the forge accepted: what the finished
-/// state means, and where the exact record of it is. The publication history
-/// holds what was sent, so the receipt does not repeat it.
 pub(super) fn accepted_receipt() -> &'static str {
     "Your private findings are kept. See the publication history for exactly what was sent."
 }
 
-/// The words that say the provider accepted the review, for a window that is
-/// not showing the panel.
 pub(super) fn accepted_words(sent: &SentReview, provider_title: &str) -> String {
     let comments = sent
         .findings()
@@ -1615,9 +1395,6 @@ pub(super) fn accepted_words(sent: &SentReview, provider_title: &str) -> String 
 mod tests {
     use super::web_address;
 
-    /// A provider supplies the address of the review it accepted, so only a
-    /// plain web address is offered as an action a platform opens: another
-    /// scheme stays receipt text and is never handed to a URI handler.
     #[test]
     fn only_a_web_address_is_offered_to_a_browser() {
         for good in [

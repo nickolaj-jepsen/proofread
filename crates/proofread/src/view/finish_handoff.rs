@@ -1,46 +1,3 @@
-//! Finish review: the agent handoff side of the panel.
-//!
-//! A handoff is a self-contained Markdown task. On this side of the panel the
-//! reviewer ticks the findings that belong in it (a selection apart from the
-//! GitHub one), says what outcome they want, and reads the document exactly as
-//! it will leave: what Copy puts on the clipboard and what Save writes is the
-//! text in the preview, byte for byte, because all three are the one document
-//! the handoff format returned.
-//!
-//! A local review whose draft has no findings has nothing to hand off: the
-//! panel there is a receipt instead, saying how much of the review is marked
-//! reviewed and whether that finishes it (only when the whole review is
-//! covered, every file is reviewed, and nothing is still being written or kept
-//! with Esc), with Done and the way back to the repository. It never asks for a
-//! finding to tick that does not exist.
-//!
-//! Nothing here launches an agent, opens a terminal, or contacts a service, and
-//! nothing records a claim that the handoff was received: after a copy or a save
-//! the panel says only what happened. The findings, their ticks, the outcome and
-//! the publication history are exactly as they were, so the reviewer may copy
-//! again or hand the same findings to someone else.
-//!
-//! The document is prepared by a handoff format a plugin contributes (the
-//! bundled Markdown formatter). The window asks the host with the ticked
-//! findings and the review's identity only (`finish_handoff_window.rs`). It is
-//! asked again when a tick, the outcome (after a pause in typing, like the
-//! GitHub summary), the format or the review changes, and an answer for a
-//! request that is no longer the one the panel describes is never previewed,
-//! copied or saved.
-//!
-//! This is the handoff half of the [`FinishPanel`] entity: [`HandoffSide`] is
-//! what the panel keeps (what the last copy or save said, the outcome's typing
-//! pause, the text in the preview), [`HandoffInputs`] is what the window pushes
-//! for the side to draw (the format, the findings and their ticks, the document
-//! the host prepared), and the `impl FinishPanel` here draws the side and runs
-//! Copy and Save on the text it was pushed. What the reviewer asks for that
-//! changes the window's state (a tick, the outcome, the next format) is reported
-//! as a [`FinishEvent`].
-//!
-//! What survives a restart is what the draft keeps: the ticks the reviewer left
-//! out and the requested outcome. The chosen format, the side of the panel and
-//! what the last copy or save said do not.
-
 use crate::words::plural;
 use proofread_ui_reader::coverage::Progress;
 use std::path::{Path, PathBuf};
@@ -64,11 +21,8 @@ use super::finish_panel::{
     FinishDestination, FinishEvent, FinishIntents, FinishPanel, SUMMARY_PAUSE,
 };
 
-/// The review a handoff describes: its repository and its exact revisions.
 pub(super) type Subject = (HandoffRepository, HandoffRevisions);
 
-/// The handoff side's two text fields: the outcome the reviewer types and the
-/// read-only preview of the document.
 pub(super) struct HandoffPane {
     outcome: Entity<TextareaState>,
     preview: Entity<TextareaState>,
@@ -76,9 +30,9 @@ pub(super) struct HandoffPane {
 }
 
 impl HandoffPane {
-    /// The two fields, the outcome holding `outcome`. What is typed is reported
-    /// as [`FinishEvent::HandoffOutcome`] from outside the panel's update, so the
-    /// window can keep the text and then tell the panel whether it could.
+    /// What is typed is reported as [`FinishEvent::HandoffOutcome`] from outside
+    /// the panel's update, so the window can keep the text and then tell the
+    /// panel whether it could.
     pub(super) fn new(
         outcome: String,
         intents: &FinishIntents,
@@ -110,31 +64,22 @@ impl HandoffPane {
     }
 }
 
-/// What the last Copy or Save said.
 struct Note {
     text: String,
     alert: bool,
-    /// The platform's own words for what went wrong, kept off the main line:
-    /// shown smaller beneath it and as a tooltip.
     detail: Option<String>,
 }
 
-/// What the panel keeps of the handoff side.
 #[derive(Default)]
 pub(super) struct HandoffSide {
-    /// Whether a save is waiting on the platform's prompt or on the write.
     saving: bool,
     note: Option<Note>,
-    /// The text the preview field holds now.
     previewed: String,
-    /// Counts the changes of the outcome, so only the last one's pause counts.
     typing: u64,
-    /// Whether the outcome changed in the last [`SUMMARY_PAUSE`].
     typing_pending: bool,
 }
 
 impl HandoffSide {
-    /// The panel opens: nothing said, nothing previewed.
     pub(super) fn reset(&mut self) {
         self.note = None;
         self.saving = false;
@@ -143,70 +88,38 @@ impl HandoffSide {
     }
 }
 
-/// One finding as the handoff side lists it.
 pub(super) struct HandoffRow {
     pub(super) id: FindingId,
     pub(super) place: String,
     pub(super) text: String,
     pub(super) ticked: bool,
-    /// What the reviewer should know before ticking it for a handoff.
     pub(super) notes: Vec<String>,
 }
 
-/// What the handoff side draws and decides on that the window holds, pushed
-/// while that side is shown.
 #[derive(Default)]
 pub(super) struct HandoffInputs {
-    /// How many handoff formats plugins offer.
     pub(super) formats: usize,
-    /// The format the handoff is asked of.
     pub(super) format: Option<HandoffFormat>,
-    /// The review the handoff describes, once it has been read.
     pub(super) subject: Option<Subject>,
-    /// What a newer announced revision says, when one was.
     pub(super) behind: Option<String>,
-    /// The draft's findings, with their ticks for the handoff.
     pub(super) rows: Vec<HandoffRow>,
-    /// How many findings are ticked for the handoff.
     pub(super) selected: usize,
-    /// The document that answers what the panel describes now, and only that.
     pub(super) document: Option<HandoffDocument>,
-    /// Why the format failed, when it did.
     pub(super) failure: Option<String>,
-    /// Why no request can be made from what is decided, when none can.
     pub(super) unprepared: Option<String>,
-    /// Whether a finding or a reply is open in its editor.
     pub(super) writing_open: bool,
-    /// Whether the draft holds words that are not a finding yet: a draft kept
-    /// with Esc, or one a reload found. A review with one of those is not
-    /// finished, whatever its coverage.
     pub(super) unsaved_draft: bool,
-    /// Whether the review on screen is a local branch comparison: its coverage
-    /// is what finishes it, and nothing is sent anywhere from it.
     pub(super) local: bool,
-    /// Whether only what is new since the reviewer's last review is shown, so
-    /// its coverage finishes that part of the review and not the whole branch.
     pub(super) narrowed: bool,
-    /// How much of the review on screen is marked reviewed, when coverage is
-    /// shown.
     pub(super) covered: Option<Progress>,
-    /// Whether the repository the review was opened from can be returned to.
     pub(super) back_to_repository: bool,
 }
 
 impl HandoffInputs {
-    /// Whether there is nothing at all to hand off: no finding is in the draft,
-    /// so neither Copy nor Save has anything to carry, and asking for a finding
-    /// to tick would be asking for one that does not exist.
     pub(super) fn nothing_to_hand_off(&self) -> bool {
         self.rows.is_empty()
     }
 
-    /// Whether the local review on screen is finished, and that can be said
-    /// without claims coverage does not support: the whole review is covered
-    /// (not only what is new since last time), every file is marked reviewed,
-    /// no covered file has changed since it was marked, and the draft holds
-    /// nothing still being written or kept for later.
     pub(super) fn finished(&self) -> bool {
         self.local
             && self.nothing_to_hand_off()
@@ -219,17 +132,13 @@ impl HandoffInputs {
     }
 }
 
-/// Why Copy and Save are not available, and how to say it.
 struct Block {
     id: &'static str,
     words: String,
     alert: bool,
-    /// Something is being prepared: the words come with the indicator.
     busy: bool,
 }
 
-/// What the reviewer is told when the platform has no save prompt to show. The
-/// platform's own error is kept as detail, not as the sentence.
 fn prompt_unavailable(error: &str) -> Note {
     Note {
         text: "Saving needs your desktop's file chooser, and it could not be opened here. \
@@ -240,9 +149,8 @@ fn prompt_unavailable(error: &str) -> Note {
     }
 }
 
-/// Where the platform's save prompt starts: the reviewer's home directory, or
-/// the temporary directory when there is none. The review's own repository is
-/// never proposed, so a saved handoff does not appear as a change in it.
+/// The review's own repository is never proposed, so a saved handoff does not
+/// appear as a change in it.
 fn save_directory() -> PathBuf {
     ["HOME", "USERPROFILE"]
         .into_iter()
@@ -252,11 +160,6 @@ fn save_directory() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-/// Write `text` to `path` as UTF-8, atomically: a temporary file beside it is
-/// written and flushed, then renamed over the destination, so a failure leaves
-/// whatever was there untouched. The platform's save prompt has already asked
-/// the reviewer about replacing an existing file; nothing here replaces one the
-/// prompt did not offer.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let parent = path
@@ -287,32 +190,26 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl FinishPanel {
-    /// Whether the panel is open on the handoff side.
     fn handoff_side_open(&self) -> bool {
         self.is_open() && self.destination() == FinishDestination::Handoff
     }
 
-    /// Say nothing about the last copy or save.
     pub(super) fn clear_handoff_note(&mut self) {
         self.handoff.note = None;
     }
 
-    /// Whether the outcome changed in the last [`SUMMARY_PAUSE`].
     pub(super) fn handoff_typing_pending(&self) -> bool {
         self.handoff.typing_pending
     }
 
-    /// The text the preview field holds now.
     pub(super) fn handoff_previewed(&self) -> &str {
         &self.handoff.previewed
     }
 
-    /// The side is left or the panel closes: the outcome's pause is over.
     pub(super) fn release_handoff_side(&mut self) {
         self.handoff.typing_pending = false;
     }
 
-    /// Show `text` in the preview.
     pub(super) fn show_preview(
         &mut self,
         text: String,
@@ -327,9 +224,6 @@ impl FinishPanel {
         self.handoff.previewed = text;
     }
 
-    /// The outcome changed, and the window could keep it (`kept`) or not: the
-    /// document is prepared again once the reviewer pauses, and until then it
-    /// is out of date.
     pub(super) fn outcome_changed(&mut self, kept: bool, cx: &mut Context<Self>) {
         self.handoff.note = if !kept {
             Some(Note {
@@ -357,7 +251,6 @@ impl FinishPanel {
         cx.notify();
     }
 
-    /// Put exactly the previewed text on the clipboard, and say whether it was.
     pub(super) fn copy_handoff(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.handoff_side_open() {
             return false;
@@ -386,7 +279,6 @@ impl FinishPanel {
         true
     }
 
-    /// Ask where to save exactly the previewed text, and write it there.
     pub(super) fn save_handoff(&mut self, cx: &mut Context<Self>) {
         if !self.handoff_side_open() || self.handoff.saving {
             return;
@@ -433,7 +325,6 @@ impl FinishPanel {
                     })
                 }
                 Ok(Err(error)) => Some(prompt_unavailable(&error.to_string())),
-                // Cancelled, or the prompt went away: nothing happened.
                 Ok(Ok(None)) | Err(_) => Some(Note {
                     text: "Save cancelled. Nothing was written.".to_owned(),
                     alert: false,
@@ -450,12 +341,10 @@ impl FinishPanel {
         .detach();
     }
 
-    /// The words for a handoff that is not there although nothing says why.
     fn handoff_unprepared() -> String {
         "The handoff is still being prepared.".to_owned()
     }
 
-    /// Why Copy and Save are not available now, or `None` when they are.
     fn handoff_block(&self, cx: &App) -> Option<Block> {
         let inputs = &self.inputs.handoff;
         if inputs.formats == 0 {
@@ -523,10 +412,6 @@ impl FinishPanel {
         None
     }
 
-    /// The handoff side of a local review whose draft has no findings: how much
-    /// of the review is marked reviewed, whether that finishes it, and the way
-    /// out. Nothing can be copied or saved, so neither is offered, and nothing
-    /// asks for a finding to tick.
     fn finish_without_findings(&self) -> (Vec<AnyElement>, AnyElement) {
         let inputs = &self.inputs.handoff;
         let words = self.nothing_to_hand_off_words();
@@ -582,12 +467,6 @@ impl FinishPanel {
         (body, foot)
     }
 
-    /// What a local review with nothing to hand off has to say for itself, in a
-    /// line or two. It claims no more than coverage supports: a review is called
-    /// finished only when the whole review is covered and every file is reviewed,
-    /// and never when the panel shows only what is new since last time, while a
-    /// finding is still being written, or while words kept with Esc are waiting
-    /// to become one. Without coverage it claims nothing.
     fn nothing_to_hand_off_words(&self) -> String {
         let inputs = &self.inputs.handoff;
         let marks = match &inputs.covered {
@@ -621,7 +500,6 @@ impl FinishPanel {
         }
     }
 
-    /// The handoff's side of the panel: its body, top to bottom, and its foot.
     pub(super) fn finish_handoff(
         &self,
         pane: &HandoffPane,
@@ -629,9 +507,6 @@ impl FinishPanel {
     ) -> (Vec<AnyElement>, AnyElement) {
         let theme = cx.theme().clone();
         let inputs = &self.inputs.handoff;
-        // A local review with nothing to hand off has no handoff to prepare:
-        // the panel says how far the review got and how to leave it, rather
-        // than offering Copy and Save for a document that cannot exist.
         if inputs.local && inputs.nothing_to_hand_off() {
             return self.finish_without_findings();
         }
@@ -668,7 +543,6 @@ impl FinishPanel {
         };
         let mut body: Vec<AnyElement> = Vec::new();
 
-        // The format, which is a plugin's, inspectable but not required reading.
         let format_words = match &format {
             Some(format) => format!(
                 "Format: {} ({}, from the plugin {})",
@@ -708,7 +582,6 @@ impl FinishPanel {
                 .into_any_element(),
         );
 
-        // The review it describes: exactly the revisions being read.
         if let Some((repository, revisions)) = &inputs.subject {
             let what = match repository {
                 HandoffRepository::PullRequest {
@@ -750,8 +623,6 @@ impl FinishPanel {
             );
         }
 
-        // The requested outcome, kept with the draft. A handoff has no use for
-        // a tab character either, so Tab leaves the field.
         body.push(
             div()
                 .text_base()
@@ -778,7 +649,6 @@ impl FinishPanel {
                 .into_any_element(),
         );
 
-        // The findings, in full, with a tick each.
         let count_words = if inputs.rows.is_empty() {
             "There are no findings to hand off. Write one on a line, a file or the whole \
              comparison."
@@ -802,8 +672,6 @@ impl FinishPanel {
             body.push(self.handoff_row(row, cx));
         }
 
-        // The preview: the document as raw text, which is what is copied and
-        // saved.
         let document = inputs.document.clone();
         let preview_label = match &document {
             Some(document) => format!(
@@ -845,8 +713,6 @@ impl FinishPanel {
                 .into_any_element(),
         );
 
-        // The foot: why nothing can be copied yet, or what the last attempt
-        // said, and the buttons.
         let block = self.handoff_block(cx);
         let ready = block.is_none();
         let mut foot = div().flex().flex_col().gap_2().min_w_0();
@@ -926,8 +792,6 @@ impl FinishPanel {
         (body, foot)
     }
 
-    /// One finding: its tick, its place and its words in full, and anything the
-    /// reviewer should know before ticking it for a handoff.
     fn handoff_row(&self, row: &HandoffRow, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id: FindingId = row.id.clone();
@@ -997,8 +861,6 @@ impl FinishPanel {
 mod tests {
     use super::*;
 
-    /// A missing save prompt is one plain sentence that says what still works;
-    /// the platform's raw error is detail, never the main line.
     #[test]
     fn a_missing_save_prompt_is_said_plainly_with_the_raw_error_as_detail() {
         let raw = "ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown";

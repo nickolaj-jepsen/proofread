@@ -1,13 +1,3 @@
-//! Findings in the workspace: which draft is open, how a finding is worded for
-//! a reader, and where each one stands.
-//!
-//! The draft belongs to one reviewer and one review. Nothing here makes a
-//! request, submits anything, or marks a file read: writing a finding is not a
-//! verdict and not coverage. A finding is never called an issue or a bug,
-//! because it may be a question, a note, or praise as well as a defect. The
-//! card that shows one, and the words it is told in, are in
-//! [`proofread_ui_findings`].
-
 use std::rc::Rc;
 
 use proofread_comparison::Side;
@@ -26,7 +16,6 @@ use proofread_review_store::DraftStore;
 use proofread_ui_findings::finding_card::{Stand, Stands};
 use proofread_ui_findings::words::side_word;
 
-/// Which plugin run is contributing findings, and when.
 pub(crate) struct Contributor {
     pub(crate) plugin: String,
     pub(crate) title: String,
@@ -34,38 +23,21 @@ pub(crate) struct Contributor {
     pub(crate) at: u64,
 }
 
-/// What a plugin's findings became in the draft.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Contributed {
-    /// Findings written to the draft.
     pub(crate) added: usize,
-    /// Findings the plugin contributed before, whose words and place it changed
-    /// because the reviewer had not touched them.
     pub(crate) updated: usize,
-    /// Findings the plugin withdrew, which the reviewer had not touched.
     pub(crate) withdrawn: usize,
-    /// Findings the plugin had already contributed here and offered again
-    /// unchanged, left as they are.
     pub(crate) kept: usize,
-    /// Findings whose update or withdrawal was not applied because the reviewer
-    /// had changed, removed or sent them.
     pub(crate) left: usize,
-    /// Findings not written because the draft holds as many as it can.
     pub(crate) full: usize,
-    /// Findings the draft refused for another reason.
     pub(crate) refused: usize,
-    /// Items refused by the application (a withdrawal of a key the plugin never
-    /// contributed, too many revisions in one run), with the first reasons.
     pub(crate) refused_items: Vec<String>,
-    /// What was done, one by one, within [`MAX_RUN_EFFECTS`].
     pub(crate) effects: Vec<RunEffect>,
-    /// How many effects past the bound were not itemized.
     pub(crate) omitted: usize,
 }
 
 impl Contributed {
-    /// Itemize an effect, or count it when the record is full.
-    ///
     /// An update or a withdrawal is always itemized (a run makes at most
     /// [`MAX_RUN_REVISIONS`]): it carries what the finding was, which an undo
     /// cannot do without.
@@ -86,28 +58,21 @@ impl Contributed {
     }
 }
 
-/// How an undo is to be recorded on the run, once its finding steps are done.
 pub(crate) struct Finish {
     pub(crate) number: u64,
     pub(crate) at: u64,
-    /// What the undo already did elsewhere (coverage), to be recorded with it.
     pub(crate) done_before: Vec<String>,
     pub(crate) kept: Vec<String>,
-    /// What could not be done elsewhere. A run with any of it is not recorded
-    /// as undone, so it can be undone again.
     pub(crate) not_done: Vec<String>,
 }
 
-/// What the finding steps of an undo did.
 #[derive(Debug, Default)]
 pub(crate) struct UndoApplied {
     pub(crate) done: Vec<String>,
     pub(crate) failed: Vec<String>,
-    /// The run was recorded as undone.
     pub(crate) finished: bool,
 }
 
-/// A step's line, said as done.
 pub(crate) fn past(line: &str) -> String {
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
     let first = match first {
@@ -134,16 +99,10 @@ fn bounded_lines(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// What the reviewer has done to a finding since a plugin contributed it. Any
-/// of it makes the finding theirs to keep: a run does not overwrite it, and an
-/// undo does not take it away.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
-    /// The reviewer changed its words.
     pub(crate) edited: bool,
-    /// A confirmed publication carries it.
     pub(crate) sent: bool,
-    /// An attempt that may have carried it is not confirmed.
     pub(crate) unconfirmed: bool,
 }
 
@@ -161,41 +120,27 @@ fn clip(text: &str) -> String {
     clipped
 }
 
-/// One change an undo makes to the draft, as plain data: the run that planned
-/// it is not named here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DraftUndo {
-    /// Remove a finding.
     RemoveFinding(FindingId),
-    /// Put a finding that was updated back as it was.
     RestoreRevised(Box<Finding>),
-    /// Put a finding that was withdrawn back as it was.
     PutBack(Box<Finding>),
 }
 
-/// A composer can retry a device failure without adding the finding twice.
 #[derive(Debug)]
 pub(crate) enum SaveFindingError {
     Invalid(DraftError),
     NotSaved,
 }
 
-/// The draft the workspace has open, and what the reviewer last learned about
-/// keeping it.
 #[derive(Default)]
 pub(crate) struct Findings {
     store: Option<DraftStore>,
     scope: Option<ReviewScope>,
     draft: Option<ReviewDraft>,
     notice: Option<String>,
-    /// What this device sent from the open review, apart from the originals.
     ledger: Ledger,
-    /// The words of findings an update took out of the forge selection because
-    /// their line was not found in the new review, until the reviewer has seen
-    /// or changed the selection.
     released_by_update: Vec<String>,
-    /// Whether words kept for a composer changed in memory since the draft was
-    /// last written to this device.
     unsaved_changed: bool,
 }
 
@@ -208,23 +153,18 @@ impl Findings {
         }
     }
 
-    /// Where this device keeps the drafts, when it keeps any.
     pub(crate) fn store(&self) -> Option<DraftStore> {
         self.store.clone()
     }
 
-    /// What an update took out of the forge selection, in the findings' own
-    /// words, until the reviewer has seen or changed the selection.
     pub(crate) fn released_by_update(&self) -> &[String] {
         &self.released_by_update
     }
 
-    /// The reviewer has seen what the update took out of the selection.
     pub(crate) fn acknowledge_released(&mut self) {
         self.released_by_update.clear();
     }
 
-    /// What was sent from the open review.
     pub(crate) fn ledger(&self) -> &Ledger {
         &self.ledger
     }
@@ -233,8 +173,6 @@ impl Findings {
         &mut self.ledger
     }
 
-    /// Where each finding of the open draft stands, from what the history says.
-    /// `of_files` is whether the review is of uncommitted files.
     pub(crate) fn stands(&self, of_files: bool) -> Stands {
         let stands = self
             .draft
@@ -294,13 +232,10 @@ impl Findings {
         Rc::new(stands)
     }
 
-    /// How one finding stands: sent, edited since, or not confirmed.
     pub(crate) fn standing(&self, id: &FindingId) -> Standing {
         self.ledger.standing(id)
     }
 
-    /// Open the draft of the review `scope` names, or close the draft when no
-    /// review is shown. Returns whether the open draft changed.
     pub(crate) fn follow(&mut self, scope: Option<ReviewScope>) -> bool {
         let same = match (&self.scope, &scope) {
             (Some(open), Some(wanted)) => open.same_review(wanted),
@@ -330,9 +265,6 @@ impl Findings {
         self.scope.as_ref()
     }
 
-    /// The review whose draft is open, when one is. It is the whole identity a
-    /// drawn control asks in the name of: draft-local names (`finding-1`, a
-    /// path) are only unique within it.
     pub(crate) fn key(&self) -> Option<&ReviewKey> {
         self.scope.as_ref().map(|scope| &scope.key)
     }
@@ -353,7 +285,6 @@ impl Findings {
         self.notice = None;
     }
 
-    /// Write a new finding and keep the draft.
     #[cfg(test)]
     pub(crate) fn add(
         &mut self,
@@ -367,7 +298,6 @@ impl Findings {
         Ok(id)
     }
 
-    /// Replace a finding's words and keep the draft.
     #[cfg(test)]
     pub(crate) fn edit(&mut self, id: &FindingId, text: &str) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
@@ -376,14 +306,12 @@ impl Findings {
         Ok(())
     }
 
-    /// Remove a finding and keep the draft.
     pub(crate) fn remove(&mut self, id: &FindingId) -> Option<Finding> {
         let removed = self.draft.as_mut()?.remove(id)?;
         self.keep();
         Some(removed)
     }
 
-    /// Save new words as a finding and retire the paused copy at `place`.
     pub(crate) fn save_new(
         &mut self,
         place: &ComposerPlace,
@@ -394,7 +322,6 @@ impl Findings {
         self.save_composed(place, |draft| draft.add(text, against, target))
     }
 
-    /// Replace a finding's words and retire the paused edit.
     pub(crate) fn save_edit(
         &mut self,
         place: &ComposerPlace,
@@ -427,12 +354,10 @@ impl Findings {
         Ok(value)
     }
 
-    /// The words kept for `place`, which are not a finding.
     pub(crate) fn unsaved(&self, place: &ComposerPlace) -> Option<&str> {
         self.draft.as_ref()?.unsaved(place)
     }
 
-    /// Every place that holds words that are not a finding.
     pub(crate) fn unsaved_places(&self) -> Vec<ComposerPlace> {
         self.draft
             .iter()
@@ -441,9 +366,8 @@ impl Findings {
             .collect()
     }
 
-    /// Hold the words typed at `place` in memory. They reach this device when the
-    /// composer closes, when the window does, and when something else writes the
-    /// draft: a write for every keystroke would be a write for every letter.
+    /// Hold the words typed at `place` in memory: a write for every keystroke
+    /// would be a write for every letter.
     pub(crate) fn hold_unsaved(
         &mut self,
         place: ComposerPlace,
@@ -464,7 +388,6 @@ impl Findings {
         }
     }
 
-    /// Throw away the words kept for `place`, and write the draft.
     pub(crate) fn discard_unsaved(&mut self, place: &ComposerPlace) {
         if let Some(draft) = self.draft.as_mut() {
             draft.discard_unsaved(place);
@@ -473,9 +396,6 @@ impl Findings {
         }
     }
 
-    /// Write the draft to this device if words kept in memory have not reached
-    /// it. Returns whether they did: a write that failed leaves them pending,
-    /// so a caller that was about to replace the draft can stay and try again.
     pub(crate) fn flush_unsaved(&mut self) -> Result<(), ()> {
         if !self.unsaved_changed {
             return Ok(());
@@ -485,8 +405,6 @@ impl Findings {
         Ok(())
     }
 
-    /// What the forge already has, or may: the findings out of its selection by
-    /// default, from what the history says.
     pub(crate) fn held(&self) -> Delivered {
         let mut held = Delivered::none();
         for finding in self.draft.iter().flat_map(|draft| draft.findings()) {
@@ -501,23 +419,18 @@ impl Findings {
         held
     }
 
-    /// Where a finding stands in `destination`'s selection.
     pub(crate) fn inclusion(&self, destination: Destination, id: &FindingId) -> Option<Inclusion> {
         self.draft
             .as_ref()?
             .inclusion(destination, id, &self.held())
     }
 
-    /// The findings in `destination`'s selection, in the order they were
-    /// written.
     pub(crate) fn selected(&self, destination: Destination) -> Vec<&Finding> {
         self.draft
             .as_ref()
             .map_or_else(Vec::new, |draft| draft.selected(destination, &self.held()))
     }
 
-    /// Leave a finding out of `destination`'s selection, and keep the draft.
-    /// Neither the other destination's selection nor the finding changes.
     pub(crate) fn leave_out(
         &mut self,
         destination: Destination,
@@ -530,8 +443,6 @@ impl Findings {
         Ok(())
     }
 
-    /// Put a finding back into `destination`'s selection, and keep the draft.
-    /// A finding the forge already has is put in to be sent again.
     pub(crate) fn put_in(
         &mut self,
         destination: Destination,
@@ -545,16 +456,12 @@ impl Findings {
         Ok(())
     }
 
-    /// A Finish review panel is opened anew: findings handed off earlier start
-    /// unticked, whatever was ticked again in the last one.
     pub(crate) fn settle_hand_again(&mut self) {
         if let Some(draft) = self.draft.as_mut() {
             draft.settle_hand_again();
         }
     }
 
-    /// The handoff was copied: the findings it carried are handed off at `at`
-    /// (seconds since the epoch), out of the next handoff by default.
     pub(crate) fn mark_handed_off(&mut self, ids: &[FindingId], at: u64) {
         if let Some(draft) = self.draft.as_mut() {
             draft.mark_handed_off(ids, at);
@@ -562,7 +469,6 @@ impl Findings {
         }
     }
 
-    /// Keep the outcome the reviewer asks of a handoff, and keep the draft.
     pub(crate) fn set_outcome(&mut self, text: &str) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.set_summary(Destination::Handoff, text)?;
@@ -570,16 +476,12 @@ impl Findings {
         Ok(())
     }
 
-    /// The findings were carried by a submission: any choice to send them
-    /// again is spent, so a second submission does not include them by default.
-    /// The findings themselves are not changed.
     pub(crate) fn settle_send_again(&mut self, ids: &[FindingId]) {
         if let Some(draft) = self.draft.as_mut() {
             draft.settle_send_again(ids);
         }
     }
 
-    /// Keep the summary being written for the forge, and keep the draft.
     pub(crate) fn set_summary(&mut self, text: &str) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.set_summary(Destination::Forge, text)?;
@@ -587,8 +489,6 @@ impl Findings {
         Ok(())
     }
 
-    /// Keep the verdict chosen for the forge's review, or none, and keep the
-    /// draft.
     pub(crate) fn set_verdict(&mut self, verdict: Option<proofread_review::Verdict>) {
         if let Some(draft) = self.draft.as_mut() {
             draft.set_verdict(verdict);
@@ -596,15 +496,12 @@ impl Findings {
         }
     }
 
-    /// The number of the next plugin run of the open review, kept so it is never
-    /// handed out twice.
     pub(crate) fn take_run_number(&mut self) -> Option<u64> {
         let number = self.draft.as_mut()?.take_run_number();
         self.keep();
         Some(number)
     }
 
-    /// The publication standing of every finding of the open draft.
     pub(crate) fn standings(&self) -> std::collections::BTreeMap<FindingId, Standing> {
         self.draft
             .iter()
@@ -613,12 +510,6 @@ impl Findings {
             .collect()
     }
 
-    /// Carry out the finding steps of an undo, and, when nothing failed and the
-    /// run is to be recorded as undone, that too, in one write of the draft.
-    ///
-    /// A draft that cannot be written is put back exactly as it was, so the
-    /// reviewer is told nothing was undone rather than shown a draft that is
-    /// different from the file. Publication records are not read or written.
     pub(crate) fn undo_steps(
         &mut self,
         steps: &[(DraftUndo, String)],
@@ -693,7 +584,6 @@ impl Findings {
         applied
     }
 
-    /// What the reviewer has done to `finding` since it arrived.
     pub(crate) fn touched(&self, finding: &Finding) -> Touched {
         let standing = self.ledger.standing(finding.id());
         Touched {
@@ -703,16 +593,6 @@ impl Findings {
         }
     }
 
-    /// Apply what a plugin's run offered, each finding attributed to it and
-    /// in the selection like any other, and keep the draft once.
-    ///
-    /// A key the plugin already contributed here is the same observation: if it
-    /// says something else now and the reviewer has not touched the finding, its
-    /// words and place are replaced; if the reviewer has, nothing changes and
-    /// the run records what it says now. A withdrawal removes an untouched
-    /// finding and keeps a touched one. A key the reviewer removed stays
-    /// removed. Nothing the plugin did not contribute is ever reached, and a
-    /// finding missing from the result is never withdrawn by absence.
     pub(crate) fn contribute(
         &mut self,
         items: &[proofread_extensions::ContributedFinding],
@@ -876,9 +756,6 @@ impl Findings {
         tally
     }
 
-    /// Keep what a run did in the draft of the review `scope` names, which need
-    /// not be the one open: a run that ended after the reviewer moved on is
-    /// still recorded in the review it ran for.
     pub(crate) fn record_run_in(&mut self, scope: &ReviewScope, record: RunRecord) {
         let open = self
             .scope
@@ -896,8 +773,6 @@ impl Findings {
         }
     }
 
-    /// Carry every finding to the comparison an update moved the review to, and
-    /// keep the draft. No finding is removed or reworded.
     pub(crate) fn carry_forward(
         &mut self,
         comparison: &Comparison,
@@ -912,7 +787,6 @@ impl Findings {
             .map(|finding| finding.id().clone())
             .collect();
         let report = draft.carry_forward(comparison, against);
-        // A review with no forge has no GitHub selection to drop out of.
         self.released_by_update = before
             .iter()
             .filter(|_| forge)
@@ -924,7 +798,6 @@ impl Findings {
         Some(report)
     }
 
-    /// Keep an unmatched finding as it is, and keep the draft.
     pub(crate) fn keep_unmatched(&mut self, id: &FindingId) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.keep_unmatched(id)?;
@@ -932,8 +805,6 @@ impl Findings {
         Ok(())
     }
 
-    /// Place an unmatched finding on a line the reviewer chose, and keep the
-    /// draft.
     pub(crate) fn place_on_line(
         &mut self,
         id: &FindingId,
@@ -949,26 +820,20 @@ impl Findings {
         Ok(())
     }
 
-    /// Save the draft to this device.
-    ///
-    /// A save that fails is said out loud, because the reviewer would
-    /// otherwise believe their words were safe; the draft stays in memory and
-    /// the next change tries again. Composer saves use `save_composed`
-    /// instead: a failed save must leave the editor available for retry.
+    /// Composer saves use `save_composed` instead: a failed save must leave the
+    /// editor available for retry.
     fn keep(&mut self) {
         let _ = self.write_draft();
     }
 
-    /// Write the draft down. A host with no store keeps it in memory only;
-    /// that is supported, and not a failed write. A write that fails says so
-    /// and keeps the draft it could not write.
+    /// A host with no store keeps it in memory only; that is supported, and not
+    /// a failed write.
     fn write_draft(&mut self) -> Result<(), ()> {
         let (Some(store), Some(draft)) = (&self.store, &self.draft) else {
             return Ok(());
         };
         match store.save(draft) {
             Ok(()) => {
-                // A later success clears what an earlier failure said.
                 self.notice = None;
                 Ok(())
             }
@@ -983,7 +848,6 @@ impl Findings {
     }
 }
 
-/// Where a target is, in words, as a run's record keeps it.
 fn target_place(target: &FindingTarget) -> String {
     match target {
         FindingTarget::Comparison => "the whole comparison".to_owned(),
@@ -998,9 +862,6 @@ fn target_place(target: &FindingTarget) -> String {
     }
 }
 
-/// What a finding was written against, in words: the pinned revisions, and for
-/// a line the text it said then. It is what a later update compares with. Files
-/// that were not committed (`of_files`) are named by the commit they stood on.
 pub(crate) fn written_against(finding: &Finding, of_files: bool) -> String {
     let against = finding.written_against();
     let short = |revision: &str| revision.chars().take(7).collect::<String>();
@@ -1019,8 +880,6 @@ pub(crate) fn written_against(finding: &Finding, of_files: bool) -> String {
     text
 }
 
-/// What an update did to the forge selection, said where the reviewer decides:
-/// which selected findings are no longer placed, and so were not carried.
 pub(crate) fn released_words(released: &[String]) -> Option<String> {
     if released.is_empty() {
         return None;
@@ -1047,9 +906,6 @@ pub(crate) fn released_words(released: &[String]) -> Option<String> {
     ))
 }
 
-/// Why a plugin has no finding under `key` in the draft, said truthfully from
-/// what the draft remembers: another plugin's, withdrawn, undone with its run,
-/// never contributed, or (when old runs are no longer itemized) not known.
 fn absent_key(draft: &proofread_review::ReviewDraft, plugin: &str, key: &str) -> String {
     use proofread_review::RunEffect;
     let mine = |run: &&proofread_review::RunRecord| run.plugin == plugin;
@@ -1265,10 +1121,8 @@ mod tests {
             .map(Finding::id)
             .collect();
         assert_eq!(ids, vec![&b, &own]);
-        // Withdrawn means forgotten: the plugin may contribute it again.
         let again = findings.contribute(&[item("a", "one")], &[], &context(), &who(3));
         assert_eq!(again.added, 1);
-        // Another plugin's key is not this plugin's to withdraw.
         let other = Contributor {
             plugin: "q".into(),
             ..who(4)
@@ -1323,7 +1177,6 @@ mod tests {
             plugin: "q".into(),
             ..who(run)
         };
-        // Contributed, then withdrawn by a later run.
         let first = findings.contribute(
             &[item("gone", "x"), item("undone", "y"), item("mine", "z")],
             &[],
@@ -1336,7 +1189,6 @@ mod tests {
         );
         let second = findings.contribute(&[], &["gone".into()], &context(), &who(2));
         findings.record_run_in(&scope(), record_of(2, "p", Some(second.effects), false));
-        // Contributed by a run that was then undone.
         let third = findings.contribute(&[item("late", "w")], &[], &context(), &who(3));
         let late = findings
             .draft()
@@ -1348,9 +1200,7 @@ mod tests {
             .clone();
         findings.undo_steps(&[(DraftUndo::RemoveFinding(late), String::new())], None);
         findings.record_run_in(&scope(), record_of(3, "p", Some(third.effects), true));
-        // Another plugin's key.
         findings.contribute(&[item("theirs", "t")], &[], &context(), &other(4));
-        // Removed by the reviewer.
         let mine = findings
             .draft()
             .unwrap()
@@ -1384,7 +1234,6 @@ mod tests {
         for reason in &reasons[..3] {
             assert!(!reason.contains("never contributed"), "{reason}");
         }
-        // Old runs that are no longer itemized cannot support "never".
         findings.record_run_in(&scope(), record_of(1, "p", None, false));
         let tally = findings.contribute(&[], &["ghost".into()], &context(), &who(6));
         assert!(!tally.refused_items[0].contains("never contributed"));

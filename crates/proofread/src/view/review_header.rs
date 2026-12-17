@@ -1,26 +1,9 @@
-//! The review's header: two rows between the title bar and the regions.
-//!
-//! It says what is being reviewed (the title, the pull request's number, the
-//! target and feature branch, the revisions the review is pinned to) and carries
-//! what the whole review is asked to do: a newer revision announced as a chip
-//! beside **Update review…**, which is there only when there is one, and
-//! **Finish review…**, the one primary button on the screen while no finding is
-//! being written. Its second row ends with how the diff is read: the review's
-//! size, the file the reviewer is at, the View menu and the Finding menu.
-//! Anything else a review has to say sits in the chip, in the list column's
-//! footer or at the file it concerns, never in a strip above the diff, so the
-//! diff starts directly under this header.
-
 use super::*;
 
-// The review and the commit that opens into it share their leading edge and
-// title/action row. The prose below a commit is content, not another toolbar.
 pub(super) const HEADER_INSET: Rems = rems(10. / 12.);
 pub(super) const TITLE_ROW_HEIGHT: Rems = rems(30. / 12.);
 
 impl Proofread {
-    /// The header of the review on screen, or nothing when the window shows no
-    /// single review.
     pub(super) fn render_review_header(
         &self,
         window: &mut Window,
@@ -35,10 +18,7 @@ impl Proofread {
             SelectedEntry::Branch => {
                 let branch = self.review.branch.as_ref()?;
                 let (title, facts) = branch::header_identity(branch, cx);
-                // A review pinned by id never moves: nothing to update.
                 moves = !branch.pinned_by_id();
-                // Uncommitted files have one thing to be compared with, and no id
-                // anyone could use.
                 comparison = (!branch.of_uncommitted()).then(|| {
                     branch::comparison_menu(branch, self.revision_check_unsupported_by(cx), cx)
                 });
@@ -51,16 +31,12 @@ impl Proofread {
             _ => return None,
         };
         let status = self.render_revision_status(cx);
-        // How the diff is read, beside what is read. They go with the diff: the
-        // Finish review panel may take a narrow window's whole width.
         let reading = (!self.finish_is_open(cx) || self.finish_fits(window))
             .then(|| {
                 self.detail
                     .update(cx, |detail, cx| detail.header_controls(cx))
             })
             .flatten()
-            // A control that was used keeps the keyboard, so the keys of the
-            // diff go on from here: they are the diff's controls, drawn above it.
             .map(|controls| {
                 div()
                     .key_context(DETAIL_KEY_CONTEXT)
@@ -78,8 +54,6 @@ impl Proofread {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
-        // While the Finish review panel is open its Send button is the screen's
-        // one primary, as a composer's save button is.
         let composing = self.composer_open() || self.finish_is_open(cx);
         let theme = cx.theme();
         let title = div()
@@ -100,8 +74,6 @@ impl Proofread {
             .border_2()
             .border_color(proofread_theme::focus_outline(focused, theme))
             .child(
-                // While a composer or the panel is open, its button is the
-                // screen's one primary.
                 Button::new("proofread-finish-review")
                     .small()
                     .map(|button| {
@@ -136,8 +108,6 @@ impl Proofread {
             .overflow_hidden()
             .border_b_1()
             .border_color(theme.border);
-        // Two lines, so each fact is said once: what the review is and the one
-        // primary button, then one muted line of what it is made of.
         Some(
             header
                 .flex_col()
@@ -179,8 +149,6 @@ impl Proofread {
     }
 }
 
-/// How a forge review is named to a person: the repository and number the
-/// provider's id ends in ("octo/proofread#214"), without the plumbing before it.
 pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
     let id = review.id().as_str();
     id.split_once("/review/")
@@ -188,7 +156,6 @@ pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
         .to_owned()
 }
 
-/// The review's number as a forge writes it ("#214"), when its id carries one.
 fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
     let id = review.id().as_str();
     id.rsplit_once('#')
@@ -196,7 +163,6 @@ fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
         .map(|(_, number)| format!("#{number}"))
 }
 
-/// The revision the review was read at under `role` (its base, its head).
 fn pinned<'a>(
     review: &'a ReviewMetadata,
     role: &str,
@@ -208,17 +174,11 @@ fn pinned<'a>(
         .map(|revision| revision.revision())
 }
 
-/// What the review header says of a pull request, from the review's own fields:
-/// its title, its number, the feature branch into the target branch, and the
-/// pinned head as a short id. The provider's context line and every revision
-/// with its whole id are in the list column's Commits view, not in this row.
 pub(super) fn forge_header_identity(
     review: &ReviewMetadata,
     cx: &mut Context<Proofread>,
 ) -> (String, Vec<AnyElement>) {
     let muted = cx.theme().muted_foreground;
-    // One muted line, as a branch review has: the number, the feature branch
-    // into the target, and the pinned head as a short id.
     let mut parts = Vec::new();
     if let Some(number) = forge_review_number(review) {
         parts.push(number);
@@ -259,8 +219,6 @@ pub(super) fn forge_header_identity(
     (review.title().to_owned(), facts)
 }
 
-/// What the header leaves out of a pull request, in the Commits view: the
-/// provider's context line and each revision with its whole id, to read or copy.
 pub(super) fn forge_review_details(
     review: &ReviewMetadata,
     cx: &mut Context<Proofread>,

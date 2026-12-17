@@ -1,15 +1,5 @@
-//! The sources of the interface, for the tests that read its code.
-//!
-//! The window's own crate and every crate that draws part of it, reads a key
-//! or words a time are one interface: a scan that read only this crate would
-//! pass a literal key or a misspelt command id in another one unseen. The list
-//! is checked, so a renamed root, or a new crate linking `gpui-kit` that is in
-//! neither list, fails every scan instead of shrinking it.
-
 use std::path::{Path, PathBuf};
 
-/// The crates whose `src` holds part of the interface, by directory name
-/// beside this crate's.
 const ROOTS: [&str; 9] = [
     "proofread",
     "proofread-theme",
@@ -23,16 +13,11 @@ const ROOTS: [&str; 9] = [
     "proofread-extensions",
 ];
 
-/// The crates that link `gpui-kit` but hold no part of the interface, each
-/// with the reason.
 const NOT_UI: [(&str, &str); 1] = [(
     "proofread-app",
     "the desktop entry point: it runs the window `proofread` composes and draws nothing",
 )];
 
-/// Every Rust source file of the interface. Panics when a listed root is not
-/// a directory holding a `.rs` file, or a crate whose manifest links
-/// `gpui-kit` is in neither `ROOTS` nor `NOT_UI`.
 pub(crate) fn files() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -83,8 +68,6 @@ fn manifest(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("Cargo.toml")).expect("a readable crate manifest")
 }
 
-/// Whether a manifest takes `gpui-kit` as a normal dependency, under its own
-/// name or renamed, in `[dependencies]` or a target's.
 fn links_gpui_kit(manifest: &str) -> bool {
     let mut normal = false;
     for line in manifest.lines().map(str::trim) {
@@ -120,8 +103,6 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The manifest reading sees `gpui-kit` however a crate names it, and not
-/// as a dependency only its tests take.
 #[test]
 fn a_crate_linking_gpui_kit_is_seen_however_its_manifest_names_it() {
     for linking in [
@@ -140,10 +121,6 @@ fn a_crate_linking_gpui_kit_is_seen_however_its_manifest_names_it() {
     }
 }
 
-/// A key the interface shows is read from the keymap. A keystroke parsed
-/// from a literal, or a tooltip that spells "· press <key>", is a second
-/// copy that stays behind when the key is rebound. The panes split into
-/// their own crates are part of the interface too.
 #[test]
 fn no_key_shown_in_the_interface_is_a_literal() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui_sources.rs");

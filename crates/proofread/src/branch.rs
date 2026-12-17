@@ -1,13 +1,3 @@
-//! The branch review band: a target and a feature, pinned, and how they are
-//! compared.
-//!
-//! A branch review is one comparison of the shared reader, not a layout of its
-//! own: the detail region below this band draws the same diff, file stepping,
-//! and tools it draws for a commit. The band only names what is being compared
-//! — both resolved revisions, the merge base, and the mode — and offers the two
-//! choices a reviewer has about it. It reads a [`BranchComparison`], which no
-//! Git type appears in, so another source can supply the same band.
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -30,7 +20,6 @@ use proofread_workspace_store::SavedSince;
 use crate::review_name::{self, ReviewKind};
 use crate::view::Proofread;
 
-/// What the review of `request` is of, as its name goes.
 fn review_kind(request: &BranchRequest) -> ReviewKind<'_> {
     ReviewKind::of(
         request.base().name(),
@@ -40,31 +29,20 @@ fn review_kind(request: &BranchRequest) -> ReviewKind<'_> {
     )
 }
 
-/// What the workspace knows about the branch comparison it was asked for.
 pub(crate) enum BranchState {
-    /// The comparison is being read and prepared.
     Preparing,
-    /// The comparison is on screen.
     Ready(Box<BranchComparison>),
-    /// The comparison could not be read; the detail region says why.
     Failed,
 }
 
-/// The branch comparison the workspace is showing: the request it pinned and
-/// where that request stands.
 pub(crate) struct BranchReview {
     request: BranchRequest,
-    /// What is new since the reviewer last read the branch, when the review
-    /// offers it, and whether only that is shown.
     since: Option<SavedSince>,
-    /// The review's own comparison, once read: what the handoff, the facts and
-    /// an update compare against while the scope shows less.
     own: Option<Box<BranchComparison>>,
     state: BranchState,
 }
 
 impl BranchReview {
-    /// A review whose comparison has been requested and not yet answered.
     pub(crate) fn preparing(request: BranchRequest, since: Option<SavedSince>) -> Self {
         Self {
             request,
@@ -74,18 +52,14 @@ impl BranchReview {
         }
     }
 
-    /// Whether only what is new is shown.
     pub(crate) fn scoped(&self) -> bool {
         self.since.as_ref().is_some_and(|since| since.shown)
     }
 
-    /// The review's own comparison, read with the scope on: kept beside the
-    /// narrower one on screen.
     pub(crate) fn keep_own(&mut self, own: BranchComparison) {
         self.own = Some(Box::new(own));
     }
 
-    /// The review's own comparison, whatever scope is shown, once read.
     pub(crate) fn own_comparison(&self) -> Option<&BranchComparison> {
         if self.scoped() {
             self.own.as_deref()
@@ -94,8 +68,6 @@ impl BranchReview {
         }
     }
 
-    /// The comparison to read next: with the scope on, the review's own comes
-    /// first, then the narrower one that is shown.
     pub(crate) fn next_read(&self) -> BranchRequest {
         if self.scoped() && self.own.is_none() {
             self.request.clone()
@@ -104,40 +76,27 @@ impl BranchReview {
         }
     }
 
-    /// Whether `request` answers the review's own read that comes before the
-    /// scope's.
     pub(crate) fn awaits_own(&self, request: &BranchRequest) -> bool {
         self.scoped() && self.own.is_none() && &self.request == request
     }
 
-    /// The pinned request: both revisions and the mode. It is the review's
-    /// identity and what is saved, whatever scope is shown.
     pub(crate) fn request(&self) -> &BranchRequest {
         &self.request
     }
 
-    /// Whether both sides are pinned by their full ids, so the review can never
-    /// move: a commit, or a range of them.
     pub(crate) fn pinned_by_id(&self) -> bool {
         let by_id = |side: &PinnedRevision| side.name() == side.id();
         by_id(self.request.base()) && by_id(self.request.head())
     }
 
-    /// Whether the review is of files that were not committed: its head is a
-    /// snapshot of them, not a commit the reviewer has.
     pub(crate) fn of_uncommitted(&self) -> bool {
         proofread_git::is_uncommitted_name(self.request.head().name())
     }
 
-    /// What is new since the last read, when the review offers it.
     pub(crate) fn since(&self) -> Option<&SavedSince> {
         self.since.as_ref()
     }
 
-    /// The comparison that is read and shown: the review's own, or, with the
-    /// scope on, the head that was last read to the review's head. A branch
-    /// that was rewritten has no "on top of", so the two are compared tip to
-    /// tip.
     pub(crate) fn shown_request(&self) -> BranchRequest {
         match self.since.as_ref().filter(|since| since.shown) {
             Some(since) => BranchRequest::new(
@@ -153,8 +112,6 @@ impl BranchReview {
         }
     }
 
-    /// Whether the comparison is on screen or on its way, so asking for it
-    /// again would change nothing.
     pub(crate) fn is_current(&self) -> bool {
         !matches!(self.state, BranchState::Failed)
     }
@@ -163,7 +120,6 @@ impl BranchReview {
         self.state = BranchState::Ready(Box::new(review));
     }
 
-    /// The comparison on screen, once it has been read.
     pub(crate) fn ready_comparison(&self) -> Option<&BranchComparison> {
         match &self.state {
             BranchState::Ready(ready) => Some(ready),
@@ -176,8 +132,6 @@ impl BranchReview {
     }
 }
 
-/// The scope control: the whole review, or only what is new since the
-/// reviewer last read the branch. Shown only when the review offers it.
 fn scope_choices(
     since: &SavedSince,
     of_uncommitted: bool,
@@ -225,10 +179,6 @@ fn scope_choices(
         .into_any_element()
 }
 
-/// The commits the feature added, as a bounded list of their own.
-///
-/// Each row is a commit a reviewer can open on its own: that leaves the
-/// aggregate review, which is the honest meaning of reading one commit.
 pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElement {
     let theme = cx.theme();
     let mut rows = div().flex().flex_col();
@@ -290,7 +240,6 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
                 .child("Older commits are not listed."),
         );
     }
-    // The scroll owner wraps its element, so the observed list is the wrapper.
     div()
         .id("proofread-branch-commits")
         .role(Role::List)
@@ -300,9 +249,6 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
         .into_any_element()
 }
 
-/// What the review header says of a branch review: its title, and the two
-/// branches with the revisions the review is pinned to. The feature's revision
-/// is the pinned head.
 pub(crate) fn header_identity(
     review: &BranchReview,
     cx: &mut Context<Proofread>,
@@ -314,7 +260,6 @@ pub(crate) fn header_identity(
         .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
         .unwrap_or_default();
     let title = review_name::title(&kind, &facts);
-    // The line that says more than the title: what the commits are.
     let line = review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx));
     let muted_text = cx.theme().muted_foreground;
     let mut facts = Vec::new();
@@ -334,9 +279,6 @@ pub(crate) fn header_identity(
                 .into_any_element(),
         );
     }
-    // A review that follows a branch says where each side stands now, in plain
-    // words: the branch names are in the title, the whole ids in Comparison….
-    // A review pinned by id says it once, in the line above.
     if review.of_uncommitted() {
         let on = format!("On {}", request.base().short_id());
         facts.push(
@@ -392,8 +334,6 @@ pub(crate) fn header_identity(
     (title, facts)
 }
 
-/// The facts the review header's second row may cut short, whole: both
-/// branches with their full revisions.
 pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
     let request = review.request();
     if review.of_uncommitted() {
@@ -405,11 +345,6 @@ pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
     ]
 }
 
-/// The band above a branch comparison: the choice between the whole review and
-/// what is new since the reviewer's last read, while there is that choice.
-///
-/// Everything else about the comparison is in [`comparison_menu`] and the
-/// header, so a review with nothing new has no band.
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
     let Some(since) = review.since() else {
         return div().into_any_element();
@@ -428,8 +363,6 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         .into_any_element()
 }
 
-/// The two sides of the comparison on screen, which a scope narrows, and the
-/// whole ids behind their short ones once it is ready.
 fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
     let mode = review.request().mode();
     let BranchState::Ready(ready) = &review.state else {
@@ -459,11 +392,6 @@ fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
     )
 }
 
-/// The header's **Comparison…**: what the review is made of, which is more than
-/// its line says. It opens the merge base, the full ids to copy, the choice of
-/// base and the check for new revisions. It describes the review's own
-/// comparison, whatever scope is on screen. A review pinned by id can never
-/// move, so it offers neither the base choice nor the check.
 pub(crate) fn comparison_menu(
     review: &BranchReview,
     unsupported_by: Option<String>,

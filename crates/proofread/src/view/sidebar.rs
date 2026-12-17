@@ -1,25 +1,3 @@
-//! The repository sidebar: what the commit list shows, chosen from the
-//! repository's own history, branches, remotes and worktrees.
-//!
-//! The sidebar navigates and filters; it does not scope. Choosing a branch row
-//! reveals that ref's tip in the whole graph (the list keeps every commit it
-//! read, paging on until the tip is loaded) and marks the row as the last
-//! revealed; nothing here checks a branch out. Each branch, remote and section
-//! has an eye: a hidden ref is not walked from, so only the commits that hidden
-//! refs alone reach leave the graph. Revealing a hidden ref shows it again.
-//! Reviews are found and started from the title bar's review picker, not here.
-//!
-//! The sections are Branches, Remotes (each opening to its branches), Tags and
-//! Worktrees, each headed by its count. A branch named `claude/one` is listed
-//! in a folder `claude/`, open until the reviewer closes it; closed folders are
-//! saved with the repository, by prefix.
-//!
-//! An eye is named by its key: a full ref name, a section (`branches`,
-//! `remotes`, `tags`) or a group prefix (`refs/remotes/origin/`,
-//! `refs/heads/claude/`). Only refs are hidden
-//! and saved, by full name; a group's eye is open while any ref in it is shown,
-//! and toggling it hides or shows every ref in it.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -40,43 +18,20 @@ use crate::local_git::{self, LocalRepositoryState};
 use crate::{SIDEBAR_KEY_CONTEXT, ToggleSidebar};
 use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
 
-/// The sidebar's stable element id: the region's name for later tests.
 pub const SIDEBAR_ID: &str = "proofread-sidebar";
 
-/// What the sidebar remembers while the window lives, and what it saves.
 pub(super) struct SidebarState {
-    /// Hidden by the reviewer, or by a review opening. Saved.
     pub(super) collapsed: bool,
-    /// Whether the window was in its review view when the sidebar last followed
-    /// it: the sidebar collapses when a review opens and comes back when the
-    /// window returns to the repository, and in both views Ctrl+B is the
-    /// reviewer's.
     pub(super) review_open: bool,
-    /// Whether the repository view was narrower than
-    /// [`crate::SIDEBAR_COLLAPSE_WIDTH`] when the sidebar last followed the
-    /// window's width.
     narrow_window: bool,
-    /// Hidden because the repository view became narrow, not by the reviewer:
-    /// not saved, and shown again when the window widens or Ctrl+B asks.
     narrow_hidden: bool,
-    /// The width the reviewer last chose, in rems, exactly as saved: a window
-    /// too small for it leaves it alone, so a larger one brings it back.
     pub(super) saved_width_rem: Option<f32>,
-    /// The width this window starts from, in rems.
     pub(super) width_rem: f32,
-    /// Keyboard ownership of the sidebar.
     pub(super) focus: FocusHandle,
-    /// The row the keyboard cursor is on, by id.
     cursor: Option<String>,
-    /// The row or heading under the pointer, by id: its eye is drawn.
     hovered: Option<String>,
-    /// Held by the cursor's branch row, so the menu key can put the keyboard
-    /// in the row and open its Review menu there.
     menu_focus: FocusHandle,
-    /// The remotes the reviewer opened to list their branches.
     opened_remotes: BTreeSet<String>,
-    /// The folders the reviewer closed, by ref prefix, per repository identity.
-    /// Folders start open, so what is kept is the exception.
     pub(super) closed_folders: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -99,23 +54,13 @@ impl SidebarState {
     }
 }
 
-/// One eye: the refs it hides or shows, and whether they are shown.
 #[derive(Clone)]
 pub(super) struct Eye {
-    /// The eye's key: a full ref name, a section, or a group prefix.
     pub(super) key: String,
-    /// What the eye names in its label: "topic", "every branch".
     pub(super) names: String,
-    /// The full names of the refs it hides or shows.
     pub(super) refs: Vec<String>,
-    /// The ref prefix a group's eye hides as a whole (`refs/remotes/origin/`):
-    /// what is saved is the prefix, not every name under it, and a ref made
-    /// later under it starts hidden. None for one ref's own eye.
     pub(super) group: Option<String>,
-    /// Whether any of them is shown.
     pub(super) open: bool,
-    /// How many of them are hidden while others are shown: the eye is neither
-    /// open nor closed, and a click shows them all.
     pub(super) mixed: Option<usize>,
 }
 
@@ -138,7 +83,6 @@ impl Eye {
         }
     }
 
-    /// The same eye, hiding and showing everything under `prefix` as a group.
     fn group(mut self, prefix: impl Into<String>) -> Self {
         self.group = Some(prefix.into());
         self
@@ -149,21 +93,15 @@ impl Eye {
         format!("{} {}", if shows { "Show" } else { "Hide" }, self.names)
     }
 
-    /// Whether the eye is drawn without the pointer or the keyboard on its row:
-    /// what is hidden, wholly or in part, can always be seen and undone.
     fn always_drawn(&self) -> bool {
         !self.open || self.mixed.is_some()
     }
 }
 
-/// A row that holds other rows.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Group {
-    /// A remote, closed until opened.
     Remote(String),
-    /// The branches under a slash (`refs/heads/claude/`), open until closed.
     Folder(String),
-    /// The Tags section: its rows sit behind it, closed until opened.
     Tags,
 }
 
@@ -181,9 +119,6 @@ impl Group {
     }
 }
 
-/// The folder a local branch is listed in, as the ref prefix that names it
-/// (`refs/heads/claude/`), with the branch's name inside it. None for a branch
-/// with no slash in its name, and for every other kind of ref.
 fn folder_of(ref_name: &str) -> Option<(&str, &str)> {
     let short = ref_name.strip_prefix("refs/heads/")?;
     let (folder, rest) = short.split_once('/')?;
@@ -194,8 +129,6 @@ fn folder_of(ref_name: &str) -> Option<(&str, &str)> {
     Some((&ref_name[..end], rest))
 }
 
-/// The shown remote-tracking branch that stands at the same commit as the
-/// local branch `tip` and carries its name (`origin/topic` for `topic`).
 fn shown_twin(tip: &RefTip, refs: &[RefTip], hidden: &HiddenRefs) -> Option<String> {
     let short = tip.name().strip_prefix("refs/heads/")?;
     refs.iter()
@@ -211,16 +144,11 @@ fn shown_twin(tip: &RefTip, refs: &[RefTip], hidden: &HiddenRefs) -> Option<Stri
         .map(RefTip::display)
 }
 
-/// What choosing a row does.
 #[derive(Clone)]
 pub(super) enum RowAction {
-    /// Reveal one branch's tip in the graph, local or cached remote.
     Branch(RefTip),
-    /// One of the repository's existing checkouts.
     Worktree { path: PathBuf, name: String },
-    /// What one of those checkouts has not committed.
     Uncommitted(proofread_review::ComparisonId),
-    /// Open or close a remote's list of branches, or a folder's.
     Group(Group),
 }
 
@@ -231,42 +159,27 @@ pub(super) struct Row {
     pub(super) detail: Option<String>,
     pub(super) selected: bool,
     pub(super) indent: bool,
-    /// The remote or folder this row is listed under.
     pub(super) parent: Option<Group>,
     pub(super) expanded: Option<bool>,
     pub(super) action: RowAction,
-    /// A second line, for a row that says more than a name.
     pub(super) second_line: Option<String>,
-    /// What the branch gained since the last review of it that holds work:
-    /// "3 new".
     pub(super) new: Option<String>,
-    /// Whether the row is drawn as a section heading that folds, as Tags is.
     pub(super) heading: bool,
-    /// The row's eye, for a row whose refs can be hidden.
     pub(super) eye: Option<Eye>,
 }
 
 pub(super) enum Entry {
-    /// A section: its name, how many it holds and its eye.
     Heading(&'static str, Option<usize>, Option<Eye>),
     Row(Row),
     Note(&'static str, String),
-    /// Something being read: the words with the indicator beside them.
     Busy(&'static str, String),
 }
 
 impl Proofread {
-    /// Whether the sidebar takes room in the layout. A window too small to keep
-    /// it beside the other two regions gives it up without changing what the
-    /// reviewer chose.
     pub(super) fn sidebar_shown(&self) -> bool {
         !self.sidebar.collapsed && !self.sidebar.narrow_hidden
     }
 
-    /// Collapse the sidebar when the repository view becomes narrower than
-    /// [`crate::SIDEBAR_COLLAPSE_WIDTH`], as a review does, so the diff keeps
-    /// the room; show it again when the window widens. Only crossing the width
-    /// does this: in between the sidebar is the reviewer's, and Ctrl+B is how.
     pub(super) fn follow_window_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let narrow = !self.sidebar.review_open
             && window.viewport_size().width
@@ -276,13 +189,11 @@ impl Proofread {
         }
         self.sidebar.narrow_window = narrow;
         self.sidebar.narrow_hidden = narrow;
-        // The keyboard must not stay in a region that is no longer drawn.
         if narrow && self.sidebar.focus.contains_focused(window, cx) {
             self.history_focus.focus(window, cx);
         }
     }
 
-    /// The sidebar's width in this window, in pixels.
     pub(super) fn effective_sidebar_width(&self, window: &Window) -> Pixels {
         let rem = window.rem_size();
         let min = crate::SIDEBAR_MIN_WIDTH.to_pixels(rem);
@@ -293,8 +204,6 @@ impl Proofread {
         wanted.max(min).min(room.max(min))
     }
 
-    /// The title bar's control for the sidebar: the same command as Ctrl+B, with
-    /// its state in the icon and in its name.
     pub(super) fn render_sidebar_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let hidden = !self.sidebar_shown();
         let name = if hidden {
@@ -318,7 +227,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// Record a sidebar width the reviewer dragged to.
     pub(super) fn commit_sidebar_width(
         &mut self,
         width: Pixels,
@@ -335,7 +243,6 @@ impl Proofread {
         self.persist_workspace(cx);
     }
 
-    /// Show or hide the sidebar, and remember which.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_shown() {
             self.sidebar.collapsed = true;
@@ -343,7 +250,6 @@ impl Proofread {
             self.sidebar.collapsed = false;
             self.sidebar.narrow_hidden = false;
         }
-        // The keyboard must not stay in a region that is no longer drawn.
         if self.sidebar.collapsed && self.sidebar.focus.contains_focused(window, cx) {
             self.history_focus.focus(window, cx);
         }
@@ -526,8 +432,6 @@ impl Proofread {
             ));
         }
         for (remote, tips) in remotes {
-            // The remote holding the chosen branch is open, so the selected row
-            // is never hidden.
             let holds_choice = tips
                 .iter()
                 .any(|tip| inspected.as_deref() == Some(tip.name()));
@@ -586,8 +490,6 @@ impl Proofread {
         let mut tags: Vec<&RefTip> = catalog.tags().iter().collect();
         tags.sort_by_key(|tip| tip.name());
         if !tags.is_empty() {
-            // The tag holding the chosen ref is shown, so the selected row is
-            // never hidden.
             let open = self.tags_open(repository)
                 || tags
                     .iter()
@@ -640,8 +542,6 @@ impl Proofread {
         }
 
         if !catalog.worktrees().is_empty() {
-            // A worktree's HEAD is its branch, whose own eye is under
-            // Branches, or a detached HEAD, which is always walked.
             entries.push(Entry::Heading(
                 "Worktrees",
                 Some(catalog.worktrees().len()),
@@ -707,15 +607,12 @@ impl Proofread {
             if let Entry::Row(row) = entry
                 && let RowAction::Branch(tip) = &row.action
             {
-                // A hidden branch that a shown remote twin at the same commit
-                // still walks from stays in the graph: the row says by what.
                 if tip.kind() == RefKind::LocalBranch
                     && hidden.contains(tip.name())
                     && let Some(twin) = shown_twin(tip, catalog.refs(), hidden)
                 {
                     row.second_line = Some(format!("shown by {twin}"));
                 }
-                // The note that a reveal turned its eye back on, on its row.
                 if let Some((name, note)) = &self.eye_note
                     && name == tip.name()
                 {
@@ -733,7 +630,6 @@ impl Proofread {
                 row.new = Some(format!("{} new", since.count));
             }
         }
-        // A folder says what its branches gained, in all.
         let mut folder_sums: BTreeMap<String, usize> = BTreeMap::new();
         for entry in &entries {
             if let Entry::Row(row) = entry
@@ -755,7 +651,6 @@ impl Proofread {
         entries
     }
 
-    /// The sidebar region, to be given its width by the layout.
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let entries = self.sidebar_entries(cx);
@@ -766,8 +661,6 @@ impl Proofread {
             .read(cx)
             .summary()
             .map(|summary| local_git::head_label(summary.head()));
-        // A branch review leaves the checkout where it was; the status says so,
-        // so "branch main" is not read as the review's branch.
         let head = head.map(|label| {
             if self.review.branch.is_some() {
                 format!("checked out {label}")
@@ -796,7 +689,6 @@ impl Proofread {
                         eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
                     });
                     let eye = eye.map(|eye| self.render_eye(eye, drawn, cx));
-                    // Branches sums what its branches gained, as a folder does.
                     let branches_new = (title == "Branches")
                         .then(|| self.updated_total(cx))
                         .filter(|total| *total > 0)
@@ -922,10 +814,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// An eye. One that hides something is always drawn, so what is hidden can
-    /// be seen and undone; one on a shown ref is drawn while its row has the
-    /// pointer or the keyboard, and keeps its place in between. The row's own
-    /// key (H) does the same from the keyboard.
     fn render_eye(&self, eye: Eye, drawn: bool, cx: &mut Context<Self>) -> AnyElement {
         let label = eye.label();
         let target = eye.clone();
@@ -965,7 +853,6 @@ impl Proofread {
                     .when(!drawn, |this| this.invisible())
                     .tooltip(tooltip)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        // The eye is not the row: it never reveals.
                         cx.stop_propagation();
                         this.toggle_eye(&target, cx);
                     })),
@@ -983,7 +870,6 @@ impl Proofread {
         let eye = row.eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
         let theme = cx.theme();
         let selected = row.selected;
-        // Drawn under its worktree, the row need not name it; heard, it does.
         let name = match &row.action {
             RowAction::Uncommitted(id) => self
                 .local
@@ -1003,8 +889,6 @@ impl Proofread {
             Some(new) => format!("{label} · {new}"),
             None => label,
         };
-        // A branch row opens its Review menu: the tip's own commit, restricted
-        // to this branch's items.
         let menu = match &row.action {
             RowAction::Branch(tip)
                 if matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking) =>
@@ -1049,8 +933,6 @@ impl Proofread {
             } else {
                 theme.muted_foreground
             })
-            // The sidebar names where the commit list is looking in text alone
-            // (a semibold label): the one selection fill is the commit row's.
             .hover(|style| style.bg(theme.list_hover))
             .when_some(row.expanded, |this, open| {
                 this.child(
@@ -1099,7 +981,6 @@ impl Proofread {
                 )
             })
             .when_some(row.new, |this, new| match &badge_of {
-                // A branch's count is a control: it opens what is new.
                 Some(branch) => {
                     let branch = branch.clone();
                     this.child(
@@ -1169,9 +1050,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// A row drawn as a section heading that folds (Tags): the same look,
-    /// level and role as the headings above it, with its chevron after the
-    /// count, and the row's click, cursor and eye.
     fn render_heading_row(
         &self,
         row: Row,
@@ -1240,8 +1118,6 @@ impl Proofread {
             .collect()
     }
 
-    /// The row the cursor is on: where the reviewer left it, else the row that
-    /// is selected, else the first.
     fn sidebar_cursor_id(&self, entries: &[Entry], _cx: &gpui_kit::App) -> Option<String> {
         let rows = entries.iter().filter_map(|entry| match entry {
             Entry::Row(row) => Some(row),
@@ -1288,8 +1164,6 @@ impl Proofread {
             return;
         };
         if let Some(row) = rows.iter().find(|row| row.id == id) {
-            // Enter on a branch with new commits reviews what is new, as its
-            // badge does.
             if let (RowAction::Branch(tip), Some(_)) = (&row.action, &row.new) {
                 let branch = tip.name().to_owned();
                 if self.review_whats_new_of(&branch, window, cx) {
@@ -1301,9 +1175,6 @@ impl Proofread {
         }
     }
 
-    /// Open the Review menu of the branch under the cursor, from the keyboard:
-    /// the keyboard goes into the row, which opens its context menu as
-    /// Shift+F10 asks for it. Other rows have no menu.
     fn open_sidebar_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.sidebar_rows(cx);
         let entries = self.sidebar_entries(cx);
@@ -1321,8 +1192,6 @@ impl Proofread {
         }
     }
 
-    /// Right opens the remote or folder under the cursor and left closes it
-    /// (or, on one of its branches, closes the one that holds it).
     fn open_sidebar_remote(&mut self, open: bool, cx: &mut Context<Self>) {
         let rows = self.sidebar_rows(cx);
         let entries = self.sidebar_entries(cx);
@@ -1340,9 +1209,6 @@ impl Proofread {
         let Some(group) = group else {
             return;
         };
-        // An inspected tag holds the Tags section open: Left cannot close it,
-        // and does not forget that the reviewer opened it. It only goes up to
-        // the heading.
         let held_open = !open && group == Group::Tags && self.tag_inspected(cx);
         if !held_open {
             self.set_group_open(&group, open, cx);
@@ -1353,7 +1219,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether the ref inspected is a tag, which holds the Tags section open.
     fn tag_inspected(&self, cx: &gpui_kit::App) -> bool {
         self.inspected_ref()
             .map(|tip| tip.name().to_owned())
@@ -1361,7 +1226,6 @@ impl Proofread {
             .is_some_and(|name| name.starts_with("refs/tags/"))
     }
 
-    /// Open or close a remote or a folder. A folder's state is saved.
     fn set_group_open(&mut self, group: &Group, open: bool, cx: &mut Context<Self>) {
         match group {
             Group::Remote(remote) => {
@@ -1418,11 +1282,7 @@ impl Proofread {
         }
     }
 
-    /// Reveal a tip in the whole graph. Returning to the commits ends a branch
-    /// review and a file's history, whose rows the graph does not hold.
     pub(super) fn reveal_from_sidebar(&mut self, tip: RefTip, cx: &mut Context<Self>) {
-        // The review's words are kept before the history changes; a failure
-        // leaves the review, its editor and the reason where they are.
         if self.drop_branch_review(cx).is_err() {
             self.refocus_editor(cx);
             cx.notify();
@@ -1447,11 +1307,7 @@ impl Proofread {
             self.set_hidden_refs(hidden, cx);
             self.eye_note = Some((tip.name().to_owned(), "showing again".to_owned()));
         }
-        // The row chosen is marked even when it is the checked-out branch.
         self.sidebar_reveal = Some(tip.name().to_owned());
-        // A scope chosen from the ref picker narrows the list: leave it, and
-        // reveal once the whole graph is read again. The first page of that
-        // read is what the pending tip waits for.
         if self.local.read(cx).target().is_some() {
             self.choose_ref(None, cx);
             if self.local.read(cx).target().is_none() {
@@ -1467,7 +1323,6 @@ impl Proofread {
         self.inspect_ref_tip(tip, cx);
     }
 
-    /// Note which row or heading has the pointer, so only its eye is drawn.
     fn set_sidebar_hover(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
         let now = hovered.then(|| id.to_owned());
         if (hovered || self.sidebar.hovered.as_deref() == Some(id)) && self.sidebar.hovered != now {
@@ -1476,7 +1331,6 @@ impl Proofread {
         }
     }
 
-    /// Show these hidden refs in the graph again.
     pub(super) fn show_refs(&mut self, refs: &[String], cx: &mut Context<Self>) {
         let mut hidden = self.local.read(cx).hidden_refs().clone();
         let known: Vec<String> = self
@@ -1494,8 +1348,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Hide an eye's refs, or show them all again when some or all are hidden. A group
-    /// eye records its prefix; one ref's eye records its name.
     pub(super) fn toggle_eye(&mut self, eye: &Eye, cx: &mut Context<Self>) {
         let mut hidden = self.local.read(cx).hidden_refs().clone();
         // A mixed eye shows what is hidden; one that is wholly open hides all.
@@ -1528,17 +1380,12 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Turn every eye of the open repository back on.
     pub(super) fn show_every_ref(&mut self, cx: &mut Context<Self>) {
         self.eye_note = None;
         self.set_hidden_refs(HiddenRefs::new(), cx);
         cx.notify();
     }
 
-    /// Hide exactly `hidden`, read the graph again and save it with the
-    /// repository. A reveal still paging carries on in the new graph unless
-    /// its own ref is now hidden: then it is given up, with its mark and the
-    /// note that showed the ref again.
     fn set_hidden_refs(&mut self, hidden: HiddenRefs, cx: &mut Context<Self>) {
         if let Some(tip) = self
             .pending_ref_tip
@@ -1554,7 +1401,6 @@ impl Proofread {
         self.persist_workspace(cx);
     }
 
-    /// Hide one ref from the graph, or show it again, as its eye does.
     pub(super) fn toggle_branch_hidden(&mut self, name: &str, cx: &mut Context<Self>) {
         let display = self
             .local
@@ -1572,7 +1418,6 @@ impl Proofread {
         self.toggle_eye(&eye, cx);
     }
 
-    /// The full name of the branch this window's checkout stands on.
     pub(super) fn checked_out_ref(&self, cx: &gpui_kit::App) -> Option<String> {
         match self.local.read(cx).summary()?.head() {
             HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
@@ -1580,7 +1425,6 @@ impl Proofread {
         }
     }
 
-    /// The eye of the row under the keyboard cursor, toggled.
     fn toggle_cursor_eye(&mut self, cx: &mut Context<Self>) {
         let entries = self.sidebar_entries(cx);
         let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
@@ -1595,8 +1439,6 @@ impl Proofread {
         }
     }
 
-    /// The tip this window's checkout stands on: its branch's own tip, or the
-    /// detached `HEAD`. None while the refs are not read.
     pub(super) fn head_tip(&self, cx: &gpui_kit::App) -> Option<RefTip> {
         let local = self.local.read(cx);
         let tips = local.ref_tips();
@@ -1612,7 +1454,6 @@ impl Proofread {
         }
     }
 
-    /// Whether the reviewer opened the Tags section in this repository.
     fn tags_open(&self, repository: &str) -> bool {
         self.sidebar
             .closed_folders
@@ -1620,7 +1461,6 @@ impl Proofread {
             .is_some_and(|kept| kept.contains(TAGS_OPEN_KEY))
     }
 
-    /// Whether a remote or folder shows its branches now.
     fn group_open(&self, group: &Group, cx: &gpui_kit::App) -> bool {
         match group {
             Group::Remote(remote) => self.sidebar.opened_remotes.contains(remote),
@@ -1652,16 +1492,13 @@ impl Proofread {
                 if !current {
                     self.choose_worktree(path.clone(), name.clone(), cx);
                 } else if let Some(head) = self.head_tip(cx) {
-                    // This window's own checkout: reveal where its HEAD is.
                     self.pending_head_reveal = false;
                     self.reveal_from_sidebar(head, cx);
                 } else {
-                    // The refs are being read again: reveal when they are back.
                     self.pending_head_reveal = true;
                 }
             }
             RowAction::Uncommitted(id) => {
-                // A checkout whose changes could not be read has none to show.
                 if self.local.read(cx).dirty_checkout(id).is_some() {
                     self.leave_follow_scope();
                     self.select_comparison(id.clone(), cx);

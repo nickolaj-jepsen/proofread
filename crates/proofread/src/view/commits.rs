@@ -1,37 +1,16 @@
-//! A pull request's individual commits, within reach beside its description.
-//!
-//! The disclosure Ctrl-Shift-H opens shows the description and then the
-//! commits, so intent can be understood without history becoming the primary
-//! navigation. The rows have the design of a local branch review's commit
-//! list: short id, subject and author, truncated to the width there is. What a
-//! row does not show (the full id, the whole message, when it was authored) is
-//! one button away, reachable with Tab, and the full id can be copied.
-//!
-//! Opening a single commit's own changes is not offered here: a pull request
-//! is read as one comparison, and a commit's own diff would be a second review
-//! surface. Every state is said in words: reading, unreadable (with a way to
-//! try again), cut off by the provider's own bound, and not listed by this
-//! provider at all.
-
 use std::collections::BTreeSet;
 
 use proofread_extensions::{CommitList, ForgeCommit, ForgeCommits};
 
 use super::*;
 
-/// What the commits section needs to be drawn.
 pub(crate) struct CommitsView {
-    /// What the host knows; `None` until the reviewer first opened the
-    /// disclosure, which is also when reading starts.
     pub(crate) state: Option<ForgeCommits>,
-    /// The provider's title, for the sentences that name it.
     pub(crate) provider: String,
-    /// The commits whose details are open.
     pub(crate) expanded: BTreeSet<String>,
 }
 
 impl Proofread {
-    /// The commits section's data, read from the host and the workspace.
     pub(super) fn commits_view(&self, cx: &App) -> CommitsView {
         CommitsView {
             state: self.extensions.read(cx).forge_commits(),
@@ -40,7 +19,6 @@ impl Proofread {
         }
     }
 
-    /// Open or close one commit's details.
     pub(crate) fn toggle_commit_details(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.review.commits_expanded.remove(id) {
             self.review.commits_expanded.insert(id.to_owned());
@@ -48,7 +26,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Read the commits again after they could not be read.
     pub(crate) fn retry_commits(&mut self, cx: &mut Context<Self>) {
         self.extensions
             .update(cx, |host, cx| host.refresh_forge_commits(cx));
@@ -56,8 +33,6 @@ impl Proofread {
     }
 }
 
-/// The section under the description: the pull request's commits, or the
-/// state that stands in for them.
 pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) -> AnyElement {
     let theme = cx.theme();
     let status = |id: &'static str, text: String| {

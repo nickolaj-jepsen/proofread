@@ -1,12 +1,3 @@
-//! Choosing and applying a plugin's file filter on the changed-file list.
-//!
-//! The list, its rows, the control that chooses a filter and the words that say
-//! what it hides are the workspace's; a plugin only answers which files it
-//! keeps. "All files" is always the first choice and always available, and
-//! whatever happens to a filter (its plugin is disabled, its answer fails, the
-//! review moves on) the list goes back to every file, says so, and touches
-//! nothing else.
-
 use std::collections::BTreeSet;
 
 use gpui_kit::base::h_flex;
@@ -17,9 +8,6 @@ use super::*;
 use crate::filters::{self, Active, Facts, Hidden};
 
 impl Proofread {
-    /// The filters the loaded plugins offer, while the changed-file list is the
-    /// navigator. A plugin that is not loaded (not approved, or disabled)
-    /// offers none.
     pub(super) fn file_filters_offered(&self, cx: &App) -> Vec<FileFilter> {
         if !self.files_navigator(cx) {
             return Vec::new();
@@ -27,7 +15,6 @@ impl Proofread {
         self.extensions.read(cx).file_filters()
     }
 
-    /// A plugin's name as the reviewer reads it, falling back to its identity.
     pub(super) fn provider_name(&self, plugin: &str, cx: &App) -> String {
         self.extensions
             .read(cx)
@@ -53,7 +40,6 @@ impl Proofread {
         }
     }
 
-    /// What the active filter hides.
     pub(super) fn hidden_by_filter(&self, cx: &App) -> Hidden {
         let detail = self.detail.read(cx);
         Hidden::of(
@@ -64,7 +50,6 @@ impl Proofread {
         )
     }
 
-    /// Open the chooser of file filters.
     pub(super) fn open_file_filter_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_filters_offered(cx).is_empty() && self.review.file_filter.active.is_none() {
             return;
@@ -72,8 +57,6 @@ impl Proofread {
         self.open_picker(PickerKind::Filter, window, cx);
     }
 
-    /// The rows of the chooser: "All files" first, then each filter with the
-    /// plugin that provides it.
     pub(super) fn filter_rows(&self, cx: &App) -> Vec<PickerRow> {
         let active = self
             .review
@@ -108,7 +91,6 @@ impl Proofread {
         rows
     }
 
-    /// Apply the filter the reviewer chose, or list every file again.
     pub(super) fn choose_file_filter(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         self.review.file_filter.note = None;
         let Some(key) = key else {
@@ -163,7 +145,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// List every file again, with a note when there is something to say.
     fn clear_file_filter(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         self.review.file_filter.active = None;
         self.review.file_filter.note = note;
@@ -174,9 +155,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Bring the list in step with what the host and the detail now hold: the
-    /// filter's answer, its plugin going away, and the review moving to another
-    /// comparison.
     pub(super) fn advance_file_filter(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.review.file_filter.active.as_ref() else {
             return;
@@ -231,8 +209,6 @@ impl Proofread {
             .as_ref()
             .map(|active| &active.subject);
         if current != Some(&subject) {
-            // The review moved to another comparison: ask again about it. An
-            // answer for the earlier one is refused by its generation.
             if let Some(active) = self.review.file_filter.active.as_mut() {
                 active.subject = subject.clone();
                 active.keeps = None;
@@ -296,7 +272,6 @@ impl Proofread {
         }
     }
 
-    /// What the file picker says about the filter it is listing through.
     pub(super) fn file_filter_picker_line(&self, cx: &App) -> Option<String> {
         let active = self.review.file_filter.active.as_ref()?;
         let keeps = active.keeps.as_ref()?;
@@ -318,11 +293,6 @@ impl Proofread {
         ))
     }
 
-    /// The head of the Files view: the name filter and, while a plugin offers
-    /// file filters or one is on, its control, then the words that say what a
-    /// filter hides.
-    /// What the filter's control says it is showing: "Show: all", or the filter's
-    /// title.
     pub(super) fn file_filter_label(&self) -> String {
         format!(
             "Show: {}",
@@ -366,8 +336,6 @@ impl Proofread {
             ),
         );
         if !offered.is_empty() || active.is_some() {
-            // The label says what the list shows now. "Show:" is not the diff's
-            // Continuous switch, which is about how files are laid out.
             let label = self.file_filter_label();
             controls = controls.child(
                 Button::new("proofread-file-filter-open")

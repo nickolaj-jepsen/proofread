@@ -1,20 +1,3 @@
-//! Running a trusted analyzer on the review on screen, in the background.
-//!
-//! The reviewer presses an analyzer's Run in the Plugin runs view of the list
-//! column (the palette's Run an analyzer… opens it). The run then proceeds
-//! without a dialog: the reviewer keeps reading, writing and navigating, and one
-//! line of the view says it is running and then what it did, while the "more"
-//! menu shows that a run is going or has a result not yet seen. There is no
-//! prompt per item. What an analyzer adds is written to the private draft,
-//! attributed to it and selected for nothing, and its coverage marks go through
-//! the same rule as every other mark (so Off records none). If the review has
-//! moved to another comparison by the time the result arrives, nothing is
-//! written and the status says so.
-//!
-//! Nothing here selects a finding for a destination, chooses a verdict, submits
-//! or exports: the analyzer contract has no operation for those, and this module
-//! has no code path that does them for the analyzer.
-
 use gpui_kit::component::button::Button;
 use gpui_kit::{ClickEvent, ElementId, Role, div};
 use proofread_coverage::CoverageSource;
@@ -28,7 +11,6 @@ use crate::analyzers::{self, Applied, Started};
 use crate::findings::Contributor;
 use crate::scope::ReviewScope;
 
-/// A run that was started and has not ended yet.
 struct ActiveAnalysis {
     generation: u64,
     run: u64,
@@ -37,47 +19,34 @@ struct ActiveAnalysis {
     at: u64,
 }
 
-/// What the workspace remembers about running analyzers.
 pub(super) struct AnalyzerUi {
     runs: Vec<ActiveAnalysis>,
-    /// What the last run said, until another run says something else.
     status: Option<(String, bool)>,
-    /// The visit whose news the line is; zero while it says nothing. A result
-    /// from an earlier visit is never news of a later one.
     status_visit: u64,
-    /// Runs that ended while the Plugin runs view was not open, and whose
-    /// result the reviewer has therefore not seen.
     unseen: usize,
-    /// The keyboard focus of each analyzer's Run button, so the keyboard lands
-    /// on the first and Enter runs the one that has it.
     focus: std::rc::Rc<std::cell::RefCell<Vec<(String, FocusHandle)>>>,
 }
 
 impl AnalyzerUi {
-    /// Say something in the status line, as the review on screen knows it.
     pub(super) fn set_status(&mut self, text: String, alert: bool, visit: u64) {
         self.status = Some((text, alert));
         self.status_visit = visit;
     }
 
-    /// What the last run said, and whether it is a failure.
     pub(super) fn status(&self) -> Option<&(String, bool)> {
         self.status.as_ref()
     }
 
-    /// Forget what the last run said, because its review is gone.
     pub(super) fn clear_status(&mut self) {
         self.status = None;
         self.status_visit = 0;
         self.unseen = 0;
     }
 
-    /// The reviewer has the Plugin runs view open: its results are seen.
     pub(super) fn mark_seen(&mut self) {
         self.unseen = 0;
     }
 
-    /// How many runs are going, and how many ended unseen.
     pub(super) fn activity(&self) -> (usize, usize) {
         (self.runs.len(), self.unseen)
     }
@@ -92,19 +61,10 @@ impl AnalyzerUi {
         }
     }
 
-    /// Keep the runs that are still going when the review they were started
-    /// for is left.
-    ///
-    /// A run belongs to the review it was started for, not to the window: its
-    /// result still has to be recorded in that review's history and said where
-    /// the reviewer is now, as *discarded* when that review is no longer the one
-    /// on screen. What the last run said of the review being left is not kept:
-    /// the next visit has its own status.
     pub(super) fn carry_runs_from(&mut self, previous: &mut Self) {
         self.runs = std::mem::take(&mut previous.runs);
     }
 
-    /// The focus handle of `analyzer`'s Run button, made on first use.
     pub(super) fn handle_for(&self, analyzer: &str, cx: &mut App) -> FocusHandle {
         let mut handles = self.focus.borrow_mut();
         if let Some((_, handle)) = handles.iter().find(|(held, _)| held == analyzer) {
@@ -117,12 +77,10 @@ impl AnalyzerUi {
 }
 
 impl Proofread {
-    /// The analyzers the reviewer may run: those of the plugins that are loaded.
     pub(super) fn available_analyzers(&self, cx: &App) -> Vec<Analyzer> {
         self.extensions.read(cx).analyzers()
     }
 
-    /// Why no analyzer can be run on what is on screen, when that is so.
     pub(super) fn analyzer_blocker(&self, cx: &App) -> Option<String> {
         if self.shown_scope(cx).is_none() || self.detail.read(cx).comparison().is_none() {
             return Some(
@@ -142,7 +100,6 @@ impl Proofread {
             .any(|run| run.analyzer.id() == id)
     }
 
-    /// Run `id` on the review on screen, in the background.
     pub(super) fn run_analyzer(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(why) = self.start_analyzer(id, cx) {
             let visit = self.visit;
@@ -211,8 +168,6 @@ impl Proofread {
         Ok(())
     }
 
-    /// Take what the host learned about runs that ended, and write or discard
-    /// each result.
     pub(super) fn advance_analyses(&mut self, cx: &mut Context<Self>) {
         if !self.extensions.read(cx).has_analysis_ends() {
             return;
@@ -359,15 +314,6 @@ impl Proofread {
         self.sync_coverage(cx);
     }
 
-    /// Say what became of a run that no longer belongs to the review on
-    /// screen.
-    ///
-    /// Its record is already in the draft of the review it ran for. A visit
-    /// that has already said something of its own keeps that line: a late
-    /// result of an earlier visit cannot overwrite news of a later one. What
-    /// the earlier visit itself last said (its run was still going when the
-    /// review moved) is not newer, so it is replaced by why the result was
-    /// discarded.
     fn note_stale_run(&mut self, started_in: u64, title: &str, why: &str) {
         if self.review.analyzers.status_visit > started_in {
             return;
@@ -378,8 +324,6 @@ impl Proofread {
             .set_status(analyzers::discarded(title, why), false, visit);
     }
 
-    /// Write what a still-wanted run produced: its findings into the draft and
-    /// its marks into coverage, each under its own rules.
     fn apply_result(
         &mut self,
         active: &ActiveAnalysis,
@@ -444,9 +388,6 @@ impl Proofread {
         }
     }
 
-    /// The analyzers of the Plugin runs view: what an analyzer is, why none can
-    /// be run when that is so, and each analyzer the loaded plugins provide with
-    /// its provider and its Run button.
     pub(super) fn analyzers_section(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let analyzers = self.extensions.read(cx).analyzers();
         let handles: Vec<FocusHandle> = analyzers

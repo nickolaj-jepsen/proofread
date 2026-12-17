@@ -1,7 +1,3 @@
-//! A repository commit is read from its message into its patch. The message
-//! has no viewport of its own; once it leaves the page, the virtualized diff
-//! has the full pane and keeps its own file navigation and scroll position.
-
 use gpui_kit::base::{InteractiveElementExt as _, ScrollableMask};
 use gpui_kit::{AnyElement, App, Axis, IntoElement, RenderOnce, ScrollHandle, Window, div};
 
@@ -20,8 +16,6 @@ struct PageState {
     _navigation: Subscription,
 }
 
-/// The portion of the reader's full-height slot still covered by the message.
-/// Keep a layout floor even when a very long message fills the entire pane.
 fn unread(scroll: &ScrollHandle, floor: Pixels) -> Pixels {
     (scroll.max_offset().y + scroll.offset().y).clamp(
         Pixels::ZERO,
@@ -70,9 +64,6 @@ impl RenderOnce for CommitPage {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            // While the header is on screen a wheel over either surface moves
-            // the page. At the diff the reader takes over; wheeling past its
-            // start bubbles back to the page and reveals the message again.
             .when(in_header, |page| {
                 page.child(ScrollableMask::new(Axis::Vertical, &scroll))
             })
@@ -89,8 +80,6 @@ impl RenderOnce for CommitPage {
                     .child(
                         div()
                             .h_full()
-                            // The scroll extent is always one header. The diff
-                            // itself only lays out rows in the visible space.
                             .pb(covered)
                             .flex_shrink_0()
                             .flex()

@@ -1,21 +1,3 @@
-//! A range of commits chosen in the history: the second selection.
-//!
-//! The history's selection is one row, the commit on screen. A Shift-click or
-//! Shift+↑/↓ adds an anchor, the row the range started from; the range runs
-//! from the anchor to the selected row, its end, both included. While a
-//! range is chosen the main area sums it up in place of the end's header,
-//! with the button that reviews it, and shows the diff that review opens in
-//! place of the end's own; Enter in the list does the same. A plain click, a
-//! plain arrow or Esc leaves the end alone.
-//!
-//! A range follows first parents only. It is reviewed from the first parent
-//! of its oldest commit to its newest, so the newest's line of first parents
-//! must reach the oldest; a range that ends on a merge's second side is not
-//! what such a review would show, and says so in terms of its rows, tinting
-//! only the rows on the newest's line and offering to select the merge's
-//! line instead. Which commits that line holds is read from the history
-//! already loaded, never from the repository on this thread.
-
 use gpui_kit::ElementId;
 use gpui_kit::component::Icon;
 use proofread_comparison::{BranchCommit, ReviewPreset, ReviewShape};
@@ -24,12 +6,9 @@ use proofread_git::HistoryEntry;
 use super::*;
 use review_menu::{Action, MenuItem};
 
-/// The most commit lines the range's summary lists before it counts the rest.
 const SUMMARY_LINES: usize = 8;
-/// The most characters of a commit's subject a reason quotes.
 const QUOTED_SUBJECT: usize = 48;
 
-/// One row of the history, as far as the range rule needs it.
 pub(super) struct RangeRow<'a> {
     pub(super) oid: &'a str,
     pub(super) short: &'a str,
@@ -37,25 +16,15 @@ pub(super) struct RangeRow<'a> {
     pub(super) parents: &'a [String],
 }
 
-/// A range that can be reviewed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CommitRange {
-    /// The full id of the newest commit: the review's head.
     pub(super) newest: String,
-    /// The full id of the oldest commit.
     pub(super) oldest: String,
-    /// The full id of the oldest commit's first parent: the review's base.
     pub(super) base: String,
-    /// The full ids of the commits the review holds, newest first: the
-    /// line of first parents and what its merges brought in, as far as the
-    /// rows show them.
     pub(super) commits: Vec<String>,
 }
 
 impl CommitRange {
-    /// The comparison the range is reviewed with: from the oldest commit's
-    /// first parent to the newest, both pinned by full id. It is also the
-    /// diff the main area shows under the range's summary.
     pub(super) fn request(&self) -> BranchRequest {
         let pin = |id: &str| PinnedRevision::new(id, id);
         BranchRequest::new(
@@ -66,23 +35,14 @@ impl CommitRange {
     }
 }
 
-/// Why the rows chosen cannot be reviewed as one range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RangeProblem {
-    /// What is wrong, short: the summary's title.
     pub(super) title: String,
-    /// Why, in terms of the rows.
     pub(super) reason: String,
-    /// The full ids of the rows on the newest row's line of first parents,
-    /// newest first: the rows a review from the newest could hold.
     pub(super) line: Vec<String>,
-    /// Whether the oldest row came in through a merge on that line, so
-    /// selecting the merge's line instead would hold it.
     pub(super) through_merge: bool,
 }
 
-/// "“Add the parser” (a1b2c3d)": a row as a reason names it, its subject
-/// shortened, since it comes from the repository.
 fn quoted(row: &RangeRow<'_>) -> String {
     let subject = row.subject.lines().next().unwrap_or_default().trim();
     let subject = if subject.chars().count() > QUOTED_SUBJECT {
@@ -201,22 +161,15 @@ pub(super) fn first_parent_range(span: &[RangeRow<'_>]) -> Result<CommitRange, R
     })
 }
 
-/// The range selected in the history, as its rows and what they make.
 #[derive(Clone, Debug)]
 pub(super) struct RangeChoice {
-    /// The rows from the newest end to the oldest, by position in the list.
     pub(super) rows: std::ops::RangeInclusive<usize>,
-    /// The full id of the newest end's commit.
     pub(super) newest: String,
     pub(super) range: Result<CommitRange, RangeProblem>,
-    /// For a range that came in through a merge: the row the merge's line
-    /// would end on (see [`merge_line_end`]).
     pub(super) line_end: Option<ComparisonId>,
 }
 
 impl RangeChoice {
-    /// Whether the range holds `commit`: one of the commits it would review,
-    /// or, for a range that cannot be reviewed, one of its rows.
     pub(super) fn holds(&self, commit: &str, entries: &[HistoryEntry]) -> bool {
         match &self.range {
             Ok(range) => range.commits.iter().any(|held| held == commit),
@@ -226,9 +179,6 @@ impl RangeChoice {
         }
     }
 
-    /// Whether `commit`'s row shows the range's tint: a commit the range
-    /// would review, or, for a range that cannot be reviewed, a row on the
-    /// newest's line of first parents, the rows a review from there holds.
     pub(super) fn tints(&self, commit: &str) -> bool {
         match &self.range {
             Ok(range) => range.commits.iter().any(|held| held == commit),
@@ -236,8 +186,6 @@ impl RangeChoice {
         }
     }
 
-    /// How many rows the selection is: the commits a range would review, or
-    /// every row chosen.
     pub(super) fn selected(&self) -> usize {
         match &self.range {
             Ok(range) => range.commits.len(),
@@ -246,9 +194,6 @@ impl RangeChoice {
     }
 }
 
-/// The item that reviews `choice`, chosen `on` a branch: the Review menu's
-/// first item and the summary's button. While the branch is being read
-/// (`on` is `Err`), the item waits, with why.
 pub(super) fn range_item(choice: &RangeChoice, on: Result<Option<String>, String>) -> MenuItem {
     let label = format!("Review {} commits", choice.selected());
     let action = match (&choice.range, on) {
@@ -265,8 +210,6 @@ pub(super) fn range_item(choice: &RangeChoice, on: Result<Option<String>, String
 }
 
 impl Proofread {
-    /// The range selected in the history, when there is one: an anchor that
-    /// is not the selected row, both among the commits read.
     pub(super) fn range_choice(&self, cx: &App) -> Option<RangeChoice> {
         if self.active != Some(ActiveSource::Local) || self.follow.is_some() {
             return None;
@@ -305,15 +248,12 @@ impl Proofread {
         })
     }
 
-    /// The item that reviews the selected range, when there is one.
     pub(super) fn range_menu_item(&self, cx: &App) -> Option<(RangeChoice, MenuItem)> {
         let choice = self.range_choice(cx)?;
         let item = range_item(&choice, self.range_on(&choice.newest, cx));
         Some((choice, item))
     }
 
-    /// Move the range's end one row up or down, starting a range at the
-    /// selected row when there is none.
     pub(super) fn extend_range(&mut self, forward: bool, cx: &mut Context<Self>) {
         let anchor = self.range_anchor.clone().or_else(|| self.selected.clone());
         if forward {
@@ -324,20 +264,16 @@ impl Proofread {
         self.keep_range_anchor(anchor, cx);
     }
 
-    /// Extend the range to `id`, a Shift-clicked row.
     pub(super) fn extend_range_to(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
         let anchor = self.range_anchor.clone().or_else(|| self.selected.clone());
         self.select_comparison(id, cx);
         self.keep_range_anchor(anchor, cx);
     }
 
-    /// Keep `anchor` as the range's start after the end moved, and start
-    /// reading which branches hold the newest commit, which names the review.
     fn keep_range_anchor(&mut self, anchor: Option<ComparisonId>, cx: &mut Context<Self>) {
         if self.active != Some(ActiveSource::Local) || self.follow.is_some() {
             return;
         }
-        // A range is of commits: uncommitted changes start none.
         self.range_anchor = anchor.filter(|anchor| {
             self.selected.as_ref() != Some(anchor)
                 && self.local.read(cx).dirty_checkout(anchor).is_none()
@@ -349,8 +285,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The diff the main area should show under the range's summary: the
-    /// range's own review, when the rows selected make one.
     pub(super) fn range_diff_request(&self, cx: &App) -> Option<BranchRequest> {
         self.range_choice(cx)?
             .range
@@ -358,18 +292,12 @@ impl Proofread {
             .map(|range| range.request())
     }
 
-    /// Show under the range's summary the diff its review opens; once the
-    /// range is left, or its rows make none, show the commit it ends on.
     pub(super) fn sync_range_diff(&mut self, cx: &mut Context<Self>) {
         let wanted = self.range_diff_request(cx);
         if wanted == self.range_diff {
             return;
         }
         let Some(request) = wanted else {
-            // The range's comparison is no longer wanted: stop its read rather
-            // than let a result for it arrive after the range is gone. The
-            // workspace would drop it anyway; cancelling keeps from preparing a
-            // diff for nobody.
             if self.range_diff.take().is_some() && self.review.branch.is_none() {
                 self.local.update(cx, |local, _| local.cancel_branch());
             }
@@ -392,8 +320,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Leave the range for its end alone. Without a range, Esc is not this
-    /// list's to use.
     pub(super) fn clear_range(&mut self, cx: &mut Context<Self>) {
         if self.range_anchor.take().is_none() {
             cx.propagate();
@@ -403,10 +329,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Move the range's oldest end down the merge's line of first parents,
-    /// so the range holds what the merge brought in: the fix a range that
-    /// came in through a merge offers. The end on screen stays where it is
-    /// unless it was the oldest.
     pub(super) fn select_merge_line(&mut self, cx: &mut Context<Self>) {
         let Some(choice) = self.range_choice(cx) else {
             return;
@@ -429,8 +351,6 @@ impl Proofread {
         }
     }
 
-    /// Enter in the history: review the range when one is selected and can
-    /// be, or else open the selected commit's Review menu.
     pub(super) fn review_range_or_open_menu(
         &mut self,
         window: &mut Window,
@@ -445,10 +365,6 @@ impl Proofread {
         self.open_review_menu(window, cx);
     }
 
-    /// The main area's header while a range is selected: what the review
-    /// would be called and hold, with the button that starts it; or, for
-    /// rows that are not one line of history, why, in a warning tone, with
-    /// the fix.
     pub(super) fn range_summary(
         &self,
         choice: &RangeChoice,
@@ -575,8 +491,6 @@ impl Proofread {
             Err(_) => button.disabled(true),
         };
         let more = commits.len().saturating_sub(SUMMARY_LINES);
-        // The totals count the diff under the summary once it is the
-        // range's, never the commit the selection ends on.
         let totals = {
             let detail = self.detail.read(cx);
             detail
@@ -713,8 +627,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// The status line under the history list while a range is selected:
-    /// how many rows it is and the key that leaves it.
     pub(super) fn range_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let choice = self.range_choice(cx)?;
         let theme = cx.theme();
@@ -788,7 +700,6 @@ fn merge_line_end(
 mod tests {
     use super::*;
 
-    /// Rows named by single letters, each with its parents.
     fn rows<'a>(rows: &'a [(&'static str, Vec<String>)]) -> Vec<RangeRow<'a>> {
         rows.iter()
             .map(|(oid, parents)| RangeRow {
@@ -824,7 +735,6 @@ mod tests {
 
     #[test]
     fn a_merges_second_side_is_not_on_its_line_of_first_parents() {
-        // m merges a (its first parent) and s; s is listed between them.
         let span = [("m", parents(&["a", "s"])), ("s", parents(&["root"]))];
         let problem = first_parent_range(&rows(&span)).expect_err("not one line");
         assert_eq!(problem.title, "These 2 rows are not one line of history");
@@ -836,8 +746,6 @@ mod tests {
         );
         assert_eq!(problem.line, parents(&["m"]));
         assert!(problem.through_merge);
-        // Through the merge to its first side, the side it brought in is
-        // part of the review.
         let span = [
             ("m", parents(&["a", "s"])),
             ("s", parents(&["root"])),

@@ -1,23 +1,3 @@
-//! The registry of commands: one table that the command palette, the keys and
-//! the visible controls all read.
-//!
-//! A command is a row of [`COMMANDS`]: its id, its task name, the action its key
-//! is bound to (when it has one), the reason it cannot run now (when it cannot)
-//! and what it does. The window's key handlers are generated from the same
-//! table, so a key and the palette entry that shows it cannot disagree about
-//! what the command does, and the key the palette shows is the one the keymap
-//! binds the action to, not a second copy of it.
-//!
-//! To add a command, add one row. To give it a key, bind its action in
-//! [`crate::init`] and name the action in the row. A control (a button in the
-//! window) calls [`Proofread::run_command`] with the row's id, and shows the key
-//! with `tooltip_with_action`, so the three never need to be kept in step by
-//! hand.
-//!
-//! A key runs its command whether or not the palette lists it as available:
-//! several commands explain themselves where they are pressed, and that stays.
-//! The palette is where an unavailable command is shown with its reason.
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,44 +15,31 @@ use proofread_comparison::ReviewPreset;
 use proofread_keys::bound_key;
 use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
 
-/// What the registry knows about one command.
 pub(super) struct CommandDef {
-    /// A stable identity, used for the palette row's element id.
     pub(super) id: &'static str,
-    /// The task, as the reviewer says it.
     pub(super) name: &'static str,
-    /// The action the command's key is bound to, if it has a key.
     action: Option<fn() -> Box<dyn Action>>,
-    /// Why the command cannot run now, or `None` when it can.
     unavailable: fn(&Proofread, &App) -> Option<String>,
-    /// What the command does.
     run: fn(&mut Proofread, &mut Window, &mut Context<Proofread>),
 }
 
-/// One entry the palette can offer: a registered command, or a choice that only
-/// exists while something is loaded (a source, a provider's account).
 #[derive(Clone)]
 pub(super) enum CommandTarget {
     Registered(&'static str),
     Source(SourceKind),
     ConnectAccount(String),
-    /// Show the changes with this comparison tool.
     ComparisonTool(proofread_extensions::ComparisonToolSelection),
 }
 
-/// A palette entry as the picker draws it.
 #[derive(Clone)]
 pub(super) struct CommandChoice {
     pub(super) target: CommandTarget,
     pub(super) key: Option<Keystroke>,
     pub(super) unavailable: Option<String>,
-    /// Whether the command names what the window is showing now: the source on
-    /// screen. The palette marks it.
     pub(super) current: bool,
 }
 
 impl CommandChoice {
-    /// The key as the reviewer reads it, for the row's accessible name.
     pub(super) fn key_text(&self) -> Option<String> {
         self.key.as_ref().map(Kbd::format)
     }
@@ -90,8 +57,6 @@ macro_rules! action_of {
     };
 }
 
-/// Hand a key's action to the same code the palette runs, unless something
-/// else already handles it.
 macro_rules! bind_action {
     ($element:ident, $cx:ident, $id:literal,) => {};
     ($element:ident, $cx:ident, $id:literal, $action:ident external) => {};
@@ -104,14 +69,11 @@ macro_rules! bind_action {
     };
 }
 
-/// Defines [`COMMANDS`] and [`bind_command_keys`] from one list.
 macro_rules! commands {
     ($(
         $(#[$meta:meta])*
         $id:literal, $name:literal, [$($spec:tt)*], $unavailable:expr, $run:expr;
     )+) => {
-        /// Every command the application has, in the order the palette lists
-        /// them.
         pub(super) const COMMANDS: &[CommandDef] = &[$(
             $(#[$meta])*
             CommandDef {
@@ -123,7 +85,6 @@ macro_rules! commands {
             },
         )+];
 
-        /// Route every command's key to [`Proofread::run_command`].
         pub(super) fn bind_command_keys<E: InteractiveElement>(
             mut element: E,
             cx: &mut Context<Proofread>,
@@ -211,7 +172,6 @@ fn needs_a_branch_review(this: &Proofread, _: &App) -> Option<String> {
 fn check_out(this: &Proofread, cx: &App) -> Option<String> {
     needs_repository(this, cx)
         .or_else(|| {
-            // A repository on another host is read-only for now.
             this.local
                 .read(cx)
                 .host()
@@ -261,8 +221,6 @@ fn more_history(this: &Proofread, _: &App) -> Option<String> {
     (this.active != Some(ActiveSource::Local)).then(|| "Open a repository first.".to_owned())
 }
 
-/// Finish review opens for any review with a draft: on a local branch review,
-/// or with a provider that takes no reviews, on the handoff side.
 fn submit(this: &Proofread, _: &App) -> Option<String> {
     this.review
         .findings
@@ -297,7 +255,6 @@ fn update_review(this: &Proofread, cx: &App) -> Option<String> {
     }
 }
 
-/// Why the review cannot be updated now, for the header's own button.
 pub(super) fn update_review_unavailable(this: &Proofread, cx: &App) -> Option<String> {
     update_review(this, cx)
 }
@@ -364,8 +321,6 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "The selected commit is not on a branch with a review in progress.".to_owned())
 }
 
-/// The selected commit's menu opens from its row: the repository's own
-/// history has to be on screen, with a commit selected and described.
 pub(super) fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
     if this.shown_uncommitted().is_some() {
         return Some("Uncommitted changes are reviewed with their own command.".to_owned());
@@ -411,7 +366,6 @@ commands! {
     "check-out-branch", "Check out branch…", [CheckoutBranch], check_out,
         |this, window, cx| {
             if this.local.read(cx).host().is_remote() {
-                // Its key says why, where the checkout is shown.
                 this.local.update(cx, |local, cx| {
                     local.refuse_remote_checkout(cx);
                 });
@@ -550,8 +504,6 @@ commands! {
         |_, _, cx| close_guard::request_close_of_every_window(cx);
 }
 
-/// What a reviewer does in a review, in the order the palette lists it before
-/// everything else while a review is open and the command can run.
 const IN_A_REVIEW: [&str; 8] = [
     "write-line-finding",
     "write-file-finding",
@@ -563,13 +515,11 @@ const IN_A_REVIEW: [&str; 8] = [
     "update-review",
 ];
 
-/// The windows whose palette Ctrl+K opens.
 #[derive(Default)]
 struct PaletteTargets(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
 
 impl Global for PaletteTargets {}
 
-/// Let [`open_palette_in_active_window`] find this window's view.
 pub(super) fn register_palette_target(window: &Window, cx: &mut Context<Proofread>) {
     let target = (window.window_handle(), cx.weak_entity());
     let targets = cx.default_global::<PaletteTargets>();
@@ -577,9 +527,6 @@ pub(super) fn register_palette_target(window: &Window, cx: &mut Context<Proofrea
     targets.0.push(target);
 }
 
-/// Open the palette of the window the keyboard is in, when the key was pressed
-/// outside the workspace's own key context.
-///
 /// Ctrl+K is an application-wide key: it must work from inside a dialog, and in
 /// the moment after a dialog closes when nothing holds the keyboard yet. Inside
 /// the workspace (a text field included) the workspace's own handler answers
@@ -610,7 +557,6 @@ pub(crate) fn open_palette_in_active_window(cx: &mut App) {
 }
 
 impl Proofread {
-    /// Run the registered command `id`, as its key or the palette does.
     pub(super) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let command = COMMANDS.iter().find(|command| command.id == id);
         debug_assert!(command.is_some(), "no command is registered as {id:?}");
@@ -619,15 +565,11 @@ impl Proofread {
         }
     }
 
-    /// The title bar's one command control: it names the palette, shows the
-    /// key the keymap binds to it, and opens it.
     pub(super) fn render_commands_control(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Near the minimum width, spend the shortcut's space on the place names.
-        // The tooltip still gives the bound key at every width.
         let show_key =
             window.viewport_size().width >= gpui_kit::rems(60.).to_pixels(window.rem_size());
         let key = bound_key(&OpenCommandPalette, cx).filter(|_| show_key);
@@ -650,7 +592,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// Open the command palette, unless it is open already.
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .picker
@@ -662,9 +603,6 @@ impl Proofread {
         self.open_picker(PickerKind::Commands, window, cx);
     }
 
-    /// Every command, as the palette lists it: in a review, what a reviewer does
-    /// there first; then the registry in order and the sources and accounts that
-    /// exist only while something is loaded.
     pub(super) fn command_choices(&self, cx: &App) -> Vec<(String, CommandChoice)> {
         let mut choices = self.every_command(cx);
         if self.review.findings.draft().is_some() {
@@ -697,8 +635,6 @@ impl Proofread {
                 )
             })
             .collect();
-        // What can run is listed before what cannot, each in the registry's
-        // order, so the first match of a query is one that does something.
         choices.sort_by_key(|(_, choice)| choice.unavailable.is_some());
         let providers = self.extensions.read(cx).forge_providers();
         for provider in &providers {
@@ -712,8 +648,6 @@ impl Proofread {
                 },
             ));
         }
-        // The chooser of the comparison tool is drawn only where a
-        // plugin offers a second tool; the palette offers the same choices.
         let (tools, selection) = {
             let host = self.extensions.read(cx);
             (host.comparison_tools(), host.comparison_selection())
@@ -754,7 +688,6 @@ impl Proofread {
                 CommandChoice {
                     target: CommandTarget::Source(option.kind),
                     key: None,
-                    // Choosing the source on screen asks it again, which is a use.
                     unavailable: None,
                     current: option.selected,
                 },
@@ -763,7 +696,6 @@ impl Proofread {
         choices
     }
 
-    /// Run the command a palette entry names.
     pub(super) fn run_command_choice(
         &mut self,
         target: CommandTarget,
@@ -788,10 +720,6 @@ mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
 
-    /// Actions bound to a key in the workspace, detail, files or finish
-    /// context that are deliberately not commands: movement inside a control,
-    /// closing, confirming. Everything else bound there must be in
-    /// [`COMMANDS`], so it is in the palette too.
     const NOT_COMMANDS: &[&str] = &[
         // Home and End inside the file list move its cursor like any list's;
         // "Next file" and "Previous file" are the commands.
@@ -876,17 +804,12 @@ mod tests {
         );
     }
 
-    /// A control that runs a command by its id names a row of the registry: a
-    /// misspelt id would do nothing.
     #[test]
     fn every_command_id_a_control_runs_is_registered() {
-        // Every source of the interface, the panes split into their own
-        // crates included: a control there runs commands by id too.
         let mut unknown = Vec::new();
         let mut checked = 0;
         for file in crate::ui_sources::files() {
             let text = std::fs::read_to_string(&file).expect("a readable source file");
-            // A button runs a command by its id, and so does a picker row.
             for opener in [".run_command(\"", "PickerChoice::Run(\""] {
                 for part in text.split(opener).skip(1) {
                     let Some((id, _)) = part.split_once('"') else {
@@ -903,8 +826,6 @@ mod tests {
         assert!(unknown.is_empty(), "{unknown:#?}");
     }
 
-    /// The spec's key table, command by command: the key a command's palette
-    /// row shows is the one the keymap binds, as the table says.
     #[gpui_kit::test]
     fn the_keys_of_the_table_are_bound_to_the_commands_that_show_them(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -951,7 +872,6 @@ mod tests {
                 .collect()
         });
         assert!(wrong.is_empty(), "{wrong:#?}");
-        // The palette itself opens on Ctrl+K from anywhere.
         let palette = cx.update(|cx| bound_key(&OpenCommandPalette, cx).map(|k| Kbd::format(&k)));
         assert_eq!(palette.as_deref(), Some("Ctrl+K"));
     }

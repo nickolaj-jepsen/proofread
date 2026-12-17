@@ -1,16 +1,8 @@
-//! The application's assets: the Kit's default icon bundle, and the few Lucide
-//! icons Proofread draws beyond it.
-//!
-//! The Kit embeds only its default icons unless an application takes the whole
-//! Lucide catalog, which is several megabytes for the handful used here. These
-//! are copied from the Kit's catalog (`assets/icons`, ISC licensed, see
-//! `LICENSE-LUCIDE` there) and served at the path the Kit's `IconName` gives.
-
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-/// The icons beyond the Kit's default bundle, by the path an `IconName` loads.
+// Copied from the Kit's catalog (`assets/icons`, ISC licensed, see `LICENSE-LUCIDE` there).
 const EXTRA_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/cloud.svg",
@@ -31,7 +23,6 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
 ];
 
-/// The Kit's default assets, with Proofread's extra icons.
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
@@ -59,8 +50,6 @@ mod tests {
     use super::*;
     use gpui_kit::assets::IconName;
 
-    /// Every icon a commit row or a file row draws loads, whether the Kit
-    /// bundles it or not.
     #[test]
     fn the_icons_the_rows_draw_all_load() {
         for icon in [

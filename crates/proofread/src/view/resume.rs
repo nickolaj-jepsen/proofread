@@ -1,20 +1,3 @@
-//! Coming back to the review that was being read.
-//!
-//! The workspace state records the one review the reviewer had open: which
-//! comparison, at which pinned revisions, in which mode, and the file and change
-//! they were on. On the next start that review is opened again at exactly those
-//! revisions — a branch or a pull request that moved on while the application
-//! was closed does not move the review — and the draft of its findings is
-//! followed from the same record.
-//!
-//! The review is opened by the same commands a reviewer uses (opening the
-//! checkout, comparing two pinned revisions, opening a pull request by its
-//! address), so nothing about it is trusted from the record: a repository that
-//! is gone, a revision that no longer exists, or a pull request that cannot be
-//! fetched is stated with what was being reviewed and why it cannot be shown,
-//! and the draft stays reachable. Resuming never reads a verdict into the
-//! draft and never changes or deletes it.
-
 use proofread_comparison::short_revision;
 
 use proofread_extensions::ForgeFailureKind;
@@ -31,23 +14,17 @@ use proofread_workspace_store::{
     SavedUpdate,
 };
 
-/// A review being brought back, and where that stands.
 pub(super) struct Resume {
     review: SavedReview,
-    /// The checkout a local review is read in, on this machine or another host.
     worktree: Option<RepositoryLocation>,
     phase: Phase,
 }
 
 enum Phase {
-    /// Waiting for what the review needs: the repository, or the provider.
     Waiting,
-    /// The review has been asked for and has not answered yet.
     Reading,
-    /// The review cannot be shown, and why.
     Failed {
         reason: String,
-        /// The account the failure asks the reviewer to connect, when it does.
         account: Option<String>,
     },
 }
@@ -59,13 +36,6 @@ impl Resume {
 }
 
 impl Proofread {
-    /// Begin bringing back the review a previous run was reading.
-    ///
-    /// The record is kept as the workspace's own current review until the
-    /// review is shown again, so a start that has not got there yet never
-    /// writes over it. The destination is projected once: entering a source
-    /// that opens synchronously does it, and every other case (waiting, local,
-    /// failed or a checkout on another host) is handed to the reader here.
     pub(super) fn begin_resume(
         &mut self,
         review: SavedReview,
@@ -93,8 +63,6 @@ impl Proofread {
         self.keep_forge_through_restore =
             matches!(review.subject(), SavedSubject::PullRequest(_)) && worktree.is_some();
         self.review.committed_review = Some(review.clone());
-        // The tab that was open comes back with the review, whether a restart
-        // or a switch reopens it.
         self.review.column.tab = ColumnTab::from_token(review.tab());
         self.review.resume = Some(Resume {
             review,
@@ -102,13 +70,10 @@ impl Proofread {
             phase: Phase::Waiting,
         });
         if !self.advance_forge_resume(cx) {
-            // The review being brought back is what the first frame reads: its
-            // draft is handed to the reader here, before any read answers.
             self.project_destination(cx);
         }
     }
 
-    /// The draft the resumed review keeps, before the review itself is shown.
     pub(super) fn resume_scope(&self) -> Option<ReviewScope> {
         let resume = self.review.resume.as_ref()?;
         Some(match resume.review.subject() {
@@ -135,13 +100,10 @@ impl Proofread {
         })
     }
 
-    /// Whether a resumed review is not yet on screen, so a finding cannot be
-    /// written against a comparison.
     pub(super) fn is_resuming(&self) -> bool {
         self.review.resume.is_some()
     }
 
-    /// Whether the review being brought back is a pull request's.
     pub(super) fn is_resuming_pull_request(&self) -> bool {
         self.review
             .resume
@@ -149,10 +111,6 @@ impl Proofread {
             .is_some_and(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
     }
 
-    /// What the commits of the branch review on screen are, for the line that
-    /// says more than its name: read from the comparison once it is ready, and
-    /// until then what was last recorded. Only a review started from a commit
-    /// has any.
     fn current_facts(
         &self,
         branch: &crate::branch::BranchReview,
@@ -166,9 +124,6 @@ impl Proofread {
                 ready.commits_truncated(),
             ));
         }
-        // Until the comparison is read, what was last recorded stands for this
-        // review only: another review's facts would describe a repository or a
-        // pinned subject that is not the one on screen.
         let kept = match self.review.committed_review.as_ref()?.subject() {
             SavedSubject::Branch(kept) => kept,
             SavedSubject::PullRequest(_) => return None,
@@ -177,8 +132,6 @@ impl Proofread {
         committed_facts(kept, &repository, request)
     }
 
-    /// The review on screen as the state file records it.
-    ///
     /// While a resumed review has not been shown, the record it was resumed
     /// from stands: opening the application must not forget the review it is
     /// still bringing back.
@@ -249,7 +202,6 @@ impl Proofread {
         None
     }
 
-    /// What the last update did, as the state file keeps it.
     fn saved_update(&self) -> Option<SavedUpdate> {
         let applied = self.review.revisions.applied.as_ref()?;
         Some(SavedUpdate {
@@ -261,8 +213,6 @@ impl Proofread {
         })
     }
 
-    /// Bring back the markers and notes the last update of a resumed review
-    /// left, so the review reads as it did when it was closed.
     pub(super) fn restore_update_record(&mut self, review: &SavedReview, cx: &mut Context<Self>) {
         let Some(update) = review.update() else {
             return;
@@ -297,7 +247,6 @@ impl Proofread {
             .update(cx, |detail, cx| detail.set_updated_paths(changed, cx));
     }
 
-    /// Where the detail region is in `comparison`, when it shows it.
     fn current_place(&self, comparison: &ComparisonId, cx: &App) -> SavedPlace {
         let detail = self.detail.read(cx);
         if !detail.shows_comparison(comparison) {
@@ -313,11 +262,6 @@ impl Proofread {
             .unwrap_or_default()
     }
 
-    /// Write the review on screen when it is not what the file already says.
-    ///
-    /// Called wherever the review, its mode, the file or the change may have
-    /// moved; the state is written on every such change, not on a clean close,
-    /// so a session that is killed comes back to where it was.
     pub(super) fn note_review(&mut self, cx: &mut Context<Self>) {
         let current = self.current_saved_review(cx);
         self.follow_review_with_sidebar(current.is_some(), cx);
@@ -329,9 +273,6 @@ impl Proofread {
         self.keep_review_record(cx);
     }
 
-    /// Collapse the sidebar when a review opens and show it again when the
-    /// window returns to the repository. Only the change of view does this:
-    /// within a view the sidebar is the reviewer's, and Ctrl+B is how.
     fn follow_review_with_sidebar(&mut self, reviewing: bool, cx: &mut Context<Self>) {
         if self.sidebar.review_open == reviewing {
             return;
@@ -344,7 +285,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Make the destination of the next presentation the saved place.
     fn land_on_saved_place(&mut self, place: &SavedPlace, cx: &mut Context<Self>) {
         let position = DetailPosition::restored(
             place.file.clone().map(FileId::new),
@@ -355,7 +295,6 @@ impl Proofread {
             .update(cx, |detail, _| detail.land_next_on(position));
     }
 
-    /// Open a resumed local review once its repository is open.
     pub(super) fn advance_resume_for_repository(&mut self, cx: &mut Context<Self>) {
         let Some(resume) = self
             .review
@@ -413,7 +352,6 @@ impl Proofread {
         }
     }
 
-    /// The resumed branch comparison is on screen: the review is back.
     pub(super) fn finish_branch_resume(&mut self, request: &BranchRequest, cx: &mut Context<Self>) {
         let Some(resume) = &self.review.resume else {
             return;
@@ -429,12 +367,10 @@ impl Proofread {
             self.review.resume = None;
             self.reviews.reopened(&KnownReview::key_of(&review));
             self.restore_update_record(&review, cx);
-            // The branch may have moved while the application was closed.
             self.check_for_revisions(false, cx);
         }
     }
 
-    /// The resumed branch comparison could not be read.
     pub(super) fn fail_branch_resume(
         &mut self,
         request: &BranchRequest,
@@ -455,9 +391,6 @@ impl Proofread {
         }
     }
 
-    /// Open a resumed pull request as soon as its provider is declared, and
-    /// follow what the host says about it.
-    ///
     /// Returns whether it entered the pull request's source, which already
     /// projected the destination; callers that need a projection must make
     /// one when it did not.
@@ -522,8 +455,6 @@ impl Proofread {
         }
     }
 
-    /// Whether the pull request that arrived is the revisions that were read.
-    ///
     /// A provider that ignores the pinned revisions and answers with the pull
     /// request as it is now must not replace what the reviewer was reading, so
     /// the answer is refused with the reason. Returns whether to show it.
@@ -557,7 +488,6 @@ impl Proofread {
         false
     }
 
-    /// The pull request is on screen at the revisions that were read.
     pub(super) fn finish_forge_resume(&mut self, cx: &mut Context<Self>) {
         let review = self
             .review
@@ -569,12 +499,10 @@ impl Proofread {
             self.review.resume = None;
             self.reviews.reopened(&KnownReview::key_of(&review));
             self.restore_update_record(&review, cx);
-            // The pull request may have moved while the application was closed.
             self.check_for_revisions(false, cx);
         }
     }
 
-    /// State why the review cannot be shown, and bring its draft within reach.
     fn fail_resume(&mut self, reason: String, account: Option<String>, cx: &mut Context<Self>) {
         let Some(resume) = self.review.resume.as_mut() else {
             return;
@@ -582,25 +510,19 @@ impl Proofread {
         self.reviews
             .fail(KnownReview::key_of(&resume.review), reason.clone());
         resume.phase = Phase::Failed { reason, account };
-        // The draft belongs to the review, not to the comparison: it is opened
-        // from the record, its Findings tab is shown, and nothing in it is touched.
         self.sync_findings(cx);
         self.set_column_tab(super::column::ColumnTab::Findings, cx);
         cx.notify();
     }
 
-    /// Stop bringing the review back. The draft stays saved on this device.
     pub(super) fn leave_resume(&mut self, cx: &mut Context<Self>) {
         if self.review.resume.take().is_some() {
             self.keep_forge_through_restore = false;
-            // The review being brought back is no longer this visit's: its
-            // draft, marks and threads leave the reader with it.
             self.project_destination(cx);
             self.note_review(cx);
         }
     }
 
-    /// Ask for the review again.
     pub(super) fn retry_resume(&mut self, cx: &mut Context<Self>) {
         let Some(resume) = self.review.resume.as_mut() else {
             return;
@@ -628,7 +550,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// What the reviewer was reading, in words.
     fn resume_subject_words(&self) -> String {
         let Some(resume) = &self.review.resume else {
             return String::new();
@@ -672,12 +593,6 @@ impl Proofread {
         }
     }
 
-    /// The notice for a review that is being brought back or cannot be.
-    ///
-    /// It names what was being reviewed, says why it is not shown, offers the
-    /// retry, and keeps the private draft one control away: the findings carry
-    /// the context they were written against, so they can be read without the
-    /// diff.
     pub(super) fn render_resume_notice(
         &self,
         window: &Window,
@@ -762,9 +677,6 @@ impl Proofread {
     }
 }
 
-/// The facts a committed branch review may lend to a review still being read:
-/// only its own repository, and only while both pinned revisions and the mode
-/// are the ones on screen. Another review's facts describe something else.
 fn committed_facts(
     kept: &SavedBranch,
     repository: &str,
@@ -779,8 +691,6 @@ fn committed_facts(
     same_subject.then(|| kept.facts.clone()).flatten()
 }
 
-/// The reason a pull request could not be opened again, in the words the
-/// history region uses, and the account it asks to connect.
 fn forge_reason(
     provider: &str,
     failure: &proofread_extensions::ForgeFailure,

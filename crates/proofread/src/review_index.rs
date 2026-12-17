@@ -1,10 +1,3 @@
-//! The reviews this device holds work for: composition's half.
-//!
-//! The records, and the reviews older drafts and marks name, are kept and read
-//! by [`proofread_review_index::ReviewIndex`]. Composition places its directory
-//! beside the drafts and the coverage, and owns what the window calls each
-//! review.
-
 use proofread_review_index::{KnownReview, ReviewIndex};
 use proofread_review_store::{CoverageStore, DraftStore};
 
@@ -13,9 +6,6 @@ use crate::review_name::ReviewKind;
 use crate::state::StateStore;
 use proofread_workspace_store::{SavedBranch, SavedSubject};
 
-/// The records that belong to the application state at `state`: a sibling of
-/// the drafts and the coverage, so a host that supplies no state keeps none of
-/// them.
 pub(crate) fn beside(state: &StateStore) -> ReviewIndex {
     ReviewIndex::new(
         review_files::beside(state, ReviewIndex::DIRECTORY),
@@ -24,8 +14,6 @@ pub(crate) fn beside(state: &StateStore) -> ReviewIndex {
     )
 }
 
-/// Put `reviews` in the order the lists show them: most recently touched
-/// first, and by what the title bar calls them when touched at once.
 pub(crate) fn order(reviews: &mut [KnownReview]) {
     reviews.sort_by(|a, b| {
         b.touched
@@ -34,7 +22,6 @@ pub(crate) fn order(reviews: &mut [KnownReview]) {
     });
 }
 
-/// What the title bar calls the review: "topic into main", or "#12".
 pub(crate) fn short_name(known: &KnownReview) -> String {
     match known.review.subject() {
         SavedSubject::Branch(branch) => {
@@ -45,7 +32,6 @@ pub(crate) fn short_name(known: &KnownReview) -> String {
     }
 }
 
-/// What the saved review is of, as its name goes.
 fn kind_of(branch: &SavedBranch) -> ReviewKind<'_> {
     ReviewKind::of(
         branch.target.name(),
@@ -55,9 +41,6 @@ fn kind_of(branch: &SavedBranch) -> ReviewKind<'_> {
     )
 }
 
-/// The line that says more than a branch review's name, from what its commits
-/// were when they were read: the picker's hint. Nothing when the record holds
-/// no facts, or a review of two named branches.
 pub(crate) fn detail(known: &KnownReview, now: i64) -> Option<String> {
     let SavedSubject::Branch(branch) = known.review.subject() else {
         return None;
@@ -65,7 +48,6 @@ pub(crate) fn detail(known: &KnownReview, now: i64) -> Option<String> {
     crate::review_name::detail(&kind_of(branch), branch.facts.as_ref()?, now)
 }
 
-/// What a list calls the review: the short name, and a pull request's title.
 pub(crate) fn name(known: &KnownReview) -> String {
     match known.review.subject() {
         SavedSubject::Branch(_) => short_name(known),
@@ -77,7 +59,6 @@ pub(crate) fn name(known: &KnownReview) -> String {
     }
 }
 
-/// The number a pull request's address ends in, when it ends in one.
 fn pull_number(address: &str) -> Option<&str> {
     let last = address
         .split(['#', '?'])
@@ -97,8 +78,6 @@ mod tests {
     };
     use tempfile::TempDir;
 
-    /// The whole path through composition, as an earlier build laid it out:
-    /// `reviews/<digest>.json` beside the workspace file.
     #[test]
     fn a_review_is_saved_at_the_literal_path_earlier_builds_used() {
         let directory = TempDir::new().expect("a directory");
@@ -152,8 +131,6 @@ mod tests {
             .expect("the file's time");
     }
 
-    /// The drafts' directory and the coverage's are two parameters of the
-    /// index: a swap would list nothing, or the wrong review, from these.
     #[test]
     fn a_draft_beside_the_state_is_listed_as_its_review() {
         let directory = TempDir::new().expect("a directory");
@@ -194,8 +171,6 @@ mod tests {
         assert!(listed[0].work);
     }
 
-    /// A review only a coverage file knows is listed by the address its mark
-    /// names, as a pull request: the file does not say which kind it was.
     #[test]
     fn a_coverage_file_beside_the_state_is_listed_as_its_review() {
         let directory = TempDir::new().expect("a directory");

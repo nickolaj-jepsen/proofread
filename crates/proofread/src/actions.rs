@@ -1,52 +1,31 @@
-//! Plugin-provided finding actions in the workspace: what an invocation was
-//! made on, whether its answer is still wanted, and the words that tell the
-//! reviewer what happened.
-//!
-//! An action is invoked by the reviewer on one finding and answers with one
-//! inert effect that the workspace applies itself. Whatever it answers is
-//! applied only if the finding and the review are as they were when the reviewer
-//! pressed the button; otherwise the answer is dropped and the reviewer is told
-//! so. The words live here so the card, the draft and the notice say the same
-//! thing.
-
 use proofread_review::{ComparisonId, FindingId};
 
 use crate::scope::ReviewScope;
 
-/// What an invocation was made on, as it was when the reviewer pressed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pending {
-    /// The workspace's number for this invocation.
     pub(crate) invocation: u64,
-    /// The finding the action was asked about, and its words at that moment.
     pub(crate) finding: FindingId,
     pub(crate) text: String,
-    /// The review and the comparison the finding was shown in.
     pub(crate) scope: ReviewScope,
     pub(crate) comparison: Option<ComparisonId>,
-    /// The action's key, its title and the name of its plugin.
     pub(crate) key: String,
     pub(crate) title: String,
     pub(crate) provider: String,
 }
 
-/// What the workspace remembers about finding actions.
 #[derive(Default)]
 pub(crate) struct ActionUi {
     pub(crate) pending: Option<Pending>,
-    /// The number the next invocation takes.
     pub(crate) next: u64,
 }
 
-/// What the workspace shows now, for the answer's last check.
 pub(crate) struct Now<'a> {
     pub(crate) scope: Option<&'a ReviewScope>,
     pub(crate) comparison: Option<&'a ComparisonId>,
-    /// The words of the finding, or `None` when it is gone.
     pub(crate) finding_text: Option<&'a str>,
 }
 
-/// Whether the answer to `pending` may still be applied, or why it may not.
 pub(crate) fn still_wanted(pending: &Pending, now: &Now<'_>) -> Result<(), &'static str> {
     let Some(scope) = now.scope else {
         return Err("no review is open any more");
@@ -93,8 +72,6 @@ pub(crate) fn copied(pending: &Pending) -> String {
     )
 }
 
-/// What the composer says above a suggestion, so it is never mistaken for words
-/// the reviewer wrote.
 pub(crate) fn suggestion_banner(pending: &Pending) -> String {
     format!(
         "Suggested by {} (plugin {}). Nothing changes until you save (Ctrl+Enter); Discard keeps \

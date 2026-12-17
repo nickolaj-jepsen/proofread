@@ -1,13 +1,3 @@
-//! The Findings tab of the list column: every finding of the review's draft, in
-//! the order they are read, and the way to each.
-//!
-//! The rows are whole-change findings first, then the findings of each file in
-//! the order the files are read (the file's own first, then its lines), and
-//! last the findings whose file has left the review. A finding still being
-//! written has a row of its own; after Esc the row offers to resume the draft.
-//! Choosing a row scrolls the diff to the finding's card and marks the row;
-//! `f` does the same for the next one.
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -22,23 +12,15 @@ use proofread_ui_findings::finding_card;
 use proofread_ui_findings::finding_card::Stand;
 use proofread_ui_findings::words as finding_words;
 
-/// What the Findings tab keeps for the review on screen: which finding is
-/// chosen, and what the list needs to follow the keyboard.
 #[derive(Default)]
 pub(super) struct FindingsTabState {
-    /// The finding the diff was last taken to, which the tab marks and `f`
-    /// steps on from. Not saved: a new window starts with none.
     pub(super) chosen: Option<FindingId>,
-    /// A finding the list must scroll to the next time it is drawn.
     reveal: RefCell<Option<FindingId>>,
-    /// The list's scroll, so a chosen row can be brought into view.
     scroll: ScrollHandle,
-    /// The keyboard handle of each row, by the row's key.
     focus: RefCell<BTreeMap<String, FocusHandle>>,
 }
 
 impl FindingsTabState {
-    /// Ask for the list to bring a finding's row into view.
     pub(super) fn reveal(&self, id: &FindingId) {
         *self.reveal.borrow_mut() = Some(id.clone());
     }
@@ -52,37 +34,28 @@ impl FindingsTabState {
     }
 }
 
-/// Which part of the review a row is on, in the order the tab lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
-    /// The whole change.
     Change,
-    /// A file of the review.
     File,
-    /// A file that left the review.
     Left,
 }
 
-/// Whether a row is on a file itself or on a line of it, the file first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     File,
     Line,
 }
 
-/// Where a row sits among the others.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Order {
     group: Group,
-    /// The file's position among the files read.
     file: usize,
     kind: Kind,
     line: usize,
-    /// Saved findings in the order of the draft, then what is being written.
     seq: usize,
 }
 
-/// What a row is.
 #[allow(clippy::large_enum_variant)]
 enum RowKind {
     Saved(Finding),
@@ -110,7 +83,6 @@ impl Row {
     }
 }
 
-/// The place a row names: what stands first, and a word beside it.
 struct Place {
     name: String,
     tag: Option<&'static str>,
@@ -165,7 +137,6 @@ fn writing_place(place: &ComposerPlace) -> Place {
 }
 
 impl Proofread {
-    /// The rows of the tab, in the order they are read.
     fn finding_rows(&self, cx: &App) -> Vec<Row> {
         let Some(draft) = self.review.findings.draft() else {
             return Vec::new();
@@ -243,8 +214,6 @@ impl Proofread {
                 }
             })
             .collect();
-        // What is being written: the open composer's place, and every place that
-        // kept words. Edited words of a saved finding stay with its own row.
         let mut writing = self.review.findings.unsaved_places();
         if let Some(open) = self.composer_place()
             && !writing.contains(&open)
@@ -279,7 +248,6 @@ impl Proofread {
         rows
     }
 
-    /// The saved findings in the order the tab lists them, by identity.
     fn finding_order(&self, cx: &App) -> Vec<FindingId> {
         self.finding_rows(cx)
             .into_iter()
@@ -290,7 +258,6 @@ impl Proofread {
             .collect()
     }
 
-    /// Take the diff to a finding and mark it in the tab.
     pub(super) fn choose_finding(
         &mut self,
         id: &FindingId,
@@ -311,8 +278,6 @@ impl Proofread {
         let shown = self
             .detail
             .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
-        // A finding outside the scope is still the review's: all changes are
-        // shown, and it is revealed there once they are read (D7).
         if !shown
             && self
                 .review
@@ -338,8 +303,6 @@ impl Proofread {
         shown
     }
 
-    /// Reveal the finding chosen outside the scope, now that all changes are
-    /// read.
     pub(super) fn reveal_after_read(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.review.reveal_after_read.take() else {
             return;
@@ -358,11 +321,6 @@ impl Proofread {
             .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
     }
 
-    /// `f`: the next finding after the chosen one, in the order the tab lists
-    /// them. With none chosen it is the first; after the last it wraps to the
-    /// first and says so in a notice above the diff.
-    ///
-    /// On a commit, which has no draft, it does nothing.
     pub(super) fn step_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         if self.review.findings.draft().is_none() {
@@ -404,7 +362,6 @@ impl Proofread {
         }
     }
 
-    /// Focus the active composer or resume the draft chosen in the list.
     fn continue_writing(
         &mut self,
         place: &ComposerPlace,
@@ -416,8 +373,6 @@ impl Proofread {
                 self.focus_composer(window, cx);
                 return;
             }
-            // The words could not be kept: the editor stays open with them, so
-            // choosing another place must not replace what is in it.
             if self.close_composer(window, cx).is_err() {
                 return;
             }
@@ -450,7 +405,6 @@ impl Proofread {
         }
     }
 
-    /// The Findings tab.
     pub(super) fn findings_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.review.findings.draft().is_none() {
             return Self::column_note(
@@ -462,7 +416,6 @@ impl Proofread {
         let rows = self.finding_rows(cx);
         let stands = self.review.findings.stands(self.reviewing_uncommitted());
         let state = &self.review.column.findings;
-        // A finding chosen by `f` is scrolled to once the rows are laid out.
         let reveal = state.reveal.borrow_mut().take();
         if let Some(id) = reveal
             && let Some(at) = rows
@@ -516,8 +469,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// The saved findings of a review that cannot be reopened, listed where its
-    /// alert is, so they can be read without the diff.
     pub(super) fn findings_without_the_diff(
         &self,
         window: &Window,
@@ -544,8 +495,6 @@ impl Proofread {
         Some(list.into_any_element())
     }
 
-    /// The head of the tab: the "Finding" menu, with the three places a finding
-    /// can be about.
     fn findings_head(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let theme = cx.theme();
@@ -592,7 +541,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// The foot of the tab: how the draft stands, and the key that steps on.
     fn findings_foot(&self, stands: &finding_card::Stands, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (mut not_sent, mut sent, mut unconfirmed) = (0, 0, 0);
@@ -654,7 +602,6 @@ impl Proofread {
             .into_any_element()
     }
 
-    /// One row of the tab.
     fn finding_row(
         &self,
         row: &Row,
@@ -694,7 +641,6 @@ impl Proofread {
                 }
                 let chosen = self.review.column.findings.chosen.as_ref() == Some(&id);
                 let unmatched = finding.is_unmatched();
-                // What it was written against, and what an update did to it.
                 label.push_str(&format!(
                     ". {}",
                     findings::written_against(finding, self.reviewing_uncommitted())
@@ -759,8 +705,6 @@ impl Proofread {
                     return;
                 }
                 if let Some(id) = &id {
-                    // In a narrow window the list is over the diff: choosing a
-                    // finding that has a place closes it on that place.
                     if this.choose_finding(id, window, cx) {
                         this.close_narrow_list(window, cx);
                     }
@@ -838,11 +782,9 @@ impl Proofread {
         item.into_any_element()
     }
 
-    /// What was written on, and the three ways out of an unmatched finding.
     fn unmatched_ways_out(&self, finding: &Finding, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let id = finding.id().clone();
-        // The draft these controls were drawn for: see the row's own listener.
         let owner = self.review.findings.key().cloned();
         let can_place = matches!(finding.target(), FindingTarget::Line(..));
         let can_keep = !finding.is_kept_unmatched();
@@ -943,6 +885,5 @@ fn findings_count(count: usize) -> String {
     }
 }
 
-/// What an empty draft says, and how to write the first finding.
 const EMPTY: &str = "No findings yet. Write one on the selected line with c, on the file with \
                      Shift+C, or use the Finding menu above.";

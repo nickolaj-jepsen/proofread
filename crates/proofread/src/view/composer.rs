@@ -1,12 +1,3 @@
-//! Writing a finding in the composer: opening it under a line, a file's header
-//! or in the strip above the diff, keeping what is typed with the draft, and
-//! what saving, closing and discarding do.
-//!
-//! The composer is an editor in the diff, not a dialog. Esc closes it and keeps
-//! the words, which are held with the draft by the place they were written at
-//! and offered again when a composer opens there; only Discard removes them.
-//! Closing the window keeps them too, so it never has to ask.
-
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{Focusable as _, Subscription};
 use proofread_review::{
@@ -19,30 +10,21 @@ use crate::findings::SaveFindingError;
 use proofread_ui_reader::composer::{ComposerView, Scope, Site, Switch};
 use proofread_ui_reader::pick::LinePick;
 
-/// What the composer is writing.
 pub(super) enum Purpose {
-    /// A new finding. Its scope can change, and the line and the file it last
-    /// had are kept so switching back finds them.
     New {
         scope: Scope,
         line: Option<LinePick>,
         file: Option<(FileId, String)>,
     },
-    /// New words for a finding that is kept already. A suggestion from a
-    /// plugin's action says so above the words, so it is never mistaken for the
-    /// reviewer's own.
     Rewrite {
         id: FindingId,
         suggestion: Option<String>,
     },
 }
 
-/// Why the words in the composer stayed in the editor instead of reaching the
-/// draft.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WordsNotKept;
 
-/// The composer of one finding, while it is open.
 pub(super) struct Composer {
     input: Entity<TextareaState>,
     purpose: Purpose,
@@ -51,14 +33,10 @@ pub(super) struct Composer {
 }
 
 impl Proofread {
-    /// Whether a composer is open. A review update, the finish panel and every
-    /// other thing that must not take words from under the reviewer's hands asks
-    /// this.
     pub(crate) fn composer_open(&self) -> bool {
         self.review.composer.is_some()
     }
 
-    /// Where the open composer's words are kept in the draft.
     pub(super) fn composer_place(&self) -> Option<ComposerPlace> {
         match &self.review.composer.as_ref()?.purpose {
             Purpose::Rewrite { id, .. } => Some(ComposerPlace::Finding(id.clone())),
@@ -72,11 +50,6 @@ impl Proofread {
         }
     }
 
-    /// Open the composer for a finding of this scope.
-    ///
-    /// A line is the one given, or the one selected in the diff; with none
-    /// selected the first line of the change the reviewer is on is selected
-    /// first. A composer that is open already is the one that gets the keyboard.
     pub(super) fn compose(
         &mut self,
         scope: Scope,
@@ -101,8 +74,6 @@ impl Proofread {
                 let chosen = match chosen {
                     Some(pick) => Some(pick),
                     None if scope == Scope::Line => {
-                        // No line is chosen yet: take the first line of the
-                        // change the reviewer is on, and write on it.
                         let first = self
                             .detail
                             .update(cx, |detail, cx| detail.select_current_line(window, cx));
@@ -143,8 +114,6 @@ impl Proofread {
         self.open_composer(purpose, None, window, cx);
     }
 
-    /// The file a finding of `scope` is about: the file of the chosen line, or
-    /// the file the reading position is on.
     fn file_of(&self, scope: Scope, pick: Option<&LinePick>, cx: &App) -> Option<(FileId, String)> {
         let detail = self.detail.read(cx);
         let (id, path) = match (scope, pick) {
@@ -154,14 +123,12 @@ impl Proofread {
         Some((id, path))
     }
 
-    /// What a finding on this line would be written on, when the line has text.
     fn line_target(&self, pick: &LinePick, cx: &App) -> Option<FindingTarget> {
         let detail = self.detail.read(cx);
         let file = detail.file_at_path(&pick.path)?;
         FindingTarget::line(detail.comparison()?, &file, pick.side, pick.line)
     }
 
-    /// Edit an existing finding in the composer, at its own place.
     pub(super) fn edit_finding(
         &mut self,
         id: &FindingId,
@@ -171,12 +138,6 @@ impl Proofread {
         self.rewrite_finding(id, None, None, window, cx);
     }
 
-    /// `e`: edit the finding under the cursor, which is the finding drawn under
-    /// the selected line.
-    ///
-    /// With no line selected, no finding on it, or more than one, nothing is
-    /// edited and the notice says why: a guess would put the reviewer's hands in
-    /// the wrong finding. On a commit, which has no findings, it does nothing.
     pub(super) fn edit_finding_under_cursor(
         &mut self,
         window: &mut Window,
@@ -220,8 +181,6 @@ impl Proofread {
         }
     }
 
-    /// Open the composer on an existing finding's words (or `text`, which a
-    /// plugin suggested, said so by `suggestion`).
     pub(super) fn rewrite_finding(
         &mut self,
         id: &FindingId,
@@ -244,7 +203,6 @@ impl Proofread {
             return;
         };
         self.review.findings.clear_notice();
-        // The finding is shown where it is, so the composer opens under it.
         self.detail
             .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
         self.open_composer(
@@ -258,7 +216,6 @@ impl Proofread {
         );
     }
 
-    /// Whether the words kept for a finding wait to be taken up again.
     pub(super) fn has_waiting_words(&self, id: &FindingId) -> bool {
         self.review
             .findings
@@ -266,8 +223,6 @@ impl Proofread {
             .is_some()
     }
 
-    /// Make the composer, give it the words kept for its place (or `text`), put
-    /// it where the reviewer can see it and give it the keyboard.
     fn open_composer(
         &mut self,
         purpose: Purpose,
@@ -277,9 +232,8 @@ impl Proofread {
     ) {
         let placeholder = "What did you notice? A question, a note or a defect.";
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            match event {
-                // Ctrl+Enter saves; plain Enter is a new line.
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } => this.save_composer(window, cx),
@@ -287,8 +241,7 @@ impl Proofread {
                     this.hold_composer_text(cx);
                 }
                 _ => {}
-            }
-        });
+            });
         self.review.composer = Some(Composer {
             input: input.clone(),
             purpose,
@@ -315,7 +268,6 @@ impl Proofread {
         self.show_composer(window, cx);
     }
 
-    /// Put the composer in the diff where it belongs and the keyboard in it.
     fn show_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.push_composer(cx);
         if let Some(site) = self.composer_site(cx) {
@@ -336,9 +288,6 @@ impl Proofread {
         }
     }
 
-    /// Put the keyboard back in an open composer after a navigation that could
-    /// not leave the review.
-    ///
     /// A row chosen by pointer moved the keyboard to that row before the words
     /// could be kept; the editor still holds the reviewer's text, so the next
     /// key typed belongs there. The window is taken from the application at the
@@ -359,9 +308,6 @@ impl Proofread {
         });
     }
 
-    /// Where the open composer is drawn. A finding whose file is not in the
-    /// review any more has no line or header to sit under, so its composer sits
-    /// in the strip above the diff, where it is always on screen.
     fn composer_site(&self, cx: &App) -> Option<Site> {
         let in_review = |path: &str| self.detail.read(cx).file_at_path(path).is_some();
         match &self.review.composer.as_ref()?.purpose {
@@ -387,7 +333,6 @@ impl Proofread {
         }
     }
 
-    /// Hand the detail region what it draws of the open composer, or nothing.
     pub(super) fn push_composer(&mut self, cx: &mut Context<Self>) {
         let view = self.composer_view(cx);
         self.detail
@@ -475,18 +420,11 @@ impl Proofread {
         })
     }
 
-    /// The line a "Line" segment would write on: the one the composer last had,
-    /// or the one selected in the diff now.
     fn line_choice(&self, line: Option<&LinePick>, cx: &App) -> Option<LinePick> {
         line.cloned()
             .or_else(|| self.detail.read(cx).selected_line(cx))
     }
 
-    /// The words in the open composer changed: keep them with the draft, in
-    /// memory. They reach this device when the composer closes or the window
-    /// does. Returns whether every word was held: words too long for a finding,
-    /// or for the places a draft keeps, stay in the editor and nothing older is
-    /// put in their place.
     fn hold_composer_text(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(place), Some(composer)) = (self.composer_place(), &mut self.review.composer)
         else {
@@ -518,9 +456,6 @@ impl Proofread {
         held
     }
 
-    /// Change what the open composer's finding is about. The words typed go with
-    /// it: they are kept at the new place and no longer at the old one. Words
-    /// already waiting at the new place stay, with the typed ones after them.
     pub(super) fn switch_composer_scope(
         &mut self,
         to: Scope,
@@ -600,8 +535,6 @@ impl Proofread {
         self.push_composer(cx);
     }
 
-    /// Save the words as a finding, close the composer and show the finding where
-    /// it is written.
     pub(super) fn save_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(place), Some(composer)) = (self.composer_place(), &self.review.composer) else {
             return;
@@ -658,7 +591,6 @@ impl Proofread {
         }
     }
 
-    /// What a new finding of this scope is written on, and against.
     fn new_target(
         &self,
         scope: Scope,
@@ -678,7 +610,6 @@ impl Proofread {
         Some((against, target))
     }
 
-    /// Whether a different draft can safely take this editor's place.
     pub(super) fn composer_words_are_kept(&self, cx: &App) -> bool {
         let Some(composer) = &self.review.composer else {
             return true;
@@ -692,12 +623,6 @@ impl Proofread {
                 == Some(words.as_ref())
     }
 
-    /// Close the composer and keep its words with the draft, on this device.
-    ///
-    /// Returns whether the composer closed. When the words could not be kept,
-    /// the editor stays open with them and says why, and the keyboard stays in
-    /// what is not lost: a caller that was about to open another place must not
-    /// go on and replace them.
     pub(super) fn close_composer(
         &mut self,
         window: &mut Window,
@@ -716,8 +641,6 @@ impl Proofread {
         Ok(())
     }
 
-    /// Throw the words away, and close the composer. This is the one way to lose
-    /// them.
     pub(super) fn discard_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(place) = self.composer_place() {
             self.review.findings.discard_unsaved(&place);
@@ -729,15 +652,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Hold what the open composer has typed and write it down. The window's
-    /// close and a quit do this, so they have nothing to ask.
-    ///
-    /// This is the pause path, not a navigation: words a finding could not keep
-    /// still reach the draft's places, as they did before leaving became a
-    /// step that can refuse, so Esc and quit keep their old behaviour.
-    ///
-    /// Returns whether every word reached the draft. When they did not, the
-    /// editor stays open with exactly what was typed and the reason.
     pub(super) fn keep_composer_words(
         &mut self,
         cx: &mut Context<Self>,
@@ -778,7 +692,6 @@ impl Proofread {
         self.keep_composer_words(cx)
     }
 
-    /// Whether the open composer holds words a finding could not keep.
     fn composer_words_are_too_long(&self, cx: &App) -> bool {
         self.review.composer.as_ref().is_some_and(|composer| {
             let words = composer.input.read(cx).value();
@@ -786,13 +699,11 @@ impl Proofread {
         })
     }
 
-    /// After the composer, the keyboard is in the diff, where the line is.
     fn give_keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail
             .update(cx, |detail, cx| detail.focus_diff(window, cx));
     }
 
-    /// Tell the detail region which places hold words that are not a finding.
     pub(super) fn push_waiting(&mut self, cx: &mut Context<Self>) {
         let waiting = self.review.findings.unsaved_places();
         self.detail
@@ -808,8 +719,6 @@ fn line_place(pick: &LinePick) -> ComposerPlace {
     }
 }
 
-/// Put `words` in the composer's text field with the caret after them, where the
-/// reviewer carries on writing.
 fn put_words(
     input: &Entity<TextareaState>,
     words: String,

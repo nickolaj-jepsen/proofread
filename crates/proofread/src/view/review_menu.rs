@@ -1,32 +1,3 @@
-//! The **Review** menu: the reviews a commit can start.
-//!
-//! Showing a commit is only looking at it; a review starts here and nowhere
-//! else in the history, so browsing creates no reviews. Every item is a branch
-//! review, two pinned revisions and a mode, so a review started from a commit
-//! takes findings, marks and the handoff like any other and is reopened after a
-//! restart. A side chosen as a branch tip is pinned by the branch's name, so
-//! **Update review** follows the branch; a side chosen as a commit is pinned by
-//! its full id, which always resolves to the same commit.
-//!
-//! The menu is built in two steps so that every way of opening it shares them:
-//!
-//! 1. [`Proofread::review_menu_state`] takes a snapshot of what the choice
-//!    depends on: the commit, the branches that hold it, the ref last revealed,
-//!    the checked-out branch and the default branch. It needs only the commit's
-//!    id. Which branches hold a commit is a read of the history graph, made on
-//!    the background executor by [`Proofread::prepare_review_menu`] (the
-//!    window does that as a commit is shown); a menu opened before the answer
-//!    is in lists the commit's own item and says it is still looking.
-//! 2. [`review_items`] turns the snapshot into entries. It is pure, and each
-//!    item says what it does: start a review, or why it cannot. Later items
-//!    add entries (the review index's "new since", a pull request) by adding
-//!    to the snapshot and to this function. A range of commits selected in
-//!    the history is one of them: its item comes first in the menu of any
-//!    commit the range holds.
-//!
-//! [`review_menu_button`] draws the header's button over those entries; the
-//! other ways of opening the menu call the same two steps.
-
 use std::collections::HashSet;
 
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
@@ -39,203 +10,125 @@ use proofread_workspace_store::SavedSubject;
 use super::review_since::Since;
 use super::*;
 
-/// One branch that holds the commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Branch {
-    /// The full reference name, which is its identity.
     pub(super) name: String,
-    /// The short name a review is pinned by and shown as: `topic`,
-    /// `origin/x`.
     pub(super) display: String,
-    /// The full id of its tip when the snapshot was read.
     pub(super) tip: String,
-    /// Where it forked from the default branch, when it can be known.
     pub(super) fork: Option<String>,
-    /// Whether it is a local branch rather than a remote-tracking one.
     pub(super) local: bool,
-    /// How many commits each review of the commit on this branch covers.
     pub(super) counts: Counts,
 }
 
-/// How many commits the reviews a commit can start cover, where that is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Counts {
-    /// From the commit's first parent to the branch's tip.
     pub(super) to_tip: Option<usize>,
-    /// From where the branch forked, up to the commit.
     pub(super) up_to_here: Option<usize>,
-    /// The whole branch, from where it forked.
     pub(super) whole: Option<usize>,
 }
 
-/// A review of a branch against the default branch that already exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Existing {
-    /// The short name of the branch.
     pub(super) branch: String,
-    /// What the review is called.
     pub(super) name: String,
-    /// Where it stands: "Drafting · 1 finding".
     pub(super) status: String,
 }
 
-/// What the branches say about a commit, once they are read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Holding {
     /// The commit's first parent, `Some(None)` for a root commit, and `None`
     /// when the read failed and the commit is not the one on screen.
     pub(super) first_parent: Option<Option<String>>,
-    /// Whether the default branch holds the commit.
     pub(super) on_default: bool,
     pub(super) branches: Vec<Branch>,
 }
 
-/// Everything the menu for one commit depends on.
 #[derive(Clone, Debug)]
 pub(super) struct MenuState {
     pub(super) commit: String,
     /// The first parent when it is already known (from the commit on screen);
     /// the outer `None` says it is not.
     pub(super) first_parent: Option<Option<String>>,
-    /// For a merge on screen: the parent its header compares it against, which
-    /// the item for the commit alone follows.
     pub(super) merge_parent: Option<ComparisonParent>,
-    /// The branches that hold the commit, `None` while they are being read.
     pub(super) holding: Option<Holding>,
-    /// The full name of the ref last revealed from the sidebar.
     pub(super) inspected: Option<String>,
-    /// The full name of the ref the checkout stands on.
     pub(super) checked_out: Option<String>,
-    /// The default branch: what the whole-branch review goes into.
     pub(super) default: Option<Branch>,
-    /// The item that reviews the range of commits selected in the history,
-    /// when the range holds this commit.
     pub(super) range: Option<MenuItem>,
-    /// What the branches gained since their last review with work, for the
-    /// branches that have one and whose read is in.
     pub(super) since: Vec<Since>,
-    /// What is known of the pull request of the branch the menu is about.
     pub(super) pull: PullLook,
-    /// The reviews of a whole branch that are already started.
     pub(super) existing: Vec<Existing>,
 }
 
-/// A pull request the forge found for a branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PullFound {
     pub(super) number: u64,
     pub(super) title: String,
-    /// The address the waiting list opens it by.
     pub(super) url: String,
-    /// The full id of its head commit, when the provider said.
     pub(super) head: Option<String>,
-    /// How the branch here differs from that head, once that is known.
     pub(super) note: PullNote,
-    /// The name of the forge that holds it: "GitHub".
     pub(super) provider: String,
-    /// The base and head the row would cover: the branch's fork and the
-    /// pull request's head (the local tip when it did not say).
     span: Option<(String, String)>,
 }
 
-/// What the menu says of a pull request whose head may not be the local tip.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum PullNote {
-    /// Nothing to say: the head is the tip, or the provider did not name it.
     #[default]
     None,
-    /// The commits between them are being counted.
     Reading,
     Says(String),
 }
 
-/// Where the look for the branch's pull request stands. Nothing is offered
-/// unless it is found: no forge, no answer and a failed look all leave only
-/// the local comparisons.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum PullLook {
-    /// No look was made: the branch is not known, or no forge can be asked.
     #[default]
     Unasked,
-    /// The forge is being asked.
     Looking,
-    /// The forge has no open pull request for it, or could not say.
     Missing,
     Found(PullFound),
 }
 
-/// What an item does when it is chosen.
 #[derive(Clone, Debug)]
 pub(super) enum Action {
-    /// Start, or return to, the review of this request.
     Start(BranchRequest),
-    /// Review the named branch against the default, as the review picker's
-    /// "Other branches" row does.
     Branch(String),
-    /// Open this pull request as the review picker's waiting row does.
     Pull(String),
-    /// Open the branch's own review at its tip, narrowed to what is new since
-    /// the head the reviewer last read.
     NewSince {
-        /// The full name of the branch.
         branch: String,
         since: proofread_workspace_store::SavedSince,
     },
-    /// Hide the branch from the graph, or show it again (the eye's own work).
     ToggleHidden(String),
-    /// Check the local branch out in the active checkout.
     CheckOut(String),
-    /// Copy the branch's short name.
     CopyName(String),
 }
 
-/// One item of the menu: what it does, or why it cannot.
 #[derive(Clone, Debug)]
 pub(super) struct MenuItem {
     pub(super) kind: ReviewPreset,
-    /// The branch whose section the item belongs to, when the menu has one
-    /// section per branch.
     section: Option<String>,
     pub(super) label: String,
-    /// What the item covers, in the trailing slot: "3 commits".
     pub(super) count: Option<String>,
-    /// A muted second line for an item that works but needs a word.
     pub(super) note: Option<String>,
     pub(super) action: Result<Action, String>,
-    /// The base and the head of the commits the item covers when its action
-    /// is not a [`Action::Start`] that says so itself.
     span: Option<(String, String)>,
 }
 
-/// One entry of the menu.
 #[derive(Clone, Debug)]
 pub(super) enum Entry {
     Item(MenuItem),
     Separator,
-    /// A muted heading over the items of one branch.
     Heading(String),
-    /// A row held for an answer that is on its way, in the place the answer
-    /// will fill.
     Note(String),
-    /// The branch's pull request, as the waiting list offers it.
     Pull(PullFound),
-    /// A row held in the pull request's slot while it is not there: the same
-    /// height as the pull request's row (two lines), so the rows below it
-    /// stay where they are when the answer comes.
     Slot(String),
-    /// A command on the branch itself, as the sidebar's row offers it.
     Command(BranchCommand),
 }
 
-/// A command of a branch row's menu: not a review, so its id is its own.
 #[derive(Clone, Debug)]
 pub(super) struct BranchCommand {
-    /// The tail of the item's id: `proofread-sidebar-branch-command/<part>`.
     pub(super) part: &'static str,
     pub(super) label: String,
-    /// The key that does the same from the keyboard, in the trailing slot.
     pub(super) key: Option<String>,
-    /// What it does, or why it cannot.
     pub(super) action: Result<Action, String>,
 }
 
@@ -246,7 +139,6 @@ impl BranchCommand {
 }
 
 impl MenuItem {
-    /// An item that belongs to no branch's section.
     pub(super) fn new(kind: ReviewPreset, label: String, action: Result<Action, String>) -> Self {
         Self {
             kind,
@@ -269,8 +161,6 @@ impl MenuItem {
         self
     }
 
-    /// The tail of the ids of the item's count and note: `<kind>`, with
-    /// `/<branch>` when the menu has a section per branch.
     fn part(&self) -> String {
         match &self.section {
             Some(branch) => format!("{}/{branch}", self.kind.token()),
@@ -278,8 +168,6 @@ impl MenuItem {
         }
     }
 
-    /// The item's identity: `proofread-review-preset/<kind>`, with
-    /// `/<branch>` when the menu has a section per branch.
     pub(super) fn id(&self) -> String {
         match &self.section {
             Some(branch) => format!("proofread-review-preset/{}/{branch}", self.kind.token()),
@@ -288,15 +176,10 @@ impl MenuItem {
     }
 }
 
-/// "1 commit", "3 commits".
 pub(super) fn commits(count: usize) -> String {
     format!("{count} {}", if count == 1 { "commit" } else { "commits" })
 }
 
-/// The branches the commit's items are about, in the order the plan gives:
-/// the ref last revealed, the checked-out branch, the only local branch that
-/// holds the commit, the only remote-tracking one when no local branch does,
-/// else every candidate, one section each.
 pub(super) fn chosen_branches<'a>(
     branches: &'a [Branch],
     inspected: Option<&str>,
@@ -315,11 +198,6 @@ pub(super) fn chosen_branches<'a>(
     branches.iter().collect()
 }
 
-/// The entries of the menu for a commit, in the order of intent (D2): what is
-/// new since the last review, the branch's own review (or the whole branch),
-/// its pull request, the partial ranges, then the commit alone. An item whose
-/// diff another one already covers is left out. With `only`, the menu is for
-/// that branch alone (a branch pill): its items, and not the commit's own.
 pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> {
     let commit = &state.commit;
     let pin = |id: &str| PinnedRevision::new(id, id);
@@ -330,8 +208,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
             .and_then(|held| held.first_parent.clone())
     });
     let mut entries = Vec::new();
-    // A range selected in the history is what the reviewer chose last: its
-    // item leads the commit's own menu.
     if let (None, Some(range)) = (only, &state.range) {
         entries.push(Entry::Item(range.clone()));
         entries.push(Entry::Separator);
@@ -339,9 +215,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
     let looking = |what: &str| Entry::Note(what.to_owned());
 
     let Some(holding) = &state.holding else {
-        // The branches are still being read: the commit's own item is already
-        // right, the rest follow when the answer is in, in the rows held
-        // for them.
         entries.push(Entry::Item(alone(
             commit,
             &first_parent,
@@ -389,15 +262,11 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         if let Some(since) = since {
             body.push(Entry::Item(since_item(since, branch, section.clone())));
         }
-        // On the default branch there is nothing to compare it against.
         let against = default.filter(|default| !holding.on_default && default.name != branch.name);
         let existing = state
             .existing
             .iter()
             .find(|existing| existing.branch == branch.display);
-        // The pull request of the branch (when it is the one the menu is
-        // about) takes the slot after its own review, and replaces the plain
-        // whole-branch item when it is the same diff: its head is the tip.
         let pull = if several {
             &PullLook::Unasked
         } else {
@@ -436,8 +305,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                 body.push(Entry::Pull(found));
             }
             PullLook::Looking => body.push(Entry::Slot(LOOKING_FOR_PULL.to_owned())),
-            // The slot stays, quiet, so the rows below do not move up when
-            // the answer is that there is none.
             PullLook::Missing => body.push(Entry::Slot(format!(
                 "No pull request for {}",
                 one_line(&branch.display)
@@ -463,7 +330,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                     )
                 })
                 .ok_or_else(|| "it has no parent to compare with".to_owned());
-            // From the fork to the tip is the whole branch, already offered.
             if !(parent_is_fork && against.is_some()) {
                 body.push(Entry::Item(
                     MenuItem::new(
@@ -475,7 +341,6 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                     .counted(branch.counts.to_tip),
                 ));
             }
-            // From the fork to the commit is the commit alone, offered last.
             if let (Some(default), false) = (against, parent_is_fork) {
                 let up_to_here = branch
                     .fork
@@ -538,10 +403,6 @@ pub(super) fn one_line(text: &str) -> String {
         .collect()
 }
 
-/// *New since your last review*: the branch's own review, at its tip, with
-/// the scope on from the head of the last review with work. A branch that was
-/// rewritten has no "on top of" to read, so the scope compares its old head
-/// and its tip as they are, tip to tip.
 fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuItem {
     let new_since = || Action::NewSince {
         branch: branch.name.clone(),
@@ -582,9 +443,6 @@ fn since_item(since: &Since, branch: &Branch, section: Option<String>) -> MenuIt
     item
 }
 
-/// Whether `url` is the address of pull request `number` of `repository`
-/// (`https://host/owner/name`): under the repository's own address, with no
-/// query, fragment, credential or `..`, and ending in the number.
 fn pull_is_in(url: &str, repository: &str, number: u64) -> bool {
     let repository = repository.trim_end_matches('/').to_ascii_lowercase();
     let Some(rest) = url
@@ -602,26 +460,19 @@ fn pull_is_in(url: &str, repository: &str, number: u64) -> bool {
         && segments.last() == Some(&number.to_string().as_str())
 }
 
-/// Why a range waits while the branch that names its review is read.
 const LOOKING_FOR_BRANCH: &str = "Looking for its branch…";
 
-/// What the menu says while the branches that hold the commit are read.
 const LOOKING_FOR_BRANCHES: &str = "Looking for this commit\u{2019}s branch…";
 
 /// A second line that says nothing, so a row has the height of one that does.
 const HELD_LINE: &str = "\u{a0}";
 
-/// What a pull request row says when its head is the local tip.
 const SAME_AS_LOCAL: &str = "Same as the local branch";
 
-/// The held second line of a pull request row whose head is being compared
-/// with the local tip.
 const COMPARING_WITH_LOCAL: &str = "Comparing with the local branch\u{2026}";
 
-/// What the menu says while the forge is asked for the pull request.
 const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
 
-/// Whether the entries still wait for an answer that will change them.
 fn waiting_for_answer(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Note(words) => words == LOOKING_FOR_BRANCHES,
@@ -631,9 +482,6 @@ fn waiting_for_answer(entries: &[Entry]) -> bool {
     })
 }
 
-/// The branch whose pull request the menu offers: the one the commit's items
-/// are about (or the pill's branch), unless it is the default branch, whose
-/// pull requests are not the commit's.
 pub(super) fn pull_branch<'a>(state: &'a MenuState, only: Option<&str>) -> Option<&'a Branch> {
     let holding = state.holding.as_ref()?;
     let branch = match only {
@@ -657,8 +505,6 @@ pub(super) fn pull_branch<'a>(state: &'a MenuState, only: Option<&str>) -> Optio
     (default.is_none_or(|default| default.name != branch.name)).then_some(branch)
 }
 
-/// The name a forge knows the branch's head by: a remote-tracking branch's is
-/// its name without the remote.
 fn head_name(branch: &Branch) -> &str {
     if branch.local {
         &branch.display
@@ -670,8 +516,6 @@ fn head_name(branch: &Branch) -> &str {
     }
 }
 
-/// *This commit alone*: its first parent to it, in merge-base mode. While the
-/// parent is not known, the item says why: `unknown`.
 fn alone(
     commit: &str,
     first_parent: &Option<Option<String>>,
@@ -680,7 +524,6 @@ fn alone(
     unknown: &str,
 ) -> MenuItem {
     let pin = |id: &str| PinnedRevision::new(id, id);
-    // A merge is read against the parent its header has chosen.
     let chosen = merge_parent.map(|parent| Some(Some(parent.oid().to_owned())));
     let first_parent = chosen.as_ref().unwrap_or(first_parent);
     let action = match first_parent {
@@ -690,8 +533,6 @@ fn alone(
                 .with_shape(Some(ReviewShape::new(ReviewPreset::Commit))),
         )),
         Some(None) => Err("it has no parent to compare with".to_owned()),
-        // Its parent is not read yet (the branches' answer brings it), or the
-        // read failed.
         None => Err(unknown.to_owned()),
     };
     let count = action.is_ok().then_some(1);
@@ -702,12 +543,8 @@ fn alone(
     MenuItem::new(ReviewPreset::Commit, label, action).counted(count)
 }
 
-/// The menu's width, in rems. It is fixed, so an answer that arrives while the
-/// menu is open (a pull request, a branch name from outside) never moves the
-/// items under the pointer, and a long name is cut in its row.
 const MENU_WIDTH_REMS: f32 = 26.;
 
-/// Fill `menu` with `entries`, with the rows telling `highlight` where the pointer goes.
 fn fill_tracked(
     menu: PopupMenu,
     entries: &[Entry],
@@ -723,7 +560,6 @@ fn fill_tracked(
                 id: "proofread-review-slot".to_owned(),
                 part: "slot".to_owned(),
                 label: words.clone(),
-                // Held, so the first line is as tall as a pull request's.
                 count: Some(HELD_LINE.to_owned()),
                 note: Some(HELD_LINE.to_owned()),
             },
@@ -783,8 +619,6 @@ fn fill_tracked(
                     .then(|| format!("on {}", one_line(&pull.provider))),
                 note: match &pull.note {
                     PullNote::Says(words) => Some(words.clone()),
-                    // The second line is held while the difference is
-                    // counted, so the answer does not push the rows below it.
                     PullNote::Reading => Some(COMPARING_WITH_LOCAL.to_owned()),
                     PullNote::None if pull.head.is_some() => Some(SAME_AS_LOCAL.to_owned()),
                     PullNote::None => Some(HELD_LINE.to_owned()),
@@ -797,13 +631,8 @@ fn fill_tracked(
     })
 }
 
-/// The most characters of a name a menu row draws before it cuts the middle:
-/// a branch name ends in what tells it apart, as well as starting in what
-/// groups it.
 const NAME_CHARS: usize = 34;
 
-/// `text` cut in the middle to `chars` characters, with an ellipsis where the
-/// middle was.
 pub(super) fn middle(text: &str, chars: usize) -> String {
     let count = text.chars().count();
     if count <= chars {
@@ -816,8 +645,6 @@ pub(super) fn middle(text: &str, chars: usize) -> String {
     format!("{start}\u{2026}{end}")
 }
 
-/// A heading above one branch's items. It is not a choice. A long name is cut
-/// in the middle, and shows whole in a tooltip.
 fn heading(words: &str) -> PopupMenuItem {
     let name = words.to_owned();
     PopupMenuItem::element(move |window, cx| {
@@ -846,23 +673,14 @@ fn heading(words: &str) -> PopupMenuItem {
     .disabled(true)
 }
 
-/// What one menu row says.
 struct Row {
-    /// The row's element id.
     id: String,
-    /// Its tail, for the ids of the count and the note: `commit`,
-    /// `to-tip/topic`.
     part: String,
     label: String,
-    /// In the trailing slot, muted.
     count: Option<String>,
-    /// On a second muted line.
     note: Option<String>,
 }
 
-/// One choosable item: it does `action`, or is disabled when it cannot. A row
-/// is a label that truncates, a muted count that does not, and a muted second
-/// line.
 fn choice(
     menu: PopupMenu,
     row: Row,
@@ -878,12 +696,8 @@ fn choice(
     let item = PopupMenuItem::element({
         move |window, cx| {
             let muted = cx.theme().muted_foreground;
-            // A long branch name is cut in the middle, and the whole label is
-            // in the row's tooltip.
             let shown = middle(&row.label, NAME_CHARS + 12);
             let whole = row.label.clone();
-            // The menu's width less its padding: the row's own text never
-            // decides how wide the row is.
             let width = window.rem_size() * (MENU_WIDTH_REMS - 1.5);
             let first = div()
                 .flex()
@@ -956,14 +770,8 @@ fn choice(
     menu.item(item)
 }
 
-/// The entries a menu is built from, asked for when it opens and again while
-/// it waits for an answer.
 type EntriesFor = Rc<dyn Fn(&mut App) -> Vec<Entry>>;
 
-/// Fill `menu` from `entries_for`, and keep it up to date while it is open
-/// and waits for an answer (the branches that hold the commit, the pull
-/// request): the menu is rebuilt in place when the window changes, until
-/// nothing more is awaited.
 fn live_menu(
     menu: PopupMenu,
     window: &mut Window,
@@ -1014,7 +822,6 @@ fn live_menu(
             menu.rebuild(window, cx, move |menu, window, _| {
                 sized(fill_tracked(menu, &entries, &view, Some(&tracked)), window)
             });
-            // The rebuild clears the highlight: put it back where it was.
             highlight.apply(menu, window, cx);
         })
         .detach();
@@ -1025,34 +832,24 @@ fn live_menu(
     )
 }
 
-/// The menu has one width, whatever its rows say.
 fn sized(menu: PopupMenu, window: &Window) -> PopupMenu {
     let width = window.rem_size() * MENU_WIDTH_REMS;
     menu.min_w(width).max_w(width)
 }
 
-/// Where the highlight is, as far as the reviewer has moved it. The Kit
-/// keeps its own selection private and clears it when a menu is rebuilt, so
-/// this follows the pointer and the arrow keys to put it back: the first
-/// item that can be chosen until the reviewer moves it (D1), so Enter starts
-/// the most likely review.
+/// The Kit keeps its own selection private and clears it when a menu is
+/// rebuilt, so this follows the pointer and the arrow keys to put it back.
 #[derive(Clone)]
 struct Highlight(Rc<std::cell::RefCell<HighlightState>>);
 
 struct HighlightState {
-    /// The ids of the rows that can be chosen, in order.
     ids: Vec<String>,
-    /// The row highlighted; `None` after the pointer left it.
     at: Option<String>,
-    /// Whether the reviewer has moved it from the default.
     moved: bool,
     /// Whether the keys being heard are the menu's own, putting the highlight
     /// back.
     pressing: bool,
-    /// For each row that reviews a range of commits, its base and head.
     spans: HashMap<String, (String, String)>,
-    /// The window and the menu this highlight belongs to, so the commits the
-    /// highlighted row covers can be told to the history list.
     owner: Option<(Entity<Proofread>, u64)>,
 }
 
@@ -1070,7 +867,6 @@ impl Highlight {
         this
     }
 
-    /// The rows the menu now has.
     fn entries(&self, entries: &[Entry]) {
         let mut state = self.0.borrow_mut();
         state.ids = entries
@@ -1108,12 +904,10 @@ impl Highlight {
         }
     }
 
-    /// Say whose menu this is, once it has been opened.
     fn owned_by(&self, view: &Entity<Proofread>, generation: u64) {
         self.0.borrow_mut().owner = Some((view.clone(), generation));
     }
 
-    /// The pointer entered or left the row `id`.
     fn hover(&self, id: &str, hovered: bool, window: &Window, cx: &mut App) {
         {
             let mut state = self.0.borrow_mut();
@@ -1128,8 +922,6 @@ impl Highlight {
         self.preview(cx);
     }
 
-    /// Tell the history list which commits the highlighted row would review,
-    /// so they take the range's tint while the row is highlighted.
     fn preview(&self, cx: &mut App) {
         let (owner, span) = {
             let state = self.0.borrow();
@@ -1158,8 +950,6 @@ impl Highlight {
         });
     }
 
-    /// An arrow key moved the highlight, as the Kit moves it: down and up,
-    /// and round at the ends.
     fn key(&self, key: &str, cx: &mut App) {
         {
             self.move_by(key);
@@ -1229,7 +1019,6 @@ impl Highlight {
     }
 }
 
-/// Let `highlight` hear the arrow keys while the menu lives.
 fn watch_keys(highlight: &Highlight, cx: &mut Context<PopupMenu>) {
     let highlight = highlight.clone();
     cx.observe_keystrokes(move |_, event, _, cx| {
@@ -1238,8 +1027,6 @@ fn watch_keys(highlight: &Highlight, cx: &mut Context<PopupMenu>) {
     .detach();
 }
 
-/// A sidebar branch row's menu, kept up to date like a commit's while it waits
-/// for an answer.
 pub(super) fn branch_row_menu(
     menu: PopupMenu,
     window: &mut Window,
@@ -1257,7 +1044,6 @@ pub(super) fn branch_row_menu(
     live_menu(menu, window, cx, view, entries, None)
 }
 
-/// A button that opens the menu for `commit`, which is built when it opens.
 pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> AnyElement {
     let entries: EntriesFor = {
         let view = view.clone();
@@ -1278,15 +1064,6 @@ pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> Any
         .into_any_element()
 }
 
-/// The menus a history row opens for `commit`: its own from a right click,
-/// the keyboard's Shift+F10, Enter and the menu key. A branch pill opens none:
-/// its click reveals the branch.
-///
-/// Each is built when it opens, from what the window knows then, so a row that
-/// is not the commit on screen asks for its branches as the pointer reaches it
-/// and has them by the time it is asked. A selection (a range of rows) is
-/// another argument of [`Self::menu_entries`]; the menus here are built
-/// from it, not from the row alone.
 pub(super) fn row_menus(
     view: &Entity<Proofread>,
     commit: &str,
@@ -1323,19 +1100,13 @@ pub(super) fn row_menus(
     }
 }
 
-/// The menu that is open: whose row it is about, if a row's.
 #[derive(Clone)]
 pub(super) struct OpenMenu {
     generation: u64,
-    /// The commit the menu is about, marked while it is open.
     pub(super) target: Option<String>,
-    /// The full ids of the commits the highlighted item would review: the
-    /// rows that take the range's tint while it is highlighted.
     pub(super) preview: HashSet<String>,
 }
 
-/// Note that `menu` is open for `target`, and that it is not once it
-/// is dismissed: the window draws no tooltip meanwhile and marks the row.
 pub(super) fn track_open(
     view: &Entity<Proofread>,
     window: &mut Window,
@@ -1401,13 +1172,8 @@ pub(super) fn covered(rows: &[HistoryEntry], base: &str, head: &str) -> HashSet<
     reach(head, &hidden)
 }
 
-/// What was read about one commit, and what it was read from: a different
-/// repository, commit or set of branches makes it stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HoldingKey {
-    /// The repository the commit was looked up in, as its identity names it:
-    /// the same path on another host is another repository, and its answer is
-    /// its own.
     repository: String,
     path: std::path::PathBuf,
     commit: String,
@@ -1416,15 +1182,11 @@ struct HoldingKey {
 }
 
 impl HoldingKey {
-    /// Whether this read is of `commit` in `repository`. A commit id says
-    /// nothing about which repository answered for it, so a repository that
-    /// is no longer open never lends its branches to the one that is.
     fn is_of(&self, repository: Option<&str>, commit: &str) -> bool {
         self.commit == commit && Some(self.repository.as_str()) == repository
     }
 }
 
-/// How many commits' reads are kept.
 const HOLDING_KEPT: usize = 16;
 
 /// How a pull request's head and the local tip differ: the commits each has
@@ -1434,27 +1196,18 @@ pub(super) enum PullAhead {
     Known(Option<(usize, usize)>),
 }
 
-/// What one count of a pull request's head against a tip was read in: the same
-/// commit ids in another repository are another repository's answer.
-///
 /// A commit id is unique but its presence is not: a repository reached over
 /// ssh may have the pull request's head (`Known(Some(..))`) where the clone on
 /// this machine does not (`Known(None)`), so a count read in one must never
-/// answer for the other. The repository is its identity, `ssh://host/path` for
-/// a repository on another host, so switching hosts never carries the last
-/// host's miss — or its count — across.
+/// answer for the other.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PullAheadKey {
-    /// The repository the count was read in, as its identity names it.
     repository: String,
-    /// The pull request's head.
     head: String,
-    /// The tip the head is compared with.
     tip: String,
 }
 
 impl PullAheadKey {
-    /// The count of `head` against `tip` in `repository`.
     fn of(repository: &str, head: &str, tip: &str) -> Self {
         Self {
             repository: repository.to_owned(),
@@ -1464,12 +1217,10 @@ impl PullAheadKey {
     }
 }
 
-/// The first seven characters of a commit id.
 fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
 
-/// The read of which branches hold one commit.
 pub(super) struct HoldingRead {
     key: HoldingKey,
     result: Option<Result<CommitHolding, String>>,
@@ -1477,7 +1228,6 @@ pub(super) struct HoldingRead {
 }
 
 impl Proofread {
-    /// Reveal the branch a pill names, as the sidebar's row does.
     pub(super) fn reveal_pill(&mut self, name: &str, cx: &mut Context<Self>) {
         let tip = self
             .local
@@ -1491,9 +1241,6 @@ impl Proofread {
         }
     }
 
-    /// The branches that hold `commit` when each of them is hidden, so the
-    /// graph does not show it. `None` when it is shown, or when no branch is
-    /// known to hold it.
     pub(super) fn hiding_refs(&self, commit: &str, cx: &App) -> Option<Vec<String>> {
         let local = self.local.read(cx);
         let hidden = local.hidden_refs();
@@ -1515,11 +1262,7 @@ impl Proofread {
         (!names.is_empty() && names.iter().all(|name| hidden.contains(name))).then_some(names)
     }
 
-    /// The menu for `commit`, from the state as it is now.
-    ///
-    /// It needs only the commit's id, so a row of the history can ask for it
-    /// before the commit has been described. Call
-    /// [`Self::prepare_review_menu`] first so the branches are being read.
+    /// Call [`Self::prepare_review_menu`] first so the branches are being read.
     pub(super) fn review_menu_state(&self, commit: &str, cx: &App) -> MenuState {
         let range = self
             .range_menu_item(cx)
@@ -1531,7 +1274,6 @@ impl Proofread {
         }
     }
 
-    /// What the menu for `commit` depends on, leaving out the range.
     fn review_menu_state_without_range(&self, commit: &str, cx: &App) -> MenuState {
         let local = self.local.read(cx);
         let described = self
@@ -1581,8 +1323,6 @@ impl Proofread {
                     })
                     .collect(),
             },
-            // A read that failed leaves the commit's own item: no branch is
-            // claimed for it, and no parent unless the commit is on screen.
             Err(_) => Holding {
                 first_parent: described.clone(),
                 on_default: false,
@@ -1647,8 +1387,6 @@ impl Proofread {
         Ok((chosen.len() == 1).then(|| chosen[0].display.clone()))
     }
 
-    /// The entries of a sidebar branch row's menu: the branch's reviews, then
-    /// its own commands (hide, check out, copy its name).
     pub(super) fn branch_row_entries(
         &mut self,
         commit: &str,
@@ -1667,11 +1405,6 @@ impl Proofread {
             let opened = self.local.read(cx);
             (
                 opened.hidden_refs().contains(name),
-                // A repository on another host is read-only for now: its Check
-                // out is shown with the reason instead of being choosable, the
-                // same one the Check out branch command gives.
-                // `LocalGit::checkout` refuses it too, so a stale menu can
-                // never start one.
                 opened.host().is_remote(),
             )
         };
@@ -1717,8 +1450,6 @@ impl Proofread {
         entries
     }
 
-    /// The entries of the menu for `commit`, after making sure its branches
-    /// are being read. With `only`, the menu is for that branch alone.
     pub(super) fn menu_entries(
         &mut self,
         commit: &str,
@@ -1740,18 +1471,11 @@ impl Proofread {
         review_items(&state, only)
     }
 
-    /// What the menu says of a pull request whose head is not the local tip:
-    /// how many commits each has that the other lacks, counted off the
-    /// interface's thread and kept for the session, in the repository it was
-    /// counted in.
     fn pull_note(&mut self, pull: &PullFound, tip: &str, cx: &mut Context<Self>) -> PullNote {
         let Some(head) = pull.head.as_deref().filter(|head| *head != tip) else {
             return PullNote::None;
         };
         let at = format!("#{} is at {}", pull.number, short_id(head));
-        // The repository is read once, before the cache is asked: a count of
-        // another repository is never the answer here, and neither is its
-        // miss. Its host and path are chosen with it, once for this request.
         let (repository, path, host) = {
             let local = self.local.read(cx);
             let Some(summary) = local.summary() else {
@@ -1795,9 +1519,6 @@ impl Proofread {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                // The answer lands under the repository it was counted in, so
-                // a read still in flight while the reviewer moves to another
-                // repository never answers for that one.
                 this.pull_ahead.insert(asked, PullAhead::Known(counts));
                 cx.notify();
             })
@@ -1808,8 +1529,6 @@ impl Proofread {
         PullNote::Reading
     }
 
-    /// The reviews of a whole branch against the default branch that are
-    /// already started in the open repository, with where each stands.
     fn existing_reviews(&self, cx: &App) -> Vec<Existing> {
         let local = self.local.read(cx);
         let Some(default) = local
@@ -1860,9 +1579,6 @@ impl Proofread {
         found.into_iter().map(|(_, existing)| existing).collect()
     }
 
-    /// Whether the menu of the commit on screen would start the review
-    /// **Continue review** returns to, with Enter: then the button adds
-    /// nothing and is not shown.
     pub(super) fn menu_default_is_the_continued_review(&self, cx: &App) -> bool {
         let Some(entry) = self.continuing_review(cx) else {
             return false;
@@ -1895,8 +1611,6 @@ impl Proofread {
             .is_some_and(|tip| tip.display() == saved.feature.name())
     }
 
-    /// Let go of a look for a pull request that failed, so the next menu asks
-    /// again.
     fn forget_failed_pull(&mut self, cx: &mut Context<Self>) {
         let failed = self
             .extensions
@@ -1909,9 +1623,7 @@ impl Proofread {
         }
     }
 
-    /// What is known of the open pull request whose head is `branch`, asking
-    /// the repository's forge when it is not known and not being asked. The
-    /// host keeps one look, so answers are kept here for the session, by
+    /// The host keeps one look, so answers are kept here for the session, by
     /// provider, repository and branch.
     fn pull_look(&mut self, branch: &str, cx: &mut Context<Self>) -> PullLook {
         let Some((provider, repository)) = self.pull_target(cx) else {
@@ -1954,25 +1666,14 @@ impl Proofread {
                     })
                 })
                 .unwrap_or(PullLook::Missing),
-            // A look that failed offers nothing and is not kept: the next
-            // time a menu opens it asks again (see `live_menu`), so an
-            // account connected meanwhile finds the pull request.
             ForgeBranchPull::Failed(_) => return PullLook::Missing,
         };
         self.pull_answers.insert(key, answer.clone());
         answer
     }
 
-    /// Open the menu of the selected commit's row, from the keyboard: the
-    /// keyboard goes into the row and the row's context menu is asked for as
-    /// Shift+F10 asks for it. The row is the one the list drew for the
-    /// selection, so a selection that is not on screen has no row to open,
-    /// and the keyboard stays with the list.
     pub(super) fn open_review_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.row_menu_focus.is_rendered(window) {
-            // No row holds the selection's menu: it scrolled away, or the
-            // list follows a file, whose rows have none. The keyboard stays
-            // with the list instead of going into a row that is not drawn.
             self.history_focus.focus(window, cx);
             return;
         }
@@ -1980,9 +1681,6 @@ impl Proofread {
         window.dispatch_action(Box::new(ShowContextMenu), cx);
     }
 
-    /// The action the Review menu of the selected commit offers for `preset`,
-    /// or why it offers none: the palette's Review commands start the same
-    /// thing the menu's items do.
     fn review_preset_action(&self, preset: ReviewPreset, cx: &App) -> Result<Action, String> {
         if let Some(reason) = super::commands::needs_a_selected_commit(self, cx) {
             return Err(reason);
@@ -2029,7 +1727,6 @@ impl Proofread {
         }))
     }
 
-    /// Why the palette cannot start the review `preset` now, when it cannot.
     pub(super) fn review_preset_unavailable(
         &self,
         preset: ReviewPreset,
@@ -2038,7 +1735,6 @@ impl Proofread {
         self.review_preset_action(preset, cx).err()
     }
 
-    /// Start the review `preset` of the selected commit, as its menu item does.
     pub(super) fn run_review_preset(
         &mut self,
         preset: ReviewPreset,
@@ -2050,9 +1746,6 @@ impl Proofread {
         }
     }
 
-    /// Start working out which branches hold `commit`, unless that is known
-    /// or under way. The graph is read on the background executor; the menu
-    /// shows the commit's own item meanwhile.
     pub(super) fn prepare_review_menu(&mut self, commit: &str, cx: &mut Context<Self>) {
         self.prepare_since(cx);
         let local = self.local.read(cx);
@@ -2082,10 +1775,6 @@ impl Proofread {
         if self.holding.iter().any(|read| read.key == key) {
             return;
         }
-        // A commit read again (the branches moved) replaces its old read; the
-        // reads of the last few commits are kept, so pointing at other rows
-        // does not lose the commit on screen's. A read of another repository
-        // is let go: it can never answer for this one.
         self.holding
             .retain(|read| read.key.repository != key.repository || read.key.commit != key.commit);
         while self.holding.len() >= HOLDING_KEPT {
@@ -2121,14 +1810,12 @@ impl Proofread {
         });
     }
 
-    /// Carry out the item that was chosen.
     pub(super) fn start_menu_review(
         &mut self,
         action: Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A branch's own commands leave the review and the range alone.
         match action {
             Action::ToggleHidden(name) => self.toggle_branch_hidden(&name, cx),
             Action::CopyName(name) => {
@@ -2151,9 +1838,6 @@ impl Proofread {
     }
 
     fn start_review_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        // The rows that open another review keep the words in an open editor
-        // first. A refusal leaves the menu's state, the selection, the review
-        // being brought back and the focus as they were, and opens nothing.
         let refused = match &action {
             Action::Start(request) => !matches!(
                 self.change_to_branch(request.clone(), None, window, cx),
@@ -2193,8 +1877,6 @@ impl Proofread {
 mod tests {
     use super::*;
 
-    /// A long name is cut in its middle, where a branch name has the least to
-    /// say, and keeps both its group and the end that tells it apart.
     #[test]
     fn a_long_name_is_cut_in_the_middle() {
         assert_eq!(middle("main", 10), "main");
@@ -2202,12 +1884,9 @@ mod tests {
         assert_eq!(cut.chars().count(), 20);
         assert!(cut.starts_with("claude/tid") && cut.ends_with("try-point"));
         assert!(cut.contains('\u{2026}'));
-        // Characters, not bytes: no name is cut inside one.
         assert_eq!(middle("\u{202e}gnp.exe\u{202c}-xxxx", 8).chars().count(), 8);
     }
 
-    /// A pull request's count is the repository's answer: a miss on this
-    /// machine's clone is not a miss on the host, which may have the head.
     #[test]
     fn a_count_read_in_one_repository_is_not_reused_in_another() {
         let mut counts: HashMap<PullAheadKey, PullAhead> = HashMap::new();
@@ -2219,14 +1898,12 @@ mod tests {
             here, on_the_host,
             "the same path on another host is another"
         );
-        // This machine's clone does not have the pull request's head at all.
         counts.insert(here.clone(), PullAhead::Known(None));
         assert!(matches!(counts.get(&here), Some(PullAhead::Known(None))));
         assert!(
             !counts.contains_key(&on_the_host),
             "the host's count is not yet read, so the miss is not reused there"
         );
-        // The host has it, and its own count lands under its own key.
         counts.insert(on_the_host.clone(), PullAhead::Known(Some((3, 0))));
         assert!(matches!(
             counts.get(&on_the_host),
@@ -2238,8 +1915,6 @@ mod tests {
         );
     }
 
-    /// A failed read of a commit that is not on screen does not know its
-    /// parent: the commit's own item does not claim it has none.
     #[test]
     fn a_failed_read_does_not_say_a_commit_has_no_parent() {
         let state = MenuState {
@@ -2329,13 +2004,11 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
-        // The ref last revealed comes first, then the checked-out branch.
         assert_eq!(
             pick(Some("refs/heads/topic"), Some("refs/heads/main")),
             ["topic"]
         );
         assert_eq!(pick(None, Some("refs/heads/main")), ["main"]);
-        // A ref that does not hold the commit is no choice at all.
         assert_eq!(
             pick(Some("refs/tags/v1"), Some("refs/heads/gone")),
             ["main", "topic"],

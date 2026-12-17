@@ -1,11 +1,3 @@
-//! The review outline: the ordered groups a grouping provider supplied.
-//!
-//! This band is host-owned navigation, not plugin presentation. It shows the
-//! provider's groups in the provider's order with their titles and the selected
-//! group's explanation, and it requests the same domain navigation a commit row
-//! or a key binding does. The band owns its own keyboard scope, so moving among
-//! groups never competes with commit selection.
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -26,48 +18,26 @@ use proofread_review::GroupId;
 use crate::identity;
 use crate::{GROUPS_KEY_CONTEXT, GROUPS_MAX_HEIGHT};
 
-/// A request from a group row to select one group.
 type SelectHandler = Rc<dyn Fn(&GroupId, &mut Window, &mut App)>;
 
-/// A request to move within the selected group's destinations.
 type StepHandler = Rc<dyn Fn(isize, &mut Window, &mut App)>;
 
-/// The selected group's destination strip.
-///
-/// A group may name several comparisons and several files; the strip names the
-/// destination the workspace is showing and lets the user reach every other
-/// one without leaving the group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupMemberSpec {
     /// One-based position of the shown destination within the group.
     pub position: usize,
-    /// How many destinations the group names.
     pub count: usize,
-    /// The shown destination, in domain terms.
     pub label: String,
 }
 
-/// What the outline shows for one render.
 pub struct GroupsSpec<'a> {
-    /// The loaded grouping provider's state for the current review.
     pub state: &'a GroupingState,
-    /// The group the user selected, by its stable identity.
     pub selected: Option<&'a GroupId>,
-    /// A group whose reference no longer resolves, with the outcome.
     pub problem: Option<&'a str>,
-    /// The selected group's shown destination, when a group is selected.
     pub member: Option<&'a GroupMemberSpec>,
-    /// Keyboard ownership of the outline.
     pub focus: &'a FocusHandle,
 }
 
-/// The review outline region.
-///
-/// Its heading is always present once a grouping provider is loaded, so the
-/// outline's loading, suspended, empty, and refused states are visible near the
-/// object they describe rather than appearing as an unexplained absence. A
-/// suspended provider has no review to organize, which is a different fact
-/// from a group computation that is still running.
 pub fn review_groups(
     spec: GroupsSpec<'_>,
     on_select: impl Fn(&GroupId, &mut Window, &mut App) + 'static,
@@ -207,8 +177,6 @@ pub fn review_groups(
             )
             .into_any_element(),
         GroupingState::Ready { groups, .. } => {
-            // The scroll owner wraps its element, so it carries no observed
-            // identity of its own; the bounded list around it does.
             let mut rows = div().flex().flex_col().min_w_0();
             for group in groups.groups() {
                 let selected = spec.selected == Some(group.id());
@@ -317,13 +285,10 @@ pub fn review_groups(
             }
             band.into_any_element()
         }
-        // A state this build does not know is drawn as its heading alone
-        // rather than as another state's content.
         _ => band.into_any_element(),
     }
 }
 
-/// One compact destination step, disabled at the ends of the group.
 fn member_button(
     id: &'static str,
     icon: IconName,

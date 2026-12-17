@@ -1,15 +1,3 @@
-//! Reading what a checkout has not committed.
-//!
-//! It is read as a commit is, from its row in the history, with no draft, marks
-//! or findings: those need a revision to be pinned to, and files on disk have
-//! none. What is on screen stays as it was read while the files change under
-//! it. The header then says so, and **Update review…** reads them again.
-//!
-//! **Review changes** is what gives them a revision: the files are kept as they
-//! are, staged or not, and that snapshot is reviewed against `HEAD` as two
-//! branches would be. From there on it is a review like any other, with a name
-//! of its own and files in the place of a branch.
-
 use gpui_kit::component::button::ButtonGroup;
 use proofread_git::{UncommittedChanges, UncommittedReview, UncommittedSide};
 use proofread_ui_reader::presentation::ComparisonPresentation;
@@ -17,37 +5,28 @@ use proofread_ui_reader::presentation::ComparisonPresentation;
 use super::*;
 use crate::local_git::uncommitted::{UncommittedRequest, counts};
 
-/// The uncommitted changes the window shows, or is reading.
 pub(super) struct UncommittedView {
     id: ComparisonId,
     path: std::path::PathBuf,
     title: String,
     side: UncommittedSide,
-    /// What the checkout held when the comparison on screen was read.
     read: Option<UncommittedChanges>,
-    /// Why a review of them could not be started.
     refused: Option<String>,
 }
 
-/// How the changes on screen differ from what the checkout holds now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behind {
-    /// The files or the index changed.
     Changed,
-    /// Everything was committed or discarded.
     Gone,
 }
 
 impl Proofread {
-    /// The uncommitted changes that are the selection, if they are.
     pub(super) fn shown_uncommitted(&self) -> Option<&UncommittedView> {
         self.uncommitted
             .as_ref()
             .filter(|view| self.reading_a_commit() && self.selected.as_ref() == Some(&view.id))
     }
 
-    /// Show the changes `id` names, when a checkout has them. Returns whether
-    /// `id` named any.
     pub(super) fn select_uncommitted(&mut self, id: &ComparisonId, cx: &mut Context<Self>) -> bool {
         let found = self.local.read(cx).dirty_checkout(id).and_then(|checkout| {
             let changes = checkout.dirty()?;
@@ -79,7 +58,6 @@ impl Proofread {
         true
     }
 
-    /// Show the other side of the changes on screen.
     fn show_uncommitted_side(&mut self, side: UncommittedSide, cx: &mut Context<Self>) {
         if let Some(view) = &mut self.uncommitted
             && view.side != side
@@ -89,7 +67,6 @@ impl Proofread {
         }
     }
 
-    /// Read the side that is chosen, from the checkout as it is now.
     pub(super) fn read_uncommitted(&mut self, cx: &mut Context<Self>) {
         let Some(view) = &self.uncommitted else {
             return;
@@ -172,7 +149,6 @@ impl Proofread {
         }
     }
 
-    /// Why the changes on screen cannot be updated, or `None` when they can.
     pub(super) fn uncommitted_update_unavailable(&self, cx: &App) -> Option<String> {
         match self.uncommitted_behind(cx) {
             Some(Behind::Changed) => None,
@@ -181,8 +157,6 @@ impl Proofread {
         }
     }
 
-    /// Read the changes on screen again, staying at the file and change the
-    /// reviewer is at.
     pub(super) fn update_uncommitted(&mut self, cx: &mut Context<Self>) {
         if self.uncommitted_behind(cx) != Some(Behind::Changed) {
             return;
@@ -195,7 +169,6 @@ impl Proofread {
         self.read_uncommitted(cx);
     }
 
-    /// Whether the review on screen is of uncommitted changes.
     pub(super) fn reviewing_uncommitted(&self) -> bool {
         self.review
             .branch
@@ -203,8 +176,6 @@ impl Proofread {
             .is_some_and(|branch| branch.of_uncommitted())
     }
 
-    /// The checkout a review of uncommitted changes would be of: the one whose
-    /// changes are on screen, or this window's.
     fn checkout_to_review(&self, cx: &App) -> Option<std::path::PathBuf> {
         let local = self.local.read(cx);
         match self.shown_uncommitted() {
@@ -219,8 +190,6 @@ impl Proofread {
         }
     }
 
-    /// Why no review of uncommitted changes can be started, or `None` when one
-    /// can.
     pub(super) fn review_uncommitted_unavailable(&self, cx: &App) -> Option<String> {
         if self.local.read(cx).host().is_remote() {
             return Some("Uncommitted changes are reviewed on this machine only.".to_owned());
@@ -230,8 +199,6 @@ impl Proofread {
             .then(|| "Nothing is uncommitted here.".to_owned())
     }
 
-    /// Start a review of what is not committed: keep the files as they are, then
-    /// open the review of them.
     pub(super) fn review_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.checkout_to_review(cx) else {
             return;
@@ -247,7 +214,6 @@ impl Proofread {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.keeping_uncommitted = None;
-                // The reviewer chose something else while the files were read.
                 if this.visit != visit || this.selected != asked_from {
                     cx.notify();
                     return;
@@ -270,8 +236,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open the review of the files `request` was kept from: the one that was
-    /// started, brought up to them, when it holds work, and else a new one.
     fn open_uncommitted_review(
         &mut self,
         request: proofread_git::BranchRequest,
@@ -309,7 +273,6 @@ impl Proofread {
             }
             return;
         }
-        // A pull request is left for the repository first, words kept.
         if self.active != Some(ActiveSource::Local)
             && self.enter_repository_for_review(window, cx).is_err()
         {
@@ -323,8 +286,6 @@ impl Proofread {
         }
     }
 
-    /// The header of the changes on screen: what they are, which side is shown,
-    /// and whether the files have changed since.
     pub(super) fn render_uncommitted_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.shown_uncommitted() else {
             return div().into_any_element();

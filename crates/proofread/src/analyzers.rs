@@ -1,12 +1,3 @@
-//! Background analyzers in the workspace: what a run was started on, whether
-//! its result is still wanted, and how a run's outcome is told to the reviewer.
-//!
-//! A run is started by the reviewer for the comparison on screen and proceeds
-//! in the background. Whatever it answers is written only if the review is
-//! still at that comparison; otherwise the result is discarded and the reviewer
-//! is told so. The words here are the ones the status line, the draft and the
-//! run record use, so they stay in one place and say the same thing everywhere.
-
 use crate::words::plural;
 use proofread_review::ComparisonId;
 
@@ -14,25 +5,13 @@ use crate::coverage::MarkTally;
 use crate::findings::Contributed;
 use crate::scope::ReviewScope;
 
-/// What a run was started on, as it was when the reviewer pressed Run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Started {
-    /// Which opening of the review this run was started for. The same review
-    /// opened again is another visit, even at the same pins.
     pub(crate) visit: u64,
-    /// The review, and the revisions it was pinned to.
     pub(crate) scope: ReviewScope,
-    /// The comparison the review showed.
     pub(crate) comparison: ComparisonId,
 }
 
-/// Whether a result for `started` may still be written, given what the
-/// workspace shows now, or why it may not.
-///
-/// A result belongs to one comparison of one review. After an update to newer
-/// revisions, a switch between the merge base and tip to tip, or another review
-/// being opened, the comparison on screen is not the one the run was started
-/// on, and nothing the run produced is written.
 pub(crate) fn still_wanted(
     started: &Started,
     visit: u64,
@@ -54,22 +33,18 @@ pub(crate) fn still_wanted(
     Ok(())
 }
 
-/// What was applied of a result, with what was refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub(crate) findings: Contributed,
     pub(crate) marks: MarkTally,
-    /// Items the host refused for breaking the contract, and the first reasons.
     pub(crate) refused_total: usize,
     pub(crate) refused: Vec<String>,
 }
 
-/// The status of a run that is under way.
 pub(crate) fn running(title: &str) -> String {
     format!("{title}: running in the background. You can keep reading and writing.")
 }
 
-/// The status of a run whose result was written.
 pub(crate) fn applied(title: &str, applied: &Applied) -> String {
     let findings = &applied.findings;
     let marks = &applied.marks;
@@ -192,12 +167,10 @@ pub(crate) fn applied(title: &str, applied: &Applied) -> String {
     text
 }
 
-/// The status of a run that failed.
 pub(crate) fn failed(title: &str, why: &str) -> String {
     format!("{title}: failed: {why}. Your draft and the other plugins are untouched.")
 }
 
-/// The status of a run whose result was not written.
 pub(crate) fn discarded(title: &str, why: &str) -> String {
     format!("{title}: result discarded: {why}. Nothing was written.")
 }
@@ -231,7 +204,6 @@ mod tests {
             still_wanted(&started, 7, Some(&started.scope), Some(&same)),
             Ok(())
         );
-        // Updated to newer revisions: same review, another head and comparison.
         assert_eq!(
             still_wanted(
                 &started,
@@ -241,7 +213,6 @@ mod tests {
             ),
             Err("the review moved to a newer comparison")
         );
-        // A mode toggle: same review and revisions, another comparison.
         assert_eq!(
             still_wanted(
                 &started,
@@ -251,7 +222,6 @@ mod tests {
             ),
             Err("the review moved to a newer comparison")
         );
-        // The comparison is not shown (being read again).
         assert_eq!(
             still_wanted(&started, 7, Some(&started.scope), None),
             Err("the review moved to a newer comparison")
@@ -265,7 +235,6 @@ mod tests {
             ),
             Err("another review was opened")
         );
-        // The same review opened again at the same pins is another visit.
         assert_eq!(
             still_wanted(&started, 8, Some(&started.scope), Some(&same)),
             Err("the review was opened again before its result arrived")

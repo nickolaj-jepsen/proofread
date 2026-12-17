@@ -1,17 +1,3 @@
-//! The publication history: what this device sent to GitHub, and where. It is
-//! the last section of the Finish review panel, below what is about to be sent.
-//!
-//! The history is readonly evidence kept apart from the private originals: a
-//! record is the review as it was sent, so editing or removing a finding
-//! changes none of it. Nothing here retracts, edits or deletes anything on
-//! GitHub, and removing a record is not offered at all.
-//!
-//! An attempt that is not confirmed (no answer arrived, or the application
-//! ended while GitHub held it) is shown as exactly that, with the pull request
-//! to check and two ways to settle it once the reviewer has looked: "It is on
-//! GitHub" and "It is not on GitHub". It is never settled by guessing. Settling
-//! changes the groups above, which are drawn from the same records.
-
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, button::Button};
@@ -27,32 +13,20 @@ use crate::publications::{StateSymbol, state_symbol, state_words};
 use proofread_clock::describe_time;
 use proofread_review_store::{By, Place, State, SubmissionAttempt};
 
-/// What the history section draws, pushed in by the window.
 pub(super) struct HistoryView<'a> {
-    /// The ledger's records, oldest first; the section shows them newest first.
     pub(super) records: &'a [SubmissionAttempt],
-    /// Why the ledger could not be read or kept, when it could not.
     pub(super) problem: Option<&'a str>,
-    /// The title of the provider that opened the review.
     pub(super) provider_title: &'a str,
 }
 
-/// What the reviewer asks for in the section: a record that was not confirmed
-/// is on the forge, or is not. The window applies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settle {
-    /// The record's id in the publication history.
     pub(super) id: String,
-    /// Whether the reviewer found the review on the forge.
     pub(super) on_forge: bool,
 }
 
-/// How the section reports a [`Settle`]. The panel supplies it and passes the
-/// settle on to the window, which applies it inside the click, as the click's
-/// own handler used to.
 pub(super) type SettleHandler = Rc<dyn Fn(Settle, &mut Window, &mut App)>;
 
-/// The history section of the panel: every attempt, newest first.
 pub(super) fn finish_history(
     view: &HistoryView<'_>,
     settle: &SettleHandler,
@@ -175,7 +149,6 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
         .border_color(theme.border)
         .bg(theme.muted)
         .child(
-            // A symbol and words, so a state is never colour alone.
             gpui_kit::base::h_flex()
                 .gap_1()
                 .items_start()
@@ -189,8 +162,6 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
                 )
                 .child(line("state", heading, true, record.is_uncertain())),
         );
-    // What the reviewer must do comes before the detail, so it is never
-    // below the fold of a small window.
     if record.is_uncertain() {
         card = card
             .child(line(
@@ -317,7 +288,6 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
             false,
         ));
     }
-    // The words, exactly as sent.
     card = card.child(line(
         "summary",
         if record.body.is_empty() {
@@ -347,7 +317,6 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
     card.into_any_element()
 }
 
-/// The note above the publication history, naming the provider it concerns.
 fn history_note(provider_title: &str) -> String {
     format!(
         "What was sent, exactly as it was sent. Editing or removing a finding \
