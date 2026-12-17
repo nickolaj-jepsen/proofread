@@ -1,6 +1,5 @@
 # The rules of scripts/check-house-lints.py. One table per rule; the table's
 # name is the rule's name in a failure. Kinds:
-#   glossary-avoid  whole words GLOSSARY.md marks `_Avoid_:`, in string literals
 #   string          `pattern` (a regex, case-insensitive) in string literals
 #   code            `pattern` (a regex) in code, outside strings and comments
 # `skip_identifiers = true` leaves out strings that are ids (see the script).
@@ -8,9 +7,10 @@
 # the same line pass the hit. `enabled = false` parks a rule.
 
 [rule.avoid-word]
-kind = "glossary-avoid"
+kind = "string"
+pattern = '\bDiscussion\b'
 skip_identifiers = true
-message = "a word GLOSSARY.md marks _Avoid_: use the glossary's term"
+message = "say Thread, not Discussion"
 
 [rule.read-only]
 kind = "string"

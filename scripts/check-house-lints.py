@@ -31,7 +31,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RULES_FILE = ROOT / "scripts" / "house-lints.toml"
 UI_SOURCES = ROOT / "crates" / "proofread" / "src" / "ui_sources.rs"
-GLOSSARY = ROOT / "GLOSSARY.md"
 WAIVER = re.compile(r"//\s*house-lint:\s*allow\s+([\w-]+)\s+\S")
 
 
@@ -116,27 +115,13 @@ def ui_roots() -> list[str]:
     return roots
 
 
-def glossary_avoid(text: str) -> list[str]:
-    words: list[str] = []
-    for line in text.splitlines():
-        match = re.match(r"_Avoid_:\s*(.+)$", line.strip())
-        if match:
-            words += [w.strip() for w in match.group(1).split(",") if w.strip()]
-    return words
-
-
-def load_rules(text: str, avoid: list[str]) -> list[dict]:
+def load_rules(text: str) -> list[dict]:
     rules = []
     for name, rule in tomllib.loads(text).get("rule", {}).items():
         if not rule.get("enabled", True):
             continue
         kind = rule.get("kind")
-        if kind == "glossary-avoid":
-            if not avoid:
-                raise LintError(f"rule {name}: GLOSSARY.md marks no _Avoid_ word")
-            pattern = r"\b(?:" + "|".join(re.escape(w) for w in avoid) + r")\b"
-            where = "strings"
-        elif kind in ("string", "code"):
+        if kind in ("string", "code"):
             pattern = rule["pattern"]
             where = "strings" if kind == "string" else "code"
         else:
@@ -178,7 +163,7 @@ def check_source(path: str, text: str, rules: list[dict]) -> list[str]:
 
 
 def check_tree() -> list[str]:
-    rules = load_rules(RULES_FILE.read_text(), glossary_avoid(GLOSSARY.read_text()))
+    rules = load_rules(RULES_FILE.read_text())
     problems = []
     for crate in ui_roots():
         src = ROOT / "crates" / crate / "src"
@@ -196,12 +181,9 @@ def check_tree() -> list[str]:
 
 def self_test() -> list[str]:
     failures: list[str] = []
-    rules = load_rules(
-        RULES_FILE.read_text(),
-        ["Discussion"],
-    )
+    rules = load_rules(RULES_FILE.read_text())
     rules += load_rules(
-        '[rule.read-only]\nkind="string"\npattern=\'\\bread-only\\b\'\n', []
+        '[rule.read-only]\nkind="string"\npattern=\'\\bread-only\\b\'\n'
     )
     names = {r["name"] for r in rules}
     for needed in ("avoid-word", "fn-can", "cursor-pointer", "raw-px", "read-only"):
@@ -248,10 +230,8 @@ def self_test() -> list[str]:
         for crate in ("proofread", "proofread-ui-reader"):
             if crate not in roots:
                 failures.append(f"self-test roots: {crate} missing from ROOTS: {roots}")
-    if "Discussion" not in glossary_avoid(GLOSSARY.read_text()):
-        failures.append("self-test: GLOSSARY.md no longer marks Discussion as _Avoid_")
     try:
-        load_rules('[rule.x]\nkind="bogus"\n', [])
+        load_rules('[rule.x]\nkind="bogus"\n')
         failures.append("self-test: an unknown rule kind was accepted")
     except LintError:
         pass
