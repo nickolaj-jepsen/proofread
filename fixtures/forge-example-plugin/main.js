@@ -1,13 +1,4 @@
 // Example forge provider: the smallest provider that opens a review.
-//
-// This provider declares ONE operation, `open`, and answers it with data of its
-// own: it has no network capability and never needs one. Because it declares
-// nothing else, Proofread never asks it for the discussion, a reply, a revision
-// check, the pull request's commits or a submission, and says in words, naming this provider, that it does
-// not support them. To support more, add the operation to `operations` below and
-// answer its `kind` in `provide` (the bundled `plugins/github` does all of them).
-//
-// Try it: choose "Review pull request…", paste https://forge.example.test/acme/widgets/pull/7
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { register_forge_provider } from "proofread";
@@ -22,7 +13,6 @@ const MERGE_BASE = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// File content crosses the boundary as canonical, padded base64 text.
 function base64(text) {
   let out = "";
   for (let i = 0; i < text.length; i += 3) {
@@ -49,8 +39,6 @@ function review() {
     title: "Fix the widget label",
     context: "open · Ada · main <- fix-label",
     description: "Renames the label of the widget.",
-    // The revisions the review is pinned to. Roles "Base" and "Head" are what
-    // findings and handoffs name; "Merge base" is optional.
     revisions: [
       { role: "Base", name: "main", id: BASE },
       { role: "Head", name: "fix-label", id: HEAD },
@@ -73,8 +61,6 @@ function review() {
   };
 }
 
-// Called with (generation, provider, operationJson, responsesJson, cx). Only
-// operations declared in `operations` are ever asked for.
 function provide(generation, provider, operationText, _responsesText, _cx) {
   const operation = JSON.parse(operationText);
   if (operation.kind !== "open") {

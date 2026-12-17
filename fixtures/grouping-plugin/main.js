@@ -1,13 +1,5 @@
 // A separately supplied fixture plugin that contributes ONLY a grouping
-// provider: no forge provider and no comparison tool. Its script, not
-// Proofread's binary, names the review groups and computes which comparisons
-// and files they refer to.
-//
-// The groups are derived from the review context the host supplies (the
-// review's source identity, its comparisons, and their changed files), never
-// from host-side constants. Change a topic below, load the fixture again with
-// the same host binary, and the review outline changes while the comparison
-// content does not.
+// provider: no forge provider and no comparison tool.
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { GroupingSurface } from "proofread-native";
@@ -20,9 +12,6 @@ const CONTRACT = 1;
 // same host binary: the outline is computed here.
 const REVISION = "revision 1";
 
-// Each topic names a meaning the review can be organized around. `keep` decides
-// whether a supplied changed file belongs to that meaning; the reference list
-// is then built by scanning the comparisons the host passed in, in their order.
 const TOPICS = [
   {
     id: "composition",
@@ -37,8 +26,6 @@ const TOPICS = [
     explanation:
       "The split workspace, the view that renders its panes, and the note that\
       describes the layout.",
-    // Two files of one comparison belong to one group, so the group has more
-    // than one destination inside a single comparison.
     keep: (path) =>
       path === "crates/proofread/src/view.rs" || path === "docs/layout.md",
   },
@@ -58,10 +45,6 @@ const TOPICS = [
   },
 ];
 
-// Builds ordered groups from the supplied review context. Each reference
-// carries the comparison identity, both snapshot identities and the selected
-// file identities exactly as the host supplied them, so the host can resolve a
-// group back to the same content instead of to a list position.
 function buildGroups(request, contract, source, comparisons) {
   if (contract !== CONTRACT) {
     throw new Error(`unsupported review-group contract ${contract}`);
@@ -69,9 +52,6 @@ function buildGroups(request, contract, source, comparisons) {
   const groups = [];
   for (const topic of TOPICS) {
     const references = [];
-    // Each comparison arrives as [id, original, modified, files], and each
-    // file as [id, path, status]: the boundary carries positional plain data,
-    // not records.
     for (const [id, original, modified, files] of comparisons) {
       const selected = files
         .filter(([, path]) => topic.keep(path))
@@ -97,8 +77,6 @@ function buildGroups(request, contract, source, comparisons) {
 
 export default class FixtureGrouping extends View {
   init(_props, _cx) {
-    // Declares this load's grouping contribution and keeps the load token the
-    // host-issued grouping surface requires.
     this.token = register_grouping_provider(
       "review-groups",
       "Fixture review groups",

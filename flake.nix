@@ -22,7 +22,6 @@
       ];
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # One Rust toolchain for the shell and the package.
       rustToolchain =
         pkgs:
         (rust-overlay.lib.mkRustBin { } pkgs).stable."1.100.1".minimal.override {
@@ -32,8 +31,6 @@
           ];
         };
 
-      # Libraries the GPUI Linux backend links against or loads at runtime,
-      # plus the libgit2 the local Git adapter links through libgit2-sys.
       # The faces the theme names (Inter for the interface, JetBrains Mono for
       # code) and DejaVu as the fallback for hosts without a usable UI face.
       proofreadFonts =
@@ -62,8 +59,6 @@
           wayland
         ];
 
-      # The workspace's sources and their vendored crates, shared by the app and
-      # the remote helper.
       workspaceSource = pkgs: {
         version = "0.1.0";
         src = pkgs.lib.fileset.toSource {
@@ -137,7 +132,6 @@
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${muslCc}/bin/${muslCc.targetPrefix}cc";
             CC_x86_64_unknown_linux_musl = "${muslCc}/bin/${muslCc.targetPrefix}cc";
             AR_x86_64_unknown_linux_musl = "${muslCc}/bin/${muslCc.targetPrefix}ar";
-            # libz-sys builds its bundled zlib rather than probing for one.
             LIBZ_SYS_STATIC = "1";
           };
         in
@@ -172,14 +166,10 @@
             cargoExtraArgs = "--locked -p proofread-app";
             nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
 
-            # Wayland and Vulkan are opened by soname at runtime. The bundled
-            # fonts are the interface's faces (Inter, JetBrains Mono, which the
-            # theme names) and a fallback for hosts without a usable UI face; the
-            # host's system and user font configuration still applies.
+            # Wayland and Vulkan are opened by soname at runtime.
             postInstall =
               let
                 bundledFonts = proofreadFonts pkgs;
-                # The helper the app runs on a remote host (x86_64-linux only).
                 remoteHelper = pkgs.lib.optionalString (
                   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
                 ) "--set-default PROOFREAD_REMOTE_HELPER ${proofreadRemote pkgs}/bin/proofread-remote";
@@ -241,7 +231,6 @@
           default = proofread pkgs;
           proofread = proofread pkgs;
         }
-        # The helper is built for Linux x86_64 hosts only, for now.
         // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           proofread-remote = proofreadRemote pkgs;
         }
@@ -305,8 +294,6 @@
           # not otherwise expose its build inputs to the dynamic loader.
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (nativeLibraries pkgs);
 
-          # The theme's faces, as the package bundles them, on top of the host's
-          # own font configuration.
           FONTCONFIG_FILE = pkgs.writeText "proofread-dev-fonts.conf" ''
             <?xml version="1.0"?>
             <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">

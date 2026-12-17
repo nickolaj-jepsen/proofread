@@ -4,10 +4,7 @@
 The rules live in `scripts/house-lints.toml` (one table per rule). They run
 over the interface sources: the `src` of every crate in `ROOTS` in
 `crates/proofread/src/ui_sources.rs`, which this script reads instead of
-copying, so the two cannot drift. Strings and comments are told apart by a
-small Rust lexer (line and nested block comments, strings, raw strings, byte
-strings, character literals), so a rule over string literals never reads code
-and a rule over code never reads a comment or a string.
+copying, so the two cannot drift.
 
 A string that is an identifier (lowercase letters, digits and `_.:/{}?-`, with at
 least one of `-_.:/` inside, such as an element id or a command id) is not

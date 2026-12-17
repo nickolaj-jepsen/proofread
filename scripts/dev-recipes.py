@@ -39,7 +39,6 @@ def members(meta):
 
 
 def warn():
-    """Print a warning when the build directory is over the threshold. Never fails."""
     try:
         limit = float(os.environ.get("PROOFREAD_CACHE_WARN_GIB", "12"))
         directory = metadata()["build_directory"]

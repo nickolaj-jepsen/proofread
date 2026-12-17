@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a throwaway repository holding the boards' sample review: branch
-# `review-keyed-store` into `main`, the files board E2 lists.
+# `review-keyed-store` into `main`.
 set -euo pipefail
 # Run under a clean environment: none of the caller's git config, hooks, signing,
 # display or D-Bus reaches the commits.

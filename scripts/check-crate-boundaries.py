@@ -11,160 +11,11 @@ them. All workspace features are resolved, so an optional dependency counts
 too. Build and dev dependencies are not library edges and are ignored; a crate's
 own manifest is never inspected.
 
-Registered packages:
-
-* `proofread-comparison` - the comparison foundation: no GPUI, script runtime,
-  Git library or HTTP client, so the built-in text diff stays cheap to build.
-* `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
-  library or HTTP client, so the layers keyed by a review stay cheap and the
-  identity has exactly one owner.
-* `proofread-review-discussion` - the shared threads a forge holds on a review,
-  where each sits on a comparison, and the conversation around them: no GPUI,
-  script runtime, Git library or HTTP client, and not the review model
-  (`proofread-review`). It reads comparisons from `proofread-comparison` and
-  the review's identity from `proofread-review-id`, so a card or a provider's
-  answer can hold a thread without linking drafts.
-* The leaf rules (`leaf_rule`) of the three crates above link no other workspace
-  crate than the foundations they name (`workspace_only`): the comparison
-  foundation and review identity link none, the discussion links those two.
-* `proofread-review-files` - the names of a review's files in a directory, from
-  `proofread-review-id` alone: a per-review store can name its files without
-  linking drafts or the review model.
-* `proofread-atomic-file` - atomic replacement and bounded reads alone, so every store can share
-  one implementation without depending on another store's document.
-* `proofread-workspace-store` - the workspace document and its load/save. Path
-  resolution stays in composition: it may not link `proofread-extensions`, the
-  window, coverage or the review model (`proofread-review`); the branch
-  comparison mode it saves comes from `proofread-comparison`.
-* `proofread-review-store` - the private drafts with
-  their sidecars, the reviewer's marks (through `proofread-coverage`, the
-  pure model) and the publication history, in a directory composition hands down. It may not link
-  `proofread-extensions`, the window, or the workspace document: a review's
-  files are found by its key, not through the workspace.
-* `proofread-review-index` - the record of each review in progress (how to
-  open it again) and the reviews older drafts and marks name, in directories
-  composition hands down. It embeds the workspace document's review, so it is
-  its own owner rather than part of the review store; it reads drafts and
-  marks as plain keys and revisions and may not link the review store, the
-  review model (`proofread-review`), `proofread-extensions` or the window.
-* `proofread-repository-session` - which local read is current and the one
-  checkout command's settlement, decided from explicit inputs over the
-  adapter's types as parameters. It may not reach GPUI, a Git library or the
-  local Git adapter itself, the extension host or the window: the session
-  decides, and the window's capability does the reads and the write.
-* `proofread-git` - the local Git adapter: it owns the Git library, so that is
-  allowed, but it reads and writes the shared comparison values of
-  `proofread-comparison` (the branch comparison, its commits and pinned
-  revisions included) and may not link the review model (`proofread-review`),
-  the extension host, the window or the account store.
-* `proofread-remote-protocol`, `proofread-remote`, `proofread-remote-client` -
-  the helper that runs the local Git adapter's reads on another host, the
-  messages it exchanges with the app, and the app's side of the connection
-  (the `REMOTE_RULE`). They link `proofread-git` and so the Git library, but
-  may not reach GPUI, the script runtime, an HTTP client, the review model
-  (`proofread-review`), the extension host, the window or the account store:
-  a read carried over ssh cannot gain a view, a script, a network request or
-  a token.
-* `proofread-theme`, `proofread-clock` - UI leaves (the `UI_RULE`). They draw
-  with `gpui-kit` and its closure (which carries the HTTP client the Kit's asset
-  loader uses) but may not reach the shell, the script runtime, Git, the
-  window, the extension host, the forge protocol, any store, or the account
-  store that holds the tokens (`proofread-forge-transport`): a look or a clock
-  cannot gain data or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
-  trait and `App`, and `jiff` only for the reviewer's local date.
-* `proofread-keys` - the key the interface shows for an action, read from the
-  live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
-  at all. It reads only the keymap; it declares no action, key context or
-  binding, and a key cap needs no review data.
-* `proofread-ui-discussion` - a forge thread's card, its conversation and the
-  reply field under it (the `DISCUSSION_RULE`): the UI rule, and not the forge
-  protocol either. It draws threads `proofread-review-discussion` holds and
-  reports intents; reading a provider's answers, the reply records and posting
-  stay with the window and the host. It may not link the review model
-  (`proofread-review`) and must draw with `proofread-review-discussion`'s
-  threads, `proofread-keys`' key caps and `proofread-theme`.
-* `proofread-ui-findings` - a finding's card in the diff, the words a finding
-  is told in and where it stands (the `FINDINGS_RULE`): the UI rule, and not
-  the forge protocol, the local Git adapter or the diff reader either. It
-  draws findings the review model already holds and the stands and plugin
-  offers the window hands it, and reports intents; the draft, its store,
-  publishing and running a plugin's action stay with the window. The reader
-  may draw cards, never the reverse. It must draw with `proofread-review`'s
-  findings, `proofread-keys`' key caps and `proofread-theme`.
-* `proofread-ui-reader` - the review reader: the detail pane's entity
-  (`ReviewDetail`), with the diff, the changed-file list, the coverage marks and
-  the composer it draws (the `READER_RULE`): the UI rule, and not the forge
-  protocol, the local Git adapter, the built-in text diff or the sample review
-  either. The window creates the entity, pushes it inputs and applies the
-  intents it reports. It prepares a comparison through the tools the window
-  hands it, so the tools a build registers and where a comparison comes from
-  stay with the window. It must read `proofread-comparison`'s comparisons and
-  sides and draw with `proofread-theme`. It holds the review model's findings
-  and names them in what it asks for, and draws finding cards through
-  `proofread-ui-findings` and thread cards through `proofread-ui-discussion`, so
-  it must link `proofread-review` and both card crates. It holds the coverage
-  marks, the total and the view the file list and the header draw, so it links
-  `proofread-coverage` (the mark's `Difference`, the mode and the per-source
-  counts are that crate's own types) and `proofread-review-id` (the `ReviewKey`
-  the view names). It draws key caps with `proofread-keys`.
-* `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
-  rule, except that it draws the local Git adapter's own records
-  (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
-  links `proofread-git` and through it the Git library. It must still draw
-  with `proofread-theme`, and may not reach the shell, the script runtime, the
-  window, the extension host, the forge protocol, any store or the account
-  store.
-* `proofread-coverage` - the pure coverage model. It names a review with
-  `proofread-review-id` and takes changed files from `proofread-comparison`; it
-  may not reach the review model (a coverage edit must not rebuild it, and a
-  review must not depend back on coverage and form a cycle) nor the window's
-  composition.
-* `proofread-forge-protocol` - a forge provider's answers read as plain data
-  against the request they answer. It may not reach GPUI, the script runtime,
-  Git or an HTTP client (a URL parser is fine), nor the extension host, the
-  account store (`proofread-forge-transport`) or the window: an answer read
-  there cannot gain an account, the network or a view.
-* `proofread-forge-transport` - the connected accounts' tokens and the
-  requests the host makes with them (the `TRANSPORT_RULE`). It links the HTTP
-  client and must take its requests and responses from
-  `proofread-forge-protocol` (so the edge runs transport to protocol, never
-  back), but it may not reach any `gpui*` package, the shell, the script
-  runtime, Git, the extension host or the window: the code that holds a token
-  can neither run a script nor draw.
-* `proofread-review` - the review contracts. They own review data, not the
-  coverage record or the window: reaching `proofread-coverage` would rebuild
-  the review model whenever coverage changed and would make the coverage edit
-  measure no real split.
-* `proofread-github-standin` - the stand-in GitHub, for development only: the
-  integration tests' local server and a binary a session points the app at
-  (the `STANDIN_RULE`). It speaks GitHub's REST API as plain HTTP and JSON, so
-  it may not reach GPUI, the script runtime, Git, an HTTP client or any
-  `proofread-*` crate: neither the app, the window and its UI crates, nor the
-  account store that holds the tokens. It stands where the network is, outside
-  the app, and the app's tests link it as a dev-dependency only.
-* `proofread-text-diff` - the built-in tool reaches review data through
-  `proofread-comparison` only; depending on `proofread-review` again would make
-  the tracer's split meaningless and pull the whole review model into the tool,
-  and depending back on `proofread` would give a feature the window's own
-  composition. It may not reach `proofread-coverage` either: the diff knows
-  comparison values, not review progress.
-
-The token holder, `proofread-forge-transport`, is kept out of every other layer
-by two things: each rule above forbids it (the `TOKEN_HOLDER`), and
-`check_token_holder` fails any workspace member, registered, unguarded or new,
-that reaches it unless it is `proofread-extensions` (which makes the requests) or
-the window and app that link the host (`TOKEN_HOLDER_LINKERS`).
-
-The dev-only crates (`DEV_ONLY`, the stand-in GitHub) never ship:
-`check_dev_only` fails any workspace member that reaches one over normal
-edges. A test links one as a dev-dependency.
-
 The guard is closed-world: every workspace member must either be registered in
 `RULES` or be named in `UNGUARDED`, the members deliberately left without a
 rule (the window, the app, and the adapters that may reach anything). A new
 member that is neither fails the check, as does an `UNGUARDED` name that is no
-longer a member. Extend `RULES` as each boundary lands, and give the new
-package a real rule.
+longer a member.
 
 Run from the checkout root: `python3 scripts/check-crate-boundaries.py`
 (`--self-test` checks this guard itself; `just check` runs both).
@@ -179,13 +30,8 @@ import sys
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
-# Packages whose presence in a registered package's normal closure means GPUI,
-# the script runtime, Git objects or an HTTP client was pulled into a layer that
-# must not have it. A URL or HTTP parser is fine (`url`, `http`, `httparse`);
-# these are the adapters and their real published names. GPUI arrives under
-# several package names (`gpui`, `gpui_platform`, `gpui_http_client`,
-# `gpui-base`, `gpui-shell`, `gpui-kit`), so it and the script runtime are
-# matched as families to cover the alternatives as they are added.
+# A URL or HTTP parser is fine (`url`, `http`, `httparse`); these are the
+# adapters and their real published names.
 HEAVY_PACKAGES = frozenset(
     {
         "curl",
@@ -201,13 +47,8 @@ HEAVY_PACKAGES = frozenset(
     }
 )
 
-# Crates for development only: a test links one as a dev-dependency, and no
-# member reaches one over normal edges, so none ships in the app.
-# `check_dev_only` enforces it for every member, registered or not.
 DEV_ONLY = frozenset({"proofread-github-standin"})
 
-# Window composition: feature crates point at their narrow inputs, never back
-# at the crate that composes the window.
 WINDOW_COMPOSITION = frozenset({"proofread"})
 
 # The crate that holds the connected accounts' tokens and attaches them to a
@@ -215,19 +56,12 @@ WINDOW_COMPOSITION = frozenset({"proofread"})
 # it can read a token or make an authenticated request.
 TOKEN_HOLDER = frozenset({"proofread-forge-transport"})
 
-# The only workspace members that may reach the token holder, directly or
-# through another crate: the extension host that makes the requests, and the
-# window and app that link the host. `check_token_holder` enforces it for every
-# member, registered or not.
 TOKEN_HOLDER_LINKERS = frozenset(
     {"proofread", "proofread-app", "proofread-extensions", "proofread-forge-transport"}
 )
 
 # A UI crate draws with `gpui-kit` and its resolved closure (so `gpui*`, and the
-# HTTP client the Kit's asset loader pulls, are allowed), but it never owns the
-# shell, the script runtime, Git, the window's composition, the extension host
-# or a store, the forge protocol, or the account store that holds the tokens: it
-# takes narrow inputs and emits intents.
+# HTTP client the Kit's asset loader pulls, are allowed).
 UI_RULE = {
     "forbidden": frozenset(
         {
@@ -249,21 +83,14 @@ UI_RULE = {
 }
 
 # A UI crate that draws the local Git adapter's records links `proofread-git`
-# (and so `git2`) instead of copying them; every other edge the UI rule forbids
-# stays forbidden, and the look still comes from `proofread-theme`.
+# (and so `git2`) instead of copying them.
 UI_GIT_RULE = {
     "forbidden": UI_RULE["forbidden"] - {"git2", "libgit2*"},
     "required": frozenset({"proofread-git", "proofread-theme"}),
 }
 
-# The keys the interface shows are read from the live keymap alone: the UI rule,
-# and no other Proofread crate, so the reading never learns review data.
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
-# A thread card draws the shared threads of `proofread-review-discussion` and
-# reports intents: the UI rule (which already keeps out the forge protocol,
-# since reading a provider's answers is the host's job) and not the review
-# model, so a card can never parse or hold what a provider sent.
 DISCUSSION_RULE = {
     "forbidden": UI_RULE["forbidden"] | {"proofread-review"},
     "required": frozenset(
@@ -271,15 +98,6 @@ DISCUSSION_RULE = {
     ),
 }
 
-# The reader is the detail pane's entity: it prepares the comparison it is
-# handed through the tools it is handed, and draws the findings, threads and
-# composer placed in it. The UI rule, and not the forge protocol, the local Git
-# adapter, the built-in tool or the sample, so which tools exist and where a
-# comparison comes from stay the window's to choose. It holds the review
-# model's findings, names a finding and a composer's place in what it asks for,
-# and draws finding cards through `proofread-ui-findings`, whose own rule
-# requires the review model, so `proofread-review` is not forbidden here; nor
-# is `proofread-coverage`, whose types the coverage marks it draws are made of.
 READER_RULE = {
     "forbidden": UI_RULE["forbidden"]
     | {
@@ -300,11 +118,6 @@ READER_RULE = {
     ),
 }
 
-# A finding's card draws the review model's findings and the stands and offers
-# it is handed, and reports intents: the UI rule, and not the forge protocol,
-# the local Git adapter or the diff reader, so a card can never read what a
-# provider sent or a repository holds, and the reader may draw cards but a card
-# never the reader.
 FINDINGS_RULE = {
     "forbidden": UI_RULE["forbidden"]
     | {"proofread-git", "proofread-ui-reader"},
@@ -314,9 +127,7 @@ FINDINGS_RULE = {
 # The forge transport holds the account tokens and makes the host's requests
 # with them. Its HTTP client is `reqwest`, whose closure reaches no `gpui*`
 # package; so the whole `gpui*` family (the drawing and platform packages, the
-# Kit and its components) is forbidden. The script runtime is forbidden by the
-# shell and the `quickjs*` family. Neither the extension host that runs plugins
-# nor the window may be reached, nor Git.
+# Kit and its components) is forbidden.
 TRANSPORT_RULE = {
     "forbidden": frozenset(
         {
@@ -333,8 +144,7 @@ TRANSPORT_RULE = {
 }
 
 # The local Git adapter owns the Git library, so `HEAVY_PACKAGES` does not apply
-# to it, but it speaks the comparison foundation's values and never the review
-# model's: a repository read cannot gain drafts, findings or a forge.
+# to it.
 GIT_RULE = {
     "forbidden": TOKEN_HOLDER
     | WINDOW_COMPOSITION
@@ -342,10 +152,6 @@ GIT_RULE = {
     "required": frozenset({"proofread-comparison"}),
 }
 
-# The remote helper, its protocol and the app's side of the connection carry the
-# local Git adapter's reads to another host: they reach the Git library through
-# the adapter, and nothing else heavy. No drawing, script runtime or HTTP
-# client, no review model, extension host, window or token.
 REMOTE_RULE = {
     "forbidden": (HEAVY_PACKAGES - {"git2", "libgit2*"})
     | TOKEN_HOLDER
@@ -354,15 +160,10 @@ REMOTE_RULE = {
     "required": frozenset({"proofread-git"}),
 }
 
-# The stand-in GitHub stands where the network is: plain HTTP and JSON, and no
-# Proofread crate at all (the app, the window, its UI crates and the account
-# store included), so a test or a session talks to it only over the wire.
 STANDIN_RULE = {
     "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-*"}
 }
 
-# Workspace members deliberately without a rule: the window composition, the
-# app, and the extension host and sample that may reach anything.
 UNGUARDED = frozenset(
     {
         "proofread",
@@ -372,11 +173,9 @@ UNGUARDED = frozenset(
     }
 )
 
-# The foundations a leaf crate may build on, and nothing else of the workspace:
-# the rule's `workspace_only` names every workspace crate its closure may hold,
+# The rule's `workspace_only` names every workspace crate its closure may hold,
 # so a crate added later is refused by default instead of needing a new line in
-# each leaf's forbidden list. The heavy packages, the token holder and the
-# window stay forbidden by name as well.
+# each leaf's forbidden list.
 def leaf_rule(*foundations: str) -> dict[str, frozenset[str]]:
     rule: dict[str, frozenset[str]] = {
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION,
@@ -455,8 +254,6 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | {"proofread-extensions", "proofread-git"},
     },
     "proofread-git": GIT_RULE,
-    # The protocol is a leaf among the remote crates; the helper never links
-    # the client that talks to it.
     "proofread-remote-protocol": {
         **REMOTE_RULE,
         "forbidden": REMOTE_RULE["forbidden"]
@@ -521,7 +318,6 @@ class Graph:
 
 
 def normal_edges(metadata: dict) -> Graph:
-    """Parse cargo metadata into its resolved graph over normal edges."""
     packages = metadata.get("packages") or []
     resolve = metadata.get("resolve") or {}
     nodes = resolve.get("nodes") or []
@@ -566,7 +362,6 @@ def normal_edges(metadata: dict) -> Graph:
 
 
 def closure(graph: Graph, start: str) -> frozenset[str]:
-    """Every package reachable from `start` over normal edges, excluding it."""
     seen: set[str] = set()
     stack = list(graph.edges.get(start, ()))
     while stack:
@@ -582,7 +377,6 @@ def closure(graph: Graph, start: str) -> frozenset[str]:
 def forbidden_labels(
     graph: Graph, patterns: frozenset[str], reached: frozenset[str]
 ) -> list[str]:
-    """Labels of reached packages whose real name matches a forbidden pattern."""
     return sorted(
         graph.label(package_id)
         for package_id in reached
@@ -613,7 +407,6 @@ def check_token_holder(
 
 
 def check_dev_only(graph: Graph, dev_only: frozenset[str] = DEV_ONLY) -> list[str]:
-    """Every workspace member that reaches a dev-only crate as a normal dependency."""
     problems: list[str] = []
     for member in sorted(graph.members, key=graph.name):
         if graph.name(member) in dev_only:
@@ -706,7 +499,6 @@ def _package_name(package: object) -> str:
 
 
 def _split_dep(entry: tuple) -> tuple[str, object, str | None]:
-    """`(package, kind)` or `(alias, package, kind)`; the alias is only a name."""
     if len(entry) == 2:
         package, kind = entry
         return _package_name(package), package, kind
@@ -742,8 +534,6 @@ def metadata_for(
             "deps": [
                 {
                     "name": alias,
-                    # A dependency resolves by package ID: a rename is only a
-                    # manifest alias, so the guard judges the real package name.
                     "pkg": ids[dep],
                     "dep_kinds": [{"kind": kind, "target": None}],
                 }
@@ -762,7 +552,6 @@ def metadata_for(
 
 
 def self_test() -> list[str]:
-    """The guard's own checks; returns failure messages."""
     failures: list[str] = []
 
     def expect(label: str, metadata: dict, wanted, rules=None, unguarded=None) -> None:
@@ -806,8 +595,6 @@ def self_test() -> list[str]:
         "renamed forbidden dependency",
         metadata_for(
             {
-                # The manifest calls the package `fetch`; the real package is
-                # what must be judged, and reported.
                 "tool": [("foundation", None), ("fetch", "reqwest", None)],
                 "foundation": [],
                 "reqwest": [],
@@ -1058,9 +845,6 @@ def self_test() -> list[str]:
             "proofread-forge-transport",
         ):
             forbidden(crate, rule, name)
-    # The history pane must draw with the Git adapter's records and the theme:
-    # emptying `UI_GIT_RULE`'s `required` set must fail, so the names are
-    # literal and each is left out in turn.
     for missing, kept in (
         ("proofread-git", "proofread-theme"),
         ("proofread-theme", "proofread-git"),
@@ -1076,9 +860,6 @@ def self_test() -> list[str]:
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
     forbidden("proofread-keys", KEYS_RULE, "proofread-review")
-    # The Git adapter reads comparison values, never the review model; the names
-    # are literal so that dropping one from `GIT_RULE` fails. It must still link
-    # the comparison foundation.
     real_rule("proofread-git", GIT_RULE, None, "none")
     for name in (
         "proofread-review",
@@ -1098,7 +879,6 @@ def self_test() -> list[str]:
         "proofread-remote-protocol", RULES["proofread-remote-protocol"], "proofread-remote-client"
     )
     forbidden("proofread-remote", RULES["proofread-remote"], "proofread-remote-client")
-    # The remote crates reach Git through the adapter and nothing else heavy.
     for crate in ("proofread-remote-protocol", "proofread-remote", "proofread-remote-client"):
         real_rule(crate, RULES[crate], "git2", "none")
         for name in (
@@ -1116,10 +896,6 @@ def self_test() -> list[str]:
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-review")
     forbidden("proofread-review-discussion", RULES["proofread-review-discussion"], "proofread-review")
-    # The three leaf rules link only the workspace crates they name: every other
-    # member is planted in turn (the small headless crates by name, so a crate
-    # dropped from the list or a rule loosened to a forbidden list fails), and
-    # their own foundations pass.
     others = (
         "proofread-atomic-file",
         "proofread-clock",
@@ -1174,9 +950,6 @@ def self_test() -> list[str]:
         forbidden("proofread-ui-reader", READER_RULE, name)
     for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):
         forbidden("proofread-ui-findings", FINDINGS_RULE, name)
-    # No other layer may link the account store that holds the tokens: each
-    # registered rule forbids it, and the crates are named here so that dropping
-    # `TOKEN_HOLDER` from one rule fails.
     for crate in (
         "proofread-comparison",
         "proofread-review-id",
@@ -1197,8 +970,6 @@ def self_test() -> list[str]:
         "proofread-remote-client",
     ):
         forbidden(crate, RULES[crate], "proofread-forge-transport")
-    # The stand-in GitHub links no Proofread crate and nothing that draws, runs
-    # a script, reads Git or makes requests: it is only reached over the wire.
     real_rule("proofread-github-standin", RULES["proofread-github-standin"], "serde_json", "none")
     for name in (
         "proofread",
@@ -1214,9 +985,6 @@ def self_test() -> list[str]:
         "reqwest",
     ):
         forbidden("proofread-github-standin", RULES["proofread-github-standin"], name)
-    # Whatever the rules say, only the host and the window and app that link it
-    # may reach the token holder: through a direct edge, a middle crate, or a
-    # member no rule covers.
     def token_edges(edges: dict) -> list[str]:
         graph = normal_edges(metadata_for(edges))
         return check_token_holder(graph)
@@ -1252,9 +1020,6 @@ def self_test() -> list[str]:
         frozenset({"holder"}),
     ) != ["tool: normal dependency on holder 0.1.0, which only holder may reach"]:
         failures.append("self-test token holder: the holder and linkers are parameters")
-    # No member, registered or not, links a dev-only crate as a normal
-    # dependency: directly, through a middle crate, or as a new member. A
-    # dev-dependency is fine, and the crate itself is not judged.
     for crate, middle in (
         ("proofread-app", None),
         ("proofread", "proofread-extensions"),
@@ -1283,9 +1048,6 @@ def self_test() -> list[str]:
     )
     if found:
         failures.append(f"self-test dev-only crate as a dev-dependency: unexpected {found}")
-    # The transport links its HTTP client and nothing that draws, runs a script,
-    # hosts plugins or reads Git; `TRANSPORT_RULE` is not in the UI loop above,
-    # so each family is planted here.
     real_rule("proofread-forge-transport", RULES["proofread-forge-transport"], None, "none")
     real_rule("proofread-forge-transport", RULES["proofread-forge-transport"], "reqwest", "none")
     for name in (

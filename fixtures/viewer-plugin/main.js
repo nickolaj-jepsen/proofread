@@ -1,11 +1,5 @@
 // A separately supplied fixture plugin that contributes ONLY a comparison tool:
-// no forge provider and no grouping provider. It exists so a review can run it
-// side by side with a different package (the grouping fixture) and show that
-// each contribution works without the other.
-//
-// It presents the structured review record by reporting how large each side
-// is. The host hands over both sides as canonical base64 text; the sizes and
-// digests below are computed here, never by the host.
+// no forge provider and no grouping provider.
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { ComparisonSurface } from "proofread-native";
@@ -16,7 +10,6 @@ const CONTRIBUTION = "size-view";
 const MEDIA = "application/vnd.proofread.review-record";
 const CONTRACT = 2;
 
-// The byte length a canonical, padded base64 string encodes.
 function byteLength(text) {
   let padding = 0;
   if (text.endsWith("==")) padding = 2;
@@ -24,7 +17,7 @@ function byteLength(text) {
   return (text.length / 4) * 3 - padding;
 }
 
-// FNV-1a over the encoded text: a stable 8-digit lowercase hex digest.
+// FNV-1a over the encoded text.
 function digest(text) {
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) {

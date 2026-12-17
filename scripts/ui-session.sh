@@ -16,12 +16,10 @@
 # place of ssh); remote-install (as remote, with the static helper from `nix build
 # .#proofread-remote`, installed by the app into the session's empty home).
 #
-# One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
-# sway's runtime folder, the app's throwaway home, state, config and data folders,
-# the driver socket, the logs and the recorded process ids. Sway and the app start
-# with an empty environment plus what this script names, so they never reach the
-# desktop's compositor, D-Bus session or credentials. Run inside the dev shell: it
-# supplies sway, grim and Mesa's software Vulkan driver.
+# One session per checkout. Sway and the app start with an empty environment plus
+# what this script names, so they never reach the desktop's compositor, D-Bus
+# session or credentials. Run inside the dev shell: it supplies sway, grim and
+# Mesa's software Vulkan driver.
 set -euo pipefail
 
 die() {
@@ -45,9 +43,6 @@ open_sample() {
   send 'click label:"Open sample review"' >/dev/null || die "the sample review did not open"
 }
 
-
-# A generated repository (scripts/make-repo.sh) in the session's folder, and a workspace
-# document that restores into its branch review, as a restart does.
 prepare_branch() {
   local repo=$session/repo git_dir main feature
   "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
@@ -61,7 +56,6 @@ prepare_branch() {
  "review":{"branch":{"repository":"$git_dir","target":{"name":"main","id":"$main"},"feature":{"name":"review-keyed-store","id":"$feature"},"mode":"merge-base"},"tab":"files"}}
 JSON
 }
-# The app restores into the review by itself; wait for the review header.
 open_branch() {
   for _ in $(seq 60); do
     send 'find label:"review-keyed-store into main"' 2>/dev/null | grep -q '"count":[1-9]' && return 0
@@ -70,9 +64,6 @@ open_branch() {
   die "the app did not restore into the branch review"
 }
 
-# A generated repository named on the command line as `ssh://localhost/<path>`. The
-# session has no ssh keys or agent, so the loopback stand-in plays ssh and runs the
-# helper this checkout builds, in place.
 prepare_remote() {
   local repo=$session/repo target helper
   "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
@@ -83,7 +74,6 @@ prepare_remote() {
   app_env=(PROOFREAD_SSH="$worktree/scripts/ssh-loopback.sh" PROOFREAD_REMOTE_HELPER="$helper")
   app_args=("ssh://localhost$repo")
 }
-# The app opens the address by itself; wait for the newest commit's row.
 open_remote() {
   for _ in $(seq 60); do
     send 'find "label:Keep one review-keyed file store for drafts, coverage and publications"' 2>/dev/null |
@@ -93,10 +83,6 @@ open_remote() {
   die "the remote repository's history did not show ($session/app.log)"
 }
 
-# As `remote`, but the helper is the static one Nix builds (`nix build
-# .#proofread-remote`), and the app installs it into the session's empty home,
-# under ~/.cache/proofread/remote/, through the loopback stand-in and fish as the
-# login shell when the dev shell has it.
 prepare_remote-install() {
   local repo=$session/repo helper
   "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
@@ -113,10 +99,6 @@ open_remote-install() {
   echo "installed: $(ls "$session/home/.cache/proofread/remote/")"
 }
 
-# The stand-in GitHub on a free port of 127.0.0.1, its made-up token kept as the
-# app's GitHub account in the session's own data folder (where the app keeps an
-# account it is given), and a generated repository whose remote names the pull
-# request's repository, so the picker can list the pull requests waiting.
 prepare_pr() {
   local target standin repo git_dir token url="" accounts=$session/data/proofread/accounts
   (cd "$worktree" && cargo build --locked -p proofread-github-standin) || die "the stand-in GitHub did not build"
@@ -142,6 +124,8 @@ prepare_pr() {
 
   repo=$session/repo
   "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
+  # Its remote names the pull request's repository, so the picker can list the
+  # pull requests waiting.
   git -C "$repo" remote add origin https://github.com/octo/proofread.git
   git_dir=$(cd "$repo/.git" && pwd -P)
   mkdir -p "$session/state/proofread"
@@ -152,15 +136,12 @@ JSON
   app_env=(PROOFREAD_GITHUB_API_URL="$url")
   echo "$url" >"$session/github.url"
 }
-# Open the pull request by its address, as a reviewer does (Ctrl+Shift+P), and wait
-# for its title.
 open_pr() {
   send 'key ctrl-shift-p' >/dev/null || die "the pull request dialog did not open"
   send 'type "https://github.com/octo/proofread/pull/12"' >/dev/null || die "the pull request's address could not be typed"
   send 'key enter' >/dev/null || die "the pull request dialog did not take the address"
   for _ in $(seq 60); do
     if send 'find "label:Follow a renamed file in the reader"' 2>/dev/null | grep -q '"count":[1-9]'; then
-      # The session's account holds only the made-up token; anything else reached the stand-in.
       ! grep -q 'credential: another credential' "$session/github.log" ||
         die "the stand-in received a credential that is not its made-up token ($session/github.log)"
       return 0
@@ -182,7 +163,6 @@ target_directory() {
 
 scenarios() { declare -F | sed -n 's/^declare -f open_//p' | tr '\n' ' ' | sed 's/ $//'; }
 
-# Prints the driver's reply line; fails when the reply is not ok.
 send() {
   python3 - "$socket" "$1" <<'PY'
 import json, socket, sys

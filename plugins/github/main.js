@@ -1,95 +1,4 @@
 // Proofread's bundled GitHub provider.
-//
-// This is an ordinary forge plugin: it uses the same provider contract any
-// other forge plugin would, declared through `register_forge_provider` and
-// answered through the native `ForgeReviews` element. Nothing here is known to
-// the host by name.
-//
-// It has no network capability and never sees an account token. When it needs
-// GitHub's data it answers with a *fetch*: a list of read-only requests by path.
-// Proofread resolves each path against the API address, attaches the connected
-// account's credential if there is one, performs the requests, and calls this
-// function again with the responses. File content is referred to by response id
-// and read by the host, so it never crosses the script runtime.
-//
-// Opening a pull request takes up to six rounds:
-//   1. the pull request itself (title, description, base and head revisions);
-//   2. the comparison of those two revisions (the merge base and changed files):
-//      `compare/{base}...{head}?per_page=100`. GitHub pages a comparison's
-//      *commits* with `per_page` and `page`, and lists the changed files only on
-//      the first page, up to 300 for the whole comparison, with no flag when
-//      there were more. This provider therefore reads the first page alone for
-//      its files, however many commits there are. Truncation is found without
-//      a flag: the pull request's own `changed_files` (a count for its current
-//      head against its base) is compared with the files received. When the
-//      read revisions are the pull request's current ones and the count is
-//      larger, the review is refused as "too large", naming both numbers; when
-//      exactly 300 files arrive and the true count cannot be known (the read
-//      head is no longer the current one), the review opens and says the list
-//      may be cut off at 300 (`files_note`), which is not the refusal;
-//   3. the file modes of the changed files on each side (GitHub's comparison
-//      names none): the Git trees of the merge base and of the head, one read
-//      per directory a changed file lives in (`git/trees/{sha}:{dir}`, a form
-//      GitHub's documentation does not describe), or one recursive read per side
-//      when there are many directories. A side whose per-directory reads answer
-//      404 or 422 is read again with the documented recursive request
-//      (`git/trees/{sha}?recursive=1`). A tree that still cannot be read (404,
-//      too large, `truncated`) leaves the modes unknown; the review still
-//      opens and the workspace says modes are not known for it;
-//   4. the content of each changed file on each side, but only for a pull
-//      request of up to EAGER_FILES files. A larger one lists every file as a
-//      compact row whose sides are *read later* (see `row` and the comparison's
-//      `later` templates): the host reads a file's two sides only when the
-//      reviewer opens that file, so opening a pull request of 250 files does
-//      not take 500 reads, and the answer fits the script runtime's allowance
-//      of 4096 values and 1024 object keys. A side read later carries the
-//      identity GitHub gives its content (the blob id), so coverage and
-//      mode-only detection do not depend on the content having been read.
-//
-// A request may name `pinned` revisions: the base and head a reviewer already
-// read. Rounds 2 and 3 then use those revisions, not the ones the pull request
-// has now, so a pull request that moved on is shown as it was read. Round 1 is
-// still made for the title, the description and the current revisions, which
-// the review states as "Current base" and "Current head" beside the pinned ones.
-//
-// Looking for a newer revision (`revisions`) is one read: the pull request
-// itself. It answers with the base and head the pull request has now, and
-// nothing else, so a review that fell behind can say so without being re-read.
-// Updating is an ordinary `open` at the newer revisions.
-//
-// Listing the commits (`commits`) reads the comparison of the *pinned*
-// revisions, `compare/{base}...{head}`, a page of 100 commits at a time up to
-// MAX_COMMITS (GitHub's own list of a pull request's commits stops at 250), so
-// it describes the revisions the review was read at, not the pull request's
-// current head, and says in its answer when the bound cut the list off.
-//
-// Reading the discussion (`threads`) is also only reads. It asks for the pull
-// request's review comments, its conversation and its review summaries, a page
-// at a time by following `Link: rel="next"` up to MAX_PAGES pages of 100, and
-// says in its answer when that bound cut a list off.
-//
-// Replying (`reply`) is the one operation here that writes, and it cannot send:
-// it only *prepares* a request. It asks the host for the connected account's
-// login (a read), then answers with the one POST that would post the reply. The
-// host shows that to the reviewer and sends it only after they confirm. When
-// the host did send it, it calls this provider again (`written`) with what
-// GitHub answered, and this provider says which comment was created.
-//
-// Submitting a review (`submit`) is the other write, and it cannot send either.
-// The host gives this provider only the findings the reviewer selected, a
-// summary, a verdict and the revisions the review is pinned to. The provider
-// reads the diff GitHub has for those revisions (a GET), checks that every
-// comment is on a line GitHub's diff contains, and answers with the one
-// `POST .../pulls/N/reviews` that would create the review. The host reads that
-// request back against what the reviewer selected, shows it, rechecks the pull
-// request's head and sends it only after the reviewer confirms.
-//
-// Listing (`list`, asked for a repository) is one read: the open pull requests
-// whose review is requested from the connected account, so the sidebar can say
-// what is waiting. The host sends only the repository's address, with any
-// credential in a remote already removed.
-//
-// Operations this provider does not declare are not offered by the host.
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { declare_headless, register_forge_provider } from "proofread";
@@ -121,24 +30,15 @@ const MAX_CONTEXT = 200;
 // in one comparison: the smaller of the two is the limit of a review.
 const MAX_FILES = 300;
 // Listing commits: GitHub's compare pages 100 commits at a time; at most this
-// many are read (its list of a pull request's commits stops at 250 too), each
-// with a message of at most MAX_COMMIT_MESSAGE characters and at most
-// MAX_COMMIT_MESSAGES characters of messages in all.
+// many are read (its list of a pull request's commits stops at 250 too).
 const COMMIT_PAGE = 100;
 const MAX_COMMITS = 250;
 const MAX_COMMIT_MESSAGE = 4000;
 const MAX_COMMIT_MESSAGES = 200000;
 // A pull request of up to this many files is read in full when it opens (two
-// reads per file, at most 128 reads in one round); a larger one reads each
-// file when it is opened.
+// reads per file, at most 128 reads in one round).
 const EAGER_FILES = 40;
-// Reading file modes: up to this many directories per side are read one tree
-// each (non-recursive); a pull request that touches more reads one recursive
-// tree per side instead.
 const MAX_TREE_DIRS = 24;
-// Reading a discussion: how many pages of 100 are followed per list, how many
-// characters one comment keeps, and how many characters of comments are kept in
-// all (the host's runtime passes a bounded amount of text back).
 const MAX_PAGES = 5;
 const MAX_BODY = 7800;
 const MAX_BODY_TOTAL = 300000;
@@ -148,8 +48,6 @@ const WAITING_SCHEMA = "proofread.forge-waiting/1";
 // The contract's bound on a waiting list.
 const MAX_WAITING = 50;
 const BRANCH_PULL_SCHEMA = "proofread.forge-branch-pull/1";
-// The open pull requests read to find a branch's: GitHub lists the newest
-// first, and only the ones whose head is that branch are kept.
 const MAX_BRANCH_PULLS = 30;
 
 const PULL_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
@@ -174,7 +72,6 @@ function encodePath(path) {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
-// A short stable name for a path, for an identity that has no blob id to use.
 function fnv(text) {
   let hash = 0x811c9dc5;
   for (const char of text) {
@@ -184,10 +81,9 @@ function fnv(text) {
   return hash.toString(16).padStart(8, "0");
 }
 
-// One changed file of a large pull request as a compact row (see the contract:
-// an object per file would spend the script runtime's allowance of 1024 object
-// keys on a few hundred files): [path, original path, original, modified], each
-// side null or [mode, identity].
+// One changed file of a large pull request as a compact row (an object per
+// file would spend the script runtime's allowance of 1024 object keys on a few
+// hundred files).
 function row(side) {
   const of = (part) => (part ? [part.mode ?? null, part.identity] : null);
   return [
@@ -205,8 +101,6 @@ function parentOf(path) {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
-// The reads that give the modes of `paths` at `sha`: a tree per directory, or
-// one recursive tree when the paths are spread over too many directories.
 function treeReads(base, sha, side, paths) {
   const directories = [...new Set(paths.map(parentOf))];
   if (directories.length === 0) return [];
@@ -220,8 +114,6 @@ function treeReads(base, sha, side, paths) {
   return [{ id: `t${side}r`, directory: null, path: `${base}/git/trees/${sha}?recursive=1` }];
 }
 
-// What the reads of one side say: path -> {mode, sha}, or null when any tree could
-// not be read whole (so the side's modes are not known).
 function readModes(reads, responses) {
   const modes = new Map();
   for (const read of reads) {
@@ -243,10 +135,9 @@ function readModes(reads, responses) {
   return modes;
 }
 
-// One side's modes, or the reads still to make. The `{sha}:{dir}` form is not
-// in GitHub's documentation: when a directory read of it answers 404 or 422,
-// the side is read again with the documented recursive request, which the
-// answer to this call asks for next.
+// The `{sha}:{dir}` form is not in GitHub's documentation: when a directory
+// read of it answers 404 or 422, the side is read again with the documented
+// recursive request.
 function sideModes(base, sha, side, paths, responses) {
   const reads = treeReads(base, sha, side, paths);
   const missing = reads.filter((read) => !responses.has(read.id));
@@ -267,11 +158,8 @@ function answer(generation, provider, fields) {
   return { request: generation, provider, ...fields };
 }
 
-// Turns a response that is not a success into the failure the reviewer sees.
-// `authenticated` says whether the host attached an account, which is what
-// separates "connect an account" from "that account was refused". GitHub
-// answers 404 for a private repository it will not show you, so an anonymous
-// 404 cannot honestly be called "not found".
+// GitHub answers 404 for a private repository it will not show you, so an
+// anonymous 404 cannot honestly be called "not found".
 function refusal(generation, provider, response, what) {
   const status = response.status;
   if (status === 200) return null;
@@ -303,8 +191,6 @@ function parse(response) {
   return JSON.parse(response.text);
 }
 
-// A pull request is too large for a review it cannot open in full: said as
-// its own state, with what the limit is and what the pull request has.
 function tooLarge(generation, provider, count, why) {
   const has = `This pull request changes ${count} files`;
   return answer(generation, provider, {
@@ -318,13 +204,7 @@ function comparePath(base, baseSha, headSha, page) {
   return `${base}/compare/${baseSha}...${headSha}?per_page=${COMMIT_PAGE}${page > 1 ? `&page=${page}` : ""}`;
 }
 
-// What page `page` of the comparison of two revisions says. Pages are of
-// *commits*; the changed files are on the first page only. Returns one of:
-//   { need: request }    the page to ask for;
-//   { failed: response } a page that was not a success;
-//   { unreadable: true } a page too large for the host to hand over;
-//   { mergeBase, files, commits, total } the page read, where `files` is empty
-//   after the first page.
+// Pages are of *commits*; the changed files are on the first page only.
 function readComparison(base, baseSha, headSha, responses, page = 1) {
   const response = responses.get(`compare${page}`);
   if (!response) {
@@ -358,7 +238,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   const repository = `${owner}/${repo}`;
   const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
-  // Round 1: the pull request.
   const pull = responses.get("pull");
   if (!pull) {
     return fetch([{ id: "pull", path: `${base}/pulls/${number}`, accept: JSON_ACCEPT }]);
@@ -366,8 +245,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   const pullRefusal = refusal(generation, provider, pull, "pull request");
   if (pullRefusal) return pullRefusal;
   const pr = parse(pull);
-  // What the review is read at: the pinned revisions when the reviewer already
-  // read it, else what the pull request is now.
   const baseSha = pinned ? pinned.base : pr.base.sha;
   const headSha = pinned ? pinned.head : pr.head.sha;
   // The pull request's own file count describes its current revisions; it says
@@ -375,8 +252,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   const moved = Boolean(pinned) && (pinned.base !== pr.base.sha || pinned.head !== pr.head.sha);
   if (!moved && pr.changed_files > MAX_FILES) return tooLarge(generation, provider, pr.changed_files);
 
-  // Round 2: the comparison, which names the merge base and the changed files
-  // (all on its first page).
   const compared = readComparison(base, baseSha, headSha, responses);
   if (compared.need) return fetch([compared.need]);
   if (compared.failed) return refusal(generation, provider, compared.failed, "comparison");
@@ -406,7 +281,8 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   }
   const mayBeCut = changed.length >= MAX_FILES && !(!moved && pr.changed_files === changed.length);
 
-  // Round 3: the modes of the changed files at the merge base and at the head.
+  // The file modes of the changed files on each side (GitHub's comparison names
+  // none): the Git trees of the merge base and of the head.
   const originalPaths = [];
   const modifiedPaths = [];
   for (const file of changed) {
@@ -428,7 +304,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   // the truth.
   const modesKnown = originalModes !== null && modifiedModes !== null;
 
-  // Round 4: each changed file's content at the merge base and at the head.
   const lazy = changed.length > EAGER_FILES;
   const sides = changed.map((file, index) => {
     const status = file.status;
@@ -489,8 +364,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
           { role: "Base", name: shorten(baseName, 100), id: baseSha },
           { role: "Head", name: shorten(headName, 100), id: headSha },
           { role: "Merge base", name: shorten(baseName, 100), id: mergeBase },
-          // What the pull request is now, beside what is being read: a later
-          // update can tell the reviewer the two differ.
           ...(pinned
             ? [
                 { role: "Current base", name: shorten(baseName, 100), id: pr.base.sha },
@@ -511,8 +384,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
                   files_note: `This file list may be cut off: GitHub lists at most ${MAX_FILES} changed files for a comparison, and this one lists exactly ${MAX_FILES}.`,
                 }
               : {}),
-            // A pull request too large to read in full lists every file as a
-            // row and says where a side is read from when its file is opened.
             ...(lazy
               ? {
                   later: {
@@ -524,8 +395,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
               : {}),
             files: lazy ? sides.map(row) : sides.map((side) => ({
               path: side.file.filename,
-              // A renamed file names the path it had, so the reader shows a
-              // rename instead of a modification at the new path.
               ...(side.file.status === "renamed" && side.file.previous_filename
                 ? { original_path: side.file.previous_filename }
                 : {}),
@@ -541,7 +410,6 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   });
 }
 
-// The address of the next page of a list, as a path on the API, or null.
 function nextPath(response) {
   if (!response.link) return null;
   for (const part of response.link.split(",")) {
@@ -554,8 +422,6 @@ function nextPath(response) {
   return null;
 }
 
-// What one list of the discussion gave, following its pages round by round.
-// `wanted` says what is still to ask for; `items` is what arrived.
 function readList(name, firstPath, responses) {
   const items = [];
   let wanted = null;
@@ -729,8 +595,6 @@ function readThreads(generation, provider, url, responses) {
   });
 }
 
-// What a commit's message is shown as: whole, at most MAX_COMMIT_MESSAGE
-// characters and, with the other messages, at most MAX_COMMIT_MESSAGES.
 function commitMessage(text, budget) {
   const clean = String(text ?? "")
     .replace(/\r\n/g, "\n")
@@ -743,8 +607,7 @@ function commitMessage(text, budget) {
 }
 
 // One commit as a compact row (an object per commit would spend the script
-// runtime's allowance of 1024 object keys on a few hundred commits):
-// [id, parents, subject, message, author, authored_at, url | null].
+// runtime's allowance of 1024 object keys on a few hundred commits).
 function commitRow(raw, budget) {
   const message = commitMessage(raw.commit?.message, budget);
   const subject = shorten(message.split("\n")[0], 300) || "(no message)";
@@ -759,10 +622,6 @@ function commitRow(raw, budget) {
   ];
 }
 
-// Lists the commits of the *pinned* revisions: the comparison of `base...head`,
-// 100 commits a page, oldest first, up to MAX_COMMITS. The first page says how
-// many commits there are in all (`total_commits`), so the others are asked for
-// together in the next round.
 function readCommits(generation, provider, url, pinned, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -776,7 +635,6 @@ function readCommits(generation, provider, url, pinned, responses) {
     baseSha = pinned.base;
     headSha = pinned.head;
   } else {
-    // No pinned revisions: the pull request as it is now.
     const pull = responses.get("pull");
     if (!pull) {
       return answer(generation, provider, {
@@ -830,7 +688,6 @@ function readCommits(generation, provider, url, pinned, responses) {
   });
 }
 
-// Says where the pull request is now: the revisions it has, from one GET.
 function checkRevisions(generation, provider, url, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -855,7 +712,6 @@ function checkRevisions(generation, provider, url, responses) {
   });
 }
 
-// Prepares a reply: the one request that would post it. It sends nothing.
 function prepareReply(generation, provider, url, root, text, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -867,7 +723,6 @@ function prepareReply(generation, provider, url, root, text, responses) {
   const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const user = responses.get("user");
   if (!user) {
-    // Who the reply would be posted as, so the reviewer is shown it.
     return answer(generation, provider, {
       schema: FETCH_SCHEMA,
       requests: [{ id: "user", path: "/user", accept: JSON_ACCEPT }],
@@ -889,7 +744,6 @@ function prepareReply(generation, provider, url, root, text, responses) {
   });
 }
 
-// Says which comment GitHub created from an accepted reply.
 function describeWritten(generation, provider, responses) {
   const fail = (message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind: "failed", message });
@@ -904,9 +758,7 @@ function describeWritten(generation, provider, responses) {
 }
 
 // The lines of one file's diff that a review comment may be placed on, from the
-// `patch` GitHub gives for it: the lines of the original side a hunk shows
-// (context and removals) and the lines of the modified side (context and
-// additions). GitHub refuses a comment on any other line.
+// `patch` GitHub gives for it. GitHub refuses a comment on any other line.
 function diffLines(patch) {
   const left = new Set();
   const right = new Set();
@@ -936,10 +788,8 @@ function diffLines(patch) {
   return { left, right };
 }
 
-// Which line comments GitHub's diff cannot take, each with why. A file whose
-// diff GitHub did not give (large or binary files come with no `patch`) cannot
-// be checked beforehand, so its comments are sent as they are and GitHub's own
-// answer is shown if it refuses them; nothing is moved anywhere else.
+// A file whose diff GitHub did not give (large or binary files come with no
+// `patch`) cannot be checked beforehand, so its comments are sent as they are.
 function linesOutsideTheDiff(findings, compared) {
   const files = new Map(compared.files.map((file) => [file.filename, file]));
   // A comparison that lists exactly 300 files may have been cut off: a file it
@@ -964,7 +814,6 @@ function linesOutsideTheDiff(findings, compared) {
   return outside;
 }
 
-// Prepares a review: the one request that would create it. It sends nothing.
 function prepareSubmission(generation, provider, url, operation, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -978,8 +827,6 @@ function prepareSubmission(generation, provider, url, operation, responses) {
   const lines = findings.filter((found) => found.kind === "line");
   const user = responses.get("user");
   if (!user) {
-    // Who the review would be posted as, and GitHub's diff of the revisions the
-    // review is pinned to, which says what lines a comment can be placed on.
     return answer(generation, provider, {
       schema: FETCH_SCHEMA,
       requests: [
@@ -1000,8 +847,6 @@ function prepareSubmission(generation, provider, url, operation, responses) {
   if (refused) return refused;
   const login = shorten(parse(user).login, 100);
 
-  // GitHub's diff of the pinned revisions: all its changed files are on the
-  // first page of the comparison.
   const compared = lines.length > 0
     ? readComparison(base, operation.base, operation.head, responses)
     : null;
@@ -1018,9 +863,8 @@ function prepareSubmission(generation, provider, url, operation, responses) {
     }
   }
 
-  // The review's body: the summary, then every finding that is not a comment on
-  // a line. GitHub reviews have no file-level comments, so a finding on a file
-  // is sent here under the file's path, never as something it was not.
+  // GitHub reviews have no file-level comments, so a finding on a file is sent
+  // here under the file's path, never as something it was not.
   const parts = [];
   if (operation.summary) parts.push(operation.summary);
   for (const found of findings) {
@@ -1057,7 +901,6 @@ function prepareSubmission(generation, provider, url, operation, responses) {
   });
 }
 
-// Says which review GitHub created from an accepted submission.
 function describeSubmitted(generation, provider, responses) {
   const fail = (message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind: "failed", message });
@@ -1076,10 +919,6 @@ function describeSubmitted(generation, provider, responses) {
   });
 }
 
-// Lists the open pull requests of `repository` whose review is requested from
-// the connected account: one search. The host reads it with the account's
-// credential; without an account the question has no answer (`@me` is nobody),
-// which is said as "account required", not as an empty list.
 function readWaiting(generation, provider, repository, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -1121,12 +960,10 @@ function readWaiting(generation, provider, repository, responses) {
   return answer(generation, provider, { schema: WAITING_SCHEMA, waiting });
 }
 
-// Finds the open pull request whose head is `branch` of `repository`: one read
-// of the repository's own pull requests. The branch is untrusted text: it is
-// encoded as one query value, so it can neither leave the path nor add a
-// parameter. `head={owner}:{branch}` matches pull requests whose head
-// repository belongs to `owner`, that is, the same repository's; a pull request
-// from a fork has the fork owner's login there and is not found.
+// The branch is untrusted text: it is encoded as one query value, so it can
+// neither leave the path nor add a parameter. `head={owner}:{branch}` matches
+// pull requests whose head repository belongs to `owner`; a pull request from a
+// fork has the fork owner's login there and is not found.
 function readBranchPull(generation, provider, repository, branch, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -1215,7 +1052,6 @@ function provide(generation, provider, operationText, responsesText, _cx) {
 
 export default class GitHubProvider extends View {
   init(_props, _cx) {
-    // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
       operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit", "pull"],

@@ -1,11 +1,5 @@
 // A separately supplied forge provider that tries to get hold of the account
-// token and reports what it could reach. It is an adversarial probe of the
-// contract, not a model plugin: it asks the host for one request, then looks
-// for the token everywhere a plugin can look.
-//
-// The address it is asked to open carries the first characters of the token
-// under test (`?needle=`), never the whole token, so a leak shows up as the
-// needle appearing anywhere beyond that one mention.
+// token and reports what it could reach.
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { declare_headless, register_forge_provider } from "proofread";

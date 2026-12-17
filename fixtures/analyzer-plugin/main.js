@@ -1,62 +1,16 @@
 // The example background analyzer: a small, runnable plugin that uses the
 // public analyzer contract, and the fixture the integration tests load.
 //
-// An analyzer reads one comparison and answers with findings and coverage
-// marks. The reviewer starts a run (the Run button of the Plugin runs view); it
-// proceeds in the background while they keep reading. Everything it adds is the
-// reviewer's private draft, attributed to this plugin and this run, and every mark it
-// makes is named in the file list and the total.
-//
-// The contract (documented in full on the host's `analyzer` module):
-//
-//   The host calls `analyze(request, contract, document)`:
-//     request   the generation of the run, echoed in the answer;
-//     contract  the contract version (1);
-//     document  one JSON text, `proofread.analyzer-request/1`: the run's
-//               number, the review and its pinned revisions, and the
-//               comparison's files, each side with the text the workspace has
-//               loaded. A side it has NOT loaded (`not-loaded`), a binary side
-//               (`binary`) and one over the size bounds (`omitted`) carry no
-//               text; this analyzer says nothing about them.
-//   It answers `null` while it is not ready (the host asks again whenever this
-//   view renders, so call `cx.notify()` when you are), or one object,
-//   `proofread.analyzer-result/1`:
-//     { schema, request, findings: [...], coverage: [...] }
-//   A finding is { key, text, scope: "comparison" | "file" | "line", file,
-//   side, line }. The `key` is yours and must stay the same for the same
-//   observation: a rerun that offers a key the review already holds changes
-//   nothing. A coverage entry is { file }.
-//   The host refuses a whole result that breaks the contract and an item that
-//   does, and shows the reviewer which. It never takes more than 100 findings or
-//   1000 coverage entries, more than 8000 characters in a finding, or a line
-//   that is not a real line of that side of that file.
-//
-// What an analyzer cannot do is part of the contract: there is no operation to
-// select a finding for GitHub or an agent handoff, to choose a verdict, to
-// submit, reply or export, or to touch a finding or mark that is not yours. This
-// plugin has no network, forge or account access.
-//
-// What this analyzer does: every added or changed line of a loaded file that
-// says `TODO` becomes a line finding; a file that says `FIXME` anywhere becomes
-// a file finding; the run's totals become one comparison finding; and every
-// loaded file with neither marker is marked covered.
-//
 // Controls for trying (and testing) the contract:
-//   * MODE changes what the analyzer does. `normal` is described above;
-//     `throw` fails; `schema` answers with the wrong schema; `items` mixes
-//     good items with ones the host refuses item by item (including
-//     withdrawals of keys it never contributed); `evolve` demonstrates update
-//     and withdraw across runs: it remembers how many times it has answered
-//     (a real plugin keeps its own memory) and on round 1 contributes
-//     `evolve:note` (its words say the round) and `evolve:temp`; on round 2 it
-//     UPDATES `evolve:note` and WITHDRAWS `evolve:temp`; on round 3 it
-//     contributes `evolve:temp` again; `meddle` offers a withdrawal of keys
-//     another plugin contributed and keys nobody did, which the host refuses.
+//   * MODE changes what the analyzer does. `throw` fails; `schema` answers
+//     with the wrong schema; `items` mixes good items with ones the host
+//     refuses item by item (including withdrawals of keys it never
+//     contributed); `evolve` demonstrates update and withdraw across runs;
+//     `meddle` offers a withdrawal of keys another plugin contributed and keys
+//     nobody did, which the host refuses.
 //   * Clicking anywhere in this plugin's view toggles "hold answers": while it
 //     is held the analyzer answers `null`, so a run stays pending, until you
-//     click again. A real analyzer would be waiting for its own work (a
-//     process, a request); a click is the same thing a plugin can do to be
-//     late, on purpose, by itself.
+//     click again.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { AnalyzerRunner } from "proofread-native";
@@ -74,7 +28,6 @@ function plural(count, one, many) {
   return count === 1 ? `1 ${one}` : `${count} ${many}`;
 }
 
-// The lines of a side's loaded text, or null when the host did not give any.
 function linesOf(side) {
   return side && side.content === "text" ? side.text.split("\n") : null;
 }
@@ -88,8 +41,6 @@ function normal(generation, request) {
     const modified = linesOf(file.modified);
     if (modified === null) continue;
     read += 1;
-    // A line of the modified side is "changed" when the original side does not
-    // have it. The host does not number the diff for us; this is enough here.
     const before = new Set(linesOf(file.original) ?? []);
     let noted = false;
     modified.forEach((text, index) => {
@@ -125,7 +76,6 @@ function normal(generation, request) {
   return { schema: RESULT_SCHEMA, request: generation, findings, coverage };
 }
 
-// A result with good items among ones the host refuses item by item.
 function items(generation, request) {
   const first = request.files[0];
   return {
@@ -149,11 +99,8 @@ function items(generation, request) {
   };
 }
 
-// What this analyzer has answered in this load; a real plugin keeps its own
-// memory of what it said before in just this way.
 let round = 0;
 
-// Update and withdraw across runs.
 function evolve(generation, request) {
   round += 1;
   const findings = [
@@ -176,7 +123,6 @@ function evolve(generation, request) {
   return { schema: RESULT_SCHEMA, request: generation, findings, withdraw, coverage: [] };
 }
 
-// Withdrawals the host refuses: keys this analyzer never contributed.
 function meddle(generation) {
   return {
     schema: RESULT_SCHEMA,
@@ -214,8 +160,6 @@ function analyze(generation, contract, document, hold) {
 
 export default class ExampleAnalyzer extends View {
   init(_props, _cx) {
-    // Declares this load's analyzer and keeps the load token the host-issued
-    // analyzer surface requires.
     this.token = register_analyzer(ANALYZER, TITLE);
     this.hold = false;
     this.analyze = (generation, contract, document) =>
@@ -231,7 +175,6 @@ export default class ExampleAnalyzer extends View {
       .gap_1()
       .bg(colors.background)
       .text_color(colors.foreground)
-      // The whole view is the control: a click anywhere toggles the hold.
       .on_click((_event, cx) => {
         this.hold = !this.hold;
         cx.notify();

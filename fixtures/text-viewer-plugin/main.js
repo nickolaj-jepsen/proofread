@@ -1,11 +1,4 @@
 // Example comparison viewer: counts the lines a text file gained and lost.
-//
-// It declares one comparison tool for `text/plain`, the media type every text
-// file of a local branch review and of a pull request carries, so it can be
-// chosen ("Show as") on any text file of any review, whichever forge supplied
-// it. The host hands over the selected file's two sides as canonical base64
-// text; this script decodes them, computes its own answer and returns plain
-// data. The host never reads the bytes and never substitutes another file.
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { ComparisonSurface } from "proofread-native";
@@ -13,8 +6,6 @@ import { register_comparison_tool } from "proofread";
 
 const TOOL = "line-stats";
 const MEDIA = "text/plain";
-// The comparison request contract this script was written for; the host passes
-// its own as the second callback argument and this script refuses another.
 const CONTRACT = 2;
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -44,8 +35,7 @@ function linesOf(text) {
   return lines;
 }
 
-// FNV-1a over the decoded text: the digest the result must carry (eight or
-// more lowercase hex digits).
+// FNV-1a over the decoded text.
 function digest(text) {
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) {
@@ -61,8 +51,6 @@ function count(lines) {
   return counts;
 }
 
-// Arguments, in order: generation, contract, comparison id, the two snapshot
-// ids, the file path, then each side's media type, schema, encoding and bytes.
 function compute(
   generation,
   contract,
@@ -117,7 +105,6 @@ function compute(
 
 export default class TextViewer extends View {
   init(_props, _cx) {
-    // Returns the load token the surface below must echo.
     this.token = register_comparison_tool(TOOL, "Line statistics", MEDIA);
     this.compute = compute;
   }

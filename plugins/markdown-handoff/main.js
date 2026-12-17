@@ -1,47 +1,4 @@
 // Proofread's bundled Markdown handoff formatter.
-//
-// This is an ordinary handoff-format plugin: it uses the same contract any
-// other formatter would, declared through `register_handoff_format` and
-// answered through the native `HandoffFormatter` element. Nothing here is known
-// to the host by name, and it is a package of its own, separate from the GitHub
-// provider and from any viewer.
-//
-// The contract (documented in full on the host's `handoff` module):
-//
-//   The host calls `format(request, contract, document)`:
-//     request   the generation of the request, echoed in the answer;
-//     contract  the contract version (1);
-//     document  one JSON text, `proofread.handoff-request/1`: the review's
-//               identity, the exact revisions, the reviewer's requested
-//               outcome, and ONLY the findings the reviewer selected, each with
-//               its words, its scope (comparison, file or line), its path, line
-//               and side, the lines around it, and where it stands in the
-//               current revisions.
-//   It answers one object, `proofread.handoff-document/1`:
-//     { schema, request, media_type: "text/markdown", file_name, text }
-//   The host refuses a document over 512 KiB, with a control character other
-//   than newline or tab, with a file name that has a path separator, or with
-//   another media type than this plugin declared. It drops an answer whose
-//   `request` is not the current one.
-//
-// This plugin has no network, forge or account access. It is never given
-// unselected findings, the GitHub selection or summary, coverage, or the
-// publication history, and it holds no state: the same request always gives the
-// same text, so what the reviewer previews is what is copied and saved.
-//
-// What the document does with the reviewer's words and with other people's:
-//   * A finding's text is the reviewer's own and may itself be Markdown. Every
-//     line of it is quoted with `> `, so a heading, a rule or an unbalanced code
-//     fence inside it stays inside its own quotation and cannot change the
-//     structure for the observations after it. The text is not altered.
-//   * Paths, titles, branch names and addresses are one-line facts: each is a
-//     code span whose backtick delimiter is longer than any run of backticks in
-//     the value, with its line breaks turned into spaces.
-//   * A snippet is a fenced block whose fence is longer than any run of
-//     backticks in the snippet, so a file that contains a fence cannot close it.
-//   * Control characters other than newline and tab are shown as U+FFFD, and
-//     line endings are normalised to newlines.
-//   * Nothing is sent, started or assigned by this document, and it says so.
 import { View, div } from "gpui-kit";
 import { HandoffFormatter } from "proofread-native";
 import { declare_headless, register_handoff_format } from "proofread";
@@ -53,8 +10,6 @@ const REQUEST_SCHEMA = "proofread.handoff-request/1";
 const DOCUMENT_SCHEMA = "proofread.handoff-document/1";
 const CONTRACT = 1;
 
-// Line endings become newlines, and a control character that is not a newline
-// or a tab is shown as the replacement character.
 function clean(value) {
   const text = String(value ?? "").replace(/\r\n?/g, "\n");
   let out = "";
@@ -67,7 +22,6 @@ function clean(value) {
   return out;
 }
 
-// The longest run of backticks in `text`.
 function longestRun(text) {
   let longest = 0;
   for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
@@ -203,8 +157,6 @@ function describeRevisions(revisions) {
 }
 
 function sideWords(side, finding) {
-  // A finding whose line was not found is quoted as it was on the earlier
-  // revisions, so its side is not the base or head described above.
   if (finding && finding.standing === "unmatched") {
     return side === "original"
       ? "the original side of the earlier revisions"
@@ -216,8 +168,6 @@ function sideWords(side, finding) {
 }
 
 function heading(index, finding) {
-  // One thing is said about a place: where it is in the revisions described
-  // above, or, when it was not found there, that it is where it was written.
   const earlier = finding.standing === "unmatched" ? ", as written on earlier revisions" : "";
   if (finding.scope === "comparison") return `### ${index}. The whole comparison`;
   if (finding.scope === "file") return `### ${index}. File ${inline(finding.path)}${earlier}`;
@@ -350,7 +300,6 @@ function format(request, contract, document) {
 
 export default class MarkdownHandoff extends View {
   init(_props, _cx) {
-    // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_handoff_format(FORMAT, FORMAT_TITLE, MEDIA_TYPE);
     this.format = format;
