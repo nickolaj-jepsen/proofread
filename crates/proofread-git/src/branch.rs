@@ -18,6 +18,7 @@ use proofread_comparison::{
 use crate::commit::{changed_files, diff_against};
 use crate::open::{open_repository, short};
 use crate::problem::Problem;
+use crate::snapshot::is_uncommitted_name;
 
 /// One branch comparison the workspace asks for: both sides, already pinned,
 /// and the mode that turns them into a baseline.
@@ -363,6 +364,10 @@ pub struct BranchTips {
 }
 
 impl BranchTips {
+    pub(crate) fn new(base: TipMove, head: TipMove) -> Self {
+        Self { base, head }
+    }
+
     /// What became of the target.
     pub fn base(&self) -> &TipMove {
         &self.base
@@ -419,7 +424,7 @@ fn tip_move(repository: &git2::Repository, pinned: &PinnedRevision) -> TipMove {
 }
 
 /// How many commits `now` has that `was` does not, when `was` is behind `now`.
-fn new_commits_since(
+pub(crate) fn new_commits_since(
     repository: &git2::Repository,
     was: git2::Oid,
     now: git2::Oid,
@@ -570,7 +575,9 @@ pub fn read_branch_comparison(
         Snapshot::new(
             SnapshotId::new(format!("git/tree/{}", head_tree.id())),
             // A commit review names its head by the whole id: say it once, short.
-            if request.head().name() == request.head().id() {
+            if is_uncommitted_name(request.head().name()) {
+                "Uncommitted changes".to_owned()
+            } else if request.head().name() == request.head().id() {
                 request.head().short_id().to_owned()
             } else {
                 format!("{} · {}", request.head().name(), request.head().short_id())
@@ -578,7 +585,12 @@ pub fn read_branch_comparison(
         ),
         files,
     );
-    let (commits, truncated) = feature_commits(&repository, &head_commit, &base_commit_id)?;
+    // A snapshot is not a commit the reviewer has: it is not listed as one.
+    let (commits, truncated) = if is_uncommitted_name(request.head().name()) {
+        (Vec::new(), false)
+    } else {
+        feature_commits(&repository, &head_commit, &base_commit_id)?
+    };
     BranchComparison::new(
         request.base().clone(),
         request.head().clone(),

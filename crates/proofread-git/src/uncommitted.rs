@@ -199,7 +199,7 @@ pub fn read_uncommitted_side(
 }
 
 /// A checkout's two diffs, read together so they describe one index.
-struct Checkout<'repo> {
+pub(crate) struct Checkout<'repo> {
     repository: &'repo git2::Repository,
     workdir: PathBuf,
     index: git2::Index,
@@ -212,7 +212,7 @@ struct Checkout<'repo> {
 impl<'repo> Checkout<'repo> {
     /// Read the checkout `repository` was opened from, or `None` when it is
     /// bare.
-    fn read(repository: &'repo git2::Repository) -> Result<Option<Self>, Problem> {
+    pub(crate) fn read(repository: &'repo git2::Repository) -> Result<Option<Self>, Problem> {
         let Some(workdir) = repository.workdir().map(Path::to_path_buf) else {
             return Ok(None);
         };
@@ -270,7 +270,23 @@ impl<'repo> Checkout<'repo> {
         }))
     }
 
-    fn changes(&self) -> UncommittedChanges {
+    /// The directory the checkout's files are in.
+    pub(crate) fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    /// Every path whose file on disk is not what the index holds, once each.
+    pub(crate) fn unstaged_paths(&self) -> BTreeSet<PathBuf> {
+        self.unstaged
+            .deltas()
+            .filter(is_change)
+            // A directory is named with a slash at its end, which an index
+            // does not take.
+            .filter_map(|delta| Some(delta_path(&delta)?.components().collect()))
+            .collect()
+    }
+
+    pub(crate) fn changes(&self) -> UncommittedChanges {
         let mut framed = Framed::default();
         framed.part(self.head.as_deref().unwrap_or_default().as_bytes());
         let mut staged = 0;

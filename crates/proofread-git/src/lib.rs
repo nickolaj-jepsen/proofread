@@ -8,9 +8,9 @@
 //! or libgit2 type leaves this crate, so the review contracts and the
 //! application never depend on Git.
 //!
-//! # One write, everything else a read
+//! # Two writes, everything else a read
 //!
-//! Every operation here but one is a read of the object store: opening a
+//! Every operation here but two is a read of the object store: opening a
 //! repository, listing the commits reachable from `HEAD` and every local or
 //! locally cached remote-tracking ref, enumerating its existing worktrees,
 //! comparing two trees, following one file's history through them, and
@@ -21,13 +21,18 @@
 //! against libgit2's null tree, so reviewing it does not create the empty-tree
 //! object either.
 //!
-//! The single write is [`checkout_branch`]: an explicit request to move one
+//! The one write to what the reviewer has is [`checkout_branch`]: an explicit request to move one
 //! existing checkout onto an existing local branch at the commit the caller was
 //! shown. It creates no branch, worktree, or commit, fetches nothing, converts
 //! no remote-tracking ref into a branch, and never forces, stashes, resets,
 //! deletes, or rolls back. Its preconditions are stated with [`checkout_branch`];
 //! a refusal leaves `HEAD`, refs, the index, and every working file as they
 //! were.
+//!
+//! The other is [`snapshot_uncommitted`] (and [`check_uncommitted`], once files
+//! under review changed): it keeps a copy of uncommitted files, so a review of
+//! them has something to be pinned to, in a store of Proofread's own inside the
+//! Git directory. Objects, refs, the index and working files stay as they were.
 //!
 //! Attribute lookup during diffing may read `.gitattributes` from the working
 //! tree and the user's Git configuration; that is still a read, and it keeps
@@ -103,6 +108,7 @@ mod nearby;
 mod open;
 mod problem;
 mod remotes;
+mod snapshot;
 mod time;
 mod uncommitted;
 pub mod wire_path;
@@ -132,6 +138,7 @@ pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
 pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
+pub use snapshot::{check_uncommitted, is_uncommitted_name, snapshot_uncommitted};
 pub use uncommitted::{
     UncommittedChanges, UncommittedReview, UncommittedSide, read_uncommitted,
     read_uncommitted_side, uncommitted_id,

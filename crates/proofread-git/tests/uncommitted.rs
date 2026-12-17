@@ -298,3 +298,194 @@ fn a_bare_repository_has_nothing_uncommitted() {
             .is_empty()
     );
 }
+
+/// Keeping the files for a review.
+mod snapshots {
+    use super::*;
+    use proofread_git::{
+        TipMove, check_uncommitted, is_uncommitted_name, read_branch_comparison,
+        snapshot_uncommitted,
+    };
+
+    fn dirty() -> Fixture {
+        let fixture = Fixture::empty();
+        fixture.commit(
+            "First",
+            &[
+                Change::Text("a.txt", "one\n"),
+                Change::Text("gone.txt", "here\n"),
+            ],
+        );
+        write(&fixture, "a.txt", "two\n");
+        stage(&fixture, "a.txt");
+        write(&fixture, "a.txt", "three\n");
+        write(&fixture, "new/b.txt", "untracked\n");
+        std::fs::remove_file(fixture.path().join("gone.txt")).expect("delete");
+        fixture
+    }
+
+    #[test]
+    fn a_review_holds_every_file_as_it_is_on_disk() {
+        let fixture = dirty();
+        let head = fixture.head_oid().expect("a head").to_string();
+        let request = snapshot_uncommitted(fixture.path()).expect("a snapshot");
+        assert_eq!(request.base().id(), head);
+        assert!(is_uncommitted_name(request.head().name()));
+        assert!(!git2::Reference::is_valid_name(&format!(
+            "refs/heads/{}",
+            request.head().name()
+        )));
+        // The review reads the same after the files moved on.
+        write(&fixture, "a.txt", "four\n");
+        let review = read_branch_comparison(fixture.path(), &request).expect("the review");
+        let files = review.comparison().files();
+        let shown: Vec<_> = files
+            .iter()
+            .map(|file| (file.path(), texts(file)))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a.txt", (Some("one\n"), Some("three\n"))),
+                ("gone.txt", (Some("here\n"), None)),
+                ("new/b.txt", (None, Some("untracked\n"))),
+            ]
+        );
+        assert!(review.commits().is_empty(), "a snapshot is no commit");
+    }
+
+    #[test]
+    fn keeping_leaves_the_repository_as_it_was() {
+        fn objects(fixture: &Fixture) -> Vec<git2::Oid> {
+            let repository = git2::Repository::open(fixture.path()).expect("the repository");
+            let mut found = Vec::new();
+            repository
+                .odb()
+                .expect("objects")
+                .foreach(|oid| {
+                    found.push(*oid);
+                    true
+                })
+                .expect("list the objects");
+            found.sort();
+            found
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = dirty();
+        let state = || {
+            (
+                fixture.index_bytes(),
+                fixture.worktree_bytes(),
+                fixture.refs(),
+                objects(&fixture),
+            )
+        };
+        let before = state();
+        snapshot_uncommitted(fixture.path()).expect("a snapshot");
+        assert_eq!(before, state());
+        let mode = std::fs::metadata(fixture.path().join(".git/proofread"))
+            .expect("the store")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn the_same_files_are_the_same_review_and_others_are_not() {
+        let fixture = dirty();
+        let request = snapshot_uncommitted(fixture.path()).expect("a snapshot");
+        let check =
+            || check_uncommitted(fixture.path(), request.base(), request.head()).expect("a look");
+        assert!(!check().moved());
+        // Written again with the same content, and staged: nothing to read.
+        write(&fixture, "a.txt", "three\n");
+        stage(&fixture, "a.txt");
+        assert!(!check().moved());
+
+        write(&fixture, "a.txt", "four and more\n");
+        let tips = check();
+        assert_eq!(tips.base(), &TipMove::Same);
+        let TipMove::Moved { to, .. } = tips.head() else {
+            panic!("the files moved: {tips:?}");
+        };
+        let updated = proofread_git::BranchRequest::new(
+            request.base().clone(),
+            proofread_comparison::PinnedRevision::new(request.head().name(), to.as_str()),
+            request.mode(),
+        );
+        let review = read_branch_comparison(fixture.path(), &updated).expect("the update");
+        assert_eq!(
+            texts(&review.comparison().files()[0]).1,
+            Some("four and more\n")
+        );
+    }
+
+    #[test]
+    fn committing_everything_leaves_nothing_to_update_to() {
+        let fixture = dirty();
+        let request = snapshot_uncommitted(fixture.path()).expect("a snapshot");
+        fixture.commit("All of it", &[]);
+        let tips =
+            check_uncommitted(fixture.path(), request.base(), request.head()).expect("a look");
+        assert_eq!(tips.head(), &TipMove::Gone);
+        assert!(snapshot_uncommitted(fixture.path()).is_err());
+        // What was reviewed can still be read.
+        read_branch_comparison(fixture.path(), &request).expect("the review");
+    }
+
+    #[test]
+    fn a_linked_worktree_is_found_from_any_checkout() {
+        let fixture = Fixture::empty();
+        fixture.commit("First", &[Change::Text("a.txt", "one\n")]);
+        let elsewhere = tempfile::TempDir::new().expect("a temporary directory");
+        let linked = elsewhere.path().join("side");
+        fixture
+            .repository()
+            .worktree("side", &linked, None)
+            .expect("a linked worktree");
+        std::fs::write(linked.join("a.txt"), "in side\n").expect("an edit");
+        let request = snapshot_uncommitted(&linked).expect("a snapshot");
+        assert_eq!(request.head().name(), "uncommitted changes in side");
+        let check =
+            || check_uncommitted(fixture.path(), request.base(), request.head()).expect("a look");
+        assert!(!check().moved());
+        read_branch_comparison(fixture.path(), &request).expect("read from the main checkout");
+        std::fs::remove_dir_all(&linked).expect("remove the worktree");
+        assert_eq!(check().head(), &TipMove::Gone);
+    }
+
+    #[test]
+    fn a_conflict_is_kept_with_its_markers() {
+        let fixture = Fixture::empty();
+        let base = fixture.commit("First", &[Change::Text("a.txt", "base\n")]);
+        let theirs = fixture.commit_tree(
+            "Theirs",
+            fixture.tree(&[("a.txt", "theirs\n")]),
+            &[base],
+            Some("refs/heads/other"),
+        );
+        fixture.commit("Ours", &[Change::Text("a.txt", "ours\n")]);
+        let repository = fixture.repository();
+        let other = repository.find_annotated_commit(theirs).expect("a commit");
+        repository.merge(&[&other], None, None).expect("a merge");
+        let request = snapshot_uncommitted(fixture.path()).expect("a snapshot");
+        let review = read_branch_comparison(fixture.path(), &request).expect("the review");
+        let (_, modified) = texts(&review.comparison().files()[0]);
+        assert!(modified.is_some_and(|text| text.contains("<<<<<<<")));
+    }
+
+    #[test]
+    fn what_cannot_be_kept_says_why() {
+        let fixture = Fixture::empty();
+        write(&fixture, "a.txt", "one\n");
+        let problem = snapshot_uncommitted(fixture.path()).expect_err("no commit yet");
+        assert!(problem.message().contains("first commit"));
+
+        fixture.commit("First", &[]);
+        let large = std::fs::File::create(fixture.path().join("large.bin")).expect("a file");
+        large.set_len(33 * 1024 * 1024).expect("a large file");
+        let problem = snapshot_uncommitted(fixture.path()).expect_err("too large");
+        assert!(problem.message().contains("large.bin"));
+    }
+}

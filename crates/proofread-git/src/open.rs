@@ -283,12 +283,14 @@ pub fn open(path: impl AsRef<Path>) -> RepositoryOpen {
 
 /// Open exactly the named directory, without searching enclosing directories.
 pub(crate) fn open_repository(path: &Path) -> Result<git2::Repository, Problem> {
-    git2::Repository::open_ext(
+    let repository = git2::Repository::open_ext(
         path,
         git2::RepositoryOpenFlags::NO_SEARCH,
         std::iter::empty::<&OsStr>(),
     )
-    .map_err(|error| Problem::new(problem_for(path, error)))
+    .map_err(|error| Problem::new(problem_for(path, error)))?;
+    crate::snapshot::see_snapshots(&repository);
+    Ok(repository)
 }
 
 /// A readable reason a directory could not be opened as a repository.
