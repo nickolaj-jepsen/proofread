@@ -456,6 +456,9 @@ pub struct ReviewDetail {
     choices: ReadingChoices,
     /// Whether the main area is wide enough for a split diff.
     room_for_split: bool,
+    /// Whether the files the diff holds have one side only, so that it is drawn
+    /// in the full width whatever is chosen. Set with what the diff holds.
+    one_sided: bool,
     /// Whether the switches fit beside the bar's current controls.
     /// What the bar holds in place of the list column, while the window has none.
     narrow: Option<NarrowBar>,
@@ -656,6 +659,7 @@ impl ReviewDetail {
             diff,
             choices: ReadingChoices::default(),
             room_for_split: true,
+            one_sided: false,
             narrow: None,
             follow: None,
             near_view: Vec::new(),
@@ -1179,17 +1183,53 @@ impl ReviewDetail {
         self.narrow = narrow;
     }
 
-    /// Whether the diff is drawn side by side now.
+    /// Whether the diff is drawn side by side now: Split is chosen, the window
+    /// has room for it, and there are two sides to show.
     fn drawn_split(&self) -> bool {
-        self.choices.split && self.room_for_split
+        self.choices.split && self.room_for_split && !self.one_sided
+    }
+
+    /// Whether every file the diff holds was added or deleted whole. Side by
+    /// side, half of the window would be empty, so such a diff has the full
+    /// width. One scroll is drawn in one mode: with a file of two sides in it,
+    /// it is split throughout.
+    fn holds_one_side(&self) -> bool {
+        let Some(shown) = self.shown.as_ref() else {
+            return false;
+        };
+        if self.layout() == Layout::Single {
+            return shown
+                .files
+                .get(self.scroll.file())
+                .is_some_and(|file| file.one_sided);
+        }
+        let mut with_text = shown
+            .files
+            .iter()
+            .filter(|file| !file.lines.is_empty())
+            .peekable();
+        with_text.peek().is_some() && with_text.all(|file| file.one_sided)
+    }
+
+    /// The Split choice as a menu names it, which says what keeps it from being
+    /// drawn.
+    fn split_name(&self) -> &'static str {
+        if !self.room_for_split {
+            "Split, when the window is wider"
+        } else if self.one_sided {
+            "Split, for files with two sides"
+        } else {
+            "Split"
+        }
     }
 
     /// What the bar says while Split is chosen and the window cannot draw it:
     /// the mode on screen, why the choice is not it, and what brings the two
     /// sides back. The choice itself is kept, so a wider window draws Split
-    /// without the reviewer choosing again.
+    /// without the reviewer choosing again. Files of one side are drawn whole at
+    /// any width, so nothing is said of them.
     fn split_note(&self) -> Option<&'static str> {
-        (self.choices.split && !self.drawn_split()).then_some(
+        (self.choices.split && !self.room_for_split && !self.one_sided).then_some(
             "Split needs a wider window · showing Unified. Widen the window for both sides.",
         )
     }
@@ -2011,6 +2051,7 @@ impl ReviewDetail {
     fn sync_diff(&mut self, cx: &mut Context<Self>) {
         let layout = self.layout();
         self.scroll.show(layout, cx);
+        self.one_sided = self.holds_one_side();
         let split = self.drawn_split();
         self.scroll.set_split(split, cx);
     }
@@ -3891,6 +3932,7 @@ mod tests {
             summary: None,
             last_line: None,
             lines: Arc::from(Vec::new()),
+            one_sided: false,
         }
     }
 

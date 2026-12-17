@@ -164,7 +164,7 @@ impl ReviewDetail {
         let owner = self.owner.clone();
         let single = self.choices.single_file;
         let split = self.choices.split;
-        let room = self.room_for_split;
+        let split_name = self.split_name();
         let continuous_scroll = self.follows_scroll();
         let filter = bar.filter.clone();
         let plugin_runs = bar.plugin_runs.clone();
@@ -234,13 +234,9 @@ impl ReviewDetail {
                             .on_click(choose_layout(false)),
                     )
                     .item(
-                        PopupMenuItem::new(if room {
-                            "Split"
-                        } else {
-                            "Split, when the window is wider"
-                        })
-                        .checked(split)
-                        .on_click(choose_layout(true)),
+                        PopupMenuItem::new(split_name)
+                            .checked(split)
+                            .on_click(choose_layout(true)),
                     )
                     .separator()
                     .item(PopupMenuItem::new("Commits").on_click(ask(NarrowAsk::Commits)))

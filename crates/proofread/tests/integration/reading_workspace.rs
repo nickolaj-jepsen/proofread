@@ -4746,6 +4746,56 @@ mod narrow_window {
         .expect("the two sides are back");
     }
 
+    /// Split, a file added whole would have an empty half. Read alone it has the
+    /// full width, and the choice stays: the next file of two sides is split.
+    #[gpui_kit::test]
+    fn an_added_file_read_alone_has_the_full_width_while_split_is_chosen(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        cx.simulate_window_resize(handle, size(px(1260.), px(675.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            support::choose_reading(window, cx, "proofread-diff-layout-split");
+            support::choose_reading(window, cx, "proofread-files-view-single");
+        })
+        .expect("choose Split and Single file");
+        cx.run_until_parked();
+        pick_file(cx, handle, "zz/bulk.txt");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let body = window.find("proofread-comparison-region").bounds();
+            let (left, _) = fragment(window, "bulk 1");
+            assert!(
+                left < body.left() + body.size.width * 0.25,
+                "the added lines start at the left of the diff: {left:?} in {body:?}"
+            );
+            assert!(support::is_chosen(window, "proofread-diff-layout-split"));
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "a wider window would change nothing, so none is asked for"
+            );
+        })
+        .expect("read the added file");
+        // Nor where the window has no room for two sides.
+        cx.simulate_window_resize(handle, size(px(900.), px(675.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(label_of(window, "proofread-diff-layout-note"), None);
+        })
+        .expect("read it in a narrow window");
+        cx.simulate_window_resize(handle, size(px(1260.), px(675.)));
+        settle_frames(cx, handle);
+        pick_file(cx, handle, "src/client.rs");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_two_columns(window, "a file of two sides after it");
+        })
+        .expect("read the edited file");
+    }
+
     /// The two fragments of one replacement are drawn in columns of their own,
     /// on one row: the original left, the modified right.
     fn assert_two_columns(window: &Window, when: &str) {

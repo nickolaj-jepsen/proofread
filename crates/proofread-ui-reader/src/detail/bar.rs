@@ -262,7 +262,7 @@ impl ReviewDetail {
         let detail = cx.entity();
         let single = self.choices.single_file;
         let split = self.choices.split;
-        let room = self.room_for_split;
+        let split_name = self.split_name();
         let continuous_scroll = self.follows_scroll();
         // The name says what is chosen, as the switches' checked buttons do.
         let mut name = String::from("View");
@@ -328,13 +328,9 @@ impl ReviewDetail {
                             .on_click(choose_layout(false)),
                     )
                     .item(
-                        PopupMenuItem::new(if room {
-                            "Split"
-                        } else {
-                            "Split, when the window is wider"
-                        })
-                        .checked(split)
-                        .on_click(choose_layout(true)),
+                        PopupMenuItem::new(split_name)
+                            .checked(split)
+                            .on_click(choose_layout(true)),
                     )
             })
             .into_any_element()

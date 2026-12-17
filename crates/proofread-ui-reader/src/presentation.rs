@@ -28,6 +28,15 @@ pub(crate) struct ShownFile {
     /// Every line of the file's patch in the order the diff draws them, which
     /// is what moving the selected line steps through.
     pub lines: std::sync::Arc<[crate::lines::PatchLine]>,
+    /// Whether every line the file draws is on the same side: a file added or
+    /// deleted whole. Drawn split, one half of it would be empty.
+    pub one_sided: bool,
+}
+
+/// Whether `lines` are all on one side of the diff.
+fn one_sided(lines: &[crate::lines::PatchLine]) -> bool {
+    let none_on = |side| lines.iter().all(|line| line.on(side).is_none());
+    !lines.is_empty() && (none_on(Side::Original) || none_on(Side::Modified))
 }
 
 /// A comparison ready to draw: parsed diff documents plus the navigation facts
@@ -67,14 +76,18 @@ impl ComparisonPresentation {
         }
         let shown = order
             .into_iter()
-            .map(|file| ShownFile {
-                file: file.file().clone(),
-                path: file.path().to_owned(),
-                changes: file.changes().to_vec(),
-                unsupported: file.unsupported_summary().map(str::to_owned),
-                summary: file.change_summary().map(str::to_owned),
-                last_line: last_line(file.patch()),
-                lines: crate::lines::patch_lines(file.patch()),
+            .map(|file| {
+                let lines = crate::lines::patch_lines(file.patch());
+                ShownFile {
+                    file: file.file().clone(),
+                    path: file.path().to_owned(),
+                    changes: file.changes().to_vec(),
+                    unsupported: file.unsupported_summary().map(str::to_owned),
+                    summary: file.change_summary().map(str::to_owned),
+                    last_line: last_line(file.patch()),
+                    one_sided: one_sided(&lines),
+                    lines,
+                }
             })
             .collect();
         Ok(Self { files, shown })
