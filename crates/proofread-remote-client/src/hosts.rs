@@ -1,5 +1,3 @@
-//! The connections to every host in use, and the reads made over them.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -22,27 +20,15 @@ use crate::{Alias, Connection, Connector, Deadlines, Setup};
 /// list, so a peer's made-up count must not size it.
 const MAX_HISTORY_TOTAL: usize = 10_000_000;
 
-/// One connection per host, started on the first read and shared by every
-/// read after it. A connection that has closed is started again by the next
-/// read, and a read that finds its connection lost on the way is asked once
-/// more on a new one: every read is safe to repeat.
-///
-/// Each host is connected under its own lock, so a host that hangs while
-/// connecting holds up only its own reads.
-///
-/// Each read blocks its thread until the helper answers or its deadline
-/// passes, so callers make them off the UI thread, as they make local reads.
 pub struct RemoteHosts {
     connector: Arc<dyn Connector>,
     deadlines: Deadlines,
     connections: Mutex<HashMap<Alias, Arc<Slot>>>,
 }
 
-/// One host's connection, while it has one.
 type Slot = Mutex<Option<Arc<Connection>>>;
 
 impl RemoteHosts {
-    /// Reach hosts through `connector`, with the default [`Deadlines`].
     pub fn new(connector: Arc<dyn Connector>) -> Self {
         Self {
             connector,
@@ -51,19 +37,15 @@ impl RemoteHosts {
         }
     }
 
-    /// Wait for each host and each answer within `deadlines` instead.
     pub fn with_deadlines(mut self, deadlines: Deadlines) -> Self {
         self.deadlines = deadlines;
         self
     }
 
-    /// The open connection to `alias`, started if there is none.
     pub fn connection(&self, alias: &Alias) -> Result<Arc<Connection>, Problem> {
         self.connection_reporting(alias, &Setup::quiet())
     }
 
-    /// [`Self::connection`], telling `setup` when starting it sets the host
-    /// up first.
     fn connection_reporting(
         &self,
         alias: &Alias,
@@ -96,13 +78,10 @@ impl RemoteHosts {
         Ok(connection)
     }
 
-    /// `proofread_git::open` of `path` on `alias`.
     pub fn open(&self, alias: &Alias, path: &Path) -> RepositoryOpen {
         self.open_reporting(alias, path, &Setup::quiet())
     }
 
-    /// [`Self::open`], telling `setup` when connecting sets the host up
-    /// first, as the first connect after an update does.
     pub fn open_reporting(&self, alias: &Alias, path: &Path, setup: &Setup<'_>) -> RepositoryOpen {
         let request = Request::Open {
             path: path.to_path_buf(),
@@ -112,8 +91,6 @@ impl RemoteHosts {
             problem,
         };
         match self.call_reporting(alias, request, setup) {
-            // The peer's reasons are shown, and its paths are saved: keep what
-            // it sends within what the stores keep.
             Ok(Answer::Open(RepositoryOpen::Unusable { problem, .. })) => {
                 unusable(bounded_problem(problem))
             }
@@ -123,10 +100,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_history_at` on `alias` with no ref hidden: the
-    /// whole visible graph, or `target`'s own commits when one is named.
-    ///
-    /// [`Self::read_history_scoped`] is the read every reviewer's scope uses.
     pub fn read_history_at(
         &self,
         alias: &Alias,
@@ -143,13 +116,6 @@ impl RemoteHosts {
         self.read_history_scoped(alias, path, scope, after, limit)
     }
 
-    /// `proofread_git::read_history_at` on `alias`, under the scope the
-    /// reviewer chose: one inspected ref, or the visible graph with the refs
-    /// they hid left out of its starting tips.
-    ///
-    /// The scope travels with every page, so the next page walks the same
-    /// graph the first one did. `after` is the last commit of the previous
-    /// page, as it is locally.
     pub fn read_history_scoped(
         &self,
         alias: &Alias,
@@ -182,7 +148,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_new_since` on `alias`.
     pub fn read_new_since(
         &self,
         alias: &Alias,
@@ -203,11 +168,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_commit_holding` on `alias`.
-    ///
-    /// One request names at most [`MAX_HOLDING_BRANCHES`] branches, each of
-    /// which the helper walks the graph for, so a menu with more branches is
-    /// asked in batches and their holders joined in the order it gave them.
     /// One batch that fails fails the read: a partial list would silently
     /// claim the branches it never looked in hold nothing.
     pub fn read_commit_holding(
@@ -239,8 +199,6 @@ impl RemoteHosts {
                 Answer::CommitHolding(holding) => holding,
                 other => return Err(unexpected(alias, other)),
             }?;
-            // A peer's answer is cut to what was asked, with the counts it
-            // made up bounded before the menu shows them.
             let read = read
                 .holders_among(batch)
                 .with_counts_at_most(MAX_HISTORY_TOTAL);
@@ -249,13 +207,11 @@ impl RemoteHosts {
                 None => read,
             });
         }
-        // The batches are never empty: a read with no branch asks once.
         holding.ok_or_else(|| {
             Problem::new("The helper was never asked which branches hold the commit.")
         })
     }
 
-    /// `proofread_git::commits_between` on `alias`.
     pub fn commits_between(
         &self,
         alias: &Alias,
@@ -274,7 +230,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_navigation` on `alias`.
     pub fn read_navigation(
         &self,
         alias: &Alias,
@@ -289,7 +244,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::describe_commit` on `alias`.
     pub fn describe_commit(
         &self,
         alias: &Alias,
@@ -306,8 +260,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_commit_based` on `alias`. Content past the
-    /// helper's budget arrives unloaded.
     pub fn read_commit_based(
         &self,
         alias: &Alias,
@@ -326,8 +278,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_file_history_after` on `alias` (`after: None` is
-    /// `read_file_history`).
     pub fn read_file_history(
         &self,
         alias: &Alias,
@@ -348,7 +298,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::check_branch_tips` on `alias`.
     pub fn check_branch_tips(
         &self,
         alias: &Alias,
@@ -367,8 +316,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_branch_comparison` on `alias`. Content past the
-    /// helper's budget arrives unloaded.
     pub fn read_branch_comparison(
         &self,
         alias: &Alias,
@@ -385,8 +332,6 @@ impl RemoteHosts {
         }
     }
 
-    /// `proofread_git::read_remotes` on `alias`, or why the host could not
-    /// be asked: a host that fails is not a repository without remotes.
     pub fn read_remotes(&self, alias: &Alias, path: &Path) -> Result<Vec<RemoteAddress>, Problem> {
         let request = Request::ReadRemotes {
             path: path.to_path_buf(),
@@ -397,9 +342,6 @@ impl RemoteHosts {
         }
     }
 
-    /// One side of one file of a review, which the review's own answer left
-    /// unloaded because it was past the helper's budget. With the side's
-    /// `blob`, as the review stated it, the helper reads that object alone.
     pub fn read_side(
         &self,
         alias: &Alias,
@@ -422,14 +364,13 @@ impl RemoteHosts {
         }
     }
 
-    /// Ask `request` of `alias`. A connection that was open before the read
-    /// began may have dropped since without anyone noticing; when it turns out
-    /// lost, the read is asked once more on a new one.
     fn call(&self, alias: &Alias, request: Request) -> Result<Answer, Problem> {
         self.call_reporting(alias, request, &Setup::quiet())
     }
 
-    /// [`Self::call`], telling `setup` when connecting sets the host up.
+    /// A connection that was open before the read began may have dropped since
+    /// without anyone noticing; when it turns out lost, the read is asked once
+    /// more on a new one: every read is safe to repeat.
     fn call_reporting(
         &self,
         alias: &Alias,
@@ -448,7 +389,6 @@ impl RemoteHosts {
     }
 }
 
-/// A problem text a peer sent, cut to what a refusal keeps.
 fn bounded_problem(mut problem: String) -> String {
     if problem.len() > MAX_REFUSAL_BYTES {
         let mut end = MAX_REFUSAL_BYTES;
@@ -461,7 +401,6 @@ fn bounded_problem(mut problem: String) -> String {
     problem
 }
 
-/// The problem for an answer of the wrong kind, or a refusal.
 fn unexpected(alias: &Alias, answer: Answer) -> Problem {
     match answer {
         Answer::Refused(reason) => Problem::new(reason),

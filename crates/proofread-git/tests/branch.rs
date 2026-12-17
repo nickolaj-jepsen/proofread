@@ -1,8 +1,3 @@
-//! The aggregate branch comparison against temporary real repositories.
-//!
-//! Every expected path and revision is a literal written from the fixture's own
-//! history, not recomputed the way the adapter reads it.
-
 mod support;
 
 use proofread_comparison::{BranchComparisonMode, FileStatus};
@@ -348,7 +343,6 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
     assert_eq!(unchanged.base(), &TipMove::Same);
     assert_eq!(unchanged.head(), &TipMove::Same);
 
-    // Two commits on the feature: the old tip is an ancestor of the new one.
     let one = history.fixture.commit_tree(
         "One more",
         history
@@ -375,7 +369,6 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
         }
     );
 
-    // History rewritten: the old tip is not an ancestor of the new one.
     let rewritten = history.fixture.commit_tree(
         "Amended",
         history
@@ -398,7 +391,6 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
         }
     );
 
-    // The target moved on its own.
     let landed = history.fixture.commit_tree(
         "More on main",
         history
@@ -416,7 +408,6 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
         }
     );
 
-    // A deleted branch is said to be gone, not an error.
     history
         .fixture
         .repository()
@@ -428,7 +419,6 @@ fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
     assert_eq!(gone.head(), &TipMove::Gone);
     assert!(gone.moved());
 
-    // Only refs the test itself moved differ: the check wrote nothing.
     let after_refs = history.fixture.refs();
     assert!(
         after_refs
@@ -468,8 +458,6 @@ fn what_a_branch_gained_since_a_head_counts_new_commits_and_notices_a_rewrite() 
     let found = read_new_since(path, &was, &two.to_string()).unwrap();
     assert_eq!((found.count(), found.rewritten()), (2, false));
 
-    // A tip that does not hold the old head was rewritten, and says how much
-    // of it is not in the old head.
     let amended = history.fixture.commit_tree(
         "Amended",
         history.fixture.tree(&[("feature.txt", "amended\n")]),
@@ -507,7 +495,6 @@ fn commits_between_two_revisions_are_counted_and_a_commit_holding_says_what_each
     let tips = read_ref_tips(history.fixture.repository()).unwrap();
     let find = |name: &str| tips.iter().find(|tip| tip.name() == name).unwrap().clone();
     let (topic, main) = (find("refs/heads/topic"), find("refs/heads/main"));
-    // From the first commit of the topic branch: itself, then the two on top.
     let holding = read_commit_holding(
         path,
         &history.topic_tip.to_string(),

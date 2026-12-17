@@ -1,11 +1,3 @@
-//! A branch as one aggregate review: a target and a feature, compared.
-//!
-//! The adapter pins both sides to commit identities, resolves their merge base,
-//! and reads one explicit original/modified comparison for the requested mode.
-//! It is a read of the object store only: nothing is checked out, no ref moves,
-//! and neither the index nor a working file is consulted, so reviewing a branch
-//! cannot disturb work in progress.
-
 use std::path::Path;
 
 use std::hash::{Hash, Hasher};
@@ -20,17 +12,6 @@ use crate::open::{open_repository, short};
 use crate::problem::Problem;
 use crate::snapshot::is_uncommitted_name;
 
-/// One branch comparison the workspace asks for: both sides, already pinned,
-/// and the mode that turns them into a baseline.
-///
-/// Because the sides are commit identities, a read is repeatable: asking again
-/// after a branch moved compares what the reviewer chose, not where the names
-/// point now.
-///
-/// Two requests are equal when they are the same review: the same base, head
-/// and mode. The branch it was chosen `on` and the [shape](ReviewShape) it was
-/// started as are attributes that name it, not part of what is read, so the
-/// same review chosen from another branch is still the one review.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BranchRequest {
     base: PinnedRevision,
@@ -59,7 +40,6 @@ impl Hash for BranchRequest {
 }
 
 impl BranchRequest {
-    /// Asks for `head` compared with `base` in `mode`.
     pub fn new(base: PinnedRevision, head: PinnedRevision, mode: BranchComparisonMode) -> Self {
         Self {
             base,
@@ -70,48 +50,38 @@ impl BranchRequest {
         }
     }
 
-    /// The same request for a commit or range chosen on the branch `on`, which
-    /// names the review. It is not part of what is read.
     #[must_use]
     pub fn with_on(mut self, on: Option<String>) -> Self {
         self.on = on;
         self
     }
 
-    /// The branch the commit or range was chosen on, when there was one.
     pub fn on(&self) -> Option<&str> {
         self.on.as_deref()
     }
 
-    /// The same request started as `shape`, which decides how the review is
-    /// named. A request with no shape is a review of two named branches.
     #[must_use]
     pub fn with_shape(mut self, shape: Option<ReviewShape>) -> Self {
         self.shape = shape.map(Box::new);
         self
     }
 
-    /// How the review was started, when it was not as two named branches.
     pub fn shape(&self) -> Option<&ReviewShape> {
         self.shape.as_deref()
     }
 
-    /// The target revision.
     pub fn base(&self) -> &PinnedRevision {
         &self.base
     }
 
-    /// The feature revision.
     pub fn head(&self) -> &PinnedRevision {
         &self.head
     }
 
-    /// The mode that decides the comparison's baseline.
     pub fn mode(&self) -> BranchComparisonMode {
         self.mode
     }
 
-    /// The same two pinned revisions in another mode.
     pub fn in_mode(&self, mode: BranchComparisonMode) -> Self {
         Self {
             base: self.base.clone(),
@@ -122,10 +92,6 @@ impl BranchRequest {
         }
     }
 
-    /// The identity of the comparison this request reads.
-    ///
-    /// It follows the pinned revisions and the mode, never the read, so it is
-    /// known before the comparison is prepared.
     pub fn comparison_id(&self) -> ComparisonId {
         ComparisonId::new(format!(
             "git/branch/{}/{}/{}",
@@ -136,10 +102,6 @@ impl BranchRequest {
     }
 }
 
-/// Resolve a branch name or revision to the commit it names now.
-///
-/// This is the one moment a name is allowed to mean anything: the result is
-/// pinned, and every later read uses the commit identity.
 pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevision, Problem> {
     let repository = open_repository(path.as_ref())?;
     let commit = repository
@@ -149,8 +111,6 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
     Ok(PinnedRevision::new(revision, commit.id().to_string()))
 }
 
-/// Which branches hold one commit, and what the menu of reviews started from
-/// it needs to know about each.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitHolding {
     first_parent: Option<String>,
@@ -158,7 +118,6 @@ pub struct CommitHolding {
     holders: Vec<BranchHolding>,
 }
 
-/// One branch that holds a commit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchHolding {
     name: String,
@@ -169,25 +128,18 @@ pub struct BranchHolding {
 }
 
 impl CommitHolding {
-    /// The full id of the commit's first parent, when it has one.
     pub fn first_parent(&self) -> Option<&str> {
         self.first_parent.as_deref()
     }
 
-    /// Whether the default branch holds the commit too.
     pub fn on_default(&self) -> bool {
         self.on_default
     }
 
-    /// The branches that hold the commit, in the order they were given.
     pub fn holders(&self) -> &[BranchHolding] {
         &self.holders
     }
 
-    /// The same holding with every commit count held to at most `most`.
-    ///
-    /// A count read from a peer is only a number it made up: the menu sizes
-    /// text with it, so it is bounded before it is shown.
     #[must_use]
     pub fn with_counts_at_most(mut self, most: usize) -> Self {
         for holder in &mut self.holders {
@@ -198,13 +150,6 @@ impl CommitHolding {
         self
     }
 
-    /// The same holding with only the holders `asked` names, each once, in the
-    /// order `asked` gives them.
-    ///
-    /// A read is answered for the branches it named: a peer may neither add a
-    /// branch nor claim one twice, and its answer is cut to what was asked
-    /// before the menu shows it. Looking a holder up by its name keeps the
-    /// work to the branches asked about, however long a fabricated list is.
     #[must_use]
     pub fn holders_among(self, asked: &[crate::RefTip]) -> Self {
         let mut held: std::collections::HashMap<&str, &BranchHolding> =
@@ -222,11 +167,6 @@ impl CommitHolding {
         Self { holders, ..self }
     }
 
-    /// The same holding followed by the holders another read of the same
-    /// commit found, for branches read in batches.
-    ///
-    /// The commit's own facts — its first parent, whether the default branch
-    /// holds it — are the ones the first read named.
     #[must_use]
     pub fn with_holders_from(mut self, other: Self) -> Self {
         self.holders.extend(other.holders);
@@ -235,40 +175,27 @@ impl CommitHolding {
 }
 
 impl BranchHolding {
-    /// The full reference name of the branch.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The full id of the commit the branch and the default branch forked
-    /// from, when they share history and this is not the default branch.
     pub fn merge_base(&self) -> Option<&str> {
         self.merge_base.as_deref()
     }
 
-    /// How many commits the branch has from the commit's first parent to its
-    /// tip: what a review "from here to the tip" covers. `None` for a root
-    /// commit.
     pub fn to_tip(&self) -> Option<usize> {
         self.to_tip
     }
 
-    /// How many commits lie between the fork from the default branch and the
-    /// commit: what a review "up to here" covers.
     pub fn up_to_here(&self) -> Option<usize> {
         self.up_to_here
     }
 
-    /// How many commits the branch has beyond the fork from the default
-    /// branch: what a review of the whole branch covers.
     pub fn whole(&self) -> Option<usize> {
         self.whole
     }
 }
 
-/// How many commits `tip` reaches that `base` does not: the commits a review
-/// of `base` to `tip` covers. Reads the commit graph, so it belongs on a
-/// background thread.
 pub fn commits_between(path: impl AsRef<Path>, base: &str, tip: &str) -> Result<usize, Problem> {
     let repository = open_repository(path.as_ref())?;
     let parse = |id: &str| {
@@ -280,11 +207,6 @@ pub fn commits_between(path: impl AsRef<Path>, base: &str, tip: &str) -> Result<
         .ok_or_else(|| Problem::new("the commits between two revisions could not be counted"))
 }
 
-/// Find which of `branches` hold `commit`: its tip is the commit or has it in
-/// its history. Reads the commit graph, so it belongs on a background thread.
-///
-/// For each holder other than `default` this also finds where it forked from
-/// `default`, which is the base of a review of the branch up to the commit.
 pub fn read_commit_holding(
     path: impl AsRef<Path>,
     commit: &str,
@@ -338,25 +260,16 @@ pub fn read_commit_holding(
     })
 }
 
-/// What became of one pinned side of a branch review since it was pinned.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TipMove {
-    /// The name still resolves to the pinned commit.
     Same,
-    /// The name now resolves to another commit.
     Moved {
-        /// The full id it resolves to now.
         to: String,
-        /// How many commits the new tip has that the pinned one did not, when
-        /// the pinned tip is an ancestor of the new one. `None` means history
-        /// was rewritten: the pinned tip is not behind the new one.
         new_commits: Option<usize>,
     },
-    /// The name no longer resolves to a commit.
     Gone,
 }
 
-/// What became of both sides of a branch review.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchTips {
     base: TipMove,
@@ -368,28 +281,19 @@ impl BranchTips {
         Self { base, head }
     }
 
-    /// What became of the target.
     pub fn base(&self) -> &TipMove {
         &self.base
     }
 
-    /// What became of the feature.
     pub fn head(&self) -> &TipMove {
         &self.head
     }
 
-    /// Whether either side is not what was pinned.
     pub fn moved(&self) -> bool {
         self.base != TipMove::Same || self.head != TipMove::Same
     }
 }
 
-/// Look up where the names a review was pinned from point now.
-///
-/// It reads references and the commit graph only: no ref, index or working
-/// file is written, and nothing is fetched. A name that no longer resolves is
-/// reported as [`TipMove::Gone`], not as an error; an error means the
-/// repository itself could not be read, so nothing is known.
 pub fn check_branch_tips(
     path: impl AsRef<Path>,
     base: &PinnedRevision,
@@ -423,7 +327,6 @@ fn tip_move(repository: &git2::Repository, pinned: &PinnedRevision) -> TipMove {
     }
 }
 
-/// How many commits `now` has that `was` does not, when `was` is behind `now`.
 pub(crate) fn new_commits_since(
     repository: &git2::Repository,
     was: git2::Oid,
@@ -435,7 +338,6 @@ pub(crate) fn new_commits_since(
     commits_only_in(repository, now, was)
 }
 
-/// How many commits `now` reaches that `was` does not.
 fn commits_only_in(repository: &git2::Repository, now: git2::Oid, was: git2::Oid) -> Option<usize> {
     let mut walk = repository.revwalk().ok()?;
     walk.push(now).ok()?;
@@ -443,7 +345,6 @@ fn commits_only_in(repository: &git2::Repository, now: git2::Oid, was: git2::Oid
     Some(walk.count())
 }
 
-/// What a branch gained since a commit the reviewer last saw it at.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NewSince {
     count: usize,
@@ -451,23 +352,16 @@ pub struct NewSince {
 }
 
 impl NewSince {
-    /// How many commits the tip has that the old head does not.
     #[must_use]
     pub fn count(&self) -> usize {
         self.count
     }
 
-    /// Whether the old head is no longer part of the branch (rebased, amended
-    /// or reset), so the branch cannot be read as "more commits on top".
     #[must_use]
     pub fn rewritten(&self) -> bool {
         self.rewritten
     }
 
-    /// The same answer with its count held to at most `most`.
-    ///
-    /// A count read from a peer is only a number it made up, and the menu sums
-    /// it over branches: it is bounded before it is shown.
     #[must_use]
     pub fn with_count_at_most(mut self, most: usize) -> Self {
         self.count = self.count.min(most);
@@ -475,11 +369,6 @@ impl NewSince {
     }
 }
 
-/// Compare the head of an earlier review (`was`) with the branch's tip now.
-///
-/// It reads the commit graph only, and walks it: call it off the interface's
-/// thread. An old head that is not an ancestor of the tip, or is gone, reads
-/// as rewritten.
 pub fn read_new_since(path: impl AsRef<Path>, was: &str, tip: &str) -> Result<NewSince, Problem> {
     let repository = open_repository(path.as_ref())?;
     let parse = |id: &str| {
@@ -500,13 +389,6 @@ pub fn read_new_since(path: impl AsRef<Path>, was: &str, tip: &str) -> Result<Ne
     })
 }
 
-/// Read one branch comparison.
-///
-/// [`BranchComparisonMode::MergeBase`] compares the feature tip with the merge
-/// base of both tips; histories that share no commit are refused with the
-/// reason, because there is no baseline to start from. [`BranchComparisonMode::TipToTip`]
-/// compares the two trees directly and needs no ancestor. When the sides have
-/// several equally good merge bases, libgit2's choice is used.
 pub fn read_branch_comparison(
     path: impl AsRef<Path>,
     request: &BranchRequest,
@@ -602,15 +484,8 @@ pub fn read_branch_comparison(
     .ok_or_else(|| Problem::new("The merge base disappeared while it was being read."))
 }
 
-/// How many of the feature's commits are named; a longer branch is reported as
-/// truncated rather than read without bound.
 const MAX_FEATURE_COMMITS: usize = 200;
 
-/// What the feature added since the target: every commit reachable from the
-/// feature and not from the target, newest first.
-///
-/// This is the same set in both modes — the comparison's baseline decides what
-/// the diff shows, not which commits the feature made.
 fn feature_commits(
     repository: &git2::Repository,
     head: &git2::Commit<'_>,
@@ -679,9 +554,6 @@ mod tests {
         )
     }
 
-    /// The identity of a review is its base, head and mode: the branch it was
-    /// chosen on and how it was started name it, and choosing it again from
-    /// another branch is not a different review.
     #[test]
     fn the_same_review_chosen_on_another_branch_is_the_same_request() {
         let plain = request();
@@ -705,7 +577,6 @@ mod tests {
         assert_ne!(plain, other_head);
     }
 
-    /// A pair of branches, as a history page or a menu names them.
     fn tip(name: &str) -> crate::RefTip {
         serde_json::from_value(serde_json::json!({
             "name": name, "kind": "LocalBranch", "oid": "a".repeat(40),
@@ -727,8 +598,6 @@ mod tests {
         .expect("a holding")
     }
 
-    /// A peer's answer is cut to the branches that were asked about, and its
-    /// counts are bounded before the menu sizes anything with them.
     #[test]
     fn a_holding_is_cut_to_the_branches_that_were_asked_about() {
         let tips = [tip("refs/heads/topic"), tip("refs/heads/other")];
@@ -773,7 +642,6 @@ mod tests {
         );
     }
 
-    /// A count a peer made up is bounded wherever it is shown.
     #[test]
     fn a_new_since_count_is_bounded() {
         let newer: NewSince = serde_json::from_value(serde_json::json!({
@@ -784,7 +652,6 @@ mod tests {
         assert_eq!(newer.with_count_at_most(usize::MAX).count(), usize::MAX);
     }
 
-    /// A request carries what names it through a change of mode.
     #[test]
     fn a_request_keeps_its_name_when_its_mode_changes() {
         let named = request()

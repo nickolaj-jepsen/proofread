@@ -1,7 +1,3 @@
-//! Installing the helper on a host: through the loopback ssh stand-in with a
-//! throwaway home, under bash, sh and fish as the login shell; and over real
-//! ssh to `PROOFREAD_TEST_SSH_HOST`.
-
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,10 +9,8 @@ use proofread_git::RepositoryOpen;
 use proofread_remote_client::{Alias, RemoteHosts, SshConnector};
 use tempfile::TempDir;
 
-/// The login shells every install command must read the same under.
 const SHELLS: [&str; 3] = ["bash", "sh", "fish"];
 
-/// A repository with `subjects` committed in order, oldest first, at `path`.
 fn repository(path: &Path, subjects: &[&str]) {
     let repository = git2::Repository::init(path).expect("a new repository");
     let author = git2::Signature::new("Ada", "ada@example.com", &git2::Time::new(1_700_000_000, 0))
@@ -36,13 +30,11 @@ fn repository(path: &Path, subjects: &[&str]) {
     }
 }
 
-/// The helper, built once for every test in this binary.
 fn helper() -> &'static Path {
     static HELPER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     HELPER.get_or_init(built_helper)
 }
 
-/// `program` on this `PATH`.
 fn on_path(program: &str) -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|dir| dir.join(program))
@@ -52,9 +44,6 @@ fn on_path(program: &str) -> PathBuf {
         })
 }
 
-/// A host played by the loopback stand-in: its own home, `shell` as its
-/// login shell, and [`Host::bin`] ahead of its `PATH` for programs a test
-/// replaces.
 struct Host {
     dir: TempDir,
 }
@@ -91,8 +80,6 @@ impl Host {
         self.home().join(".nix-profile/bin")
     }
 
-    /// Write an executable script `name`: the stand-in `ssh` itself, or, in
-    /// [`Self::bin`], a program the host's shell finds first.
     fn script(&self, name: &str, text: &str) {
         let path = if name == "ssh" {
             self.dir.path().join(name)
@@ -104,8 +91,6 @@ impl Host {
             .expect("make it executable");
     }
 
-    /// What the host's shell startup files print on stdout before any
-    /// command's own output, when the file exists.
     fn banner(&self) -> PathBuf {
         self.dir.path().join("banner")
     }
@@ -114,12 +99,10 @@ impl Host {
         self.dir.path().join("home")
     }
 
-    /// The folder the helper is installed in.
     fn installed(&self) -> PathBuf {
         self.home().join(".cache/proofread/remote")
     }
 
-    /// The names in the install folder, sorted.
     fn files(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.installed())
             .map(|entries| {
@@ -133,13 +116,11 @@ impl Host {
         names
     }
 
-    /// The app's way to this host, as a fresh app would make it.
     fn hosts(&self) -> RemoteHosts {
         let ssh = self.dir.path().join("ssh");
         RemoteHosts::new(Arc::new(SshConnector::new(ssh, helper().to_owned())))
     }
 
-    /// A repository in the host's work folder.
     fn repository(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join("work").join(name);
         repository(&path, &["Installed, first", "Installed, second"]);
@@ -151,7 +132,6 @@ fn alias() -> Alias {
     Alias::new("test").expect("an alias")
 }
 
-/// Open `path` through `hosts` and read its newest commit's subject.
 fn newest(hosts: &RemoteHosts, path: &Path, shell: &str) -> String {
     let opened = hosts.open(&alias(), path);
     assert!(
@@ -164,7 +144,6 @@ fn newest(hosts: &RemoteHosts, path: &Path, shell: &str) -> String {
     page.entries()[0].subject().to_owned()
 }
 
-/// The file name of the helper this checkout builds, once installed.
 fn helper_name() -> String {
     let file = std::fs::File::open(helper()).expect("the helper");
     let build = proofread_remote_protocol::build_id(file).expect("its build id");
@@ -185,7 +164,6 @@ fn install_the_first_connect_leaves_one_helper_and_the_second_writes_nothing() {
             std::fs::metadata(helper()).expect("the built helper").len(),
             "under {shell}: the whole helper was written"
         );
-        // A new app connects again: the helper is run, not written again.
         assert_eq!(newest(&host.hosts(), &path, shell), "Installed, second");
         let second = std::fs::metadata(&installed).expect("the helper");
         assert_eq!(
@@ -353,7 +331,6 @@ fn install_of_a_short_upload_leaves_no_helper_and_no_temporary_file() {
     }
 }
 
-/// Set the modification time of `path` to `age` ago.
 fn age(path: &Path, age: std::time::Duration) {
     std::fs::File::options()
         .write(true)
@@ -468,7 +445,7 @@ fn install_over_real_ssh_writes_one_helper_then_cleans_it_away() {
             "the second connect wrote nothing"
         );
     }));
-    // U12: the folder is this machine's real cache; only `remote/` is removed.
+    // The folder is this machine's real cache; only `remote/` is removed.
     std::fs::remove_dir_all(&installed).ok();
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);

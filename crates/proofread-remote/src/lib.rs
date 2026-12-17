@@ -1,19 +1,3 @@
-//! Proofread's helper on a remote host.
-//!
-//! [`serve`] answers the app's requests (`proofread_remote_protocol`) by
-//! running the same `proofread-git` reads the app runs locally. It reads
-//! requests until its input ends, then returns: the helper lives only as long
-//! as the connection that started it.
-//!
-//! Each request is answered on its own thread, so a slow read does not hold
-//! back the others, and each opens and drops its own repository as the app
-//! does.
-//!
-//! A review's content travels in its one answer, so a commit or branch review
-//! whose sides would not fit in a frame keeps loaded content only up to
-//! [`CONTENT_BUDGET`]; the sides after it arrive unloaded, as a side too large
-//! to read does locally.
-
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
@@ -28,24 +12,14 @@ use proofread_remote_protocol::{
     SideReview, encode_frame, read_frame, read_line, write_frame,
 };
 
-/// The most loaded content, in encoded bytes, one review's answer carries.
-///
 /// Half the frame bound: the rest is left for the review's paths, ids,
 /// commits and escaping of what is not content.
 pub const CONTENT_BUDGET: usize = MAX_FRAME_BYTES / 2;
 
-/// Answer requests read from `input` on `output` until `input` ends.
-///
-/// Both sides open with a [`Hello`]; a peer of another build is refused with
-/// an error naming both. A line that is not a request but carries an id is
-/// answered with [`Answer::Refused`]; one with no id ends the connection.
 pub fn serve(input: impl Read, output: impl Write + Send) -> io::Result<()> {
     serve_with_budget(input, output, CONTENT_BUDGET)
 }
 
-/// [`serve`], keeping a review's loaded content up to `budget` encoded bytes
-/// instead of [`CONTENT_BUDGET`]: a test sees the sides past it without
-/// writing megabytes.
 pub fn serve_with_budget(
     input: impl Read,
     output: impl Write + Send,
@@ -56,15 +30,12 @@ pub fn serve_with_budget(
     })
 }
 
-/// [`serve`], greeting with `hello` and serving only an app that expects
-/// that build: the binary greets with its own file's build id.
 pub fn serve_as(hello: &Hello, input: impl Read, output: impl Write + Send) -> io::Result<()> {
     serve_with(hello, input, output, &|request| {
         answer(request, CONTENT_BUDGET)
     })
 }
 
-/// [`serve_as`], answering each request with `answer`.
 fn serve_with(
     ours: &Hello,
     input: impl Read,
@@ -113,7 +84,6 @@ fn serve_with(
     })
 }
 
-/// Run one request's read.
 fn answer(request: Request, budget: usize) -> Answer {
     match request {
         Request::Open { path } => Answer::Open(proofread_git::open(&path)),
@@ -191,31 +161,19 @@ fn answer(request: Request, budget: usize) -> Answer {
             Some(blob) => proofread_git::read_side_content(&path, &blob.id, blob.mode.as_deref()),
             None => read_side(&path, &review, &file, side),
         }),
-        // A request a newer protocol declares and this helper does not answer.
         _ => Answer::Refused("The helper on this host cannot answer this request.".to_owned()),
     }
 }
 
-/// One history read as the wire carries it.
 struct HistoryRequest<'a> {
     path: &'a Path,
-    /// The ref inspected, or none for the visible graph.
     target: Option<&'a str>,
-    /// The refs hidden by their own full name.
     hidden_names: Vec<String>,
-    /// The prefixes that hide every ref under them.
     hidden_prefixes: Vec<String>,
     after: Option<&'a str>,
     limit: usize,
 }
 
-/// Read one page of history under the scope the request names.
-///
-/// An inspected ref walks that ref's own commits; otherwise the walk starts
-/// from every tip except the hidden ones, exactly as the app reads a local
-/// repository. A hidden set past [`MAX_HIDDEN_REFS`], or a ref name past
-/// [`MAX_REF_NAME_BYTES`], is refused with a problem: ignoring it would show
-/// commits the reviewer hid.
 fn read_history(request: HistoryRequest<'_>) -> Result<proofread_git::HistoryPage, Problem> {
     let hidden = hidden_refs(request.hidden_names, request.hidden_prefixes)?;
     let scope = match request.target {
@@ -225,7 +183,9 @@ fn read_history(request: HistoryRequest<'_>) -> Result<proofread_git::HistoryPag
     proofread_git::read_history_at(request.path, scope, request.after, request.limit)
 }
 
-/// The hidden refs a request names, or why they cannot be read.
+/// A hidden set past [`MAX_HIDDEN_REFS`], or a ref name past
+/// [`MAX_REF_NAME_BYTES`], is refused with a problem: ignoring it would show
+/// commits the reviewer hid.
 fn hidden_refs(names: Vec<String>, prefixes: Vec<String>) -> Result<HiddenRefs, Problem> {
     for name in names.iter().chain(&prefixes) {
         if name.len() > MAX_REF_NAME_BYTES {
@@ -242,11 +202,6 @@ fn hidden_refs(names: Vec<String>, prefixes: Vec<String>) -> Result<HiddenRefs, 
     Ok(HiddenRefs::from_parts(names, prefixes))
 }
 
-/// Which of `branches` hold `commit`, as one holding request asks it.
-///
-/// Each branch is a walk of the commit graph on this host, so the list a
-/// request names is bounded ([`MAX_HOLDING_BRANCHES`]): a menu with more
-/// branches asks in batches instead of making one request walk them all.
 fn read_holding(
     path: &Path,
     commit: &str,
@@ -262,8 +217,6 @@ fn read_holding(
     proofread_git::read_commit_holding(path, commit, &branches, default.as_ref())
 }
 
-/// One side of one file, read again by itself: the review is read as the app
-/// read it, and the side is taken from its comparison.
 fn read_side(
     path: &Path,
     review: &SideReview,
@@ -290,10 +243,6 @@ fn read_side(
         .ok_or_else(|| Problem::new("That file has no such side."))
 }
 
-/// `comparison` with loaded content kept, in file order, until it would carry
-/// more than `budget` encoded bytes; every side after that is unloaded, with
-/// its media and schema, so it is never shown as empty text. Paths, modes and
-/// content identities stay as they were, so marks still match.
 fn within_budget(comparison: &Comparison, budget: usize) -> Comparison {
     let mut spent = 0usize;
     let mut unloaded_any = false;
@@ -308,7 +257,6 @@ fn within_budget(comparison: &Comparison, budget: usize) -> Comparison {
             return None;
         }
         unloaded_any = true;
-        // Left to be read when its file is opened: `ReadSide` answers it.
         Some(Content::Unloaded(
             UnloadedContent::unknown_size(content.media_type(), content.schema())
                 .read_later(ReadLater::new(file_id.as_str(), None)),
@@ -342,7 +290,6 @@ fn within_budget(comparison: &Comparison, budget: usize) -> Comparison {
     }
 }
 
-/// How many bytes `content` takes in a frame.
 fn encoded_len(content: &Content) -> usize {
     struct Count(usize);
     impl Write for Count {
@@ -360,9 +307,7 @@ fn encoded_len(content: &Content) -> usize {
     count.0
 }
 
-/// The line that answers request `id`: the answer, or, when the answer is too
-/// large for the app to read, a refusal that says so. Only that request fails;
-/// an oversized line would end the whole connection.
+/// Only that request fails; an oversized line would end the whole connection.
 fn answer_line(id: RequestId, answer: Answer) -> Vec<u8> {
     encode_frame(&AnswerFrame { id, answer }).unwrap_or_else(|error| {
         let answer = Answer::Refused(format!("The helper could not send its answer: {error}."));

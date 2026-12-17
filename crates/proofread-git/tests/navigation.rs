@@ -1,14 +1,8 @@
-//! The read-only navigation catalog: existing worktrees and refs.
-//!
-//! Expected values are written from the fixture's own arrangement: which commit
-//! a ref names, which branch each checkout has, and which directory disappeared.
-
 mod support;
 
 use proofread_git::{HiddenRefs, HistoryScope, RefKind, read_history_at, read_navigation};
 use support::{Change, Fixture};
 
-/// A repository with three commits on `main`.
 fn linear() -> Fixture {
     let fixture = Fixture::empty();
     fixture.commit(
@@ -26,7 +20,6 @@ fn linear() -> Fixture {
     fixture
 }
 
-/// Add a linked worktree on its own branch at `HEAD`, returning its directory.
 fn linked_worktree(fixture: &Fixture, name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let checkout = tempfile::TempDir::new().expect("a temporary checkout directory");
     let linked = checkout.path().join(name);
@@ -164,7 +157,6 @@ fn the_catalog_lists_local_branches_and_locally_cached_remote_refs() {
     );
 }
 
-/// Whether a local branch with this name exists on disk.
 fn local_branch_exists(path: &std::path::Path, name: &str) -> bool {
     let repository = git2::Repository::open(path).expect("the fixture repository");
     repository
@@ -294,8 +286,6 @@ fn a_detached_checkout_is_reported_as_detached_in_the_catalog() {
     );
 }
 
-/// A repository whose Git directory lives outside its working tree.
-///
 /// This is the layout `git init --separate-git-dir` produces: the working tree
 /// holds a `.git` file pointing at a Git directory somewhere else, and that Git
 /// directory's parent can be an unrelated repository. It has no `core.worktree`
@@ -418,8 +408,6 @@ fn separate_git_dir_fixture() -> SeparateGitDir {
 #[test]
 fn a_separate_git_dir_linked_worktree_never_names_an_unrelated_repository_as_main() {
     let fixture = separate_git_dir_fixture();
-    // The two checkouts are one repository; the directory beside the shared Git
-    // directory is a different repository that merely looks like a candidate.
     let main_open = proofread_git::open(&fixture.main);
     let linked_open = proofread_git::open(&fixture.linked);
     let unrelated_open = proofread_git::open(&fixture.other);
@@ -434,8 +422,6 @@ fn a_separate_git_dir_linked_worktree_never_names_an_unrelated_repository_as_mai
         "the directory beside the shared Git directory is another repository"
     );
 
-    // Read from the linked checkout: the main checkout is not recoverable from
-    // this layout, and the unrelated repository must not be presented as it.
     let catalog = read_navigation(&fixture.linked).expect("a readable catalog");
     assert!(
         !catalog
@@ -467,8 +453,6 @@ fn a_separate_git_dir_linked_worktree_never_names_an_unrelated_repository_as_mai
         "the catalog explains why no main checkout is listed: {problem}"
     );
 
-    // Read from the main checkout: it knows its own working tree, and still does
-    // not adopt the neighbouring repository.
     let own = read_navigation(&fixture.main).expect("a readable catalog");
     assert!(own.worktrees().iter().any(|entry| entry.is_main()
         && entry.path() == fixture.main
@@ -484,7 +468,6 @@ fn a_separate_git_dir_linked_worktree_never_names_an_unrelated_repository_as_mai
             .any(|entry| entry.path() == fixture.other)
     );
 
-    // The Git directory itself is not a checkout either.
     assert!(
         !own.worktrees()
             .iter()
@@ -518,8 +501,6 @@ fn a_linked_worktree_replaced_by_another_repository_is_reported_not_offered() {
     let fixture = linear();
     let (_checkout, linked) = linked_worktree(&fixture, "review");
     std::fs::remove_dir_all(&linked).expect("remove the linked checkout");
-    // The path now holds an unrelated repository, while the main repository
-    // still records a worktree there.
     let mut options = git2::RepositoryInitOptions::new();
     options.initial_head("intruder");
     let intruder = git2::Repository::init_opts(&linked, &options).expect("a replacement repo");
@@ -584,7 +565,6 @@ fn the_catalog_names_the_default_branch_from_the_remote_head_else_main_or_master
         "with no remote HEAD, `main` is the default, whatever sorts first"
     );
 
-    // The remote says its default is `develop`: that wins over `main`.
     repository
         .reference("refs/heads/develop", root, false, "the default")
         .expect("develop");
@@ -737,8 +717,6 @@ fn hiding_a_branch_drops_only_the_commits_no_visible_tip_reaches() {
     );
 }
 
-/// A prefix hides every ref under it however many there are, and the saved
-/// form (names plus prefixes) round-trips without losing any of them.
 #[test]
 fn a_hidden_prefix_hides_more_refs_than_a_saved_list_could_name() {
     let fixture = linear();

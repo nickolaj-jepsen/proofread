@@ -1,5 +1,3 @@
-//! What starts the helper on a host and hands back its two ends.
-
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Cursor, Read, Write};
 use std::path::PathBuf;
@@ -12,26 +10,16 @@ use proofread_remote_protocol::build_id;
 
 use crate::Alias;
 
-/// How much of the connector's error output is kept to explain a failure.
 const STDERR_KEPT: usize = 8 * 1024;
 
-/// Starts the helper for a host: over ssh in the product, a process or a thread
-/// in tests.
 pub trait Connector: Send + Sync {
-    /// Start a helper for `alias` and return its input and output.
     fn connect(&self, alias: &Alias) -> Result<Channel, Problem>;
 
-    /// [`Self::connect`], telling `setup` when the host is set up first, as
-    /// when the helper is installed. A connector that never sets a host up
-    /// keeps this default.
     fn connect_reporting(&self, alias: &Alias, setup: &Setup<'_>) -> Result<Channel, Problem> {
         let _ = setup;
         self.connect(alias)
     }
 
-    /// Remove the installed helper `build` from `alias`, because its hello
-    /// named another build, so the next connect installs it afresh. Whether
-    /// it was removed; a connector that installs nothing keeps this default.
     fn discard(&self, alias: &Alias, build: &str) -> bool {
         let _ = (alias, build);
         false
@@ -47,31 +35,22 @@ where
     }
 }
 
-/// The two ends of a started helper, and the process that runs it, if any.
 pub struct Channel {
     pub(crate) output: Box<dyn Read + Send>,
     pub(crate) input: Box<dyn Write + Send>,
     pub(crate) process: Option<Child>,
     pub(crate) stderr: Option<ErrorOutput>,
-    /// The helper build started, which its hello must name; none for a
-    /// helper that is not a file, which greets as [`Hello::current`].
-    ///
-    /// [`Hello::current`]: proofread_remote_protocol::Hello::current
     pub(crate) build: Option<String>,
 }
 
-/// What a started process says on its error output, kept to explain a
-/// failure.
 pub(crate) struct ErrorOutput {
     text: Arc<Mutex<String>>,
-    /// Disconnected once the process's error output has ended.
     ended: mpsc::Receiver<()>,
 }
 
 impl ErrorOutput {
-    /// What was said, once the output ends or `grace` has passed: a process
-    /// that leaves its error output to a child (ssh's ControlPersist master)
-    /// never ends it.
+    /// A process that leaves its error output to a child (ssh's ControlPersist
+    /// master) never ends it.
     pub(crate) fn read_within(self, grace: Duration) -> String {
         self.ended.recv_timeout(grace).ok();
         self.text
@@ -82,7 +61,6 @@ impl ErrorOutput {
 }
 
 impl Channel {
-    /// A helper that reads `input` and answers on `output`.
     pub fn new(output: impl Read + Send + 'static, input: impl Write + Send + 'static) -> Self {
         Self {
             output: Box::new(output),
@@ -93,9 +71,6 @@ impl Channel {
         }
     }
 
-    /// A helper run by `command`, through its stdin and stdout. Its error
-    /// output is kept to explain a failure, and the process is stopped when
-    /// the connection ends.
     pub fn spawn(mut command: Command) -> Result<Self, Problem> {
         let program = command.get_program().to_string_lossy().into_owned();
         let mut child = command
@@ -136,7 +111,6 @@ impl Channel {
         })
     }
 
-    /// Stop the channel's process, if it runs in one, and reap it.
     fn stop(&mut self) {
         if let Some(mut child) = self.process.take() {
             child.kill().ok();
@@ -145,54 +119,24 @@ impl Channel {
     }
 }
 
-/// Told when a connect sets its host up before starting the helper, by
-/// installing it, so the app can say so while that runs.
 pub struct Setup<'a> {
     begin: &'a (dyn Fn() + Sync),
 }
 
 impl<'a> Setup<'a> {
-    /// Call `begin` when the host is being set up.
     pub fn new(begin: &'a (dyn Fn() + Sync)) -> Self {
         Self { begin }
     }
 
-    /// Tell no one.
     pub fn quiet() -> Setup<'static> {
         Setup { begin: &|| {} }
     }
 
-    /// The host is being set up: the connect will take longer than usual.
     pub fn begin(&self) {
         (self.begin)();
     }
 }
 
-/// Starts the helper with the system's `ssh`, non-interactively, installing it
-/// first when the host does not have this build.
-///
-/// Every ssh runs as `ssh -o BatchMode=yes -o ConnectTimeout=15
-/// -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -T -- <alias> <command>`:
-/// a host that does not answer is given up on after 15 seconds, and a link that
-/// goes quiet ends the connection within 45, so no read waits on a dead one.
-///
-/// The helper is installed as
-/// `${XDG_CACHE_HOME:-~/.cache}/proofread/remote/proofread-remote-<build id>`,
-/// the [`build_id`] of the local helper file:
-///
-/// 1. `sh -c '<start>' proofread-remote <build id>` checks `uname -sm`,
-///    deletes the folder's other `proofread-remote-*` files, and runs the
-///    helper when it is there; when it is not, it says so and exits.
-/// 2. `sh -c '<upload>' proofread-remote <build id> <size>` reads the helper
-///    on its input into a temporary file in that folder, checks its size and
-///    renames it into place, so no connect ever finds a partial helper.
-/// 3. The start command again.
-///
-/// The start command also deletes temporary uploads (`.proofread-remote-*`)
-/// more than a day old, which an upload cut short by a lost link leaves. A
-/// helper whose hello names another build than its file name says is removed by
-/// `sh -c '<discard>' proofread-remote <build id>` and installed afresh once.
-///
 /// The alias comes after `--`. Each command is fixed text, a script in single
 /// quotes holding no quote or backslash, then the build id and size, which
 /// hold only letters, digits and `.-`. So it reads the same under sh, bash, zsh
@@ -203,13 +147,9 @@ pub struct SshConnector {
     helper: PathBuf,
 }
 
-/// What the start command found.
 enum Started {
-    /// The helper runs, and its hello is on the channel.
     Helper(Channel),
-    /// This build is not installed.
     Missing,
-    /// The host's `uname -sm`, which this helper cannot run on.
     Unsupported(String),
 }
 
@@ -220,7 +160,6 @@ const SAID: &str = "proofread-install: ";
 const PLACE: &str = "case $XDG_CACHE_HOME in /*) c=$XDG_CACHE_HOME ;; *) c=$HOME/.cache ;; esac; \
      d=$c/proofread/remote; h=$d/proofread-remote-$1; mkdir -p \"$d\" || exit 1; ";
 
-/// Check the system, remove other builds, and run this one if it is there.
 const START: &str = "s=$(uname -sm); \
      if [ \"$s\" = \"Linux x86_64\" ]; then :; else echo \"proofread-install: unsupported $s\"; exit 0; fi; \
      PLACE\
@@ -230,7 +169,6 @@ const START: &str = "s=$(uname -sm); \
      if [ -f \"$h\" ] && [ -x \"$h\" ]; then exec \"$h\"; fi; \
      echo \"proofread-install: missing\"";
 
-/// Remove the installed helper `$1`, whose file is not the build its name says.
 const DISCARD: &str = "PLACE\
      if [ -f \"$h\" ]; then rm -f \"$h\"; fi; echo \"proofread-install: discarded\"";
 
@@ -242,21 +180,14 @@ const UPLOAD: &str = "PLACE\
      if [ \"$n\" -eq \"$2\" ]; then :; else echo \"proofread-install: $n of $2 bytes arrived\" >&2; exit 1; fi; \
      chmod 755 \"$t\" && mv -f \"$t\" \"$h\" && echo \"proofread-install: installed\"";
 
-/// The longest first line read from the start command: a hello is far
-/// shorter.
 const FIRST_LINE_MAX: u64 = 64 * 1024;
 
-/// The first protocol line, and the rest of the output after it.
 type FirstLine = (Vec<u8>, BufReader<Box<dyn Read + Send>>);
 
 /// How much output, in bytes and in lines, is skipped before the install
 /// marker or the hello: what a login shell's startup files print.
 const BANNER_MAX: (usize, usize) = (64 * 1024, 100);
 
-/// Read past a banner to the first line the start command says: the install
-/// marker or the helper's hello. Nothing at the end of the output gives an
-/// empty line, for the connection to explain from how ssh exited; more than
-/// [`BANNER_MAX`] of something else gives `None`.
 fn first_protocol_line(output: Box<dyn Read + Send>) -> std::io::Result<Option<FirstLine>> {
     let mut output = BufReader::new(output);
     let (mut bytes, mut lines) = (0, 0);
@@ -277,12 +208,9 @@ fn first_protocol_line(output: Box<dyn Read + Send>) -> std::io::Result<Option<F
     }
 }
 
-/// How long the start command has to print its first line.
 const START_DEADLINE: Duration = Duration::from_secs(30);
 
 impl SshConnector {
-    /// Install and run the helper file `helper` on the host through the `ssh`
-    /// program named.
     pub fn new(ssh: impl Into<OsString>, helper: impl Into<PathBuf>) -> Self {
         Self {
             ssh: ssh.into(),
@@ -290,10 +218,6 @@ impl SshConnector {
         }
     }
 
-    /// The program and helper this build uses: `ssh`, and `proofread-remote`
-    /// beside the running executable, unless the environment names others
-    /// through `PROOFREAD_SSH` and `PROOFREAD_REMOTE_HELPER` (the Nix wrapper
-    /// names the static helper it ships).
     pub fn from_environment() -> Self {
         let ssh = std::env::var_os("PROOFREAD_SSH")
             .filter(|ssh| !ssh.is_empty())
@@ -309,7 +233,6 @@ impl SshConnector {
         Self::new(ssh, helper)
     }
 
-    /// `ssh <options> -- <alias> sh -c '<script>' proofread-remote <words>`.
     fn command(&self, alias: &Alias, script: &str, words: &[&str]) -> Command {
         let script = script.replace("PLACE", PLACE);
         let mut line = format!("sh -c '{script}' proofread-remote");
@@ -326,7 +249,6 @@ impl SshConnector {
         command
     }
 
-    /// Run the start command: the helper, or why it did not run.
     fn start(&self, alias: &Alias, build: &str) -> Result<Started, Problem> {
         let mut channel = Channel::spawn(self.command(alias, START, &[build]))?;
         let output = std::mem::replace(&mut channel.output, Box::new(std::io::empty()));
@@ -371,7 +293,6 @@ impl SshConnector {
         Ok(Started::Helper(channel))
     }
 
-    /// Run the upload command with the helper's bytes as its input.
     fn upload(&self, alias: &Alias, build: &str, helper: &[u8]) -> Result<(), Problem> {
         let size = helper.len().to_string();
         let mut command = self.command(alias, UPLOAD, &[build, &size]);
@@ -484,8 +405,6 @@ const SSH_OPTIONS: [&str; 8] = [
     "ServerAliveCountMax=3",
 ];
 
-/// Whether `word` reads the same in every shell: one word, of letters,
-/// digits and `._/=-`.
 fn shell_neutral(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with('-')

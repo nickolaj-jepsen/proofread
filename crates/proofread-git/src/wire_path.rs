@@ -1,15 +1,11 @@
-//! The serialized form of a path, for `#[serde(with = "…")]`.
-//!
-//! A Unix path is bytes and need not be UTF-8, while serde's own form for a
-//! path refuses one that is not. A path that is UTF-8 is written as its text,
-//! and any other as its bytes, so every path survives the trip unchanged.
-
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+// A Unix path is bytes and need not be UTF-8, while serde's own form for a
+// path refuses one that is not.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Form<'a> {
@@ -33,21 +29,17 @@ impl<'a> Form<'a> {
     }
 }
 
-/// Write `path` as its text, or as its bytes when it is not UTF-8.
 pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     Form::of(path).serialize(serializer)
 }
 
-/// Read a path written by [`serialize`].
 pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
     Form::deserialize(deserializer).map(Form::into_path)
 }
 
-/// The same form for a path that may be absent.
 pub mod optional {
     use super::*;
 
-    /// Write `path`, or nothing.
     pub fn serialize<S: Serializer>(
         path: &Option<PathBuf>,
         serializer: S,
@@ -55,7 +47,6 @@ pub mod optional {
         path.as_deref().map(Form::of).serialize(serializer)
     }
 
-    /// Read a path written by [`serialize`].
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<PathBuf>, D::Error> {

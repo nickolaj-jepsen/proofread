@@ -1,10 +1,3 @@
-//! Following one file through the history the repository really holds.
-//!
-//! Every expectation is written from the fixture's own arrangement: which
-//! commit changed the file, which commit renamed it, and which commit merely
-//! created an unrelated file with the same name. The tests never restate the
-//! adapter's algorithm, and no test reads a developer's repository.
-
 mod support;
 
 use proofread_git::{
@@ -13,12 +6,10 @@ use proofread_git::{
 };
 use support::{Change, Fixture};
 
-/// The display path a comparison row would show, as the UI passes it back.
 fn follow(display: &str) -> FileHistoryPath {
     FileHistoryPath::from_display(display).expect("a display path")
 }
 
-/// The full commit ids of a page, newest first.
 fn page_oids(page: &proofread_git::FileHistoryPage) -> Vec<String> {
     page.entries()
         .iter()
@@ -26,7 +17,6 @@ fn page_oids(page: &proofread_git::FileHistoryPage) -> Vec<String> {
         .collect()
 }
 
-/// A repository whose two files have interleaved, independent histories.
 fn interleaved() -> (Fixture, git2::Oid, git2::Oid, git2::Oid) {
     let fixture = Fixture::empty();
     let notes = fixture.commit("Add notes", &[Change::Text("notes.txt", "alpha\n")]);
@@ -174,8 +164,6 @@ fn a_rename_is_followed_backwards_and_shown_as_a_path_transition() {
         "only a real detected rename carries a previous name"
     );
 
-    // The old name reaches the history it had, including the commit that
-    // renamed it away; the newer name's commits belong to the name it has now.
     let from_old_name = read_file_history(
         fixture.path(),
         &follow("docs/readme.md"),
@@ -231,8 +219,7 @@ fn an_undetected_rename_is_an_addition_and_a_deletion_not_a_joined_history() {
         &[Change::OwnedText("old.txt", "a".repeat(400))],
     );
     // No shared bytes beyond the line ending, so the bounded similarity pass
-    // cannot call this a rename. The adapter must report what Git reports: one
-    // deletion and one addition, not one file with a joined history.
+    // cannot call this a rename.
     let swapped = fixture.commit(
         "Swap the file",
         &[
@@ -558,8 +545,6 @@ fn an_unreadable_parent_tree_ends_the_lineage_without_inventing_matches() {
     fixture.commit("Edit the log", &[Change::Text("log.txt", "two\n")]);
     // The commits stay readable, so the walk still visits them; only the older
     // tree is gone, which is what an incomplete local object store looks like.
-    // The adapter cannot say what the file was called before the edit, so it
-    // answers with no matches instead of claiming history it cannot read.
     fixture.remove_loose_object(
         fixture
             .repository()

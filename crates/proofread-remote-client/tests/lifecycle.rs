@@ -1,6 +1,3 @@
-//! A connection's life: a helper that will not start, says why, answers out of
-//! order, dies mid-answer or hangs, through fake connectors.
-
 use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 use std::process::Command;
@@ -21,12 +18,10 @@ fn problem(error: std::io::Error) -> proofread_git::Problem {
     proofread_git::Problem::new(error.to_string())
 }
 
-/// Deadlines long enough that nothing below finishes because of them.
 fn patient() -> Deadlines {
     Deadlines::new(Duration::from_secs(60), Duration::from_secs(60))
 }
 
-/// A connector that runs `script` under `sh`, as ssh runs the helper.
 fn script(script: impl Into<String>) -> Arc<dyn Connector> {
     let script = script.into();
     Arc::new(move |_: &Alias| {
@@ -36,13 +31,10 @@ fn script(script: impl Into<String>) -> Arc<dyn Connector> {
     })
 }
 
-/// The hello this build sends, as a line a script can print.
 fn hello_line() -> String {
     serde_json::to_string(&Hello::current()).expect("a hello")
 }
 
-/// A helper on a thread: it greets with `hello`, reads the app's, then hands
-/// the request lines and its output to `serve`.
 fn on_thread(
     hello: Hello,
     serve: impl Fn(&mut dyn Iterator<Item = RequestFrame>, &mut std::io::PipeWriter)
@@ -214,7 +206,6 @@ fn every_call_in_flight_returns_within_a_second_when_the_helper_dies_mid_answer(
     );
 }
 
-/// The process id a script wrote to `file`.
 fn written_pid(file: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -263,7 +254,6 @@ fn a_failing_host_reports_its_problem_instead_of_no_remotes() {
 
 #[test]
 fn answers_in_another_order_reach_the_caller_that_asked() {
-    // The helper waits for both requests, then answers the second first.
     let connector = on_thread(Hello::current(), |requests, output| {
         let first = requests.next().expect("a first request");
         let second = requests.next().expect("a second request");
@@ -292,7 +282,6 @@ fn answers_in_another_order_reach_the_caller_that_asked() {
 #[test]
 fn concurrent_callers_share_one_connection_and_each_gets_its_own_answer() {
     let connector = on_thread(Hello::current(), |requests, output| {
-        // Answer each as it comes, from the back of a small batch.
         let mut batch = Vec::new();
         for frame in requests {
             batch.push(frame);
@@ -405,13 +394,10 @@ fn a_host_that_hangs_while_connecting_does_not_hold_up_another() {
     );
 }
 
-/// The connection to a host drops between reads: the next read starts a new
-/// one by itself.
 #[test]
 fn a_read_after_the_connection_dropped_starts_a_new_one() {
     let connects = Arc::new(Mutex::new(0));
     let counted = Arc::clone(&connects);
-    // The first helper answers one request and exits; the next ones answer all.
     let connector: Arc<dyn Connector> = Arc::new(move |_: &Alias| {
         let mut count = counted.lock().expect("count");
         *count += 1;

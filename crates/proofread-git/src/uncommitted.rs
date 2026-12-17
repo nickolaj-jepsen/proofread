@@ -1,29 +1,3 @@
-//! What a checkout holds that no commit does: its staged and unstaged changes.
-//!
-//! Two comparisons describe it, as `git status` does. The *staged* one is
-//! `HEAD`'s tree against the index, and the *unstaged* one is the index against
-//! the files on disk, untracked files included and ignored ones not. A file
-//! changed in both is in both, with different sides.
-//!
-//! Everything here is a read. The index is never refreshed or written, no
-//! object is stored for a file on disk, and no file is touched.
-//!
-//! # Files on disk have no object
-//!
-//! An unstaged side is read from disk, under the same bounds and descriptions
-//! as a blob. Its text is what Git would store, not the raw bytes: a checkout
-//! that converts line endings would otherwise show every line of a file as
-//! changed. libgit2 applies that conversion when it makes a patch and offers no
-//! other way to ask for it, so the text is put together from a patch whose
-//! context is the whole file.
-//!
-//! # A fingerprint instead of a revision
-//!
-//! Files on disk have no revision to pin. [`UncommittedChanges::fingerprint`]
-//! stands in for one: it is made from each change's paths, modes and index
-//! entries, and from the size and modification time of each file on disk, so it
-//! moves when the changes do and costs no read of their content.
-
 use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -41,16 +15,12 @@ use crate::commit::{
 use crate::open::{open_repository, short};
 use crate::problem::Problem;
 
-/// Which of a checkout's two sets of uncommitted changes is meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UncommittedSide {
-    /// `HEAD` against the index: what the next commit would hold.
     Staged,
-    /// The index against the files on disk, untracked files included.
     Unstaged,
 }
 
-/// How much one checkout has that is not committed, and what it stands on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncommittedChanges {
     staged: usize,
@@ -61,29 +31,22 @@ pub struct UncommittedChanges {
 }
 
 impl UncommittedChanges {
-    /// How many files are staged.
     pub fn staged(&self) -> usize {
         self.staged
     }
 
-    /// How many files on disk differ from the index, untracked ones included
-    /// and those in conflict not.
     pub fn unstaged(&self) -> usize {
         self.unstaged
     }
 
-    /// How many files a merge left in conflict.
     pub fn conflicted(&self) -> usize {
         self.conflicted
     }
 
-    /// Whether everything in the checkout is committed.
     pub fn is_empty(&self) -> bool {
         self.staged + self.unstaged + self.conflicted == 0
     }
 
-    /// How many files `side`'s comparison holds. A file in conflict is read on
-    /// disk, so it is with the unstaged ones.
     pub fn files(&self, side: UncommittedSide) -> usize {
         match side {
             UncommittedSide::Staged => self.staged,
@@ -91,19 +54,15 @@ impl UncommittedChanges {
         }
     }
 
-    /// The full id of the commit the checkout stands on, absent while its
-    /// `HEAD` is unborn.
     pub fn head(&self) -> Option<&str> {
         self.head.as_deref()
     }
 
-    /// An opaque value that differs once the changes do.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
 }
 
-/// One side of a checkout's uncommitted changes, as a comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncommittedReview {
     changes: UncommittedChanges,
@@ -111,20 +70,15 @@ pub struct UncommittedReview {
 }
 
 impl UncommittedReview {
-    /// What the checkout held when the comparison was read.
     pub fn changes(&self) -> &UncommittedChanges {
         &self.changes
     }
 
-    /// The comparison itself.
     pub fn comparison(&self) -> &Comparison {
         &self.comparison
     }
 }
 
-/// The identity of the uncommitted changes of the checkout at `path`, whatever
-/// they are now. The comparisons read from them have identities of their own,
-/// because what they hold changes.
 pub fn uncommitted_id(path: &Path) -> ComparisonId {
     ComparisonId::new(format!(
         "git/uncommitted/{}",
@@ -132,8 +86,6 @@ pub fn uncommitted_id(path: &Path) -> ComparisonId {
     ))
 }
 
-/// Count what the checkout at `path` has not committed. A bare repository has
-/// no files, so it has nothing uncommitted.
 pub fn read_uncommitted(path: impl AsRef<Path>) -> Result<UncommittedChanges, Problem> {
     let repository = open_repository(path.as_ref())?;
     let Some(checkout) = Checkout::read(&repository)? else {
@@ -148,7 +100,6 @@ pub fn read_uncommitted(path: impl AsRef<Path>) -> Result<UncommittedChanges, Pr
     Ok(checkout.changes())
 }
 
-/// Read one side of what the checkout at `path` has not committed.
 pub fn read_uncommitted_side(
     path: impl AsRef<Path>,
     side: UncommittedSide,
@@ -210,8 +161,6 @@ pub(crate) struct Checkout<'repo> {
 }
 
 impl<'repo> Checkout<'repo> {
-    /// Read the checkout `repository` was opened from, or `None` when it is
-    /// bare.
     pub(crate) fn read(repository: &'repo git2::Repository) -> Result<Option<Self>, Problem> {
         let Some(workdir) = repository.workdir().map(Path::to_path_buf) else {
             return Ok(None);
@@ -270,12 +219,10 @@ impl<'repo> Checkout<'repo> {
         }))
     }
 
-    /// The directory the checkout's files are in.
     pub(crate) fn workdir(&self) -> &Path {
         &self.workdir
     }
 
-    /// Every path whose file on disk is not what the index holds, once each.
     pub(crate) fn unstaged_paths(&self) -> BTreeSet<PathBuf> {
         self.unstaged
             .deltas()
@@ -322,7 +269,6 @@ impl<'repo> Checkout<'repo> {
         }
     }
 
-    /// Every file that differs between the index and the disk, with both sides.
     fn unstaged_files(&self) -> Result<Vec<ChangedFile>, Problem> {
         let mut seen = BTreeSet::new();
         let mut files = Vec::new();
@@ -380,8 +326,6 @@ impl<'repo> Checkout<'repo> {
         Ok(files)
     }
 
-    /// The checkout's own side of a file in conflict, which is what its file on
-    /// disk, markers and all, is read against.
     fn ours(&self, path: &Path, shown: &str) -> FileSide {
         // Stage 2 is "ours" in Git's index.
         match self.index.get_path(path, 2) {
@@ -394,7 +338,6 @@ impl<'repo> Checkout<'repo> {
         }
     }
 
-    /// The content of the file on disk behind the unstaged change `at`.
     fn disk_content(
         &self,
         at: usize,
@@ -404,7 +347,6 @@ impl<'repo> Checkout<'repo> {
     ) -> Content {
         let full = self.workdir.join(path);
         if found.is_dir() {
-            // A submodule, or another repository inside this one.
             return submodule_content();
         }
         if found.is_symlink() {
@@ -429,9 +371,10 @@ impl<'repo> Checkout<'repo> {
         }
     }
 
-    /// The text Git would store for the unstaged change `at`, from a patch that
-    /// holds the whole file, or `None` when there is no such patch: the file is
-    /// binary, in conflict, or could not be read.
+    /// The text Git would store, not the raw bytes: a checkout that converts
+    /// line endings would otherwise show every line of a file as changed.
+    /// libgit2 applies that conversion when it makes a patch and offers no
+    /// other way to ask for it.
     fn stored_text(&self, at: usize, original: &FileSide) -> Option<Vec<u8>> {
         let patch = git2::Patch::from_diff(&self.unstaged, at).ok()??;
         let delta = patch.delta();
@@ -458,8 +401,6 @@ impl<'repo> Checkout<'repo> {
     }
 }
 
-/// Whether a delta of the staged diff is a staged change. A file in conflict is
-/// not staged: it has no one entry in the index.
 fn is_staged(delta: &git2::DiffDelta<'_>) -> bool {
     is_change(delta) && delta.status() != git2::Delta::Conflicted
 }
@@ -475,7 +416,6 @@ fn delta_path<'a>(delta: &git2::DiffDelta<'a>) -> Option<&'a Path> {
     delta.new_file().path().or_else(|| delta.old_file().path())
 }
 
-/// Git's own hash of `bytes` as a blob, made in memory: nothing is stored.
 fn hash(bytes: &[u8]) -> String {
     git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
         .expect("hashing bytes in memory cannot fail")

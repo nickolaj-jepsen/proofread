@@ -1,5 +1,3 @@
-//! A helper reached through a connector: on a thread, and over real ssh.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +7,6 @@ use common::built_helper;
 use proofread_git::RepositoryOpen;
 use proofread_remote_client::{Alias, Channel, Connector, RemoteHosts, SshConnector};
 
-/// A repository with `subjects` committed in order, oldest first.
 fn repository(dir: &Path, subjects: &[&str]) -> PathBuf {
     let path = dir.join("repo");
     let repository = git2::Repository::init(&path).expect("a new repository");
@@ -31,7 +28,6 @@ fn repository(dir: &Path, subjects: &[&str]) -> PathBuf {
     path
 }
 
-/// `proofread_remote::serve` on a thread, through two pipes.
 fn in_process() -> Arc<dyn Connector> {
     Arc::new(|_: &Alias| {
         let (helper_input, app_output) = std::io::pipe().map_err(problem)?;
@@ -71,8 +67,6 @@ fn a_helper_on_a_thread_opens_the_repository_and_reads_its_history() {
     );
 }
 
-/// A helper that answers every history read with a page claiming `usize::MAX`
-/// commits in all.
 fn boasting() -> Arc<dyn Connector> {
     use proofread_remote_protocol::{
         Answer, AnswerFrame, Hello, RequestFrame, read_frame, write_frame,
@@ -109,7 +103,6 @@ fn a_host_cannot_size_a_list_with_a_made_up_total() {
     assert!(page.total() <= 10_000_000, "{}", page.total());
 }
 
-/// A helper that answers every request with `answer`, as the JSON it sends.
 fn answering(answer: serde_json::Value) -> Arc<dyn Connector> {
     use proofread_remote_protocol::{Hello, RequestFrame, read_frame, write_frame};
     use std::io::Write;
@@ -147,7 +140,6 @@ fn a_hostile_open_answer_is_unusable_and_its_text_is_bounded() {
         let hosts = RemoteHosts::new(answering(
             serde_json::json!({ "Open": { "Ready": hostile } }),
         ));
-        // As the app names it for this machine.
         let opened = hosts.open(&alias, Path::new("/srv/repo")).on_host("test");
         assert!(
             matches!(opened, RepositoryOpen::Unusable { ref path, .. } if path.as_os_str().len() < 4096),
@@ -195,7 +187,7 @@ fn real_ssh_opens_the_repository_and_reads_one_history_page() {
     }));
     drop(hosts);
     // The connector installed the helper into this machine's own cache (it is
-    // `localhost`); only that folder is removed (U12).
+    // `localhost`); only that folder is removed.
     let home = std::env::var_os("HOME").expect("a home");
     std::fs::remove_dir_all(Path::new(&home).join(".cache/proofread/remote")).ok();
     let read = read.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -229,7 +221,6 @@ fn branched(dir: &Path) -> (PathBuf, String, String, String) {
         "refs/heads/main",
     );
     let side = commit("Side", git2::Oid::from_str(&first).ok(), "refs/heads/side");
-    // `HEAD` names the main line, as an opened checkout does.
     repository
         .set_head("refs/heads/main")
         .expect("the main line is checked out");
@@ -254,7 +245,6 @@ fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
     let opened = hosts.open(&alias, &path);
     assert!(matches!(opened, RepositoryOpen::Ready(_)), "{opened:?}");
 
-    // The visible graph holds every tip until one is hidden.
     let visible = hosts
         .read_history_scoped(
             &alias,
@@ -278,7 +268,6 @@ fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
         "the refs are read whatever is hidden"
     );
 
-    // A hidden ref's own commits leave the walk; its label stays in the refs.
     let hidden = HiddenRefs::from_parts(["refs/heads/side".to_owned()], []);
     let page = hosts
         .read_history_scoped(
@@ -297,7 +286,6 @@ fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
             .any(|tip| tip.name() == "refs/heads/side")
     );
 
-    // An inspected ref walks it, and paging carries the scope on.
     let side_page = hosts
         .read_history_scoped(&alias, &path, HistoryScope::Ref("refs/heads/side"), None, 1)
         .expect("the side branch's first page");
@@ -316,7 +304,6 @@ fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
     assert_eq!(subjects_of(&next), ["First"]);
     assert!(!next.has_more());
 
-    // The older call still reads the visible graph with nothing hidden.
     let old = hosts
         .read_history_at(&alias, &path, None, None, 50)
         .expect("the default history");
@@ -444,7 +431,6 @@ fn holding_helper(
     })
 }
 
-/// `count` branch tips, as a history page states them.
 fn tips(count: usize) -> Vec<proofread_git::RefTip> {
     (0..count)
         .map(|index| {

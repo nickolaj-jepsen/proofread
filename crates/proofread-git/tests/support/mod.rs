@@ -1,10 +1,5 @@
-//! Temporary real repositories for the adapter's tests.
-//!
-//! Every fixture is a fresh repository under a unique temporary directory: the
-//! adapter's tests never read or write a developer's own repositories.
-//!
-//! Each integration test is its own crate, so a test that arranges a fixture
-//! with only some of these helpers must not be reported as dead code.
+// Each integration test is its own crate, so a test that arranges a fixture
+// with only some of these helpers must not be reported as dead code.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -12,10 +7,6 @@ use std::path::{Path, PathBuf};
 use git2::{Oid, Repository, Signature, Time};
 use tempfile::TempDir;
 
-/// Who authored every fixture commit, and when.
-///
-/// A fixed identity and timestamp make the expected metadata an independent
-/// literal instead of a value recomputed the way the adapter reads it.
 pub const AUTHOR: &str = "Ada Lovelace";
 pub const AUTHOR_MAIL: &str = "ada@example.com";
 /// 2024-03-04 09:12:00Z.
@@ -23,33 +14,22 @@ pub const AUTHORED_SECONDS: i64 = 1_709_543_520;
 pub const AUTHORED_OFFSET_MINUTES: i32 = 60;
 pub const AUTHORED_AT: &str = "2024-03-04 10:12";
 
-/// One change a fixture commit makes.
 pub enum Change {
-    /// Write a text file with this content.
     Text(&'static str, &'static str),
-    /// Write a file with these bytes.
     Bytes(&'static str, &'static [u8]),
-    /// Write a text file whose content is built by the test.
     OwnedText(&'static str, String),
-    /// Delete a file.
     Delete(&'static str),
-    /// Mark a working file executable, so its staged entry carries mode 100755.
     Executable(&'static str),
-    /// Write a file whose path is raw bytes, which Git allows and UTF-8 text
-    /// cannot always spell.
     RawPath(&'static [u8], &'static [u8]),
-    /// Delete a file whose path is raw bytes.
     DeleteRawPath(&'static [u8]),
 }
 
-/// A temporary repository on disk.
 pub struct Fixture {
     dir: TempDir,
     repository: Repository,
 }
 
 impl Fixture {
-    /// Create an empty repository whose `HEAD` is the unborn `main` branch.
     pub fn empty() -> Self {
         let dir = TempDir::new().expect("a temporary directory");
         let mut options = git2::RepositoryInitOptions::new();
@@ -58,25 +38,18 @@ impl Fixture {
         Self { dir, repository }
     }
 
-    /// The directory holding the repository and its working tree.
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
 
-    /// The repository handle, for arranging fixture state.
     pub fn repository(&self) -> &Repository {
         &self.repository
     }
 
-    /// Write and stage `changes`, then commit them on `HEAD`.
     pub fn commit(&self, message: &str, changes: &[Change]) -> Oid {
         self.commit_on("HEAD", message, changes)
     }
 
-    /// Write and stage `changes`, then commit them on `reference`.
-    ///
-    /// Arranging divergent history needs a commit that is not on `HEAD`, for
-    /// example a local branch's own commit or a cached remote-tracking ref.
     pub fn commit_on(&self, reference: &str, message: &str, changes: &[Change]) -> Oid {
         for change in changes {
             match change {
@@ -105,9 +78,6 @@ impl Fixture {
         };
         let tree = self.repository.find_tree(tree_id).expect("a fixture tree");
         let signature = self.signature();
-        // The parent is whatever the named reference resolves to now. A
-        // reference that is unborn (a fresh `HEAD`, or a branch created a
-        // moment ago) makes this commit a root; anything else commits on top.
         let existing = self
             .repository
             .find_reference(reference)
@@ -132,11 +102,6 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Commit a merge of two commits whose trees are already in the store.
-    ///
-    /// The merge commit's tree is the first parent's, so the fixture proves the
-    /// adapter compares a merge against the parent it names rather than against
-    /// whichever side happens to differ.
     pub fn merge(&self, first: Oid, second: Oid, message: &str) -> Oid {
         self.merge_on("HEAD", first, second, message)
     }
@@ -160,11 +125,6 @@ impl Fixture {
             .expect("a merge commit")
     }
 
-    /// A tree built from these files, without touching the index or the
-    /// working tree.
-    ///
-    /// It lets a fixture arrange a second branch, or a resolution both sides
-    /// lack, while the checkout stays where it is.
     pub fn tree(&self, files: &[(&str, &str)]) -> Oid {
         let mut builder = self
             .repository
@@ -182,10 +142,6 @@ impl Fixture {
         builder.write().expect("a fixture tree")
     }
 
-    /// Commit `tree` with explicit parents, updating `ref` when one is named.
-    ///
-    /// `None` leaves every ref alone, which is how a fixture makes a commit
-    /// reachable only as another commit's parent.
     pub fn commit_tree(
         &self,
         message: &str,
@@ -212,11 +168,6 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Remove one loose object, so a read that needs it fails.
-    ///
-    /// The fixture writes loose objects only, and this is a temporary
-    /// repository: removing one models a local object store that is incomplete,
-    /// which no application read can repair.
     pub fn remove_loose_object(&self, oid: Oid) {
         let id = oid.to_string();
         let path = self
@@ -229,12 +180,10 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("remove the loose object {}: {error}", path.display()));
     }
 
-    /// The commit `HEAD` currently names, or `None` while it is unborn.
     pub fn head_oid(&self) -> Option<Oid> {
         self.repository.head().ok().and_then(|head| head.target())
     }
 
-    /// The bytes of every file in the working tree, keyed by relative path.
     pub fn worktree_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut files = Vec::new();
         collect(self.path(), self.path(), &mut files);
@@ -242,7 +191,6 @@ impl Fixture {
         files
     }
 
-    /// Every ref's name and target, as durable repository state.
     pub fn refs(&self) -> Vec<(String, Oid)> {
         let mut refs: Vec<(String, Oid)> = self
             .repository
@@ -260,12 +208,10 @@ impl Fixture {
         refs
     }
 
-    /// The raw index file, or `None` before anything was staged.
     pub fn index_bytes(&self) -> Option<Vec<u8>> {
         std::fs::read(self.repository.path().join("index")).ok()
     }
 
-    /// Whether the empty-tree object exists in this repository's object store.
     pub fn has_empty_tree_object(&self) -> bool {
         let empty_tree =
             Oid::from_str("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("a tree id");
@@ -284,7 +230,6 @@ impl Fixture {
         .expect("a fixture signature")
     }
 
-    /// Write one file whose path is raw bytes.
     fn write_raw(&self, path: &[u8], bytes: &[u8]) {
         use std::os::unix::ffi::OsStringExt as _;
 
@@ -296,7 +241,6 @@ impl Fixture {
         std::fs::write(full, bytes).expect("write a raw-path fixture file");
     }
 
-    /// Delete one file whose path is raw bytes.
     fn remove_raw(&self, path: &[u8]) {
         use std::os::unix::ffi::OsStringExt as _;
 
@@ -304,7 +248,6 @@ impl Fixture {
         std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
     }
 
-    /// Mark `path` executable in the working tree; staging records the mode.
     fn make_executable(&self, path: &str) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -321,7 +264,6 @@ impl Fixture {
         std::fs::write(full, bytes).expect("write a fixture file");
     }
 
-    /// Stage every working file, including deletions.
     fn stage_all(&self) {
         let mut index = self.repository.index().expect("a fixture index");
         index

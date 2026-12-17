@@ -12,7 +12,6 @@ license.workspace = true
 # compiled in, so the adapter cannot fetch even by accident.
 git2 = { workspace = true }
 proofread-comparison = { path = "../proofread-comparison" }
-# The serialized form of the reads, for a helper that runs them on another host.
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

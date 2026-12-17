@@ -1,5 +1,3 @@
-//! What a checkout holds that no commit does, read without changing it.
-
 mod support;
 
 use proofread_comparison::{ChangedFile, FileStatus};
@@ -177,8 +175,6 @@ fn a_mode_change_alone_leaves_the_content_unchanged() {
     assert_eq!(mode(files[0].modified()).as_deref(), Some("100755"));
 }
 
-/// The index holds `\n` and the disk `\r\n`: only the line that was edited is
-/// different.
 #[test]
 fn a_converted_line_ending_is_not_a_change() {
     let fixture = Fixture::empty();
@@ -299,7 +295,6 @@ fn a_bare_repository_has_nothing_uncommitted() {
     );
 }
 
-/// Keeping the files for a review.
 mod snapshots {
     use super::*;
     use proofread_git::{
@@ -335,7 +330,6 @@ mod snapshots {
             "refs/heads/{}",
             request.head().name()
         )));
-        // The review reads the same after the files moved on.
         write(&fixture, "a.txt", "four\n");
         let review = read_branch_comparison(fixture.path(), &request).expect("the review");
         let files = review.comparison().files();
@@ -398,7 +392,6 @@ mod snapshots {
         let check =
             || check_uncommitted(fixture.path(), request.base(), request.head()).expect("a look");
         assert!(!check().moved());
-        // Written again with the same content, and staged: nothing to read.
         write(&fixture, "a.txt", "three\n");
         stage(&fixture, "a.txt");
         assert!(!check().moved());
@@ -430,7 +423,6 @@ mod snapshots {
             check_uncommitted(fixture.path(), request.base(), request.head()).expect("a look");
         assert_eq!(tips.head(), &TipMove::Gone);
         assert!(snapshot_uncommitted(fixture.path()).is_err());
-        // What was reviewed can still be read.
         read_branch_comparison(fixture.path(), &request).expect("the review");
     }
 

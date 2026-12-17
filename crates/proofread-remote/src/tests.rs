@@ -11,7 +11,6 @@ use tempfile::TempDir;
 
 use super::*;
 
-/// A repository whose one commit adds `files`, and that commit's id.
 fn repository(files: &[(String, String)]) -> (TempDir, PathBuf, String) {
     let dir = TempDir::new().expect("a temporary repository");
     let path = dir.path().to_path_buf();
@@ -44,7 +43,6 @@ fn line(message: &impl serde::Serialize) -> Vec<u8> {
     encode_frame(message).expect("within the frame bound")
 }
 
-/// Serve `lines` after the hello, and the answers by id once the input ends.
 fn exchange(lines: &[Vec<u8>]) -> (HashMap<RequestId, Answer>, io::Result<()>) {
     let mut input = line(&Hello::current());
     for request in lines {
@@ -70,22 +68,18 @@ fn hostile_requests_are_refused_or_answered_with_a_problem_one_by_one() {
     let (_dir, path, oid) = repository(&[("notes.txt".to_owned(), "notes\n".to_owned())]);
     let path = path.to_string_lossy();
     let lines = [
-        // A read this helper does not know.
         json!({"id": 1, "request": {"Format": {"path": "/"}}}),
         // A file history path whose text is not its own display form.
         json!({"id": 2, "request": {"ReadFileHistory": {
             "path": path, "file": "a\\9", "after": null, "limit": 5}}}),
-        // A limit no history could fill, on a real repository.
         json!({"id": 3, "request": {"ReadHistoryAt": {
             "path": path, "target": null, "after": null, "limit": usize::MAX}}}),
         // A relative path and a path that is not UTF-8.
         json!({"id": 4, "request": {"ReadNavigation": {"path": "relative/repo"}}}),
         json!({"id": 5, "request": {"ReadNavigation": {"path": [47, 255, 0, 47]}}}),
-        // A commit id that is not one, and a ref that names nothing.
         json!({"id": 6, "request": {"ReadCommitBased": {
             "path": path, "oid": "$(rm -rf /)", "base": "FirstParent"}}}),
         json!({"id": 7, "request": {"PinRevision": {"path": path, "revision": "--all"}}}),
-        // A well-formed request beside them is still answered.
         json!({"id": 8, "request": {"DescribeCommit": {"path": path, "oid": oid}}}),
     ]
     .map(|request| {
@@ -135,7 +129,6 @@ fn hostile_requests_are_refused_or_answered_with_a_problem_one_by_one() {
         answers[&8]
     );
 
-    // A line with no id cannot be answered: the connection ends, and says why.
     let (answers, served) = exchange(&[b"not a request\n".to_vec()]);
     assert!(answers.is_empty());
     assert!(
@@ -285,7 +278,6 @@ fn a_side_past_the_budget_is_read_by_itself_and_an_unknown_file_is_a_problem() {
         ("a.txt".to_owned(), "a\n".to_owned()),
         ("b.txt".to_owned(), "b\n".to_owned()),
     ]);
-    // One side fits the budget; the other is left to be read when opened.
     let mut input = line(&Hello::current());
     let review = SideReview::Commit {
         oid: oid.clone(),
@@ -468,7 +460,6 @@ impl Branched {
         }
     }
 
-    /// The subjects of one history answer, newest first.
     fn subjects(
         &self,
         id: RequestId,
@@ -517,7 +508,6 @@ impl Branched {
     }
 }
 
-/// A request and the answer it was given, as a JSON line each.
 fn ask(id: RequestId, request: serde_json::Value) -> Answer {
     let mut line = serde_json::to_vec(&json!({"id": id, "request": request})).expect("serializes");
     line.push(b'\n');
@@ -540,7 +530,6 @@ fn a_history_read_walks_the_ref_it_names_and_nothing_else() {
         repository.subjects(2, Some("refs/heads/main"), (&[], &[])),
         ["Second", "First"]
     );
-    // The visible graph is every tip: an inspected ref is never the default.
     let visible = repository.subjects(3, None, (&[], &[]));
     assert_eq!(visible.len(), 4, "{visible:?}");
     assert!(visible.contains(&"Remote".to_owned()), "{visible:?}");
@@ -618,7 +607,6 @@ fn new_since_counts_what_the_tip_gained_and_calls_a_rewrite_a_rewrite() {
         panic!("a count");
     };
     assert_eq!((same.count(), same.rewritten()), (0, false));
-    // The side commit is not behind the main line: history was rewritten.
     let Answer::NewSince(Ok(rebased)) = ask_since(3, &repository.side, &repository.second) else {
         panic!("a count");
     };
@@ -677,8 +665,6 @@ fn a_commit_holding_names_the_branches_that_hold_the_commit() {
         "a commit this repository does not have is a problem"
     );
 
-    // Each named branch is a graph walk: a list past the bound is refused
-    // rather than walked.
     let many: Vec<proofread_git::RefTip> = (0..=MAX_HOLDING_BRANCHES)
         .map(|index| {
             serde_json::from_value(json!({

@@ -1,8 +1,3 @@
-//! The adapter against temporary real repositories.
-//!
-//! Expected values are literals written from the fixture's own content, not
-//! recomputed the way the adapter reads them.
-
 mod support;
 
 use proofread_comparison::{ComparisonId, Content, FileStatus, SnapshotId};
@@ -12,7 +7,6 @@ use proofread_git::{
 };
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
-/// A fixture repository with three linear commits on `main`.
 fn linear() -> Fixture {
     let fixture = Fixture::empty();
     fixture.commit(
@@ -85,16 +79,9 @@ fn an_unborn_repository_opens_and_says_it_has_no_commits_yet() {
     }
 }
 
-/// An unborn `HEAD` is a fact about `HEAD`, not about configuration.
-///
-/// The repository here has commits on another branch, so Git's own
-/// "empty repository" answer is false; `HEAD` still points at a branch that does
-/// not exist, which is exactly an unborn checkout. The checkout being unborn
-/// says nothing about the object store: `main` still names three commits.
 #[test]
 fn an_unborn_head_is_unborn_even_when_the_repository_holds_other_refs() {
     let fixture = linear();
-    // A cached remote-tracking ref too, so this covers both kinds of tip.
     let head = fixture
         .repository()
         .head()
@@ -124,8 +111,6 @@ fn an_unborn_head_is_unborn_even_when_the_repository_holds_other_refs() {
     let head_before = std::fs::read(fixture.repository().path().join("HEAD")).expect("HEAD bytes");
     let page = read_history(fixture.path(), None, 10)
         .expect("an orphaned checkout still has the history its other refs reach");
-    // The checkout is unborn, but the repository is not empty: `main` and the
-    // cached remote-tracking ref name commits, and the graph must show them.
     assert_eq!(
         page.entries().len(),
         3,
@@ -183,24 +168,18 @@ fn history_is_read_newest_first_and_one_page_at_a_time() {
     assert_eq!(first.entries()[0].authored_at(), AUTHORED_AT);
     assert_eq!(first.entries()[0].short_oid().len(), 7);
 
-    // The next page resumes below the last commit of the first page, so no row
-    // is repeated and none is skipped.
     let cursor = first.entries()[1].oid().to_owned();
     let second = read_history(fixture.path(), Some(&cursor), 2).expect("the second page");
     assert_eq!(second.entries().len(), 1);
     assert_eq!(second.entries()[0].subject(), "Open the workspace");
     assert!(!second.has_more());
 
-    // Every page counts the whole history, the commits above and below it
-    // included, so a list can be as long as the history before it is read.
     assert_eq!(first.total(), 3);
     assert_eq!(second.total(), 3);
     let one = read_history(fixture.path(), None, 1).expect("a one-commit page");
     assert_eq!(one.total(), 3);
     assert!(one.has_more());
 
-    // Every row's comparison identity is derived from the commit id, so it
-    // survives re-reading the history.
     let again = read_history(fixture.path(), None, 2).expect("the first page again");
     assert_eq!(
         again.entries()[0].comparison_id().as_str(),
@@ -311,7 +290,6 @@ fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
             })
     };
 
-    // A modified text file carries both real sides.
     let app = file("app.txt");
     assert_eq!(app.status(), FileStatus::Modified);
     assert_eq!(
@@ -331,7 +309,6 @@ fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
         Some("alpha\nBETA\n")
     );
 
-    // An added file has no original side, a deleted file no modified side.
     let added = file("src/view.rs");
     assert_eq!(added.status(), FileStatus::Added);
     assert!(added.original().is_missing());
@@ -339,8 +316,6 @@ fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
     assert_eq!(deleted.status(), FileStatus::Deleted);
     assert!(deleted.modified().is_missing());
 
-    // A binary file is a real change that no text tool may present as empty:
-    // both sides carry their exact bytes as bounded opaque artifacts.
     let binary = file("image.bin");
     assert_eq!(binary.status(), FileStatus::Modified);
     // The fixture wrote 7 bytes to the parent and 6 to the commit.
@@ -372,8 +347,6 @@ fn a_merge_is_compared_with_its_explicitly_identified_first_parent() {
     let fixture = Fixture::empty();
     let base = fixture.commit("Open the workspace", &[Change::Text("app.txt", "one\n")]);
     let first = fixture.commit("First side", &[Change::Text("app.txt", "first\n")]);
-    // A second parent that is not checked out: the adapter names the first
-    // parent, so the second one cannot decide what the comparison shows.
     let second_tree = {
         let mut index = fixture.repository().index().expect("a fixture index");
         let blob = fixture
@@ -425,19 +398,12 @@ fn a_merge_is_compared_with_its_explicitly_identified_first_parent() {
         format!("{} · first parent", &first.to_string()[..7]),
         "a merge says which parent it is compared with"
     );
-    // The merge tree is the first parent's, so the merge itself introduces no
-    // change: the presentation says so instead of inventing one.
     assert!(
         comparison.files().is_empty(),
         "the merge tree equals its first parent's, so there is nothing to review"
     );
 }
 
-/// A merge commit whose tree differs from every one of its parents.
-///
-/// Each parent lacks something the merge has and keeps something the other
-/// parent does not have, so comparing with one parent shows different content
-/// than comparing with the other.
 struct Divergent {
     base: git2::Oid,
     main_side: git2::Oid,
@@ -452,13 +418,8 @@ fn divergent_merge() -> (Fixture, Divergent) {
         "Add the main side",
         &[Change::Text("main.txt", "main side\n")],
     );
-    // The second parent is written to the object store only, so the checkout
-    // stays on `main` and the merge below is what a workspace opening this
-    // repository selects first.
     let side_tree = fixture.tree(&[("base.txt", "base\n"), ("side.txt", "side side\n")]);
     let side_side = fixture.commit_tree("Add the side", side_tree, &[base], None);
-    // The merge keeps both sides and adds a resolution neither parent has, so
-    // it does change something relative to each parent.
     let merge_tree = fixture.tree(&[
         ("base.txt", "base\n"),
         ("main.txt", "main side\n"),
@@ -503,7 +464,6 @@ fn a_merge_names_every_parent_and_compares_with_its_first_one_by_default() {
         format!("{} · second parent", short(&merge.side_side))
     );
 
-    // The default is the first parent, and the review says which parent that is.
     assert_eq!(
         review.baseline().map(|parent| parent.oid().to_owned()),
         Some(merge.main_side.to_string())
@@ -513,7 +473,6 @@ fn a_merge_names_every_parent_and_compares_with_its_first_one_by_default() {
         format!("{} · first parent", short(&merge.main_side))
     );
 
-    // The commit's own identity is its history row, whatever baseline is shown.
     let row = ComparisonId::new(format!("git/{}", merge.merge));
     assert_eq!(review.commit_comparison(), &row);
     assert_eq!(
@@ -522,8 +481,6 @@ fn a_merge_names_every_parent_and_compares_with_its_first_one_by_default() {
         "the default comparison is the commit's own, not a second identity"
     );
 
-    // A single-parent commit and a root commit offer no choice at all, so no
-    // surface can present a misleading enabled one.
     let normal = read_commit(fixture.path(), &merge.main_side.to_string()).expect("the main side");
     assert_eq!(normal.parents().len(), 1);
     assert_eq!(normal.parents()[0].label(), short(&merge.base));
@@ -548,8 +505,6 @@ fn choosing_another_merge_parent_compares_against_that_parent_explicitly() {
     )
     .expect("the second parent's comparison");
 
-    // The choice is a different comparison, named after the parent it uses, and
-    // it is still the same commit's review.
     assert_eq!(
         second.comparison().id().as_str(),
         format!("git/{}/parent/{}", merge.merge, merge.side_side)
@@ -577,8 +532,6 @@ fn choosing_another_merge_parent_compares_against_that_parent_explicitly() {
         "both comparisons review the same commit"
     );
 
-    // Each parent shows the changes that parent genuinely lacks, with the
-    // fixture's literal content.
     let paths = |review: &proofread_git::CommitReview| {
         let mut paths: Vec<String> = review
             .comparison()
@@ -638,8 +591,6 @@ fn a_parent_a_commit_does_not_have_is_refused_rather_than_substituted() {
         refusal.message()
     );
 
-    // A root commit has no parent to name, so naming one is refused instead of
-    // silently reviewing the empty tree.
     let root = read_commit(fixture.path(), &merge.base.to_string()).expect("the root commit");
     let refusal = read_commit_based(
         fixture.path(),
@@ -688,8 +639,6 @@ fn a_commit_is_described_with_its_parents_without_reading_them() {
         Some(format!("{} · second parent", short(&merge.side_side)))
     );
 
-    // A root commit is described with no parents at all, and a single-parent
-    // commit with exactly the one it has.
     let root = describe_commit(fixture.path(), &merge.base.to_string()).expect("the root commit");
     assert!(root.parents().is_empty());
     assert!(root.first_parent().is_none());
@@ -706,8 +655,6 @@ fn a_commit_is_described_with_its_parents_without_reading_them() {
 fn a_missing_unselected_parent_does_not_block_the_readable_baselines() {
     let (fixture, merge) = divergent_merge();
     let short = |oid: &git2::Oid| oid.to_string()[..7].to_owned();
-    // The second parent's commit object is gone; the merge still stores its
-    // identity, so it can still be named and chosen.
     fixture.remove_loose_object(merge.side_side);
 
     let first = read_commit(fixture.path(), &merge.merge.to_string())
@@ -754,7 +701,6 @@ fn reading_a_repository_changes_no_refs_index_head_or_working_file() {
     let worktree_before = fixture.worktree_bytes();
     let empty_tree_before = fixture.has_empty_tree_object();
 
-    // Open, list, and review every commit the workspace can reach.
     let opened = open(fixture.path());
     assert!(matches!(opened, RepositoryOpen::Ready(_)));
     let page = read_history(fixture.path(), None, 10).expect("the history");
@@ -835,9 +781,6 @@ fn a_renamed_file_shows_the_path_it_had_on_each_side() {
     ));
 }
 
-/// A pure rename keeps each side's declared content identity and mode, so a
-/// presentation can say the content is unchanged instead of drawing an empty
-/// diff.
 #[test]
 fn a_pure_rename_keeps_the_identity_and_mode_of_each_side() {
     let fixture = Fixture::empty();
@@ -879,9 +822,6 @@ fn a_pure_rename_keeps_the_identity_and_mode_of_each_side() {
     );
 }
 
-/// A small binary blob is an approved opaque artifact: its exact bytes are
-/// carried with the generic source media the adapter declares, so a
-/// specialized tool can parse its own format from real repository content.
 #[test]
 fn a_small_binary_blob_is_carried_as_opaque_approved_bytes() {
     let fixture = Fixture::empty();
@@ -924,8 +864,6 @@ fn a_small_binary_blob_is_carried_as_opaque_approved_bytes() {
     );
 }
 
-/// A binary blob over the artifact bound is described with its real size
-/// instead of being carried as bytes no tool could be given.
 #[test]
 fn a_binary_blob_over_the_artifact_bound_is_described_with_its_real_size() {
     let fixture = Fixture::empty();
@@ -959,16 +897,6 @@ fn a_binary_blob_over_the_artifact_bound_is_described_with_its_real_size() {
     assert!(content.as_artifact().is_none(), "no truncated bytes");
 }
 
-/// A binary candidate pair the adapter may not load to guess a rename.
-///
-/// Rename detection is a content-similarity pass inside libgit2: it reads the
-/// full blobs of added and deleted candidates (the diff's read cap and binary
-/// flag do not bound it) and only skips pairs whose declared sizes differ by
-/// more than a factor of eight. A deleted 600 KiB blob and a similar-sized
-/// added one would therefore both be materialized. The adapter asks for
-/// similarity only when every candidate is within the content bound it reads
-/// anyway; otherwise it asks for exact object matches only, so the pair is an
-/// honest delete plus add rather than a guessed rename.
 #[test]
 fn a_large_binary_pair_is_not_guessed_to_be_a_rename() {
     let fixture = Fixture::empty();
@@ -1028,8 +956,6 @@ fn a_large_binary_pair_is_not_guessed_to_be_a_rename() {
     assert!(deleted.modified().is_missing());
 }
 
-/// An object-identical rename of a large blob is still recognised, without
-/// reading it: libgit2 compares object ids before it would compute similarity.
 #[test]
 fn an_exact_large_rename_is_recognised_without_reading_the_blob() {
     let fixture = Fixture::empty();
@@ -1072,7 +998,6 @@ fn an_exact_large_rename_is_recognised_without_reading_the_blob() {
     assert_eq!(unloaded.size(), Some(blob.len() as u64));
 }
 
-/// A small rename whose text also changed is still detected by similarity.
 #[test]
 fn a_small_rename_with_edits_is_recognised_with_both_sides() {
     let fixture = Fixture::empty();
@@ -1116,13 +1041,6 @@ fn a_small_rename_with_edits_is_recognised_with_both_sides() {
     );
 }
 
-/// The replacement case named in review: an old path whose content is taken
-/// from another file while that other file is deleted.
-///
-/// Observed through the production `read_commit` (default flags, no rewrite or
-/// rename-from-rewrite detection): a tree-to-tree diff has one delta per path,
-/// so this is a modified path plus a deleted file, not a "delete X" with a
-/// "rename Y→X" beside it. Their identities differ and no row is a rename.
 #[test]
 fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
     let fixture = Fixture::empty();
@@ -1159,13 +1077,6 @@ fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
     assert_eq!(comparison.file(old.id()), Some(old));
 }
 
-/// A rename between raw paths that are not valid UTF-8 is presented as a
-/// rename, with two distinct lossless paths.
-///
-/// Git paths are bytes; `0xfe` and `0xfd` are not valid UTF-8, so a lossy text
-/// conversion would render both the same and the change would look like an
-/// unchanged file. The adapter escapes each invalid byte (`\\NNN`), so the two
-/// paths are distinct, the row is a rename, and the file identities stay unique.
 #[test]
 fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
     let fixture = Fixture::empty();
@@ -1223,11 +1134,6 @@ fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
     assert_eq!(comparison.file(renamed.id()), Some(renamed));
 }
 
-/// A path that merely looks like an escape is not one.
-///
-/// `records/x\376.record` (a literal backslash and digits) and `records/x\xfe.record`
-/// (one invalid byte) must stay distinguishable in the display form, or the
-/// escape could be confused with a real path and two files could share a label.
 #[test]
 fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
     let fixture = Fixture::empty();
@@ -1259,15 +1165,8 @@ fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
     assert_eq!(comparison.file(invalid.id()), Some(invalid));
 }
 
-/// The rename preflight visits every candidate, including one that sorts last.
-///
-/// The preflight is a single pass over the diff's deltas: one added or deleted
-/// side over the content bound makes the whole commit exact-only. This fixture
-/// puts an oversized candidate after many small added/deleted ones, and a small
-/// rename with edits before it. If the pass skipped or re-indexed its iterator,
-/// the tail candidate would be missed, content similarity would run, and the
-/// small moved note would be reported as a rename. It is reported as a delete
-/// plus an add, and every row is present.
+/// This fixture puts an oversized candidate after many small added/deleted
+/// ones, and a small rename with edits before it.
 #[test]
 fn the_rename_preflight_sees_a_candidate_that_sorts_last() {
     let fixture = Fixture::empty();
@@ -1362,7 +1261,6 @@ fn the_rename_preflight_sees_a_candidate_that_sorts_last() {
     );
 }
 
-/// The object id of `path` in `commit`'s tree.
 fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
     fixture
         .repository()
@@ -1376,9 +1274,6 @@ fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
         .to_string()
 }
 
-/// A commit that changes only a file's mode is a real change, not a file that
-/// did not change: the two sides hold the same blob and differ in the mode the
-/// tree records.
 #[test]
 fn a_mode_only_change_keeps_the_content_and_reports_both_modes() {
     let fixture = Fixture::empty();
@@ -1419,10 +1314,6 @@ fn a_mode_only_change_keeps_the_content_and_reports_both_modes() {
     assert_eq!(modified.content().as_text(), Some("#!/bin/sh\necho hi\n"));
 }
 
-/// A large text file whose size the delta itself does not report yet.
-///
-/// The review bound is applied to the object header, so a 600 KiB text file is
-/// described with its real size instead of being read into a text side.
 #[test]
 fn a_text_side_over_the_read_cap_is_described_with_its_real_size() {
     let fixture = Fixture::empty();
@@ -1466,12 +1357,9 @@ fn a_text_side_over_the_read_cap_is_described_with_its_real_size() {
     );
 }
 
-/// A *modified* large text file is bounded too.
-///
 /// A delta for a modified file reports no size at all in a tree-to-tree diff
 /// (sizes are only resolved for added, deleted, or similarity-matched entries),
-/// so a guard that trusted the delta would load the whole blob. Both sides here
-/// are over the cap and both must be described with their own real size.
+/// so a guard that trusted the delta would load the whole blob.
 #[test]
 fn a_modified_side_over_the_read_cap_is_described_with_its_real_size() {
     let fixture = Fixture::empty();
@@ -1514,7 +1402,6 @@ fn a_modified_side_over_the_read_cap_is_described_with_its_real_size() {
     }
 }
 
-/// A changed file whose object cannot be read reports no size at all.
 #[test]
 fn a_side_whose_object_cannot_be_read_claims_no_size() {
     let fixture = Fixture::empty();
@@ -1526,9 +1413,6 @@ fn a_side_whose_object_cannot_be_read_claims_no_size() {
         "Change the payload",
         &[Change::Text("data.txt", "changed\n")],
     );
-    // Remove both blob objects for `data.txt` from the object store, leaving the
-    // commits and trees intact: the file is a real change whose content no
-    // longer exists.
     let tree = fixture
         .repository()
         .find_commit(second)
@@ -1566,7 +1450,6 @@ fn a_side_whose_object_cannot_be_read_claims_no_size() {
     );
 }
 
-/// A repository whose `HEAD` cannot be read is a failure, not an empty history.
 #[test]
 fn a_corrupt_head_is_reported_instead_of_an_empty_history() {
     let fixture = linear();
@@ -1589,16 +1472,11 @@ fn a_corrupt_head_is_reported_instead_of_an_empty_history() {
     );
 }
 
-/// Two checkouts of one repository share its identity and keep their own paths.
 #[test]
 fn a_linked_worktree_reports_the_shared_repository_identity() {
     let fixture = linear();
-    // The linked checkout lives in its own temporary directory: the fixture is
-    // a throwaway repository, and two tests must never share a worktree path.
     let checkout = tempfile::TempDir::new().expect("a temporary checkout directory");
     let linked = checkout.path().join("linked");
-    // A linked worktree owns a branch no other checkout has, so the fixture
-    // creates one at the same commit before adding the worktree.
     let head = fixture
         .repository()
         .head()
@@ -1639,7 +1517,6 @@ fn a_linked_worktree_reports_the_shared_repository_identity() {
     assert_ne!(main.path(), worktree.path());
 }
 
-/// The names a row's refs are shown under, most local first.
 fn ref_names(entry: &proofread_git::HistoryEntry) -> Vec<String> {
     entry
         .refs()
@@ -1661,8 +1538,6 @@ fn a_tag_labels_the_commit_it_names_and_reaches_history_no_branch_holds() {
     let head = fixture.commit("Continue", &[Change::Text("a.txt", "b\n")]);
     let repository = fixture.repository();
     let signature = git2::Signature::now("Ada Lovelace", "ada@example.com").expect("a signature");
-    // A lightweight tag names the commit directly; an annotated tag names a tag
-    // object that names it.
     repository
         .reference("refs/tags/v0.1", root, false, "a lightweight tag")
         .expect("a lightweight tag");
@@ -1675,7 +1550,6 @@ fn a_tag_labels_the_commit_it_names_and_reaches_history_no_branch_holds() {
             false,
         )
         .expect("an annotated tag");
-    // A commit only a tag holds is still part of the history on disk.
     let tree = repository
         .find_commit(root)
         .expect("the root commit")
@@ -1725,8 +1599,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
     let fixture = Fixture::empty();
     let root = fixture.commit("Open the workspace", &[Change::Text("app.txt", "one\n")]);
     let main = fixture.commit("Add the graph", &[Change::Text("app.txt", "two\n")]);
-    // A local branch with a commit of its own, not reachable from `main` until
-    // the merge below.
     let root_commit = fixture
         .repository()
         .find_commit(root)
@@ -1741,8 +1613,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
         "Try a lane",
         &[Change::Text("lane.txt", "topic\n")],
     );
-    // A commit that exists only as a cached remote-tracking ref: no fetch, no
-    // local tracking branch, but the history on disk contains it.
     fixture
         .repository()
         .reference(
@@ -1770,8 +1640,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
             .unwrap_or_else(|| panic!("commit {oid} is part of the history"))
     };
 
-    // The merge names both parents, first parent first, so the graph can draw
-    // the edge that a straight line would lose.
     assert_eq!(
         row(merge).parents(),
         [main.to_string(), topic.to_string()],
@@ -1787,7 +1655,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
         "a root commit has no parent to draw an edge to"
     );
 
-    // Every tip is a row of the graph and says which full ref names it.
     assert_eq!(ref_names(row(merge)), ["refs/heads/main"]);
     assert_eq!(ref_names(row(topic)), ["refs/heads/topic"]);
     assert_eq!(ref_names(row(released)), ["refs/remotes/origin/release"]);
@@ -1805,8 +1672,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
         proofread_git::RefKind::LocalBranch
     );
 
-    // The repository's refs are listed with their targets, so navigating to a
-    // tip does not need to have read its page yet.
     let tips = page.ref_tips();
     let tip = |name: &str| {
         tips.iter()
@@ -1830,7 +1695,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
         "a remote-tracking branch keeps its remote's name"
     );
 
-    // Reading the graph changes nothing in the repository.
     assert_eq!(
         fixture
             .repository()
@@ -1850,7 +1714,6 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
     );
 }
 
-/// What `nearby` offers, as `(name, path)` pairs, or `None` for nothing.
 fn offered(nearby: Option<Nearby>) -> Option<(&'static str, Vec<(String, std::path::PathBuf)>)> {
     let pairs = |repositories: &[proofread_git::NearbyRepository]| {
         repositories
@@ -1883,7 +1746,6 @@ fn a_folder_inside_a_repository_offers_that_repository() {
         .into_owned();
     let expected = Some(("inside", vec![(name, fixture.path().to_path_buf())]));
     assert_eq!(offered(nearby(&deep)), expected);
-    // Its own Git folder lies inside the checkout too.
     assert_eq!(offered(nearby(fixture.path().join(".git"))), expected);
 }
 
@@ -1949,7 +1811,6 @@ fn an_identity_that_is_not_an_absolute_path_is_not_taken_from_a_peer() {
     let RepositoryOpen::Ready(summary) = open(fixture.path()) else {
         panic!("a repository");
     };
-    // What a hostile peer would send: an identity that already names a host.
     let mut json = serde_json::to_value(&summary).expect("a summary");
     json["id"] = serde_json::json!("ssh://other/work/.git");
     let hostile: proofread_git::RepositorySummary =

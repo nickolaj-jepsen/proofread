@@ -1,26 +1,13 @@
-//! The remotes a repository names, read without changing it.
-//!
-//! A handoff has to identify a local repository to someone who cannot see the
-//! reviewer's device, and a path is private to it. The remotes are what lets a
-//! recipient find the same repository. They are read from the repository's
-//! configuration only: nothing is fetched, nothing is written, and the address
-//! of a remote is returned with any credential removed.
-
 use std::path::Path;
 
 use crate::open::open_repository;
 
-/// One remote of a repository.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteAddress {
-    /// The remote's name, such as `origin`.
     pub name: String,
-    /// Its address, without any user name or password.
     pub url: String,
 }
 
-/// The remotes of the repository at `path`, in name order. A repository that
-/// cannot be read, or that has none, has none.
 pub fn read_remotes(path: &Path) -> Vec<RemoteAddress> {
     let Ok(repository) = open_repository(path) else {
         return Vec::new();
@@ -45,9 +32,6 @@ pub fn read_remotes(path: &Path) -> Vec<RemoteAddress> {
     remotes
 }
 
-/// `url` without the user name and password of a `scheme://user:password@host`
-/// address. An address with no such part, including `git@host:path`, is
-/// returned as it is.
 pub fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_owned();
@@ -60,21 +44,11 @@ pub fn without_credentials(url: &str) -> String {
     }
 }
 
-/// The web address of the repository a remote names, `https://host/owner/name`,
-/// with no credential, port of a Git transport, `.git` suffix or trailing slash;
-/// `None` for an address that names no host and at least an owner and a name
-/// (a path on this device, a bare host).
-///
-/// A forge provider is asked about a repository by this address, so a
-/// credential in the remote is never in what is sent: it is removed first, with
-/// [`without_credentials`], whatever the remote's form (`https://`, `ssh://`,
-/// `git://` or `user@host:owner/name`).
 pub fn web_address(url: &str) -> Option<String> {
     let url = without_credentials(url.trim());
     let (scheme, rest) = match url.split_once("://") {
         Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest.to_owned()),
         None => {
-            // `user@host:owner/name`: the scp-like form of Git over SSH.
             let (host, path) = url.split_once(':')?;
             let host = host.rsplit('@').next()?;
             if host.contains('/') || path.starts_with('/') || host.is_empty() {

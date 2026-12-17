@@ -1,81 +1,3 @@
-//! The one repository mutation Proofread performs: checking out an existing
-//! local branch of an existing checkout.
-//!
-//! This is deliberately the narrowest write in the adapter. It can only move a
-//! checkout onto a branch that already exists locally at the commit the caller
-//! was shown: nothing here creates a branch, creates a worktree, fetches, turns
-//! a cached remote-tracking ref into a tracking branch, force-checks-out,
-//! stashes, resets, deletes, or rolls anything back.
-//!
-//! # Order of decisions
-//!
-//! 1. Reopen the checkout and confirm the captured identity — shared repository,
-//!    checkout directory, `HEAD` name and commit, and the target branch's full
-//!    name and commit — still describes what is on disk.
-//! 2. Ask whether another existing checkout already owns the branch. That
-//!    answer is navigation, not mutation, and it comes *before* the working-tree
-//!    gate: a dirty current checkout must not turn "open the checkout that owns
-//!    this branch" into a refusal.
-//! 3. Only then refuse staged, unstaged, non-ignored untracked, conflicted, or
-//!    in-progress state. Unrelated ignored output does not make a checkout
-//!    dirty; an ignored path the target tree would overwrite still refuses,
-//!    because the native checkout plans every action before it writes and is
-//!    told not to overwrite ignored files.
-//!
-//! # What "safe" means here
-//!
-//! The checkout strategy is [`git2::build::CheckoutBuilder::safe`] with
-//! `overwrite_ignored(false)`; untracked and ignored files are never removed.
-//! libgit2 computes the whole action list, including conflicts, before it
-//! changes anything, so a conflict refusal leaves the working tree, the index,
-//! and `HEAD` untouched. Execution itself is not one atomic filesystem
-//! operation: a mid-way I/O failure is reported with the state actually read
-//! back afterwards, never with an optimistic success and never with a
-//! destructive rollback.
-//!
-//! `HEAD` is published after the tree is checked out, through
-//! [`git2::Repository::set_head`], which is also where libgit2 refuses to
-//! reassign a branch another worktree has checked out.
-//!
-//! # Why this publication path
-//!
-//! Publication is chosen for its supported semantics, not because the
-//! alternatives are unusable. `set_head` is libgit2's own answer to "move this
-//! checkout onto that branch": it writes the `HEAD` symbolic reference with the
-//! canonical `checkout: moving from … to …` reflog message, and it performs the
-//! branch-occupancy check libgit2 applies when `HEAD` is symbolic. Taking a
-//! `HEAD` transaction instead (`lock_ref` → `set_symbolic_target` → `commit`)
-//! is a legitimate alternative with its own ordering; using it *and* calling
-//! `set_head` would be wrong, but that combination is a mistake in one design,
-//! not a reason to reject transactions as a family.
-//!
-//! What the chosen path buys is the semantics a reviewer can observe: a real
-//! reflog entry, libgit2's own occupancy refusal, and one small, well-defined
-//! step whose failure is reportable. What it costs is the ability to fail
-//! *before* the working tree moves when something prevents the publication
-//! itself: neither the SAFE checkout's own action planning nor `set_head`'s
-//! write looks for a `HEAD` lock another process holds, so the tree and the
-//! index are already written when publication fails. A `HEAD` transaction that
-//! locked `HEAD` for itself (and published through `set_symbolic_target` rather
-//! than `set_head`) would notice that lock; that is a different design with its
-//! own trade-offs, and this module does not claim it is impossible. The window
-//! this design leaves is detected and reported as [`CheckoutOutcome::Failed`]
-//! with the state actually read back, never retried with a force or undone with
-//! a reset, and no atomicity is promised across processes or against a crash.
-//!
-//! Ownership is therefore decided here, before the first write, for every
-//! recorded checkout including the main one, read straight from the shared Git
-//! directory. That is necessary rather than redundant: libgit2's own check only
-//! runs while the current `HEAD` is symbolic, and it skips checkout records it
-//! cannot open, while an ownership that cannot be read must be a refusal here.
-//!
-//! What goes on disk is the tree of the commit id the caller captured, never the
-//! branch reference read again: resolving the reference after the checks would
-//! let a branch that moved in between be checked out even though it was never
-//! shown. The commit on disk is confirmed by full id after publication, so a
-//! branch that moved mid-write is a reported failure even when the trees happen
-//! to be identical and no working-tree status could reveal it.
-
 use std::path::{Path, PathBuf};
 
 use crate::HeadState;
@@ -83,12 +5,6 @@ use crate::RepositoryId;
 use crate::navigation::{self, MainCheckout};
 use crate::open::{head_state, open_repository};
 
-/// A request to check out one existing local branch in one existing checkout.
-///
-/// The caller captures the context it was showing; the adapter refuses rather
-/// than acting when any part of it no longer matches the repository on disk.
-/// The request owns plain data only, so it can cross to a background thread
-/// where its own repository handle is opened and dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckoutRequest {
     path: PathBuf,
@@ -100,8 +16,6 @@ pub struct CheckoutRequest {
 }
 
 impl CheckoutRequest {
-    /// Capture a request to check out `branch` (a full `refs/heads/…` name) at
-    /// `oid` in the checkout at `path`, which the caller read as `head`.
     pub fn new(
         path: impl Into<PathBuf>,
         repository: RepositoryId,
@@ -120,80 +34,58 @@ impl CheckoutRequest {
         }
     }
 
-    /// The checkout directory the branch would be checked out in.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// The shared repository the checkout must still belong to.
     pub fn repository(&self) -> &RepositoryId {
         &self.repository
     }
 
-    /// The full reference name of the branch.
     pub fn branch(&self) -> &str {
         &self.branch
     }
 
-    /// The branch name without its `refs/heads/` prefix, as a user reads it.
     pub fn branch_name(&self) -> &str {
         self.branch
             .strip_prefix("refs/heads/")
             .unwrap_or(&self.branch)
     }
 
-    /// The full commit id the branch was shown to name.
     pub fn oid(&self) -> &str {
         &self.oid
     }
 
-    /// What `HEAD` named when the request was captured.
     pub fn head(&self) -> &HeadState {
         &self.head
     }
 
-    /// The commit `HEAD` resolved to when the request was captured.
     pub fn head_oid(&self) -> Option<&str> {
         self.head_oid.as_deref()
     }
 }
 
-/// What happened to a checkout request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CheckoutOutcome {
-    /// The checkout now stands on the branch, at the commit it named.
     CheckedOut {
-        /// What `HEAD` names after the checkout, read back from the repository.
         head: HeadState,
     },
-    /// Another existing checkout already owns the branch. This is the answer
-    /// that becomes navigation: nothing was mutated in either checkout.
     Occupied {
-        /// That checkout's directory, which the workspace opens.
         path: PathBuf,
-        /// That checkout's own name.
         name: String,
-        /// What its `HEAD` names.
         head: HeadState,
     },
-    /// Nothing was changed, and why.
     Refused {
-        /// The reason, in the user's terms.
         reason: String,
     },
-    /// The attempt could not be completed; `head` is what `HEAD` actually
-    /// names now, when it could be read.
     Failed {
-        /// What failed, in the user's terms.
         reason: String,
-        /// The state actually read back after the attempt.
         head: Option<HeadState>,
     },
 }
 
 impl CheckoutOutcome {
-    /// The outcome as one sentence the workspace can show, when it has one.
     pub fn explanation(&self) -> Option<String> {
         match self {
             Self::CheckedOut { .. } => None,
@@ -206,10 +98,6 @@ impl CheckoutOutcome {
     }
 }
 
-/// Check out one existing local branch, entirely on the caller's thread.
-///
-/// Every failure is stated and none of them is repaired: the caller decides
-/// what to display from the outcome and from a fresh read of the repository.
 pub fn checkout_branch(request: CheckoutRequest) -> CheckoutOutcome {
     if !request.branch.starts_with("refs/heads/") {
         return CheckoutOutcome::Refused {
@@ -231,8 +119,6 @@ pub fn checkout_branch(request: CheckoutRequest) -> CheckoutOutcome {
             };
         }
     };
-    // The captured context has to describe what is on disk *now*; anything else
-    // means the repository changed outside Proofread since it was read.
     if let Err(outcome) = validate(&repository, &request) {
         return outcome;
     }
@@ -255,7 +141,6 @@ pub fn checkout_branch(request: CheckoutRequest) -> CheckoutOutcome {
     perform(&repository, &request)
 }
 
-/// The answer ownership has for this request, when it has one.
 fn ownership(repository: &git2::Repository, request: &CheckoutRequest) -> Option<CheckoutOutcome> {
     match owner_worktree(repository, request) {
         Owner::Here => None,
@@ -272,7 +157,6 @@ fn ownership(repository: &git2::Repository, request: &CheckoutRequest) -> Option
     }
 }
 
-/// Confirm the captured context still matches the repository on disk.
 fn validate(
     repository: &git2::Repository,
     request: &CheckoutRequest,
@@ -369,26 +253,24 @@ fn validate(
     Ok(())
 }
 
-/// Who already has the branch checked out.
 enum Owner {
-    /// Nobody else, so this checkout may switch to it.
     Here,
-    /// Another existing checkout owns it.
     Elsewhere {
         path: PathBuf,
         name: String,
         head: HeadState,
     },
-    /// A checkout exists whose own state could not be read, so ownership cannot
-    /// be ruled out.
-    Unknown { name: String, problem: String },
+    Unknown {
+        name: String,
+        problem: String,
+    },
 }
 
-/// Look for an existing checkout that already has the branch checked out.
-///
-/// Every recorded checkout is opened and read again here instead of trusting
-/// the catalog the workspace shows: an unreadable or replaced checkout is a
-/// reason to refuse, not evidence that the branch is free.
+/// Ownership is decided here, before the first write, for every recorded
+/// checkout including the main one. That is necessary rather than redundant:
+/// libgit2's own check only runs while the current `HEAD` is symbolic, and it
+/// skips checkout records it cannot open, while an ownership that cannot be
+/// read must be a refusal here.
 fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> Owner {
     let expected = navigation::repository_id(repository);
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -423,9 +305,6 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
             // refusal: skipping it would silently turn an unreadable owner into
             // a "free" branch.
             for name in names.iter_bytes() {
-                // `iter_bytes` yields the raw file names; `get_bytes` above it
-                // would have returned `None` only out of bounds, and the count
-                // comes from Git itself.
                 let Ok(name) = std::str::from_utf8(name) else {
                     return Owner::Unknown {
                         name: escaped(name),
@@ -435,9 +314,6 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
                 match repository.find_worktree(name) {
                     Ok(worktree) => candidates.push(worktree.path().to_path_buf()),
                     Err(error) => {
-                        // A record that appeared in the list a moment ago but
-                        // cannot be described now is external change, not proof
-                        // that the branch is free.
                         return Owner::Unknown {
                             name: escaped(name.as_bytes()),
                             problem: error.message().to_owned(),
@@ -464,8 +340,6 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
         let checkout = match open_repository(&candidate) {
             Ok(checkout) => checkout,
             Err(problem) => {
-                // A missing or replaced checkout cannot be assumed to be free of
-                // the branch.
                 return Owner::Unknown {
                     name,
                     problem: problem.message().to_owned(),
@@ -498,19 +372,10 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
     Owner::Here
 }
 
-/// What the shared Git directory's own `HEAD` names: the main checkout's branch.
-///
-/// It is read from the Git directory itself, so it is available even when the
-/// main working tree cannot be located from there.
 fn main_head(repository: &git2::Repository) -> Option<HeadState> {
     head_state(&open_repository(repository.commondir()).ok()?).ok()
 }
 
-/// A byte string as readable text, with every non-printable byte escaped.
-///
-/// Used for Git's own file names, which are bytes on disk: it keeps an
-/// unrepresentable name nameable in a message instead of replacing it with
-/// something that would mislead.
 fn escaped(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for byte in bytes {
@@ -522,7 +387,6 @@ fn escaped(bytes: &[u8]) -> String {
     out
 }
 
-/// Whether `head` names `branch`, including a branch that has no commit yet.
 fn heads_at(head: &HeadState, branch: &str) -> bool {
     let named = match head {
         HeadState::Branch { name } => Some(name.as_str()),
@@ -532,12 +396,6 @@ fn heads_at(head: &HeadState, branch: &str) -> bool {
     named.is_some_and(|name| branch == format!("refs/heads/{name}"))
 }
 
-/// Why this checkout may not be switched, if it may not.
-///
-/// Unrelated ignored files are not a reason: they are build output, not work a
-/// branch switch would carry. A path the target tree would overwrite is caught
-/// by the native checkout itself, which promises not to overwrite ignored
-/// files.
 fn switch_refusal(repository: &git2::Repository) -> Option<String> {
     if let Some(unfinished) = unfinished(repository) {
         return Some(format!(
@@ -558,11 +416,6 @@ fn switch_refusal(repository: &git2::Repository) -> Option<String> {
     }
 }
 
-/// What a completed switch left behind, when it left something unexpected.
-///
-/// It describes the state that was read back instead of claiming success, and
-/// describes it without the refusal wording: by this point the checkout has
-/// already happened.
 fn switch_aftermath(repository: &git2::Repository) -> Option<String> {
     if let Some(unfinished) = unfinished(repository) {
         return Some(format!(
@@ -580,7 +433,6 @@ fn switch_aftermath(repository: &git2::Repository) -> Option<String> {
     }
 }
 
-/// An operation the repository is in the middle of, if it is in one.
 fn unfinished(repository: &git2::Repository) -> Option<&'static str> {
     let state = repository.state();
     if state != git2::RepositoryState::Clean {
@@ -592,11 +444,6 @@ fn unfinished(repository: &git2::Repository) -> Option<&'static str> {
         .then_some("unresolved merge conflicts")
 }
 
-/// The local work a switch would carry across branches, if there is any.
-///
-/// `Ok(None)` is a clean checkout. `Ok(Some(…))` names what is in the way.
-/// `Err(…)` says the state could not be read at all — which is never treated as
-/// clean.
 fn local_work(
     repository: &git2::Repository,
     include_submodules: bool,
@@ -650,8 +497,6 @@ fn local_work(
     if conflicted.is_empty() && staged.is_empty() && unstaged.is_empty() && untracked.is_empty() {
         return Ok(None);
     }
-    // The first blocked file names the reason; a count keeps the sentence
-    // honest when several changes are in the way.
     let mut reasons: Vec<String> = Vec::new();
     if !conflicted.is_empty() {
         reasons.push(named("unresolved conflicts", &conflicted));
@@ -668,7 +513,6 @@ fn local_work(
     Ok(Some(reasons.join("; ")))
 }
 
-/// `staged changes (2, first `src/view.rs`)`.
 fn named(kind: &str, paths: &[String]) -> String {
     let first = paths
         .first()
@@ -697,13 +541,11 @@ fn state_name(state: git2::RepositoryState) -> &'static str {
     }
 }
 
-/// Check the target tree out, then publish `HEAD` on the branch.
 fn perform(repository: &git2::Repository, request: &CheckoutRequest) -> CheckoutOutcome {
     // The tree is taken from the *captured* commit id, not from the branch
     // reference read again: between the last validation and this line the
     // reference can move, and checking out whatever it names now would write a
-    // commit the caller never saw. The captured id is what was validated, so it
-    // is the only authority for what goes on disk.
+    // commit the caller never saw.
     let captured = match git2::Oid::from_str(&request.oid) {
         Ok(oid) => oid,
         Err(error) => {
@@ -847,8 +689,7 @@ fn perform(repository: &git2::Repository, request: &CheckoutRequest) -> Checkout
             ),
         );
     }
-    // The switch itself is confirmed: `HEAD`, the index, and the tracked files
-    // agree. Submodules are left alone by a checkout, so their own state is not
+    // Submodules are left alone by a checkout, so their own state is not
     // this post-condition's question.
     if let Some(problem) = switch_aftermath(repository) {
         return partial(repository, problem);
@@ -856,7 +697,6 @@ fn perform(repository: &git2::Repository, request: &CheckoutRequest) -> Checkout
     CheckoutOutcome::CheckedOut { head }
 }
 
-/// A failure after the first write: state what actually happened.
 fn partial(repository: &git2::Repository, reason: String) -> CheckoutOutcome {
     let head = head_state(repository).ok();
     CheckoutOutcome::Failed {
@@ -867,7 +707,6 @@ fn partial(repository: &git2::Repository, reason: String) -> CheckoutOutcome {
     }
 }
 
-/// A readable form of what `HEAD` names, for a message.
 fn describe(head: &HeadState) -> String {
     match head {
         HeadState::Branch { name } => format!("branch `{name}`"),
@@ -884,7 +723,6 @@ fn short(oid: Option<&str>) -> String {
     )
 }
 
-/// Whether two paths name the same directory.
 fn same_path(left: Option<&Path>, right: &Path) -> bool {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     left.is_some_and(|left| canonical(left) == canonical(right))

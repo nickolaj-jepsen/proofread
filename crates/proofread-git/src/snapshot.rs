@@ -1,25 +1,3 @@
-//! A checkout's uncommitted changes, kept so that they can be reviewed.
-//!
-//! A review is pinned: its findings are written on lines that must still be
-//! there to be shown, updated and handed over. Files on disk change under it,
-//! so a review of them is of a *snapshot*: a commit whose tree is the files as
-//! they are, staged and unstaged and untracked together, and whose parent is
-//! `HEAD`. Everything that reads a review of two commits then reads this one.
-//!
-//! # Where a snapshot is kept
-//!
-//! In an object store of its own, `proofread/snapshots` in the repository's
-//! common Git directory, readable by its owner only. The repository's objects,
-//! refs, index and files are never written: the index is changed in memory,
-//! and the store borrows what the repository already has, so it holds only what
-//! is new. [`crate::open`] lets every read see it. Git itself does not.
-//!
-//! The same files on the same `HEAD` make the same commit id, whenever they are
-//! kept, so asking whether the files moved is comparing two ids.
-//!
-//! This is the one write besides [`crate::checkout_branch`], and it is made only
-//! for a review the reviewer started. The helper on another host never calls it.
-
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -32,24 +10,17 @@ use crate::open::open_repository;
 use crate::problem::Problem;
 use crate::uncommitted::Checkout;
 
-/// What a snapshot of the main checkout is named. A reference name cannot hold
-/// a space, so no branch is called this.
+/// A reference name cannot hold a space, so no branch is called this.
 const MAIN: &str = "uncommitted changes";
 
-/// What comes before a linked worktree's name in the name of its snapshot.
 const LINKED: &str = "uncommitted changes in ";
 
-/// The largest file a snapshot keeps a copy of.
 const MAX_KEPT_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Whether a pinned revision of this name is a snapshot of uncommitted changes,
-/// not a branch or a commit the repository has.
 pub fn is_uncommitted_name(name: &str) -> bool {
     name == MAIN || name.starts_with(LINKED)
 }
 
-/// Keep what the checkout at `path` has not committed, as the review of it:
-/// `HEAD` against every changed file as it is on disk.
 pub fn snapshot_uncommitted(path: impl AsRef<Path>) -> Result<BranchRequest, Problem> {
     let repository = open_repository(path.as_ref())?;
     let Some(kept) = keep(&repository)? else {
@@ -73,12 +44,6 @@ pub fn snapshot_uncommitted(path: impl AsRef<Path>) -> Result<BranchRequest, Pro
     ))
 }
 
-/// What became of the files a review of uncommitted changes was pinned to.
-///
-/// `head` is the review's snapshot and `path` any checkout of the repository.
-/// Files that changed are kept, so the review can be updated to them. With
-/// nothing left uncommitted, or the worktree gone, the snapshot's side is
-/// [`TipMove::Gone`].
 pub fn check_uncommitted(
     path: impl AsRef<Path>,
     base: &PinnedRevision,
@@ -111,7 +76,6 @@ pub fn check_uncommitted(
     ))
 }
 
-/// The files of the checkout a snapshot's name is of, while it is there.
 fn checkout_named(repository: &git2::Repository, name: &str) -> Option<PathBuf> {
     let path = match name.strip_prefix(LINKED) {
         Some(linked) => repository.find_worktree(linked).ok()?.path().to_path_buf(),
@@ -123,18 +87,13 @@ fn checkout_named(repository: &git2::Repository, name: &str) -> Option<PathBuf> 
     path.is_dir().then_some(path)
 }
 
-/// A snapshot that is in the store, and the commit it stands on.
 struct Kept {
     head: git2::Oid,
     commit: git2::Oid,
 }
 
-/// The last snapshot of each checkout, by what its changes were then, so that
-/// looking again at files that did not change reads and writes none of them.
 static LAST: Mutex<Option<HashMap<PathBuf, (String, git2::Oid)>>> = Mutex::new(None);
 
-/// Keep the files of the checkout `repository` was opened from, or `None` when
-/// they are what `HEAD` holds.
 fn keep(repository: &git2::Repository) -> Result<Option<Kept>, Problem> {
     let failed = |error: git2::Error| {
         Problem::new(format!(
@@ -236,13 +195,10 @@ fn keep(repository: &git2::Repository) -> Result<Option<Kept>, Problem> {
     Ok(Some(Kept { head, commit }))
 }
 
-/// Where the snapshots of `repository`, and of every worktree of it, are kept.
 fn store_path(repository: &git2::Repository) -> PathBuf {
     repository.commondir().join("proofread").join("snapshots")
 }
 
-/// The store of the repository's snapshots, made when it is not there. It is a
-/// bare repository that borrows the objects of the one it is in.
 fn open_store(repository: &git2::Repository) -> Result<git2::Repository, Problem> {
     let path = store_path(repository);
     let failed = |error: &dyn std::fmt::Display| {
@@ -267,7 +223,6 @@ fn open_store(repository: &git2::Repository) -> Result<git2::Repository, Problem
     git2::Repository::open_bare(&path).map_err(|error| failed(&error))
 }
 
-/// Let `repository` read the snapshots kept beside it, when there are any.
 pub(crate) fn see_snapshots(repository: &git2::Repository) {
     let objects = store_path(repository).join("objects");
     if objects.is_dir()

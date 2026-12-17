@@ -1,18 +1,10 @@
-//! Where a repository on another host is: `ssh://<alias>/<path>`, or
-//! `<alias>:/<path>` on the command line.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// A host exactly as the reviewer types it to `ssh`, resolved by their ssh
-/// configuration. It is handed to `ssh` after `--`, and only ever as one
-/// argument, so it never reaches a shell.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Alias(String);
 
 impl Alias {
-    /// `text` as an alias: letters, digits and `.`, `_`, `-`, `@`, not
-    /// starting with `-` (which `ssh` would read as an option).
     pub fn new(text: &str) -> Result<Self, AddressProblem> {
         if text.is_empty() {
             return Err(AddressProblem::NoHost);
@@ -27,7 +19,6 @@ impl Alias {
         Ok(Self(text.to_owned()))
     }
 
-    /// The alias as typed.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -39,9 +30,6 @@ impl fmt::Display for Alias {
     }
 }
 
-/// A repository on another host: the host's alias and the absolute path of the
-/// repository there. The path is data: it travels inside the protocol, never
-/// on a command line, so any character in it is kept as it is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RemoteLocation {
     alias: Alias,
@@ -49,7 +37,6 @@ pub struct RemoteLocation {
 }
 
 impl RemoteLocation {
-    /// A location from its parts; the path must be absolute.
     pub fn new(alias: Alias, path: impl Into<PathBuf>) -> Result<Self, AddressProblem> {
         let path = path.into();
         let text = path.as_os_str();
@@ -62,12 +49,9 @@ impl RemoteLocation {
         Ok(Self { alias, path })
     }
 
-    /// Read `text` as a remote address, when it is written as one.
-    ///
-    /// `None` when `text` is not in either remote form. `ssh://<alias>/<path>`
-    /// is always one. `<alias>:<path>` is one whenever the part before the
-    /// first `:` could be a host (no `/` in it); the command line decides
-    /// first whether a local path of that name exists.
+    /// `<alias>:<path>` is one whenever the part before the first `:` could be a
+    /// host (no `/` in it); the command line decides first whether a local path
+    /// of that name exists.
     pub fn parse(text: &str) -> Option<Result<Self, AddressProblem>> {
         if let Some(rest) = text.strip_prefix("ssh://") {
             let (host, path) = match rest.find('/') {
@@ -83,12 +67,10 @@ impl RemoteLocation {
         Some(Alias::new(host).and_then(|alias| Self::new(alias, path)))
     }
 
-    /// The host's alias.
     pub fn alias(&self) -> &Alias {
         &self.alias
     }
 
-    /// The repository's path on that host.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -101,18 +83,12 @@ impl fmt::Display for RemoteLocation {
     }
 }
 
-/// Why a remote address cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressProblem {
-    /// No host before the path.
     NoHost,
-    /// A host starting with `-`.
     HostLooksLikeOption(String),
-    /// A host with characters an ssh alias does not have.
     HostCharacters(String),
-    /// No path after the host.
     NoPath,
-    /// A path that is not absolute.
     RelativePath(String),
 }
 

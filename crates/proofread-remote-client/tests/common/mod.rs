@@ -1,10 +1,5 @@
-//! What the integration tests of this crate share.
-
 use std::path::PathBuf;
 
-/// A private copy of the helper binary this checkout builds, built now so it
-/// is current.
-///
 /// Every test process runs `cargo build`, and a build another process runs at
 /// the same time can relink or uplift `target/debug/proofread-remote` while it
 /// is read. An exclusive lock is held across the build and the copy, and the
@@ -36,7 +31,6 @@ pub fn built_helper() -> PathBuf {
         .output()
         .expect("cargo runs");
     assert!(output.status.success(), "the helper builds");
-    // Cargo names each built executable in its messages.
     let built = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -56,7 +50,6 @@ pub fn built_helper() -> PathBuf {
     copy
 }
 
-/// Remove the copies a process that has ended left behind.
 fn forget_copies_of_ended_processes(scratch: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(scratch) else {
         return;

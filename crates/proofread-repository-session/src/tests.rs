@@ -4,21 +4,16 @@ use proofread_git::{CheckoutOutcome, CheckoutRequest, RepositoryId, RepositorySu
 
 use super::*;
 
-/// The session the window's capability holds, over the adapter's own types.
 type NativeSession = RepositorySession<RepositoryId, RepositorySummary>;
 
-/// The native key of the checkout a summary describes, exactly as the window
-/// builds it.
 fn key(summary: &RepositorySummary) -> CheckoutKey<RepositoryId> {
     CheckoutKey::new(summary.id().clone(), summary.workdir(), summary.path())
 }
 
-/// The checkout a summary describes, as the window passes it for "on screen".
 fn shown(summary: &RepositorySummary) -> Option<(&RepositoryId, &Path)> {
     Some((summary.id(), summary.path()))
 }
 
-/// A branch the reviewer can check out here.
 fn local(display: &str) -> CheckoutChoice {
     CheckoutChoice {
         display: display.to_owned(),
@@ -27,8 +22,6 @@ fn local(display: &str) -> CheckoutChoice {
     }
 }
 
-/// The summary a real checkout produced, opened through the production
-/// adapter, before and after an actual write.
 fn real_summaries() -> (tempfile::TempDir, RepositorySummary, RepositorySummary) {
     let dir = tempfile::TempDir::new().expect("a temporary repository");
     let mut options = git2::RepositoryInitOptions::new();
@@ -91,7 +84,6 @@ fn real_summaries() -> (tempfile::TempDir, RepositorySummary, RepositorySummary)
     (dir, before, after)
 }
 
-/// The summary an adoption produced, when it produced one.
 fn adopted(
     adopt: Option<FreshReadback<RepositoryId, RepositorySummary>>,
 ) -> Option<RepositorySummary> {
@@ -101,13 +93,6 @@ fn adopted(
     }
 }
 
-/// Supplemental regression: the *production* decision about superseding
-/// reads, which a newer navigation must survive.
-///
-/// It pins the policy the UI test cannot force: the UI proves the end state
-/// in the ordering the harness produces, while this pins the branch that
-/// ordering hides. Removing the newer-intent guard (the old unconditional
-/// supersede) makes this fail.
 #[test]
 fn a_write_supersedes_reads_only_when_nothing_newer_was_asked_for() {
     assert!(
@@ -124,11 +109,6 @@ fn a_write_supersedes_reads_only_when_nothing_newer_was_asked_for() {
     );
 }
 
-/// Supplemental regression: a read that started before the write adopts the
-/// summary the write read back, from real Git state on both sides.
-///
-/// Ignoring the recorded version — the pre-write-summary rollback — makes
-/// this fail.
 #[test]
 fn a_read_that_started_before_the_write_adopts_what_the_write_read_back() {
     let (_dir, before, after) = real_summaries();
@@ -146,8 +126,6 @@ fn a_read_that_started_before_the_write_adopts_what_the_write_read_back() {
         checkout: key(&after),
         summary: after.clone(),
     };
-    // The read captured `before` at version 2, before the write published
-    // version 3.
     let (adopt, clear) = adopt_fresh(2, Some(&fresh), &key(&before));
     assert_eq!(
         adopted(adopt.clone()).as_ref().map(RepositorySummary::head),
@@ -162,8 +140,6 @@ fn a_read_that_started_before_the_write_adopts_what_the_write_read_back() {
     );
 }
 
-/// Supplemental regression: a read that started at or after the record owns
-/// its own summary and spends the record.
 #[test]
 fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
     let (_dir, _before, after) = real_summaries();
@@ -180,9 +156,6 @@ fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
     assert!(clear, "a newer read spends the record too");
 }
 
-/// Supplemental regression: the same physical checkout counts as one
-/// identity however it was opened, and another worktree of the same
-/// repository never adopts its truth.
 #[test]
 fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
     let (checkout, before, _after) = real_summaries();
@@ -204,8 +177,6 @@ fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
         "one physical checkout has one mutation key through a real symlink"
     );
 
-    // A different worktree of the same repository is a different identity,
-    // so one checkout's write can never be applied to the other.
     let dir = tempfile::TempDir::new().expect("a temporary repository");
     let mut options = git2::RepositoryInitOptions::new();
     options.initial_head("main");
@@ -228,8 +199,6 @@ fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
     let other = tempfile::TempDir::new().expect("a temporary checkout");
     let linked = other.path().join("linked");
     {
-        // A worktree of the same repository needs a branch of its own; the
-        // main checkout keeps `main`.
         {
             let commit = repository.find_commit(root).expect("the root commit");
             repository
@@ -277,9 +246,6 @@ fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
     let _ = root;
 }
 
-/// Switching repository while a read is pending makes its answer stale: the
-/// window drops it instead of applying it, and only the newer request's
-/// answer is current.
 #[test]
 fn switching_repository_while_a_read_is_pending_drops_its_late_answer() {
     let mut session = NativeSession::new();
@@ -287,7 +253,6 @@ fn switching_repository_while_a_read_is_pending_drops_its_late_answer() {
     let first = session.begin_request();
     assert!(session.is_current(first), "the first open is current");
 
-    // The reviewer opens another repository before the first answer lands.
     let settled = session.begin_navigation();
     assert!(!settled, "no command was waiting on the first open");
     let second = session.begin_request();
@@ -303,8 +268,6 @@ fn switching_repository_while_a_read_is_pending_drops_its_late_answer() {
     );
 }
 
-/// A write that finished is read back, recorded as the newest truth for its
-/// checkout, and only then settled — once, by its own operation.
 #[test]
 fn a_finished_write_holds_commands_and_close_until_its_read_back_settles_it() {
     let (_dir, before, after) = real_summaries();
@@ -392,8 +355,6 @@ fn a_finished_write_holds_commands_and_close_until_its_read_back_settles_it() {
     );
 }
 
-/// A branch another checkout owns opens that checkout read-only; the command
-/// settles when that open lands, and newer navigation may cancel only that.
 #[test]
 fn an_occupied_branch_settles_when_its_handoff_lands_or_is_abandoned() {
     let (_dir, before, _after) = real_summaries();
@@ -415,7 +376,6 @@ fn an_occupied_branch_settles_when_its_handoff_lands_or_is_abandoned() {
     };
     assert_eq!(handoff.owner(), owner.as_path());
     assert_eq!(handoff.name(), "owner");
-    // The capability opens the owner: a navigation, then a new request.
     assert!(!session.begin_navigation(), "nothing is a handoff yet");
     let generation = session.begin_request();
     assert_eq!(
@@ -435,8 +395,6 @@ fn an_occupied_branch_settles_when_its_handoff_lands_or_is_abandoned() {
     assert_eq!(session.pending_operation(), None);
 }
 
-/// A checkout that cannot start says why, beside the checkout on screen only,
-/// and starts nothing.
 #[test]
 fn a_refused_checkout_says_why_and_starts_nothing() {
     let (_dir, before, _after) = real_summaries();
@@ -500,8 +458,6 @@ fn a_refused_checkout_says_why_and_starts_nothing() {
     assert_eq!(session.checkout_notice(shown(&before)), None);
 }
 
-/// A read-back that finds the written path now belongs to another
-/// repository is recorded as unknown, never paired with that summary.
 #[test]
 fn a_read_back_of_a_replaced_checkout_records_it_as_unknown() {
     let (_dir, before, _after) = real_summaries();
@@ -527,8 +483,6 @@ fn a_read_back_of_a_replaced_checkout_records_it_as_unknown() {
     assert_eq!(session.summary_version(), 1);
 }
 
-/// The picker's memory: most recent first, one entry per checkout, bounded,
-/// and a seeded entry never displaces one this session visited.
 #[test]
 fn visited_repositories_are_remembered_most_recent_first_and_bounded() {
     let mut session = RepositorySession::<String, ()>::new();
@@ -546,7 +500,6 @@ fn visited_repositories_are_remembered_most_recent_first_and_bounded() {
     assert_eq!(session.repositories().len(), MAX_KNOWN_REPOSITORIES);
 }
 
-/// One path on two machines is two checkouts: neither replaces the other.
 #[test]
 fn a_checkout_on_another_host_is_not_the_local_one_at_the_same_path() {
     let mut session = RepositorySession::<String, ()>::new();

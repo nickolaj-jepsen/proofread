@@ -8,8 +8,6 @@ publish.workspace = true
 license.workspace = true
 
 [dev-dependencies]
-# The pure decisions are pinned against real native summaries, as they were
-# beside the window: a fixture repository read through the production adapter.
 git2 = { workspace = true }
 proofread-git = { path = "../proofread-git" }
 tempfile = "3.27"

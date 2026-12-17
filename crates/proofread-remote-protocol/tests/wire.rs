@@ -1,6 +1,3 @@
-//! Every read result crosses the wire unchanged, and a hostile helper's values
-//! are refused when they are read: an error for that frame, never a panic.
-
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
@@ -29,7 +26,6 @@ fn value<T: DeserializeOwned>(json: Value) -> T {
     serde_json::from_value(json).expect("a well-formed value reads")
 }
 
-/// The answer survives a frame written and read back.
 fn answer_trips(answer: Answer) {
     let frame = AnswerFrame { id: 3, answer };
     let line = encode_frame(&frame).expect("within the frame bound");
@@ -48,8 +44,6 @@ fn request_trips(request: Request) {
     assert_eq!(read, frame);
 }
 
-/// `answer`, serialized, changed by `spoil`, is refused as a frame, while its
-/// id still reads so the one request it answers can be told why.
 fn answer_is_refused(answer: Answer, spoil: impl FnOnce(&mut Value)) -> String {
     let mut frame = serde_json::to_value(AnswerFrame { id: 11, answer }).expect("serializes");
     spoil(&mut frame);
@@ -68,8 +62,6 @@ fn refused_line(mut line: Vec<u8>) -> String {
     error
 }
 
-/// A comparison with every kind of side: text, artifact bytes, unloaded with a
-/// later read, declared facts, a rename and a deletion.
 fn comparison() -> Comparison {
     let bytes: Vec<u8> = (0..=255).collect();
     Comparison::new(
@@ -138,7 +130,6 @@ fn parent_json() -> Value {
     json!({"oid": PARENT, "short_oid": "spoofed", "position": 2, "count": 2})
 }
 
-/// A branch tip as a history page or a navigation catalog states one.
 fn main_tip() -> RefTip {
     value(json!({"name": "refs/heads/main", "kind": "LocalBranch", "oid": OID}))
 }
@@ -495,7 +486,6 @@ fn a_text_side_at_the_bound_fits_one_frame() {
     answer_trips(Answer::Branch(Ok(branch)));
 }
 
-/// The first file's modified side, inside a branch answer.
 fn modified_side(frame: &mut Value) -> &mut Value {
     &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"][0]["modified"]
 }
@@ -512,7 +502,6 @@ fn a_text_side_over_the_bound_is_refused() {
     assert!(error.contains("text side"), "{error}");
 }
 
-/// The artifact's bytes, inside a branch answer.
 fn artifact(frame: &mut Value) -> &mut Value {
     &mut frame["answer"]["Branch"]["Ok"]["comparison"]["files"][1]["modified"]["Present"]["content"]
         ["Artifact"]["bytes"]
@@ -545,7 +534,6 @@ fn a_changed_file_with_no_present_side_is_refused() {
 
 #[test]
 fn a_comparison_listing_one_file_twice_is_refused() {
-    // Readers key marks, collapse and scroll by file identity.
     let error = answer_is_refused(
         Answer::Branch(Ok(branch(BranchComparisonMode::TipToTip))),
         |frame| {
@@ -636,8 +624,6 @@ fn a_branch_request_from_an_older_build_reads_its_missing_name() {
 
 #[test]
 fn a_history_answer_beyond_the_bounds_is_refused_when_it_is_read() {
-    // The count a peer made up is bounded by the client, not trusted here, but
-    // a page whose text does not decode is still refused for its own frame.
     let error = refused_line(
         br#"{"id":11,"answer":{"NewSince":{"Ok":{"count":-1,"rewritten":false}}}}"#.to_vec(),
     );
