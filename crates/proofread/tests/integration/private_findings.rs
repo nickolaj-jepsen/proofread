@@ -653,6 +653,32 @@ fn a_finding_on_the_whole_comparison_is_pinned_and_listed_in_the_findings_tab(
 }
 
 #[gpui_kit::test]
+fn the_findings_tab_draws_a_count_only_once_there_is_a_finding(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, "Findings · 0"), "the tab still says zero");
+        assert!(
+            window.try_find("proofread-tab-count/Findings").is_none(),
+            "no pill for zero"
+        );
+    })
+    .expect("an empty draft");
+    write_with_keys(
+        cx,
+        handle,
+        "whole change",
+        "Overall this is a clear change.",
+    );
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-tab-count/Findings").is_some()
+    });
+}
+
+#[gpui_kit::test]
 fn a_local_branch_review_has_no_forge_to_submit_to_and_the_tab_offers_no_selection(
     cx: &mut TestAppContext,
 ) {

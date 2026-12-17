@@ -192,9 +192,13 @@ impl Proofread {
                         Some(count) => format!("{name} · {count}"),
                         None => name.to_owned(),
                     })
-                    .when_some(count, |tab, count| {
+                    .when_some(count.filter(|count| *count > 0), |tab, count| {
                         tab.suffix(
                             div()
+                                .id(format!("proofread-tab-count/{name}"))
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(count.to_string())
                                 .px(gpui_kit::rems(6. / 12.))
                                 .rounded_full()
                                 .bg(cx.theme().secondary)
