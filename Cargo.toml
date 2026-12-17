@@ -30,6 +30,7 @@ members = [
     "crates/proofread-ui-findings",
     "crates/proofread-ui-reader",
     "crates/proofread-ui-repositories",
+    "crates/proofread-ui-text",
     "crates/proofread-workspace-store",
 ]
 resolver = "3"

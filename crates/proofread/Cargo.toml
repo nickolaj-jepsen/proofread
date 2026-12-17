@@ -31,6 +31,7 @@ proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 proofread-ui-findings = { path = "../proofread-ui-findings" }
 proofread-ui-reader = { path = "../proofread-ui-reader" }
 proofread-ui-repositories = { path = "../proofread-ui-repositories" }
+proofread-ui-text = { path = "../proofread-ui-text" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

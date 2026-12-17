@@ -9,6 +9,7 @@ use super::*;
 use crate::findings::SaveFindingError;
 use proofread_ui_reader::composer::{ComposerView, Scope, Site, Switch};
 use proofread_ui_reader::pick::LinePick;
+use proofread_ui_text::MarkdownField;
 
 pub(super) enum Purpose {
     New {
@@ -231,7 +232,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let placeholder = "What did you notice? A question, a note or a defect.";
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder));
+        let input = MarkdownField::state(placeholder, window, cx);
         let subscription =
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter {

@@ -91,6 +91,16 @@ UI_GIT_RULE = {
 
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
+# The Markdown field links its editing rules and, of Proofread's own crates, only
+# the look and the keys; every field a reviewer writes in links it.
+TEXT_RULE = {
+    "forbidden": UI_RULE["forbidden"],
+    "workspace_only": frozenset(
+        {"proofread-keys", "proofread-markdown-edit", "proofread-theme"}
+    ),
+    "required": frozenset({"proofread-markdown-edit"}),
+}
+
 DISCUSSION_RULE = {
     "forbidden": UI_RULE["forbidden"] | {"proofread-review"},
     "required": frozenset(
@@ -273,6 +283,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-ui-findings": FINDINGS_RULE,
     "proofread-ui-reader": READER_RULE,
     "proofread-ui-repositories": UI_GIT_RULE,
+    "proofread-ui-text": TEXT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES
         | TOKEN_HOLDER
@@ -820,6 +831,7 @@ def self_test() -> list[str]:
         ("proofread-ui-findings", FINDINGS_RULE),
         ("proofread-ui-reader", READER_RULE),
         ("proofread-ui-repositories", UI_GIT_RULE),
+        ("proofread-ui-text", TEXT_RULE),
     ):
         if rule.get("required"):
             real_rule(crate, rule, None, "none")
@@ -836,6 +848,7 @@ def self_test() -> list[str]:
         ("proofread-ui-findings", FINDINGS_RULE),
         ("proofread-ui-reader", READER_RULE),
         ("proofread-ui-repositories", UI_GIT_RULE),
+        ("proofread-ui-text", TEXT_RULE),
     ):
         for name in (
             "proofread-workspace-store",
@@ -862,6 +875,21 @@ def self_test() -> list[str]:
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
     forbidden("proofread-keys", KEYS_RULE, "proofread-review")
+    real_rule("proofread-ui-text", TEXT_RULE, "proofread-theme", "none")
+    for name in ("proofread-review", "proofread-ui-discussion", "proofread-ui-reader"):
+        forbidden("proofread-ui-text", TEXT_RULE, name)
+    expect(
+        "proofread-ui-text without proofread-markdown-edit",
+        metadata_for(
+            {
+                "proofread-ui-text": [("proofread-theme", None)],
+                "proofread-theme": [],
+                "proofread-markdown-edit": [],
+            }
+        ),
+        "proofread-ui-text: normal dependency on proofread-markdown-edit is missing",
+        {"proofread-ui-text": TEXT_RULE},
+    )
     real_rule("proofread-git", GIT_RULE, None, "none")
     for name in (
         "proofread-review",
@@ -919,6 +947,7 @@ def self_test() -> list[str]:
         "proofread-text-diff",
         "proofread-theme",
         "proofread-ui-reader",
+        "proofread-ui-text",
         "proofread-workspace-store",
         "proofread-a-crate-added-later",
     )

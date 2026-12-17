@@ -1,0 +1,15 @@
+[package]
+name = "proofread-ui-text"
+description = "Proofread's Markdown field: the text field every place a reviewer writes uses, and what its keys do to Markdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+proofread-markdown-edit = { path = "../proofread-markdown-edit" }
+
+[lints]
+workspace = true

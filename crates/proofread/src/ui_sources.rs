@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-const ROOTS: [&str; 9] = [
+const ROOTS: [&str; 10] = [
     "proofread",
     "proofread-theme",
     "proofread-clock",
@@ -9,6 +9,7 @@ const ROOTS: [&str; 9] = [
     "proofread-ui-findings",
     "proofread-ui-reader",
     "proofread-ui-repositories",
+    "proofread-ui-text",
     // The extension host draws the plugin approval sheet and the plugin slot.
     "proofread-extensions",
 ];

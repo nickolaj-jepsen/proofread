@@ -6614,6 +6614,7 @@ dependencies = [
  "proofread-ui-findings",
  "proofread-ui-reader",
  "proofread-ui-repositories",
+ "proofread-ui-text",
  "proofread-workspace-store",
  "serde",
  "serde_json",
@@ -6889,6 +6890,7 @@ dependencies = [
  "proofread-theme",
  "proofread-ui-discussion",
  "proofread-ui-findings",
+ "proofread-ui-text",
  "similar",
  "syntect",
  "two-face",
@@ -6903,6 +6905,14 @@ dependencies = [
  "proofread-comparison",
  "proofread-git",
  "proofread-theme",
+]
+
+[[package]]
+name = "proofread-ui-text"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "proofread-markdown-edit",
 ]
 
 [[package]]

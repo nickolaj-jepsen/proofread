@@ -19,6 +19,7 @@ proofread-review-id = { path = "../proofread-review-id" }
 proofread-theme = { path = "../proofread-theme" }
 proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 proofread-ui-findings = { path = "../proofread-ui-findings" }
+proofread-ui-text = { path = "../proofread-ui-text" }
 # The parser and syntaxes the diff component colours with, so a hunk can be
 # coloured from its whole file (versions the lock holds through gpui-kit).
 # Changed words are compared with the diff library the component uses.

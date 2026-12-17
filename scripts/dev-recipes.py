@@ -17,6 +17,7 @@ SMALL_GPUI = {
     "proofread-ui-findings",
     "proofread-ui-reader",
     "proofread-ui-repositories",
+    "proofread-ui-text",
 }
 
 

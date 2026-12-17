@@ -1,0 +1,85 @@
+use gpui_kit::component::input::{Enter, Textarea, TextareaState};
+use gpui_kit::{
+    App, AppContext as _, DefiniteLength, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Window, div,
+};
+
+/// A text field that writes Markdown: a Kit `Textarea` whose keys know the
+/// Markdown under the cursor. Enter on a list item starts the next item.
+///
+/// The field's state is an ordinary `TextareaState`, made by [`MarkdownField::state`];
+/// its owner subscribes to its `InputEvent`s as to any text field's, and every
+/// change the field makes reaches it as an `InputEvent::Change`.
+#[derive(IntoElement)]
+pub struct MarkdownField {
+    state: Entity<TextareaState>,
+    textarea: Textarea,
+}
+
+impl MarkdownField {
+    /// An empty field's state, showing `placeholder` until something is typed.
+    pub fn state(
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<TextareaState> {
+        cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder))
+    }
+
+    pub fn new(state: &Entity<TextareaState>) -> Self {
+        Self {
+            state: state.clone(),
+            textarea: Textarea::new(state),
+        }
+    }
+
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.textarea = self.textarea.accessibility_id(id);
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.textarea = self.textarea.aria_label(label);
+        self
+    }
+
+    pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
+        self.textarea = self.textarea.h(height);
+        self
+    }
+}
+
+impl RenderOnce for MarkdownField {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let state = self.state;
+        // Ahead of the Textarea's own Enter, which would insert a bare line break.
+        // Ctrl+Enter and Shift+Enter pass through untouched.
+        div()
+            .capture_action(move |enter: &Enter, window, cx| {
+                if !enter.secondary && !enter.shift && edit_on_enter(&state, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(self.textarea)
+    }
+}
+
+/// Makes the edit Enter makes in Markdown, if it makes one other than a line break.
+fn edit_on_enter(state: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> bool {
+    state.update(cx, |state, cx| {
+        if !state.is_editable()
+            || state.is_composing()
+            || state.selections().len() > 1
+            || !state.selected_range().is_empty()
+        {
+            return false;
+        }
+        let Some(edit) = proofread_markdown_edit::on_enter(&state.value(), state.cursor()) else {
+            return false;
+        };
+        state.set_selected_range(edit.range, cx);
+        state.replace(edit.insert, window, cx);
+        state.set_selected_range(edit.cursor..edit.cursor, cx);
+        true
+    })
+}

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
-    input::{Escape, IndentInline, OutdentInline, Textarea, TextareaState},
+    input::{Escape, IndentInline, OutdentInline, TextareaState},
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use gpui_kit::base::StyledExt as _;
+use proofread_ui_text::MarkdownField;
 
 use crate::pick::LinePick;
 
@@ -203,7 +204,7 @@ pub fn render(
                     cx.stop_propagation();
                 })
                 .child(
-                    Textarea::new(&view.input)
+                    MarkdownField::new(&view.input)
                         .accessibility_id("proofread-composer-text")
                         .aria_label("Finding text")
                         .h(rems(6.)),

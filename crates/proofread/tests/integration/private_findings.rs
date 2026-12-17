@@ -2438,6 +2438,52 @@ mod composer {
         });
     }
 
+    fn continue_a_list(first: &str, second: &str, saved: &str, cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, first);
+        press(cx, handle, "enter");
+        write(cx, handle, second);
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                &format!("Your finding on line 3 of src/lib.rs (modified side): {saved}"),
+            )
+        });
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_bullet_item_starts_the_next_item(cx: &mut TestAppContext) {
+        continue_a_list("- one", "two", "- one\n- two", cx);
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_numbered_item_starts_the_next_number(cx: &mut TestAppContext) {
+        continue_a_list("1. a", "b", "1. a\n2. b", cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_continued_list_is_kept_when_escape_closes_the_composer(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "- one");
+        press(cx, handle, "enter");
+        write(cx, handle, "two");
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none(), "closed");
+        })
+        .expect("closed");
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some("- one\n- two"));
+        })
+        .expect("offered again");
+    }
+
     #[gpui_kit::test]
     fn a_failed_save_keeps_the_editor_and_retries_the_finding_once(cx: &mut TestAppContext) {
         let data = Data::new();
