@@ -6885,6 +6885,8 @@ dependencies = [
  "proofread-theme",
  "proofread-ui-discussion",
  "proofread-ui-findings",
+ "syntect",
+ "two-face",
 ]
 
 [[package]]

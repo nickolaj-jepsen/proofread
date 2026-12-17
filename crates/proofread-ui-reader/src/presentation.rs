@@ -22,6 +22,7 @@ fn one_sided(lines: &[crate::lines::PatchLine]) -> bool {
 pub struct ComparisonPresentation {
     files: Vec<DiffFile>,
     shown: Vec<ShownFile>,
+    placements: crate::syntax::Placements,
 }
 
 impl ComparisonPresentation {
@@ -33,6 +34,7 @@ impl ComparisonPresentation {
         let mut order: Vec<_> = prepared.files().iter().collect();
         order.sort_by(|a, b| crate::files::tree_order(a.path(), b.path()));
         let mut files = Vec::with_capacity(order.len());
+        let mut placements = crate::syntax::Placements::default();
         for file in &order {
             if let Some(summary) = file.unsupported_summary() {
                 files.push(parse_for_display(
@@ -42,6 +44,9 @@ impl ComparisonPresentation {
                 continue;
             }
             files.push(parse_for_display(file.path(), file.patch())?);
+            if let Some(changed) = comparison.file(file.file()) {
+                placements.of_file(changed, file.patch());
+            }
         }
         let shown = order
             .into_iter()
@@ -59,7 +64,11 @@ impl ComparisonPresentation {
                 }
             })
             .collect();
-        Ok(Self { files, shown })
+        Ok(Self {
+            files,
+            shown,
+            placements,
+        })
     }
 
     pub fn files(&self) -> Vec<DiffFile> {
@@ -68,6 +77,10 @@ impl ComparisonPresentation {
 
     pub(crate) fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
+    }
+
+    pub(crate) fn placements(&self) -> crate::syntax::Placements {
+        self.placements.clone()
     }
 }
 

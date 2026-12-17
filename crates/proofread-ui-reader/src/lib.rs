@@ -8,6 +8,7 @@ pub mod lines;
 pub mod pick;
 pub mod presentation;
 pub mod scroll;
+mod syntax;
 
 gpui_kit::actions!(
     proofread,

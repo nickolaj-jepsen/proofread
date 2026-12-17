@@ -372,7 +372,9 @@ pub struct ReviewDetail {
     /// It narrows the list and the stepping between files; nothing else
     /// (coverage, findings and the review's totals are about every file).
     listed: Option<(ComparisonId, std::collections::BTreeSet<FileId>)>,
+    syntax: crate::syntax::WholeFileSyntax,
     _diff_subscription: Subscription,
+    _theme_subscription: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -397,9 +399,33 @@ impl ReviewDetail {
         plugin_intents: PluginIntents,
         cx: &mut Context<Self>,
     ) -> Self {
+        let syntax = crate::syntax::WholeFileSyntax::default();
+        let colours = cx
+            .try_global::<gpui_kit::component::Theme>()
+            .map(|theme| theme.highlight_theme.clone());
         let diff = cx.new(|cx| {
-            DiffState::new(Vec::<DiffFile>::new(), cx)
-                .with_mode(gpui_kit::component::diff::DiffMode::Unified)
+            let diff = DiffState::new(Vec::<DiffFile>::new(), cx)
+                .with_mode(gpui_kit::component::diff::DiffMode::Unified);
+            match &colours {
+                Some(colours) => diff.with_syntax_highlighter(syntax.highlighter(colours.clone())),
+                None => diff,
+            }
+        });
+        let theme_subscription = cx.observe_global::<gpui_kit::component::Theme>({
+            let mut colours = colours;
+            move |this, cx| {
+                let now = cx.theme().highlight_theme.clone();
+                if colours
+                    .as_ref()
+                    .is_some_and(|colours| Arc::ptr_eq(&now, colours))
+                {
+                    return;
+                }
+                colours = Some(now.clone());
+                let highlighter = this.syntax.highlighter(now);
+                this.diff
+                    .update(cx, |diff, cx| diff.set_syntax_highlighter(highlighter, cx));
+            }
         });
         let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
             DiffEvent::SelectionEnded(range) => {
@@ -473,7 +499,9 @@ impl ReviewDetail {
             updated_paths: Default::default(),
             listed: None,
             actions: Default::default(),
+            syntax,
             _diff_subscription: diff_subscription,
+            _theme_subscription: theme_subscription,
         }
     }
 
@@ -1100,6 +1128,7 @@ impl ReviewDetail {
         let Some(read) = read_files(std::slice::from_ref(&prepared), vec![document]).pop() else {
             return false;
         };
+        self.syntax.extend(presentation.placements());
         shown.entries[index] = FileEntry::of(changed, prepared.unsupported.is_some());
         shown.files[index] = prepared;
         self.comparison = Some(updated.clone());
@@ -1226,6 +1255,7 @@ impl ReviewDetail {
                 })
                 .collect()
         };
+        self.syntax.replace(presentation.placements());
         self.scroll.load(read_files(&shown, presentation.files()));
         self.collapsed_by_mark.clear();
         for (file, change) in std::mem::take(&mut self.ends_carried) {
