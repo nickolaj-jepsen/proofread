@@ -346,8 +346,8 @@ pub fn comparison_list(
 /// The cell is an image: its alternative text states the same facts the drawing
 /// does — how many lanes the row has, where its node sits, how many parents it
 /// has, and whether the line reaches it from above.
-fn graph_label(graph: &GraphRow, entry: &HistoryEntry) -> String {
-    let parents = match entry.parents().len() {
+fn graph_label(graph: &GraphRow, parents: usize) -> String {
+    let parents = match parents {
         0 => "root commit".to_owned(),
         1 => "1 parent".to_owned(),
         count => format!("{count} parents"),
@@ -372,6 +372,8 @@ struct GraphPaint {
     stroke: Pixels,
     dot: Pixels,
     checked_out: bool,
+    /// The row is not a commit: its ring is dashed.
+    uncommitted: bool,
 }
 
 impl GraphPaint {
@@ -483,21 +485,34 @@ impl GraphPaint {
             },
             self.stroke,
             colour,
-            BorderStyle::Solid,
+            if self.uncommitted {
+                BorderStyle::Dashed
+            } else {
+                BorderStyle::Solid
+            },
         ));
     }
 }
 
-/// The graph cell of one commit's row: its lanes, edges, and node.
+/// What a row's node stands for, which is how its ring is drawn.
+#[derive(Clone, Copy)]
+enum Node {
+    /// A commit, filled when the checkout or a range holds it.
+    Commit { parents: usize, filled: bool },
+    /// Changes that are in no commit.
+    Uncommitted,
+}
+
+/// The graph cell of one row: its lanes, edges, and node.
 ///
 /// The cell is drawn from the row's own topology, so a merge shows two edges
 /// and a continuing line shows its lane carried in from the row above. Lane
 /// geometry is rem-derived; only the line's minimum thickness is physical.
 fn graph_cell(
-    entry: &HistoryEntry,
+    id: &ComparisonId,
     graph: &GraphRow,
     gutter_lanes: usize,
-    checked_out: bool,
+    node: Node,
     cx: &App,
     rem: Pixels,
 ) -> AnyElement {
@@ -508,13 +523,22 @@ fn graph_cell(
         lane_width,
         stroke: (rem * STROKE_REMS).max(px(1.)), // house-lint: allow raw-px a one-pixel stroke floor for the graph
         dot: rem * DOT_REMS,
-        checked_out,
+        checked_out: matches!(node, Node::Commit { filled: true, .. }),
+        uncommitted: matches!(node, Node::Uncommitted),
+    };
+    let label = match node {
+        Node::Commit { parents, .. } => graph_label(graph, parents),
+        Node::Uncommitted => format!(
+            "Graph: lane {} of {} · not committed",
+            graph.node_lane() + 1,
+            graph.lanes()
+        ),
     };
     div()
-        .id(identity::graph_cell(&entry.comparison_id()))
+        .id(identity::graph_cell(id))
         .role(Role::Image)
         .test_support()
-        .aria_label(graph_label(graph, entry))
+        .aria_label(label)
         .relative()
         .flex_shrink_0()
         .h_full()
@@ -912,6 +936,114 @@ pub fn unread_row(index: usize, window: &Window) -> AnyElement {
         .into_any_element()
 }
 
+/// Where a row of uncommitted changes stands in the history's selection. It is
+/// in no range of commits and opens no menu.
+pub struct UncommittedSelection {
+    /// The row is the selection.
+    pub selected: bool,
+    /// The history list, or a row in it, holds the keyboard.
+    pub list_has_keyboard: bool,
+    /// A click on the row.
+    pub on_select: SelectHandler,
+}
+
+/// What a checkout has not committed, as a row above the commit it stands on.
+///
+/// It is drawn as a commit's row is, so the graph reads through it, with a
+/// dashed node because it is not one: it has no id, author or age, and no menu.
+/// `title` names it and `meta` says how much there is.
+#[allow(clippy::too_many_arguments)]
+pub fn uncommitted_row(
+    id: &ComparisonId,
+    title: &str,
+    meta: &str,
+    graph: &GraphRow,
+    gutter_lanes: usize,
+    selection: UncommittedSelection,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let rem = window.rem_size();
+    let UncommittedSelection {
+        selected,
+        list_has_keyboard,
+        on_select,
+    } = selection;
+    let chosen = id.clone();
+    div()
+        .id(identity::commit_row(id))
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label(format!("{title} · {meta}"))
+        .aria_selected(selected)
+        .flex_shrink_0()
+        .w_full()
+        .h(rem * ROW_HEIGHT_REMS)
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(rems(4. / 12.))
+        .pr(rems(10. / 12.))
+        .relative()
+        .text_color(theme.foreground)
+        .map(|this| {
+            if selected {
+                this.bg(theme.list_active)
+            } else {
+                this.hover(|style| style.bg(theme.list_hover))
+            }
+        })
+        .when(selected && list_has_keyboard, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(theme.ring),
+            )
+        })
+        .child(graph_cell(
+            id,
+            graph,
+            gutter_lanes,
+            Node::Uncommitted,
+            cx,
+            rem,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
+                .child(
+                    div()
+                        .id(identity::row_subject(id))
+                        .test_support()
+                        .aria_label(title.to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .when(selected, |this| this.font_semibold())
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .id(identity::row_meta(id))
+                        .test_support()
+                        .aria_label(meta.to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(meta.to_owned()),
+                ),
+        )
+        .on_click(move |_: &ClickEvent, window, cx| on_select(&chosen, window, cx))
+        .into_any_element()
+}
+
 /// One commit of the open repository: its graph cell, refs, and metadata.
 ///
 /// The graph is this row, not a picture beside a separate list: the lane the
@@ -960,10 +1092,13 @@ pub fn commit_row(
     // A range's nodes are filled as the checkout's is, so the commits it
     // holds read down the graph as well as across the rows.
     let cell = graph_cell(
-        entry,
+        &entry.comparison_id(),
         graph,
         gutter_lanes,
-        here || in_range || previewed,
+        Node::Commit {
+            parents: entry.parents().len(),
+            filled: here || in_range || previewed,
+        },
         cx,
         rem,
     );

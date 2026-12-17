@@ -267,6 +267,27 @@ impl GraphLanes {
         }
     }
 
+    /// Record a row that stands on the commit `on` without being one, such as
+    /// what a checkout has not committed: the next row down, with one edge to
+    /// `on` and nothing above it. `id` names the row and `refs` are the
+    /// branches `on` carries, whose colour the row takes.
+    ///
+    /// On the trunk's commit it takes the lane held for it, so the line the
+    /// reader stands on starts at what they have not committed. Anywhere else
+    /// it has a lane of its own: in a line that is already drawn it would read
+    /// as the parent of the commit above.
+    pub fn push_standing(&mut self, id: &str, on: &str, refs: &[&str]) -> GraphRow {
+        if self.trunk_held
+            && self
+                .lanes
+                .first()
+                .is_some_and(|held| held.as_deref() == Some(on))
+        {
+            self.lanes[0] = Some(id.to_owned());
+        }
+        self.push_refs(id, &[on.to_owned()], refs)
+    }
+
     fn colour_of(&self, lane: usize) -> usize {
         self.colours.get(lane).copied().unwrap_or(0)
     }
@@ -454,6 +475,31 @@ mod tests {
 
     /// Paging changes nothing: the rows of a history read in two pages are the
     /// rows of the same history read at once.
+    #[test]
+    fn a_row_standing_on_the_trunk_continues_its_line_upwards() {
+        let mut lanes = GraphLanes::with_trunk("main");
+        let standing = lanes.push_standing("uncommitted", "main", &[]);
+        let main = lanes.push("main", &parents(&["base"]));
+        assert_eq!(standing.node_lane(), 0);
+        assert!(standing.joins().is_empty(), "nothing is above it");
+        assert_eq!(standing.parent_lanes(), [0]);
+        assert_eq!(main.joins(), [0], "one line runs down to the commit");
+        assert_eq!(main.lanes(), 1);
+        assert_eq!(main.node_colour(), standing.node_colour());
+    }
+
+    #[test]
+    fn a_row_standing_on_a_commit_with_children_has_a_lane_of_its_own() {
+        let mut lanes = GraphLanes::new();
+        lanes.push("child", &parents(&["base"]));
+        let standing = lanes.push_standing("uncommitted", "base", &[]);
+        let base = lanes.push("base", &[]);
+        assert_eq!(standing.node_lane(), 1);
+        assert_eq!(standing.incoming(), [0], "the child's line passes by");
+        assert!(standing.joins().is_empty());
+        assert_eq!(base.node_lane(), 0);
+    }
+
     #[test]
     fn the_rows_do_not_depend_on_where_a_page_ends() {
         let history = [
