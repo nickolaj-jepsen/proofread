@@ -19,6 +19,7 @@ Inside `nix develop`, `just dev [repository]` launches the checkout the same way
 | Variable | Effect |
 | --- | --- |
 | `PROOFREAD_GITHUB_API_URL` | The GitHub API address, for GitHub Enterprise or a local test server |
+| `PROOFREAD_GITHUB_SIGN_IN_URL` | The origin of GitHub's sign-in page, for GitHub Enterprise or a local test server. Without it, setting `PROOFREAD_GITHUB_API_URL` hides "Sign in on GitHub…" |
 | `PROOFREAD_BUNDLED_PLUGINS` | The directory of plugins that load at startup without approval. The package sets it; a bare `cargo run` has none |
 | `PROOFREAD_REMOTE_HELPER` | The `proofread-remote` executable to install on remote hosts. The package sets it on x86_64 |
 

@@ -53,6 +53,8 @@ struct Environment {
     api: String,
     extra_api: Vec<(String, String)>,
     bundled: Option<PathBuf>,
+    /// Whether the host moves the GitHub provider's sign-in to `api` too.
+    sign_in_here: bool,
 }
 
 impl Environment {
@@ -62,6 +64,7 @@ impl Environment {
             api,
             extra_api: Vec::new(),
             bundled: None,
+            sign_in_here: false,
         }
     }
 
@@ -113,11 +116,36 @@ impl Environment {
         self
     }
 
+    /// Bundle a copy of the repository's plugins whose GitHub provider has an
+    /// OAuth app, so it declares a sign-in on GitHub's page. With `here` the
+    /// host moves that sign-in to the local endpoint along with the API.
+    fn with_github_sign_in(mut self, here: bool) -> Self {
+        let bundled = self.directory.path().join("bundled");
+        if self.bundled.is_none() {
+            copy_directory(&bundled_plugins(), &bundled);
+        }
+        let main = bundled.join("github/main.js");
+        let source = std::fs::read_to_string(&main).expect("the plugin source");
+        let unset = "const SIGN_IN_CLIENT = \"\";";
+        assert!(source.contains(unset), "the plugin names its client id");
+        std::fs::write(
+            &main,
+            source.replace(unset, "const SIGN_IN_CLIENT = \"Ov23liStandIn\";"),
+        )
+        .expect("write the plugin with a client id");
+        self.bundled = Some(bundled);
+        self.sign_in_here = here;
+        self
+    }
+
     fn sources(&self) -> ExtensionSources {
         let root: &Path = self.directory.path();
         let mut sources = ExtensionSources::at(root.join("plugins"), root.join("data"))
             .with_bundled_dir(self.bundled.clone().unwrap_or_else(bundled_plugins))
             .with_forge_api_base("github", self.api.clone());
+        if self.sign_in_here {
+            sources = sources.with_forge_sign_in_origin("github", self.api.clone());
+        }
         for (provider, api) in &self.extra_api {
             sources = sources.with_forge_api_base(provider.clone(), api.clone());
         }
@@ -6375,5 +6403,242 @@ mod commit_menu {
             drafts.contains("Words still being typed"),
             "the words being typed were written down before the editor closed: {drafts}"
         );
+    }
+}
+
+/// Signing in on GitHub's page instead of pasting a token: the device flow, at
+/// the local endpoint standing in for GitHub.
+mod sign_in {
+    use std::time::Duration;
+
+    use proofread_github_standin::{SIGN_IN_CODE, SignInState};
+
+    use super::*;
+
+    /// As [`settle_until`], with the clock moving a second each round, so the
+    /// host's waits between two polls pass.
+    fn settle_polling(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
+    ) {
+        for _ in 0..600 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            let reached = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    done(window)
+                })
+                .expect("render the Proofread window");
+            if reached {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let alerts = cx
+            .update_window(handle, |_, window, _| labels_of(window, Role::Alert))
+            .unwrap_or_default();
+        panic!("the workspace did not reach the expected state; alerts: {alerts:?}");
+    }
+
+    /// Open the private pull request and the account dialog it asks for.
+    fn open_account_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-forge-connect").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-forge-connect", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn start_sign_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-account-sign-in", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        settle_polling(cx, handle, |window| {
+            window.try_find("proofread-account-code").is_some()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn signing_in_on_github_connects_the_account_and_opens_the_pull_request(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()])
+            .require_token(TOKEN, Hidden::AsNotFound)
+            .signing_in(TOKEN);
+        let environment = Environment::new(github.url()).with_github_sign_in(true);
+        let (handle, _view) = open(cx, &environment);
+        open_account_dialog(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-account-sign-in").label(),
+                Some("Sign in on GitHub…")
+            );
+            assert!(window.find("proofread-account-token").visible());
+        })
+        .unwrap();
+
+        start_sign_in(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                window.find("proofread-account-code").label(),
+                Some(format!("Code {SIGN_IN_CODE}").as_str())
+            );
+            assert!(window.find("proofread-account-code").visible());
+            assert!(window.find("proofread-account-waiting").visible());
+            window.click("proofread-account-open", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(SIGN_IN_CODE),
+            "the code is copied for GitHub's page"
+        );
+        // Still waiting: the reviewer has not approved it.
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("proofread-account-code").is_some());
+            assert!(window.try_find("proofread-review-title").is_none());
+        })
+        .unwrap();
+
+        github.clear_received();
+        github.set_sign_in(SignInState::Approved);
+        settle_polling(cx, handle, |window| {
+            window.try_find("proofread-review-title").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-account-code").is_none(),
+                "the dialog closed"
+            );
+            assert!(visible_label(window, "fn two_reader() {}"));
+            assert!(
+                support::find_all_by_name(window, TOKEN).is_empty(),
+                "the token is not shown anywhere"
+            );
+        })
+        .unwrap();
+        let received = github.received();
+        let api: Vec<_> = received
+            .iter()
+            .filter(|request| request.target.starts_with("/repos/"))
+            .collect();
+        assert!(!api.is_empty());
+        assert!(
+            api.iter().all(|request| request.authorization.as_deref()
+                == Some(format!("Bearer {TOKEN}").as_str())),
+            "the approved token is attached to the API's requests: {api:?}"
+        );
+        assert!(
+            received
+                .iter()
+                .filter(|request| request.target.starts_with("/login/"))
+                .all(|request| request.authorization.is_none()
+                    && !request
+                        .body
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("secret")),
+            "the sign-in carries no credential and no client secret: {received:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_sign_in_cancelled_on_github_says_so_and_can_be_started_again(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()])
+            .require_token(TOKEN, Hidden::AsNotFound)
+            .signing_in(TOKEN);
+        let environment = Environment::new(github.url()).with_github_sign_in(true);
+        let (handle, _view) = open(cx, &environment);
+        open_account_dialog(cx, handle);
+        start_sign_in(cx, handle);
+
+        github.set_sign_in(SignInState::Denied);
+        settle_polling(cx, handle, |window| {
+            window
+                .try_find("proofread-account-sign-in-problem")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            let problem = alert(window, "proofread-account-sign-in-problem");
+            assert!(problem.contains("cancelled"), "{problem}");
+            assert!(window.try_find("proofread-account-code").is_none());
+            assert!(window.find("proofread-account-sign-in").visible());
+        })
+        .unwrap();
+
+        github.set_sign_in(SignInState::Pending);
+        start_sign_in(cx, handle);
+        github.set_sign_in(SignInState::Approved);
+        settle_polling(cx, handle, |window| {
+            window.try_find("proofread-review-title").is_some()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_the_dialog_stops_asking_github(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()])
+            .require_token(TOKEN, Hidden::AsNotFound)
+            .signing_in(TOKEN);
+        let environment = Environment::new(github.url()).with_github_sign_in(true);
+        let (handle, _view) = open(cx, &environment);
+        open_account_dialog(cx, handle);
+        start_sign_in(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-account-cancel", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        github.clear_received();
+        github.set_sign_in(SignInState::Approved);
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            github.received().is_empty(),
+            "nothing more was asked of GitHub: {:?}",
+            github.received()
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("proofread-review-title").is_none());
+        })
+        .unwrap();
+    }
+
+    /// A sign-in declared for github.com is not offered while the API is
+    /// somewhere else: its token would be kept for that other address.
+    #[gpui_kit::test]
+    fn no_sign_in_is_offered_when_only_the_api_address_was_moved(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()])
+            .require_token(TOKEN, Hidden::AsNotFound)
+            .signing_in(TOKEN);
+        let environment = Environment::new(github.url()).with_github_sign_in(false);
+        let (handle, _view) = open(cx, &environment);
+        open_account_dialog(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-account-sign-in").is_none());
+            assert!(window.find("proofread-account-token").visible());
+        })
+        .unwrap();
     }
 }

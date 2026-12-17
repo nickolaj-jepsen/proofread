@@ -7,6 +7,18 @@ const PROVIDER = "github";
 const PROVIDER_TITLE = "GitHub";
 const API = "https://api.github.com";
 const HOSTS = ["github.com", "www.github.com"];
+// The public client id of Proofread's OAuth app on GitHub, with device flow
+// enabled. While it is empty the provider declares no sign-in, and the reviewer
+// pastes an access token instead.
+const SIGN_IN_CLIENT = "";
+// `repo` is the narrowest scope of an OAuth app that reads a private pull
+// request and posts a review.
+const SIGN_IN = {
+  code: "https://github.com/login/device/code",
+  token: "https://github.com/login/oauth/access_token",
+  client: SIGN_IN_CLIENT,
+  scope: "repo",
+};
 
 const RESULT_SCHEMA = "proofread.forge-reviews/2";
 const THREADS_SCHEMA = "proofread.forge-threads/1";
@@ -1053,7 +1065,7 @@ function provide(generation, provider, operationText, responsesText, _cx) {
 export default class GitHubProvider extends View {
   init(_props, _cx) {
     declare_headless();
-    this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
+    const options = {
       operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit", "pull"],
       // Its `list` is the pull requests waiting in a repository, not a source
       // to browse.
@@ -1061,7 +1073,11 @@ export default class GitHubProvider extends View {
       verdicts: ["comment", "approve", "request-changes"],
       hosts: HOSTS,
       api: API,
-    });
+    };
+    if (SIGN_IN_CLIENT) {
+      options.sign_in = SIGN_IN;
+    }
+    this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, options);
     this.provide = provide;
   }
 

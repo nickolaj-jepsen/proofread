@@ -198,7 +198,30 @@ struct Inner {
     waiting_delays: BTreeMap<(String, String), Duration>,
     report: Option<Report>,
     content_delay: Duration,
+    /// The sign-in on GitHub's page, when the endpoint offers one.
+    sign_in: Option<SignIn>,
 }
+
+/// The stand-in's sign-in on GitHub's page (the device flow): one code, and
+/// the token it gives once the test approves it.
+struct SignIn {
+    token: String,
+    state: SignInState,
+}
+
+/// Where the stand-in's sign-in stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SignInState {
+    /// The reviewer has not acted on GitHub's page yet.
+    Pending,
+    /// The reviewer approved the code.
+    Approved,
+    /// The reviewer cancelled on GitHub's page.
+    Denied,
+}
+
+/// The code the stand-in's sign-in asks the reviewer to enter.
+pub const SIGN_IN_CODE: &str = "PROO-FRED";
 
 /// What [`GitHub::reporting`] is told: each request, and the status it was
 /// answered with (`None` when the endpoint hung up without answering).
@@ -256,6 +279,7 @@ impl GitHub {
             waiting_delays: BTreeMap::new(),
             report: None,
             content_delay: Duration::ZERO,
+            sign_in: None,
         }));
         let listener = TcpListener::bind(address)?;
         let address = listener.local_addr()?;
@@ -290,6 +314,25 @@ impl GitHub {
             inner.hidden = hidden;
         }
         self
+    }
+
+    /// Offer a sign-in on GitHub's page at `/login/device/code` and
+    /// `/login/oauth/access_token`: it gives `token` once
+    /// [`set_sign_in`](Self::set_sign_in) approves it, and asks to be polled
+    /// every second.
+    pub fn signing_in(self, token: &str) -> Self {
+        self.inner.lock().unwrap().sign_in = Some(SignIn {
+            token: token.to_owned(),
+            state: SignInState::Pending,
+        });
+        self
+    }
+
+    /// Approve or cancel the sign-in on GitHub's page, as the reviewer would.
+    pub fn set_sign_in(&self, state: SignInState) {
+        if let Some(sign_in) = &mut self.inner.lock().unwrap().sign_in {
+            sign_in.state = state;
+        }
     }
 
     pub fn reporting(self, report: impl Fn(&Received, Option<u16>) + Send + 'static) -> Self {
@@ -1214,6 +1257,9 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
             )
         };
     }
+    if request.method == "POST" && segments.first() == Some(&"login") {
+        return route_sign_in(inner, request, &segments);
+    }
     if request.method == "GET" && segments == ["search", "issues"] {
         return route_search(inner, request, authorized);
     }
@@ -1279,6 +1325,45 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
 }
 
 /// `@me` is nobody without credentials, so an anonymous search is refused.
+/// The device flow, as GitHub answers it: a refusal is a `200` with `error`.
+fn route_sign_in(inner: &Inner, request: &Received, segments: &[&str]) -> Answer {
+    let Some(sign_in) = &inner.sign_in else {
+        return not_found();
+    };
+    let body = request.body.as_deref().unwrap_or_default();
+    let has = |pair: &str| body.split('&').any(|field| field == pair);
+    match segments {
+        ["login", "device", "code"] => json_answer(
+            200,
+            serde_json::json!({
+                "device_code": "standin-device-code",
+                "user_code": SIGN_IN_CODE,
+                "verification_uri": "https://github.com/login/device",
+                "expires_in": 900,
+                "interval": 1,
+            }),
+        ),
+        ["login", "oauth", "access_token"] if !has("device_code=standin-device-code") => {
+            json_answer(200, serde_json::json!({"error": "incorrect_device_code"}))
+        }
+        ["login", "oauth", "access_token"] => match sign_in.state {
+            SignInState::Pending => {
+                json_answer(200, serde_json::json!({"error": "authorization_pending"}))
+            }
+            SignInState::Denied => json_answer(200, serde_json::json!({"error": "access_denied"})),
+            SignInState::Approved => json_answer(
+                200,
+                serde_json::json!({
+                    "access_token": sign_in.token,
+                    "token_type": "bearer",
+                    "scope": "repo",
+                }),
+            ),
+        },
+        _ => not_found(),
+    }
+}
+
 fn route_search(inner: &Inner, request: &Received, authorized: bool) -> Answer {
     if !authorized {
         return json_answer(

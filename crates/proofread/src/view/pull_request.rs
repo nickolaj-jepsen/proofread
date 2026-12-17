@@ -1,6 +1,6 @@
 use gpui_kit::Focusable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use proofread_extensions::{ForgeFailure, ForgeFailureKind};
+use proofread_extensions::{ForgeFailure, ForgeFailureKind, ForgeSignIn};
 
 use super::*;
 
@@ -10,6 +10,8 @@ pub(super) struct AccountDialog {
     problem: Option<String>,
     pub(super) for_waiting: bool,
     _subscription: Subscription,
+    /// Follows a sign-in on the forge's page, which ends in the host.
+    _sign_in: Subscription,
 }
 
 #[derive(Clone, Copy)]
@@ -87,12 +89,19 @@ impl Proofread {
                 cx.notify();
             }
         });
+        // A sign-in left from an earlier dialog is not this one's.
+        self.extensions
+            .update(cx, |host, cx| host.end_forge_sign_in(cx));
+        let sign_in = cx.observe_in(&self.extensions, window, |this, _, window, cx| {
+            this.follow_sign_in(window, cx);
+        });
         self.account = Some(AccountDialog {
             provider,
             input: input.clone(),
             problem: None,
             for_waiting: false,
             _subscription: subscription,
+            _sign_in: sign_in,
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
@@ -112,7 +121,7 @@ impl Proofread {
             return dialog;
         };
         let owner = state.input.entity_id();
-        let (title, explanation) = {
+        let (title, explanation, sign_in) = {
             let host = self.extensions.read(cx);
             let title = host
                 .forge_providers()
@@ -132,7 +141,12 @@ impl Proofread {
                      {title} names none, so this account cannot be connected."
                 ),
             };
-            (title, explanation)
+            // `Some(state)` when the provider offers a sign-in on its page:
+            // where the one started from this dialog stands, if any.
+            let sign_in = host
+                .forge_offers_sign_in(&state.provider)
+                .then(|| host.forge_sign_in(&state.provider).cloned());
+            (title, explanation, sign_in)
         };
         let mut content = div()
             .id("proofread-account")
@@ -150,6 +164,17 @@ impl Proofread {
                     .text_color(cx.theme().muted_foreground)
                     .child(explanation),
             )
+            .when_some(sign_in, |content, sign_in| {
+                content
+                    .child(self.render_sign_in(this.clone(), &title, sign_in, cx))
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Or paste an access token"),
+                    )
+            })
             .child(
                 Input::new(&state.input)
                     .id("proofread-account-token")
@@ -171,10 +196,12 @@ impl Proofread {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                this.update(cx, |view, _| {
+                this.update(cx, |view, cx| {
                     view.account = None;
                     view.review.discussion.after_account = None;
                     view.review.submission.returning_after_account = false;
+                    view.extensions
+                        .update(cx, |host, cx| host.end_forge_sign_in(cx));
                 });
             }
         };
@@ -211,7 +238,7 @@ impl Proofread {
                 false
             })
             .on_close(move |_, _, cx| {
-                this.update(cx, |view, _| {
+                this.update(cx, |view, cx| {
                     if view
                         .account
                         .as_ref()
@@ -220,6 +247,8 @@ impl Proofread {
                         view.account = None;
                         view.review.discussion.after_account = None;
                         view.review.submission.returning_after_account = false;
+                        view.extensions
+                            .update(cx, |host, cx| host.end_forge_sign_in(cx));
                     }
                 });
             })
@@ -236,25 +265,7 @@ impl Proofread {
             .extensions
             .update(cx, |host, _| host.connect_forge_account(&provider, &token));
         match kept {
-            Ok(()) => {
-                self.account = None;
-                window.close_dialog(cx);
-                if for_waiting {
-                    self.refresh_waiting(cx);
-                    cx.notify();
-                    return;
-                }
-                match self.review.discussion.after_account.take() {
-                    Some(thread) => self.reply_to_thread(Some(thread), window, cx),
-                    None if std::mem::take(&mut self.review.submission.returning_after_account) => {
-                        self.open_submission(window, cx)
-                    }
-                    None => self
-                        .extensions
-                        .update(cx, |host, cx| host.retry_forge_open(cx)),
-                }
-                cx.notify();
-            }
+            Ok(()) => self.account_kept(for_waiting, window, cx),
             Err(problem) => {
                 if let Some(state) = &mut self.account {
                     state.problem = Some(problem);
@@ -263,6 +274,163 @@ impl Proofread {
                 cx.notify();
             }
         }
+    }
+
+    /// The account is kept, pasted or signed in: close the dialog and go back
+    /// to what asked for it.
+    fn account_kept(&mut self, for_waiting: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.extensions
+            .update(cx, |host, cx| host.end_forge_sign_in(cx));
+        self.account = None;
+        window.close_dialog(cx);
+        // An account connected for a reply leads back to that reply, with the
+        // words the reviewer had written; the pull request itself is not
+        // opened again.
+        if for_waiting {
+            self.refresh_waiting(cx);
+            cx.notify();
+            return;
+        }
+        match self.review.discussion.after_account.take() {
+            Some(thread) => self.reply_to_thread(Some(thread), window, cx),
+            // An account connected from the Finish review panel leads back to
+            // it, with the verdict and summary that were there; the pull
+            // request is already open.
+            None if std::mem::take(&mut self.review.submission.returning_after_account) => {
+                self.open_submission(window, cx)
+            }
+            None => self
+                .extensions
+                .update(cx, |host, cx| host.retry_forge_open(cx)),
+        }
+        cx.notify();
+    }
+
+    /// Start signing in on the forge's page for the dialog's provider.
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.account else {
+            return;
+        };
+        state.problem = None;
+        let provider = state.provider.clone();
+        let started = self
+            .extensions
+            .update(cx, |host, cx| host.start_forge_sign_in(&provider, cx));
+        if let (Err(problem), Some(state)) = (started, &mut self.account) {
+            state.problem = Some(problem);
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    /// The host moved a sign-in on: once the account is kept, carry on as a
+    /// pasted token does; otherwise draw where it stands.
+    fn follow_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &self.account else {
+            return;
+        };
+        let connected = matches!(
+            self.extensions.read(cx).forge_sign_in(&state.provider),
+            Some(ForgeSignIn::Connected)
+        );
+        if connected {
+            let for_waiting = state.for_waiting;
+            self.account_kept(for_waiting, window, cx);
+        } else {
+            window.refresh();
+        }
+    }
+
+    /// The dialog's sign-in on the forge's page: a button to start it, then the
+    /// code to enter and the page to enter it on while the host waits.
+    fn render_sign_in(
+        &self,
+        this: Entity<Proofread>,
+        title: &str,
+        sign_in: Option<ForgeSignIn>,
+        cx: &App,
+    ) -> AnyElement {
+        if let Some(ForgeSignIn::Waiting { code, page }) = sign_in {
+            let shown = page.trim_start_matches("https://").to_owned();
+            let open = {
+                let code = code.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.clone()));
+                    cx.open_url(&page);
+                }
+            };
+            return gpui_kit::base::v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("proofread-account-code")
+                        .test_support()
+                        .aria_label(format!("Code {code}"))
+                        .text_size(proofread_theme::TITLE)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_medium()
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Enter this code at {shown}. Proofread connects the account once \
+                             you approve it there."
+                        )),
+                )
+                .child(
+                    gpui_kit::base::h_flex()
+                        .gap_3()
+                        .child(
+                            Button::new("proofread-account-open")
+                                .small()
+                                .label(format!("Copy code and open {title}"))
+                                .on_click(open),
+                        )
+                        .child(loading::busy_line(
+                            "proofread-account-waiting",
+                            "Waiting for approval",
+                            cx,
+                        )),
+                )
+                .into_any_element();
+        }
+        let starting = matches!(sign_in, Some(ForgeSignIn::Starting));
+        let start = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            this.update(cx, |view, cx| view.start_sign_in(window, cx));
+        };
+        gpui_kit::base::v_flex()
+            .gap_2()
+            .items_start()
+            .child(
+                Button::new("proofread-account-sign-in")
+                    .small()
+                    .label(format!("Sign in on {title}…"))
+                    .loading(starting)
+                    .disabled(starting)
+                    .on_click(start),
+            )
+            .when_some(
+                match sign_in {
+                    Some(ForgeSignIn::Failed(problem)) => Some(problem),
+                    _ => None,
+                },
+                |section, problem| {
+                    section.child(
+                        div()
+                            .id("proofread-account-sign-in-problem")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(problem.clone())
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(cx.theme().danger)
+                            .child(problem),
+                    )
+                },
+            )
+            .into_any_element()
     }
 
     pub(super) fn forge_request_notice(
