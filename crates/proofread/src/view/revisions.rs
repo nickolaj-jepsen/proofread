@@ -21,7 +21,7 @@ use proofread_workspace_store::SavedSince;
 use super::revision_read::{RevisionRead, ShowRead};
 use super::*;
 use crate::local_git::LocalGitEvent;
-use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress};
+use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, UNCOMMITTED_ROLES};
 use proofread_ui_reader::presentation::ComparisonPresentation;
 
 /// How often the workspace looks at the branches of the review on screen.
@@ -132,7 +132,9 @@ impl Proofread {
         if self.review.pending_update.is_some() {
             return;
         }
+        let uncommitted = branch.of_uncommitted();
         let explicit = std::mem::take(&mut self.review.revisions.explicit);
+        let catch_up = std::mem::take(&mut self.review.catch_up);
         let tips = match result {
             Ok(tips) => tips,
             Err(problem) => {
@@ -169,15 +171,30 @@ impl Proofread {
         if moves.is_empty() {
             self.review.revisions.found(None);
             if explicit {
-                self.review.revisions.checked = Some(
-                    "Checked just now: the branches are where this review is pinned.".to_owned(),
-                );
+                self.review.revisions.checked = Some(if uncommitted {
+                    "Checked just now: the files are as this review read them.".to_owned()
+                } else {
+                    "Checked just now: the branches are where this review is pinned.".to_owned()
+                });
             }
         } else {
             self.review.revisions.found(Some(Behind {
-                origin: Origin::Local,
+                origin: if uncommitted {
+                    Origin::Uncommitted
+                } else {
+                    Origin::Local
+                },
                 moves,
             }));
+        }
+        if catch_up
+            && self
+                .review
+                .revisions
+                .behind()
+                .is_some_and(Behind::is_updatable)
+        {
+            self.update_review(cx);
         }
         if self.review.new_since {
             // *New since your last review* is Update review, then the scope.
@@ -194,7 +211,7 @@ impl Proofread {
     /// Go on with *New since your last review* once the review is read: look
     /// where its branches are, so it is updated to them.
     pub(super) fn continue_new_since(&mut self, cx: &mut Context<Self>) {
-        if self.review.new_since && self.reviewing_a_moving_source(cx) {
+        if (self.review.new_since || self.review.catch_up) && self.reviewing_a_moving_source(cx) {
             self.check_for_revisions(false, cx);
         }
     }
@@ -255,9 +272,11 @@ impl Proofread {
             return;
         };
         if !behind.is_updatable() {
-            self.review.revisions.refused = Some(
-                "A branch of this review was deleted, so there is nothing to update to.".to_owned(),
-            );
+            self.review.revisions.refused = Some(match behind.origin {
+                Origin::Uncommitted => behind.text(""),
+                _ => "A branch of this review was deleted, so there is nothing to update to."
+                    .to_owned(),
+            });
             cx.notify();
             return;
         }
@@ -271,7 +290,7 @@ impl Proofread {
         }
         self.review.revisions.refused = None;
         match behind.origin {
-            Origin::Local => self.start_local_update(&behind, cx),
+            Origin::Local | Origin::Uncommitted => self.start_local_update(&behind, cx),
             Origin::Forge => self.start_forge_update(&behind, cx),
         }
         cx.notify();
@@ -424,7 +443,11 @@ impl Proofread {
             RevisionRead {
                 earlier,
                 comparison,
-                roles: ("target", "feature"),
+                roles: if next.of_uncommitted() {
+                    UNCOMMITTED_ROLES
+                } else {
+                    ("target", "feature")
+                },
                 from,
                 to: (
                     request.base().id().to_owned(),

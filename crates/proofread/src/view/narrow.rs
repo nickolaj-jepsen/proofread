@@ -69,6 +69,7 @@ impl Proofread {
             findings: self.tab_count_of(ColumnTab::Findings, cx).unwrap_or(0),
             has_threads: self.threads_on_strip(),
             threads: self.tab_count_of(ColumnTab::Threads, cx),
+            has_commits: !self.reviewing_uncommitted(),
             filter: (!self.file_filters_offered(cx).is_empty()
                 || self.review.file_filter.active.is_some())
             .then(|| self.file_filter_label()),

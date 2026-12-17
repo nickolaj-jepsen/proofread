@@ -4,6 +4,11 @@
 //! or findings: those need a revision to be pinned to, and files on disk have
 //! none. What is on screen stays as it was read while the files change under
 //! it. The header then says so, and **Update review…** reads them again.
+//!
+//! **Review changes** is what gives them a revision: the files are kept as they
+//! are, staged or not, and that snapshot is reviewed against `HEAD` as two
+//! branches would be. From there on it is a review like any other, with a name
+//! of its own and files in the place of a branch.
 
 use gpui_kit::component::button::ButtonGroup;
 use proofread_git::{UncommittedChanges, UncommittedReview, UncommittedSide};
@@ -20,6 +25,8 @@ pub(super) struct UncommittedView {
     side: UncommittedSide,
     /// What the checkout held when the comparison on screen was read.
     read: Option<UncommittedChanges>,
+    /// Why a review of them could not be started.
+    refused: Option<String>,
 }
 
 /// How the changes on screen differ from what the checkout holds now.
@@ -54,6 +61,7 @@ impl Proofread {
                     UncommittedSide::Unstaged
                 },
                 read: None,
+                refused: None,
             })
         });
         let Some(view) = found else {
@@ -133,6 +141,7 @@ impl Proofread {
                 }
                 if let Some(view) = &mut self.uncommitted {
                     view.read = Some(changes);
+                    view.refused = None;
                 }
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(review.comparison(), *presentation, cx);
@@ -184,6 +193,134 @@ impl Proofread {
             }
         });
         self.read_uncommitted(cx);
+    }
+
+    /// Whether the review on screen is of uncommitted changes.
+    pub(super) fn reviewing_uncommitted(&self) -> bool {
+        self.review
+            .branch
+            .as_ref()
+            .is_some_and(|branch| branch.of_uncommitted())
+    }
+
+    /// The checkout a review of uncommitted changes would be of: the one whose
+    /// changes are on screen, or this window's.
+    fn checkout_to_review(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let local = self.local.read(cx);
+        match self.shown_uncommitted() {
+            Some(view) => local
+                .dirty_checkout(&view.id)
+                .map(|checkout| checkout.path().to_path_buf()),
+            None => local
+                .checkouts()
+                .iter()
+                .find(|checkout| checkout.is_current() && checkout.dirty().is_some())
+                .map(|checkout| checkout.path().to_path_buf()),
+        }
+    }
+
+    /// Why no review of uncommitted changes can be started, or `None` when one
+    /// can.
+    pub(super) fn review_uncommitted_unavailable(&self, cx: &App) -> Option<String> {
+        if self.local.read(cx).host().is_remote() {
+            return Some("Uncommitted changes are reviewed on this machine only.".to_owned());
+        }
+        self.checkout_to_review(cx)
+            .is_none()
+            .then(|| "Nothing is uncommitted here.".to_owned())
+    }
+
+    /// Start a review of what is not committed: keep the files as they are, then
+    /// open the review of them.
+    pub(super) fn review_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.checkout_to_review(cx) else {
+            return;
+        };
+        let visit = self.visit;
+        let asked_from = self.selected.clone();
+        self.keeping_uncommitted = Some(cx.spawn_in(window, async move |this, cx| {
+            let kept = cx
+                .background_spawn(async move {
+                    proofread_git::snapshot_uncommitted(&path)
+                        .map_err(|problem| problem.message().to_owned())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.keeping_uncommitted = None;
+                // The reviewer chose something else while the files were read.
+                if this.visit != visit || this.selected != asked_from {
+                    cx.notify();
+                    return;
+                }
+                match kept {
+                    Ok(request) => this.open_uncommitted_review(request, window, cx),
+                    Err(message) => {
+                        match &mut this.uncommitted {
+                            Some(view) if this.selected.as_ref() == Some(&view.id) => {
+                                view.refused = Some(message);
+                            }
+                            _ => this.history_notice = Some(message),
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Open the review of the files `request` was kept from: the one that was
+    /// started, brought up to them, when it holds work, and else a new one.
+    fn open_uncommitted_review(
+        &mut self,
+        request: proofread_git::BranchRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .review
+            .branch
+            .as_ref()
+            .is_some_and(|open| open.request().head().name() == request.head().name())
+        {
+            self.review.catch_up = true;
+            self.continue_new_since(cx);
+            return;
+        }
+        let repository = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.id().as_str().to_owned());
+        let started = self.reviews.known().iter().find(|known| {
+            known.work
+                && known.unopenable.is_none()
+                && matches!(
+                    known.review.subject(),
+                    proofread_workspace_store::SavedSubject::Branch(saved)
+                        if Some(&saved.repository) == repository.as_ref()
+                            && saved.feature.name() == request.head().name()
+                )
+        });
+        if let Some(known) = started.cloned() {
+            if self.open_review(known, window, cx) {
+                self.review.catch_up = true;
+            }
+            return;
+        }
+        // A pull request is left for the repository first, words kept.
+        if self.active != Some(ActiveSource::Local)
+            && self.enter_repository_for_review(window, cx).is_err()
+        {
+            self.refocus_editor(cx);
+            cx.notify();
+            return;
+        }
+        if self.change_to_branch(request, None, window, cx).is_err() {
+            self.refocus_editor(cx);
+            cx.notify();
+        }
     }
 
     /// The header of the changes on screen: what they are, which side is shown,
@@ -239,10 +376,17 @@ impl Proofread {
             .child(side(UncommittedSide::Unstaged, unstaged, cx));
         let totals = totals.map(|totals| render_change_totals(totals, cx));
         let theme = cx.theme();
-        let status = behind.map(|behind| match behind {
-            Behind::Changed => "The files have changed since this was read",
-            Behind::Gone => "Nothing is uncommitted here any more",
+        let status = view.refused.clone().or_else(|| {
+            behind.map(|behind| {
+                match behind {
+                    Behind::Changed => "The files have changed since this was read",
+                    Behind::Gone => "Nothing is uncommitted here any more",
+                }
+                .to_owned()
+            })
         });
+        let refused = view.refused.is_some();
+        let keeping = self.keeping_uncommitted.is_some();
         let accessible = if words.is_empty() {
             title.clone()
         } else {
@@ -292,9 +436,9 @@ impl Proofread {
                         this.child(
                             div()
                                 .id("proofread-uncommitted-status")
-                                .role(Role::Status)
+                                .role(if refused { Role::Alert } else { Role::Status })
                                 .test_support()
-                                .aria_label(status)
+                                .aria_label(status.clone())
                                 .min_w_0()
                                 .truncate()
                                 .text_size(proofread_theme::SMALL)
@@ -317,6 +461,22 @@ impl Proofread {
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.update_uncommitted(cx);
+                                })),
+                        )
+                    })
+                    .when(behind != Some(Behind::Gone), |this| {
+                        this.child(
+                            Button::new("proofread-uncommitted-review")
+                                .small()
+                                .outline()
+                                .flex_shrink_0()
+                                .label("Review changes")
+                                .disabled(keeping)
+                                .tooltip(
+                                    "Review every uncommitted file, staged or not, as it is now",
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.review_uncommitted(window, cx);
                                 })),
                         )
                     }),

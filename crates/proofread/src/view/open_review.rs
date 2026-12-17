@@ -85,6 +85,9 @@ pub(super) struct OpenReview {
     /// *New since your last review* was chosen: once the review is read, it
     /// is updated to the branch's tip and the scope is turned on.
     pub(super) new_since: bool,
+    /// The review was opened to read what it is of now: once it is read, it is
+    /// updated.
+    pub(super) catch_up: bool,
     /// A finding chosen outside the scope, revealed once all changes are read.
     pub(super) reveal_after_read: Option<proofread_review::FindingId>,
     /// The branch comparison on screen, when the reviewer is reading a branch
@@ -136,6 +139,7 @@ impl OpenReview {
             revisions: crate::revisions::Revisions::default(),
             pending_update: None,
             new_since: false,
+            catch_up: false,
             reveal_after_read: None,
             branch: None,
             branch_target: None,

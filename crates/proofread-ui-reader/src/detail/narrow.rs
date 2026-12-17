@@ -33,6 +33,8 @@ pub struct NarrowBar {
     pub has_threads: bool,
     /// How many threads the forge has on the review, once they are known.
     pub threads: Option<usize>,
+    /// Whether the review has commits to list.
+    pub has_commits: bool,
     /// The file filter's control as the list's header words it ("Show: all"),
     /// while a plugin offers filters or one is on.
     pub filter: Option<String>,
@@ -168,6 +170,7 @@ impl ReviewDetail {
         let continuous_scroll = self.follows_scroll();
         let filter = bar.filter.clone();
         let plugin_runs = bar.plugin_runs.clone();
+        let has_commits = bar.has_commits;
         let details = bar.details.clone();
         let (follow_name, follow_unavailable) = bar.follow.clone();
         let totals = self.change_totals().map(|totals| {
@@ -179,8 +182,11 @@ impl ReviewDetail {
                 if totals.files == 1 { "" } else { "s" }
             )
         });
-        let name =
-            "More: diff switches, commits, plugin runs, follow file, file filter, branch details";
+        let name = if has_commits {
+            "More: diff switches, commits, plugin runs, follow file, file filter, branch details"
+        } else {
+            "More: diff switches, plugin runs, follow file, file filter, review details"
+        };
         Button::new("proofread-narrow-overflow")
             .small()
             .ghost()
@@ -238,12 +244,14 @@ impl ReviewDetail {
                             .checked(split)
                             .on_click(choose_layout(true)),
                     )
-                    .separator()
-                    .item(PopupMenuItem::new("Commits").on_click(ask(NarrowAsk::Commits)))
-                    .item(
-                        PopupMenuItem::new(plugin_runs.clone())
-                            .on_click(ask(NarrowAsk::PluginRuns)),
-                    );
+                    .separator();
+                if has_commits {
+                    menu =
+                        menu.item(PopupMenuItem::new("Commits").on_click(ask(NarrowAsk::Commits)));
+                }
+                menu = menu.item(
+                    PopupMenuItem::new(plugin_runs.clone()).on_click(ask(NarrowAsk::PluginRuns)),
+                );
                 if let Some(filter) = &filter {
                     menu = menu.item(
                         PopupMenuItem::new(filter.clone()).on_click(ask(NarrowAsk::FileFilter)),

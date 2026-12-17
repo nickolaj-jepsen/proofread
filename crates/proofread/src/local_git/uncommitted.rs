@@ -57,6 +57,11 @@ impl CheckoutChanges {
         &self.path
     }
 
+    /// Whether it is the checkout this window has open.
+    pub(crate) fn is_current(&self) -> bool {
+        self.current
+    }
+
     /// What its changes are called: the checkout is named only when it is not
     /// the one this window has open.
     pub(crate) fn title(&self) -> String {

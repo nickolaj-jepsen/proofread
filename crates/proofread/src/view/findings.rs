@@ -88,7 +88,7 @@ impl Proofread {
             .findings
             .draft()
             .map(|draft| draft.findings().to_vec());
-        let stands = self.review.findings.stands();
+        let stands = self.review.findings.stands(self.reviewing_uncommitted());
         // The review the reader's controls are drawn for, handed over with what
         // they act on: an ask drawn from one review is judged by this key, not
         // by whichever review is open when it arrives.

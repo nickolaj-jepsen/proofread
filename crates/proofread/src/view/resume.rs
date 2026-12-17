@@ -269,7 +269,11 @@ impl Proofread {
         };
         let (roles, to) = match review.subject() {
             SavedSubject::Branch(branch) => (
-                ("target", "feature"),
+                if proofread_git::is_uncommitted_name(branch.feature.name()) {
+                    crate::revisions::UNCOMMITTED_ROLES
+                } else {
+                    ("target", "feature")
+                },
                 (
                     branch.target.id().to_owned(),
                     branch.feature.id().to_owned(),
@@ -636,6 +640,13 @@ impl Proofread {
                     .as_ref()
                     .map(|location| format!(" in {}", location.display()))
                     .unwrap_or_default();
+                if proofread_git::is_uncommitted_name(branch.feature.name()) {
+                    return format!(
+                        "{} on {}{place}",
+                        branch.feature.name(),
+                        short_revision(branch.target.id()),
+                    );
+                }
                 format!(
                     "{}..{} ({} → {}, {}){place}",
                     branch.target.name(),

@@ -59,13 +59,17 @@ pub fn update_note(finding: &Finding) -> Option<String> {
 }
 
 /// The revisions a finding was written on, when they are not the ones the
-/// review stands on now.
-pub(crate) fn written_on_note(finding: &Finding) -> Option<String> {
+/// review stands on now. A review of uncommitted files (`of_files`) has no ids
+/// worth naming.
+pub(crate) fn written_on_note(finding: &Finding, of_files: bool) -> Option<String> {
     let carried = finding.carried()?;
     let was = finding.written_against();
     let now = carried.against();
     if was.base_revision() == now.base_revision() && was.head_revision() == now.head_revision() {
         return None;
+    }
+    if of_files {
+        return Some("Written on an earlier version of the files".to_owned());
     }
     let short = |revision: &str| revision.chars().take(7).collect::<String>();
     Some(format!(

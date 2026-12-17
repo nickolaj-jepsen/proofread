@@ -157,6 +157,13 @@ fn needs_a_comparison(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "Choose a commit or open a review first.".to_owned())
 }
 
+fn needs_commits_to_list(this: &Proofread, cx: &App) -> Option<String> {
+    if this.reviewing_uncommitted() {
+        return Some("Uncommitted changes have no commits or description.".to_owned());
+    }
+    needs_a_comparison(this, cx)
+}
+
 fn needs_a_review_to_read(this: &Proofread, cx: &App) -> Option<String> {
     (!this.files_navigator(cx) && !this.reading_a_commit()).then(|| {
         "Open a commit or a review first: the sample's files are always in one scroll.".to_owned()
@@ -172,11 +179,13 @@ fn needs_files(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn needs_a_draft(this: &Proofread, _: &App) -> Option<String> {
-    this.review
-        .findings
-        .scope()
-        .is_none()
-        .then(|| "Findings belong to a branch review or a pull request.".to_owned())
+    this.review.findings.scope().is_none().then(|| {
+        if this.shown_uncommitted().is_some() {
+            "Start a review of these changes first: Review uncommitted changes.".to_owned()
+        } else {
+            "Findings belong to a branch review or a pull request.".to_owned()
+        }
+    })
 }
 
 fn there_is_a_discussion(this: &Proofread, cx: &App) -> Option<String> {
@@ -190,6 +199,9 @@ fn there_are_threads(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn needs_a_branch_review(this: &Proofread, _: &App) -> Option<String> {
+    if this.reviewing_uncommitted() {
+        return Some("Uncommitted changes are compared with HEAD only.".to_owned());
+    }
     this.review
         .branch
         .is_none()
@@ -355,6 +367,9 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
 /// The selected commit's menu opens from its row: the repository's own
 /// history has to be on screen, with a commit selected and described.
 pub(super) fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
+    if this.shown_uncommitted().is_some() {
+        return Some("Uncommitted changes are reviewed with their own command.".to_owned());
+    }
     if this.active == Some(ActiveSource::Local)
         && (!this.reading_a_commit() || this.follow.is_some())
     {
@@ -362,6 +377,10 @@ pub(super) fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<Strin
     }
     (!this.reading_a_commit() || this.selected.is_none() || this.local_description.is_none())
         .then(|| "Select a commit in the history first.".to_owned())
+}
+
+fn uncommitted_to_review(this: &Proofread, cx: &App) -> Option<String> {
+    needs_repository(this, cx).or_else(|| this.review_uncommitted_unavailable(cx))
 }
 
 fn preset_new_since(this: &Proofread, cx: &App) -> Option<String> {
@@ -420,6 +439,8 @@ commands! {
         |this, window, cx| this.back_to_repository(window, cx);
     "review-selected-commit", "Review the selected commit…", [ReviewSelection external], needs_a_selected_commit,
         |this, window, cx| this.open_review_menu(window, cx);
+    "review-uncommitted", "Review uncommitted changes", [], uncommitted_to_review,
+        |this, window, cx| this.review_uncommitted(window, cx);
     "review-new-since", "Review: new since last review", [], preset_new_since,
         |this, window, cx| this.run_review_preset(ReviewPreset::Since, window, cx);
     "review-whole-branch", "Review: whole branch", [], preset_whole_branch,
@@ -462,7 +483,7 @@ commands! {
         |this, _, cx| this.unmark_reviewed(cx);
     "switch-branch-comparison", "Switch the branch comparison between merge base and tip to tip", [ToggleBranchMode], needs_a_branch_review,
         |this, _, cx| this.toggle_branch_mode(cx);
-    "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_a_comparison,
+    "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_commits_to_list,
         |this, window, cx| this.toggle_review_context(window, cx);
     "select-previous-line", "Select the previous line", [SelectPreviousLine], needs_a_comparison,
         |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, false, window, cx));

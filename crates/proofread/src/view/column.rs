@@ -186,12 +186,14 @@ impl Proofread {
     /// Whether Commits is a tab of the strip: in a local branch review it is,
     /// and a pull request keeps it under "more".
     fn commits_on_strip(&self) -> bool {
-        self.review.branch.is_some()
+        self.review.branch.is_some() && !self.reviewing_uncommitted()
     }
 
     /// The views the "more" menu opens in the column.
     pub(super) fn more_entries(&self) -> Vec<MoreEntry> {
-        let commits = (!self.commits_on_strip()).then_some(MoreEntry {
+        // What is not committed has no commits to list.
+        let listed = self.commits_on_strip() || self.reviewing_uncommitted();
+        let commits = (!listed).then_some(MoreEntry {
             tab: ColumnTab::Commits,
         });
         commits

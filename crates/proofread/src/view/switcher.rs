@@ -881,7 +881,7 @@ impl Proofread {
     /// Returns whether the repository is now on screen. When the words in an
     /// open composer cannot be kept, the pull request, its editor and its focus
     /// are as they were and the caller must not start the branch.
-    fn enter_repository_for_review(
+    pub(super) fn enter_repository_for_review(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

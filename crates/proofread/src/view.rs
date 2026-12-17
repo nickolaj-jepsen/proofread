@@ -553,6 +553,8 @@ pub struct Proofread {
     local_description: Option<CommitDescription>,
     /// The uncommitted changes last selected, shown while they still are.
     uncommitted: Option<uncommitted::UncommittedView>,
+    /// The files being kept for a review that was asked for.
+    keeping_uncommitted: Option<Task<()>>,
     /// The file whose history is in scope, with the answer read so far.
     ///
     /// `None` is the ordinary history: the repository's own commits. `Some`
@@ -905,6 +907,7 @@ impl Proofread {
             eye_note: None,
             local_description: None,
             uncommitted: None,
+            keeping_uncommitted: None,
             local_outcome: None,
             remote_sides: remote_sides::RemoteSides::default(),
             observed_repository: None,

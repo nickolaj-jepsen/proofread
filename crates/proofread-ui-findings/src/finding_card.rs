@@ -39,6 +39,9 @@ pub struct Stand {
     /// Further lines: edited since it was sent, an attempt not confirmed, words
     /// kept for a new edit.
     pub notes: Vec<String>,
+    /// Whether the review is of uncommitted files, whose revisions have ids the
+    /// reviewer cannot look up.
+    pub of_files: bool,
 }
 
 /// The stands of every finding of the open draft.
@@ -161,7 +164,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         edited_note(finding),
         moved_note(finding),
         update_note(finding),
-        written_on_note(finding),
+        written_on_note(finding, stand.of_files),
     ]
     .into_iter()
     .flatten()

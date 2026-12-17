@@ -385,3 +385,187 @@ fn the_arrow_keys_go_through_the_row(cx: &mut TestAppContext) {
     })
     .expect("back at the changes");
 }
+
+/// Reviewing what is not committed: findings, marks, updates and a handoff.
+mod review {
+    use super::*;
+
+    const REVIEW: &str = "proofread-uncommitted-review";
+    const TITLE: &str = "proofread-branch-title";
+
+    fn label_of(window: &Window, id: &'static str) -> Option<String> {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    }
+
+    fn open_with_state(cx: &mut TestAppContext, root: &Path) -> AnyWindowHandle {
+        cx.update(proofread::init);
+        let sources = proofread::ExtensionSources::at(root.join("plugins"), root.join("data"))
+            .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        let store = proofread::StateStore::at(root.join("state/workspace.json"));
+        support::open_app(cx, support::Entry::State(sources, Some(store))).0
+    }
+
+    fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            support::run_command(window, cx, "switch repository");
+            window.render_frame(cx);
+            support::click_picker_input(window, cx);
+            window.input(path.to_string_lossy().as_ref(), cx);
+            window.click("proofread-repository-open", cx);
+        })
+        .expect("open the repository");
+    }
+
+    /// Write a finding on the selected line.
+    fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 0))
+            .expect("choose the line from the Finding menu");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(words, cx);
+            window.press("ctrl-enter", cx);
+        })
+        .expect("write a finding");
+        settle_until(cx, handle, "the finding", |window| {
+            shows(window, "Findings · 1")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_review_keeps_its_finding_through_an_edit_a_restart_and_a_commit(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.change_both();
+        fixture.write("new.txt", "untracked\n");
+        let index = std::fs::read(fixture.path().join(".git/index")).expect("the index");
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
+        click_row(cx, handle, "Uncommitted changes");
+        settle_until(cx, handle, "the way in", |window| {
+            window.try_find(REVIEW).is_some()
+        });
+        click(cx, handle, REVIEW);
+        settle_until(cx, handle, "the review", |window| {
+            label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+                && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(shows(window, "staged line") && shows(window, "unstaged line"));
+            assert!(
+                window.try_find("proofread-comparison-menu").is_none(),
+                "there is one thing to compare with"
+            );
+        })
+        .expect("both sides in one review");
+        write_finding(cx, handle, "Why this line?");
+        assert_eq!(
+            std::fs::read(fixture.path().join(".git/index")).expect("the index"),
+            index,
+            "a review stages nothing"
+        );
+
+        // The files change under it: said, and read only when asked.
+        fixture.write(
+            "notes.txt",
+            "and one more\nalpha\nbeta\nstaged line\nunstaged line\n",
+        );
+        tick(cx);
+        settle_until(cx, handle, "the notice", |window| {
+            label_of(window, "proofread-revision-notice")
+                .is_some_and(|words| words.contains("The files have changed"))
+        });
+        cx.update_window(handle, |_, window, cx| {
+            assert!(!shows(window, "and one more"));
+            support::run_command(window, cx, "update review");
+        })
+        .expect("update the review");
+        settle_until(cx, handle, "the update", |window| {
+            shows(window, "and one more")
+                && shows(window, "Findings · 1")
+                && shows(window, "Written on an earlier version of the files")
+        });
+
+        // The next run reads it back.
+        let mut again = cx.new_app();
+        let handle = open_with_state(&mut again, root.path());
+        settle_until(&mut again, handle, "the review again", |window| {
+            label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+                && shows(window, "and one more")
+                && shows(window, "Findings · 1")
+        });
+
+        // Handed to an agent, it names files and not a commit no one has.
+        support::run_command_via(&mut again, handle, "Agent handoff…");
+        let mut text = String::new();
+        settle_until(&mut again, handle, "the handoff", |window| {
+            text = window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .find(|input| input.label() == Some("Handoff preview"))
+                .and_then(|input| input.value().map(str::to_owned))
+                .unwrap_or_default();
+            text.contains("Why this line?")
+        });
+        let head = fixture
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| head.target())
+            .expect("HEAD");
+        assert!(text.contains("files on disk"), "{text}");
+        assert!(text.contains(&format!("git diff {head}\n")), "{text}");
+        // The only id in it is one the agent's Git has.
+        let ids: Vec<_> = text
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|word| word.len() == 40 && *word != head.to_string())
+            .collect();
+        assert!(ids.is_empty(), "{ids:?} in {text}");
+        support::run_command_via(&mut again, handle, "Close");
+
+        // Once all of it is committed the review stays, with nothing to read.
+        fixture.stage("new.txt");
+        fixture.commit("Keep all of it");
+        tick(&mut again);
+        settle_until(&mut again, handle, "nothing left", |window| {
+            label_of(window, "proofread-revision-notice")
+                .is_some_and(|words| words.contains("Nothing is uncommitted"))
+        });
+        again
+            .update_window(handle, |_, window, _| {
+                assert!(shows(window, "Findings · 1"));
+            })
+            .expect("the review as it was");
+    }
+
+    #[gpui_kit::test]
+    fn asking_again_returns_to_the_review_at_the_files_as_they_are_now(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.write("notes.txt", "alpha\nbeta\nfirst edit\n");
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
+        // From a commit, by the palette: this checkout's files.
+        support::run_command_via(cx, handle, "Review uncommitted changes");
+        settle_until(cx, handle, "the review", |window| {
+            label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+                && shows(window, "first edit")
+        });
+        write_finding(cx, handle, "Keep this?");
+        click(cx, handle, "proofread-titlebar-repository");
+        settle_until(cx, handle, "the repository", |window| {
+            window.try_find(TITLE).is_none()
+        });
+        fixture.write("notes.txt", "alpha\nbeta\nfirst edit\nsecond edit\n");
+        tick(cx);
+        support::run_command_via(cx, handle, "Review uncommitted changes");
+        settle_until(cx, handle, "the same review, updated", |window| {
+            shows(window, "second edit") && shows(window, "Findings · 1")
+        });
+    }
+}

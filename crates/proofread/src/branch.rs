@@ -123,6 +123,12 @@ impl BranchReview {
         by_id(self.request.base()) && by_id(self.request.head())
     }
 
+    /// Whether the review is of files that were not committed: its head is a
+    /// snapshot of them, not a commit the reviewer has.
+    pub(crate) fn of_uncommitted(&self) -> bool {
+        proofread_git::is_uncommitted_name(self.request.head().name())
+    }
+
     /// What is new since the last read, when the review offers it.
     pub(crate) fn since(&self) -> Option<&SavedSince> {
         self.since.as_ref()
@@ -172,15 +178,23 @@ impl BranchReview {
 
 /// The scope control: the whole review, or only what is new since the
 /// reviewer last read the branch. Shown only when the review offers it.
-fn scope_choices(since: &SavedSince, cx: &mut Context<Proofread>) -> AnyElement {
-    let new_label = if since.rewritten {
+fn scope_choices(
+    since: &SavedSince,
+    of_uncommitted: bool,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
+    let new_label = if of_uncommitted {
+        "Changed since your last read".to_owned()
+    } else if since.rewritten {
         "New since your last read (branch was rewritten)".to_owned()
     } else if since.commits == 1 {
         "New since your last read (1 commit)".to_owned()
     } else {
         format!("New since your last read ({} commits)", since.commits)
     };
-    let new_tooltip = if since.rewritten {
+    let new_tooltip = if of_uncommitted {
+        "Only what differs from the files you last read"
+    } else if since.rewritten {
         "The branch was rewritten since your last read: its old head and its tip, as they stand"
     } else {
         "Only the commits added since the head you last read"
@@ -323,7 +337,24 @@ pub(crate) fn header_identity(
     // A review that follows a branch says where each side stands now, in plain
     // words: the branch names are in the title, the whole ids in Comparison….
     // A review pinned by id says it once, in the line above.
-    if !review.pinned_by_id() {
+    if review.of_uncommitted() {
+        let on = format!("On {}", request.base().short_id());
+        facts.push(
+            div()
+                .id("proofread-branch-target")
+                .role(Role::Label)
+                .test_support()
+                .flex_shrink_0()
+                .aria_label(format!(
+                    "Compared with HEAD at {}",
+                    request.base().short_id()
+                ))
+                .text_size(proofread_theme::SMALL)
+                .text_color(muted_text)
+                .child(on)
+                .into_any_element(),
+        );
+    } else if !review.pinned_by_id() {
         let muted = cx.theme().muted_foreground;
         let side = |id: &'static str, words: String, shown: String| {
             div()
@@ -365,6 +396,9 @@ pub(crate) fn header_identity(
 /// branches with their full revisions.
 pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
     let request = review.request();
+    if review.of_uncommitted() {
+        return vec![format!("Compared with HEAD: {}", request.base().id())];
+    }
     vec![
         format!("Target {}: {}", request.base().name(), request.base().id()),
         format!("Feature {}: {}", request.head().name(), request.head().id()),
@@ -390,7 +424,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         .py_1()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(scope_choices(since, cx))
+        .child(scope_choices(since, review.of_uncommitted(), cx))
         .into_any_element()
 }
 

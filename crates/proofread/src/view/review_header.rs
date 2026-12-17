@@ -37,11 +37,11 @@ impl Proofread {
                 let (title, facts) = branch::header_identity(branch, cx);
                 // A review pinned by id never moves: nothing to update.
                 moves = !branch.pinned_by_id();
-                comparison = Some(branch::comparison_menu(
-                    branch,
-                    self.revision_check_unsupported_by(cx),
-                    cx,
-                ));
+                // Uncommitted files have one thing to be compared with, and no id
+                // anyone could use.
+                comparison = (!branch.of_uncommitted()).then(|| {
+                    branch::comparison_menu(branch, self.revision_check_unsupported_by(cx), cx)
+                });
                 ("proofread-branch-title", title, facts)
             }
             SelectedEntry::Forge { review, .. } => {

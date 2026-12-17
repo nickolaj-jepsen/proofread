@@ -460,7 +460,7 @@ impl Proofread {
             );
         }
         let rows = self.finding_rows(cx);
-        let stands = self.review.findings.stands();
+        let stands = self.review.findings.stands(self.reviewing_uncommitted());
         let state = &self.review.column.findings;
         // A finding chosen by `f` is scrolled to once the rows are laid out.
         let reveal = state.reveal.borrow_mut().take();
@@ -527,7 +527,7 @@ impl Proofread {
         if rows.is_empty() {
             return None;
         }
-        let stands = self.review.findings.stands();
+        let stands = self.review.findings.stands(self.reviewing_uncommitted());
         let mut list = div()
             .id("proofread-resume-findings")
             .role(Role::Group)
@@ -695,7 +695,10 @@ impl Proofread {
                 let chosen = self.review.column.findings.chosen.as_ref() == Some(&id);
                 let unmatched = finding.is_unmatched();
                 // What it was written against, and what an update did to it.
-                label.push_str(&format!(". {}", findings::written_against(finding)));
+                label.push_str(&format!(
+                    ". {}",
+                    findings::written_against(finding, self.reviewing_uncommitted())
+                ));
                 if let Some(note) = finding_words::update_note(finding) {
                     label.push_str(&format!(". {note}"));
                 }
@@ -843,7 +846,10 @@ impl Proofread {
         let owner = self.review.findings.key().cloned();
         let can_place = matches!(finding.target(), FindingTarget::Line(..));
         let can_keep = !finding.is_kept_unmatched();
-        let mut notes = vec![findings::written_against(finding)];
+        let mut notes = vec![findings::written_against(
+            finding,
+            self.reviewing_uncommitted(),
+        )];
         notes.extend(finding_words::update_note(finding));
         let button = |kind: &str| {
             gpui_kit::ElementId::Name(format!("proofread-findings-{kind}/{}", id.as_str()).into())

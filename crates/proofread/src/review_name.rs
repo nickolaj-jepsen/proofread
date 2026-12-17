@@ -17,6 +17,8 @@ use proofread_comparison::{BranchCommit, ReviewFacts, ReviewPreset, ReviewShape}
 pub(crate) enum ReviewKind<'a> {
     /// Two named branches: the feature into the target.
     Branches { feature: &'a str, target: &'a str },
+    /// What a checkout has not committed, by the name its snapshot has.
+    Uncommitted { name: &'a str },
     /// One commit.
     Commit { id: &'a str, on: Option<&'a str> },
     /// A commit's first parent to the tip of a branch.
@@ -47,6 +49,9 @@ impl<'a> ReviewKind<'a> {
         on: Option<&'a str>,
         shape: Option<&'a ReviewShape>,
     ) -> Self {
+        if proofread_git::is_uncommitted_name(head) {
+            return Self::Uncommitted { name: head };
+        }
         let Some(shape) = shape else {
             return Self::Branches {
                 feature: head,
@@ -90,6 +95,7 @@ pub(crate) fn title(kind: &ReviewKind<'_>, facts: &ReviewFacts) -> String {
     };
     match kind {
         ReviewKind::Branches { feature, target } => format!("{feature} into {target}"),
+        ReviewKind::Uncommitted { name } => capitalised(name),
         ReviewKind::Commit { id, on: branch } => match facts.subject.as_deref() {
             Some(subject) if !subject.trim().is_empty() => subject.trim().to_owned(),
             _ => on(short(id), branch),
@@ -159,9 +165,10 @@ pub(crate) fn facts_of(commits: &[BranchCommit], truncated: bool) -> ReviewFacts
 /// not read, or when what the line needs is not known.
 pub(crate) fn detail(kind: &ReviewKind<'_>, facts: &ReviewFacts, now: i64) -> Option<String> {
     match kind {
-        ReviewKind::Branches { .. } | ReviewKind::ToTip { .. } | ReviewKind::UpToHere { .. } => {
-            None
-        }
+        ReviewKind::Branches { .. }
+        | ReviewKind::Uncommitted { .. }
+        | ReviewKind::ToTip { .. }
+        | ReviewKind::UpToHere { .. } => None,
         ReviewKind::Commit { id, on } => {
             let place = match on {
                 Some(branch) => format!("{} on {branch}", short(id)),

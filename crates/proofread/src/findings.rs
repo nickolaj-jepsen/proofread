@@ -234,7 +234,8 @@ impl Findings {
     }
 
     /// Where each finding of the open draft stands, from what the history says.
-    pub(crate) fn stands(&self) -> Stands {
+    /// `of_files` is whether the review is of uncommitted files.
+    pub(crate) fn stands(&self, of_files: bool) -> Stands {
         let stands = self
             .draft
             .iter()
@@ -243,6 +244,7 @@ impl Findings {
                 let standing = self.ledger.standing(finding.id());
                 let mut stand = Stand {
                     words: "Not sent".to_owned(),
+                    of_files,
                     ..Stand::default()
                 };
                 if let Some((record, _)) = standing.sent.first() {
@@ -997,15 +999,20 @@ fn target_place(target: &FindingTarget) -> String {
 }
 
 /// What a finding was written against, in words: the pinned revisions, and for
-/// a line the text it said then. It is what a later update compares with.
-pub(crate) fn written_against(finding: &Finding) -> String {
+/// a line the text it said then. It is what a later update compares with. Files
+/// that were not committed (`of_files`) are named by the commit they stood on.
+pub(crate) fn written_against(finding: &Finding, of_files: bool) -> String {
     let against = finding.written_against();
     let short = |revision: &str| revision.chars().take(7).collect::<String>();
-    let mut text = format!(
-        "Written against {} → {}",
-        short(against.base_revision()),
-        short(against.head_revision())
-    );
+    let base = short(against.base_revision());
+    let mut text = if of_files {
+        format!("Written against uncommitted files on {base}")
+    } else {
+        format!(
+            "Written against {base} → {}",
+            short(against.head_revision())
+        )
+    };
     if let FindingTarget::Line(_, line) = finding.target() {
         text.push_str(&format!(" · the line said: {}", line.text()));
     }

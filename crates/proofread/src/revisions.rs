@@ -28,6 +28,9 @@ pub(crate) struct Move {
     pub(crate) kind: MoveKind,
 }
 
+/// What the two sides of a review of uncommitted changes are called.
+pub(crate) const UNCOMMITTED_ROLES: (&str, &str) = ("HEAD", "files");
+
 /// How a side moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoveKind {
@@ -46,6 +49,8 @@ pub(crate) enum MoveKind {
 pub(crate) enum Origin {
     /// Branches of a local repository.
     Local,
+    /// The files of a checkout, under a review of what was not committed.
+    Uncommitted,
     /// A pull request on a forge, named by the provider's title.
     Forge,
 }
@@ -69,6 +74,12 @@ impl Behind {
     /// `provider_title`; a local branch names none.
     pub(crate) fn text(&self, provider_title: &str) -> String {
         match self.origin {
+            Origin::Uncommitted if self.is_updatable() => {
+                "The files have changed since this review read them".to_owned()
+            }
+            Origin::Uncommitted => {
+                "Nothing is uncommitted here any more: this review stays as it was".to_owned()
+            }
             Origin::Local => self
                 .moves
                 .iter()
@@ -82,6 +93,9 @@ impl Behind {
     /// The same facts with every id in full, for the tooltip and the accessible
     /// name.
     pub(crate) fn full(&self) -> String {
+        if self.origin == Origin::Uncommitted {
+            return self.text("");
+        }
         self.moves
             .iter()
             .map(|m| match &m.to {
@@ -222,7 +236,8 @@ impl Applied {
             (self.roles.0, &self.from.0, &self.to.0),
             (self.roles.1, &self.from.1, &self.to.1),
         ] {
-            if from != to {
+            // The id of kept files is no one's to look up.
+            if from != to && role != UNCOMMITTED_ROLES.1 {
                 sides.push(format!(
                     "{role} {} → {}",
                     short_revision(from),
@@ -230,7 +245,11 @@ impl Applied {
                 ));
             }
         }
-        let mut text = format!("Updated · {} · {count}", sides.join(", "));
+        let mut text = if sides.is_empty() {
+            format!("Updated · {count}")
+        } else {
+            format!("Updated · {} · {count}", sides.join(", "))
+        };
         if self.left > 0 {
             text.push_str(&format!(
                 " · {} left the review",

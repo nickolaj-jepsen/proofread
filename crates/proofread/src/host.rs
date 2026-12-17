@@ -306,6 +306,11 @@ impl RepositoryHost {
         head: &PinnedRevision,
     ) -> Result<BranchTips, Problem> {
         match self {
+            // Looking at uncommitted files may keep a copy of them, which is
+            // done on this machine only.
+            Self::Local if proofread_git::is_uncommitted_name(head.name()) => {
+                proofread_git::check_uncommitted(path, base, head)
+            }
             Self::Local => proofread_git::check_branch_tips(path, base, head),
             Self::Remote { hosts, alias } => hosts.check_branch_tips(alias, path, base, head),
         }
