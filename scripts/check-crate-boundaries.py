@@ -189,6 +189,8 @@ def leaf_rule(*foundations: str) -> dict[str, frozenset[str]]:
 RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-comparison": leaf_rule(),
     "proofread-review-id": leaf_rule(),
+    # The Markdown field's editing rules: text in, an edit out, drawn by nothing.
+    "proofread-markdown-edit": leaf_rule(),
     "proofread-review-discussion": {
         **leaf_rule("proofread-comparison", "proofread-review-id"),
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},
@@ -905,6 +907,7 @@ def self_test() -> list[str]:
         "proofread-forge-protocol",
         "proofread-git",
         "proofread-keys",
+        "proofread-markdown-edit",
         "proofread-repository-session",
         "proofread-review",
         "proofread-review-discussion",
@@ -922,6 +925,7 @@ def self_test() -> list[str]:
     for crate, own in (
         ("proofread-comparison", ()),
         ("proofread-review-id", ()),
+        ("proofread-markdown-edit", ()),
         ("proofread-review-discussion", ("proofread-comparison", "proofread-review-id")),
     ):
         if own:
@@ -929,6 +933,8 @@ def self_test() -> list[str]:
         for name in others:
             if name != crate and name not in own:
                 forbidden(crate, RULES[crate], name)
+    for name in ("gpui-kit", "gpui-base", "gpui"):
+        forbidden("proofread-markdown-edit", RULES["proofread-markdown-edit"], name)
     expect(
         "a leaf rule's own foundations only",
         metadata_for(
@@ -953,6 +959,7 @@ def self_test() -> list[str]:
     for crate in (
         "proofread-comparison",
         "proofread-review-id",
+        "proofread-markdown-edit",
         "proofread-review-discussion",
         "proofread-review-files",
         "proofread-atomic-file",

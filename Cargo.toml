@@ -15,6 +15,7 @@ members = [
     "crates/proofread-remote-protocol",
     "crates/proofread-github-standin",
     "crates/proofread-keys",
+    "crates/proofread-markdown-edit",
     "crates/proofread-repository-session",
     "crates/proofread-review",
     "crates/proofread-review-id",

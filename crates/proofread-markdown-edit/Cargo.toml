@@ -1,0 +1,11 @@
+[package]
+name = "proofread-markdown-edit"
+description = "Proofread's Markdown editing rules, without a window: what a key does to the text of a Markdown field."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
