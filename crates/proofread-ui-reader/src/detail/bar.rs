@@ -70,10 +70,6 @@ impl ReviewDetail {
                 .clone()
                 .map(|note| said("proofread-thread-notice", note)),
         );
-        lines.extend(
-            self.split_note()
-                .map(|note| said("proofread-diff-layout-note", note.to_owned())),
-        );
         let crossed = self
             .crossing_note()
             .filter(|_| !in_header)
@@ -234,10 +230,15 @@ impl ReviewDetail {
             });
         }
         name.push_str(if split { " · Split" } else { " · Unified" });
-        let tooltip = if continuous_scroll {
-            "How files are shown and the diff layout"
-        } else {
-            "The diff layout"
+        let unified_for_now = self.split_note();
+        if let Some(note) = unified_for_now {
+            name.push_str(" · ");
+            name.push_str(note);
+        }
+        let tooltip = match unified_for_now {
+            Some(note) => note,
+            None if continuous_scroll => "How files are shown and the diff layout",
+            None => "The diff layout",
         };
         Button::new("proofread-diff-view-menu")
             .small()

@@ -5,8 +5,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
     button::ButtonVariants as _, button::Toggle, button::ToggleGroup, button::ToggleVariants as _,
     checkbox::Checkbox, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
-    diff::DiffGutterMarker, diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide,
-    diff::DiffState, menu::DropdownMenu as _, menu::PopupMenuItem, scroll::ScrollableElement as _,
+    diff::DiffGutterMarker, diff::DiffHunkSeparator, diff::DiffLinePosition, diff::DiffLineRange,
+    diff::DiffSide, diff::DiffState, menu::DropdownMenu as _, menu::PopupMenuItem,
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -941,9 +942,8 @@ impl ReviewDetail {
     }
 
     fn split_note(&self) -> Option<&'static str> {
-        (self.choices.split && !self.room_for_split && !self.one_sided).then_some(
-            "Split needs a wider window · showing Unified. Widen the window for both sides.",
-        )
+        (self.choices.split && !self.room_for_split && !self.one_sided)
+            .then_some("Unified for now: Split needs a wider window")
     }
 
     pub fn switch_files_view(&mut self, cx: &mut Context<Self>) {
@@ -2463,6 +2463,7 @@ impl ReviewDetail {
         let header_owner = owner.clone();
         let diff = Diff::new(&self.diff)
             .soft_wrap(true)
+            .hunk_separator(DiffHunkSeparator::Simple)
             .sticky_header(true)
             .render_header(move |file, _, cx| {
                 file_header(

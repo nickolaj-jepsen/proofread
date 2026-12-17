@@ -3637,19 +3637,16 @@ mod continuous_scroll {
                 support::is_chosen(window, "proofread-diff-layout-split"),
                 "the reviewer's choice is not changed by the window"
             );
-            let note = label_of(window, "proofread-diff-layout-note")
-                .expect("the bar says why the chosen Split is not drawn");
-            assert!(
-                note.starts_with("Split needs a wider window"),
-                "the note names the reason: {note}"
+            assert_eq!(
+                label_of(window, "proofread-diff-layout-note"),
+                None,
+                "the reason is not a row of its own"
             );
+            let view = label_of(window, "proofread-diff-view-menu")
+                .expect("the View button is in the bar");
             assert!(
-                note.contains("showing Unified"),
-                "the note names the mode on screen: {note}"
-            );
-            assert!(
-                note.contains("Widen the window"),
-                "the note says what brings the two sides back: {note}"
+                view.contains("Unified for now: Split needs a wider window"),
+                "the View button names the mode on screen and why: {view}"
             );
         })
         .expect("too narrow for two sides");
@@ -3662,9 +3659,11 @@ mod continuous_scroll {
                 support::is_chosen(window, "proofread-diff-layout-split"),
                 "the reviewer's choice is not changed by the window"
             );
+            assert_eq!(label_of(window, "proofread-diff-layout-note"), None);
             assert!(
-                label_of(window, "proofread-diff-layout-note").is_some(),
-                "still no room for two sides: the fallback is still explained"
+                label_of(window, "proofread-diff-view-menu")
+                    .is_some_and(|view| view.contains("Unified for now")),
+                "still no room for two sides: the View button still says so"
             );
         })
         .expect("narrow");
@@ -4487,12 +4486,7 @@ mod narrow_window {
                 1,
                 "narrow: unified, even where two columns would fit"
             );
-            let note = label_of(window, "proofread-diff-layout-note")
-                .expect("the narrow bar explains the chosen Split it cannot draw");
-            assert!(
-                note.starts_with("Split needs a wider window") && note.contains("showing Unified"),
-                "the note names the reason and the mode: {note}"
-            );
+            assert_eq!(label_of(window, "proofread-diff-layout-note"), None);
         })
         .expect("narrow");
         cx.update_window(handle, |_, window, cx| {
@@ -4624,9 +4618,11 @@ mod narrow_window {
                 new_row - old_row >= rem,
                 "and the added line is drawn under the removed one: {old_row:?} then {new_row:?}"
             );
+            assert_eq!(label_of(window, "proofread-diff-layout-note"), None);
             assert!(
-                label_of(window, "proofread-diff-layout-note").is_some(),
-                "the bar says which mode is drawn while Split is chosen"
+                label_of(window, "proofread-diff-view-menu")
+                    .is_some_and(|view| view.contains("Unified for now")),
+                "the View button says which mode is drawn while Split is chosen"
             );
         })
         .expect("the panel's width");
