@@ -7,6 +7,7 @@ pub struct ExtensionSources {
     data_home: Option<PathBuf>,
     bundled_dir: Option<PathBuf>,
     forge_api_bases: BTreeMap<String, String>,
+    forge_sign_in_origins: BTreeMap<String, String>,
 }
 
 impl ExtensionSources {
@@ -16,6 +17,7 @@ impl ExtensionSources {
             data_home: Some(data_home.into()),
             bundled_dir: None,
             forge_api_bases: BTreeMap::new(),
+            forge_sign_in_origins: BTreeMap::new(),
         }
     }
 
@@ -25,6 +27,24 @@ impl ExtensionSources {
         base: impl Into<String>,
     ) -> Self {
         self.forge_api_bases.insert(provider.into(), base.into());
+        self
+    }
+
+    /// Send a forge provider's sign-in to `origin` instead of the origin the
+    /// provider declared, keeping the declared paths.
+    ///
+    /// Like [`with_forge_api_base`](Self::with_forge_api_base), it is the
+    /// host's decision, for a self-hosted instance or a test server. A
+    /// provider whose API address the host moved offers no sign-in unless its
+    /// sign-in was moved too: a token approved by the declared forge is not
+    /// one for another address.
+    pub fn with_forge_sign_in_origin(
+        mut self,
+        provider: impl Into<String>,
+        origin: impl Into<String>,
+    ) -> Self {
+        self.forge_sign_in_origins
+            .insert(provider.into(), origin.into());
         self
     }
 
@@ -40,11 +60,18 @@ impl ExtensionSources {
             Some(bundled) => sources.with_bundled_dir(bundled),
             None => sources,
         };
-        match std::env::var("PROOFREAD_GITHUB_API_URL")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(base) => sources.with_forge_api_base("github", base.trim()),
+        let setting = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let sources = match setting("PROOFREAD_GITHUB_API_URL") {
+            Some(base) => sources.with_forge_api_base("github", base),
+            None => sources,
+        };
+        match setting("PROOFREAD_GITHUB_SIGN_IN_URL") {
+            Some(origin) => sources.with_forge_sign_in_origin("github", origin),
             None => sources,
         }
     }
@@ -57,12 +84,18 @@ impl ExtensionSources {
                 data_home: None,
                 bundled_dir: None,
                 forge_api_bases: BTreeMap::new(),
+                forge_sign_in_origins: BTreeMap::new(),
             },
         }
     }
 
     pub fn forge_api_bases(&self) -> &BTreeMap<String, String> {
         &self.forge_api_bases
+    }
+
+    /// The sign-in origins the host overrides, by provider id.
+    pub fn forge_sign_in_origins(&self) -> &BTreeMap<String, String> {
+        &self.forge_sign_in_origins
     }
 
     pub fn plugin_dir(&self) -> &Path {

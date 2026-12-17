@@ -9,6 +9,7 @@ use proofread_forge_protocol::{
     BodyUse, MAX_REVISION_ID, ProviderRequest, ProviderResponse, is_identity,
 };
 use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::device::DeviceEndpoints;
 use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
@@ -125,6 +126,9 @@ pub(crate) struct ProviderOptions {
     pub(crate) hosts: Vec<String>,
     pub(crate) api_base: Option<String>,
     pub(crate) source: Option<bool>,
+    /// How a reviewer signs in on the forge's own page instead of pasting a
+    /// token.
+    pub(crate) sign_in: Option<DeviceEndpoints>,
 }
 
 impl ProviderOptions {
@@ -176,11 +180,40 @@ impl ProviderOptions {
                     };
                     options.source = Some(source);
                 }
+                "sign_in" => options.sign_in = Some(sign_in(value)?),
                 other => return Err(format!("unknown provider option `{other}`")),
             }
         }
         Ok(options)
     }
+}
+
+/// Reads a provider's `sign_in` option: `{ code, token, client, scope? }`.
+fn sign_in(value: &gpui_shell::HostValue) -> Result<DeviceEndpoints, String> {
+    let Some(fields) = value.as_object() else {
+        return Err("`sign_in` must be an object".to_owned());
+    };
+    let mut code = None;
+    let mut token = None;
+    let mut client = None;
+    let mut scope = None;
+    for (name, value) in fields {
+        let slot = match name.as_str() {
+            "code" => &mut code,
+            "token" => &mut token,
+            "client" => &mut client,
+            "scope" => &mut scope,
+            other => return Err(format!("unknown sign-in option `{other}`")),
+        };
+        let Some(text) = value.as_str() else {
+            return Err(format!("the sign-in's `{name}` must be a string"));
+        };
+        *slot = Some(text.to_owned());
+    }
+    let (Some(code), Some(token), Some(client)) = (code, token, client) else {
+        return Err("`sign_in` needs `code`, `token` and `client`".to_owned());
+    };
+    DeviceEndpoints::new(&code, &token, &client, scope.as_deref().unwrap_or_default())
 }
 
 fn strings(value: &gpui_shell::HostValue, name: &str) -> Result<Vec<String>, String> {
@@ -208,6 +241,7 @@ pub struct ForgeProviderContribution {
     hosts: Vec<String>,
     api_base: Option<String>,
     source: bool,
+    sign_in: Option<DeviceEndpoints>,
 }
 
 impl ForgeProviderContribution {
@@ -358,6 +392,8 @@ pub(crate) struct ForgeState {
     last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
+    /// The origins the host moves providers' sign-ins to, by provider id.
+    sign_in_overrides: BTreeMap<String, String>,
     threads: Option<ForgeThreads>,
     threads_job: Option<discussion::Job>,
     commits: Option<ForgeCommits>,
@@ -390,6 +426,11 @@ impl ForgeState {
     ) {
         self.accounts = Some(accounts);
         self.api_overrides = api_overrides;
+    }
+
+    /// Tells the bridge which origins the host moves providers' sign-ins to.
+    pub(crate) fn configure_sign_in(&mut self, overrides: BTreeMap<String, String>) {
+        self.sign_in_overrides = overrides;
     }
 
     pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
@@ -566,6 +607,7 @@ impl ForgeState {
             hosts: options.hosts,
             api_base: options.api_base,
             source: options.source.unwrap_or(true),
+            sign_in: options.sign_in,
         });
         Ok(session)
     }
@@ -962,6 +1004,40 @@ impl ForgeState {
             Some(accounts) => accounts.connect(provider, &base, token),
             None => Err("Accounts are unavailable.".to_owned()),
         }
+    }
+
+    /// How a reviewer of `provider` signs in on the forge's page now, when
+    /// they can: the provider declared a sign-in, its account would be kept
+    /// for an address a token may be sent to, and when the host moved the API
+    /// address it moved the sign-in too. A sign-in declared for the forge's
+    /// own address would hand a token for it to another one.
+    pub(crate) fn sign_in(&self, provider: &str) -> Option<DeviceEndpoints> {
+        let declared = self.provider(provider)?.sign_in.as_ref()?;
+        self.account_origin(provider)?;
+        match self.sign_in_overrides.get(provider) {
+            Some(origin) => declared.at_origin(origin).ok(),
+            None if self.api_overrides.contains_key(provider) => None,
+            None => Some(declared.clone()),
+        }
+    }
+
+    /// What a sign-in for `provider` needs: where to sign in, where to keep
+    /// the account and the API address it is kept for.
+    pub(crate) fn sign_in_job(
+        &self,
+        provider: &str,
+    ) -> Result<(DeviceEndpoints, AccountStore, String), String> {
+        let endpoints = self
+            .sign_in(provider)
+            .ok_or_else(|| "This provider offers no sign-in. Paste an access token.".to_owned())?;
+        let accounts = self
+            .accounts
+            .clone()
+            .ok_or_else(|| "Accounts are unavailable.".to_owned())?;
+        let base = self
+            .api_base(provider)
+            .ok_or_else(|| "This provider names no API address.".to_owned())?;
+        Ok((endpoints, accounts, base))
     }
 
     pub(crate) fn disconnect_account(&self, provider: &str) -> Result<(), String> {
@@ -1838,6 +1914,103 @@ mod tests {
             !state.request_reviews("github"),
             "the whole-source list is not asked of it"
         );
+    }
+
+    fn with_sign_in(code: &str) -> ForgeState {
+        let mut state = ForgeState::default();
+        state.begin_load("dev.proofread.github");
+        state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    api_base: Some("https://api.github.com".to_owned()),
+                    sign_in: Some(
+                        DeviceEndpoints::new(
+                            code,
+                            "https://github.com/login/oauth/access_token",
+                            "Ov23li",
+                            "repo",
+                        )
+                        .unwrap(),
+                    ),
+                    ..ProviderOptions::default()
+                },
+            )
+            .expect("declared");
+        state.finish_load("dev.proofread.github");
+        state
+    }
+
+    #[test]
+    fn a_declared_sign_in_is_offered_only_where_it_was_declared_for() {
+        let code = "https://github.com/login/device/code";
+        let mut state = with_sign_in(code);
+        assert!(state.sign_in("github").is_some());
+        assert!(state.sign_in("other").is_none());
+
+        // The API moved and the sign-in did not: a token approved by the
+        // declared forge would be kept for another address.
+        state.api_overrides =
+            BTreeMap::from([("github".to_owned(), "https://ghe.example/api/v3".to_owned())]);
+        assert!(state.sign_in("github").is_none());
+
+        state.configure_sign_in(BTreeMap::from([(
+            "github".to_owned(),
+            "https://ghe.example".to_owned(),
+        )]));
+        assert_eq!(
+            state.sign_in("github"),
+            Some(
+                DeviceEndpoints::new(
+                    "https://ghe.example/login/device/code",
+                    "https://ghe.example/login/oauth/access_token",
+                    "Ov23li",
+                    "repo",
+                )
+                .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn a_sign_in_option_is_checked_when_it_is_declared() {
+        fn host(value: &serde_json::Value) -> gpui_shell::HostValue {
+            match value {
+                serde_json::Value::String(text) => gpui_shell::HostValue::from(text.as_str()),
+                serde_json::Value::Object(fields) => fields
+                    .iter()
+                    .fold(gpui_shell::HostObject::new(), |object, (name, value)| {
+                        object.field(name.as_str(), host(value))
+                    })
+                    .into(),
+                other => panic!("not used here: {other}"),
+            }
+        }
+        let read = |value: serde_json::Value| ProviderOptions::from_host_value(&host(&value));
+        let options = read(serde_json::json!({
+            "sign_in": {
+                "code": "https://github.com/login/device/code",
+                "token": "https://github.com/login/oauth/access_token",
+                "client": "Ov23li",
+                "scope": "repo",
+            }
+        }))
+        .unwrap();
+        assert!(options.sign_in.is_some());
+        for refused in [
+            serde_json::json!({ "sign_in": "yes" }),
+            serde_json::json!({ "sign_in": { "code": "https://a.example/c", "client": "x" } }),
+            serde_json::json!({ "sign_in": {
+                "code": "http://a.example/c", "token": "https://a.example/t", "client": "x"
+            } }),
+            serde_json::json!({ "sign_in": {
+                "code": "https://a.example/c", "token": "https://a.example/t", "client": "x",
+                "secret": "no"
+            } }),
+        ] {
+            assert!(read(refused.clone()).is_err(), "{refused}");
+        }
     }
 
     fn state_with_unread_files() -> (ForgeState, ComparisonId) {

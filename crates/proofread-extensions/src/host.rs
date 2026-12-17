@@ -11,6 +11,7 @@ use gpui_shell::{
 };
 use proofread_forge_protocol::ProviderResponse;
 use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::device::{self, Poll};
 use proofread_forge_transport::exchange;
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
@@ -193,6 +194,28 @@ pub struct ExtensionHost {
     sending: Option<Task<()>>,
     submitting: Option<Task<()>>,
     journal: Option<SubmissionJournal>,
+    /// The sign-in on a forge's page in progress, or the one that just ended.
+    /// Dropping it stops asking the forge.
+    sign_in: Option<SignInRun>,
+}
+
+/// Where a sign-in on the forge's page stands, for the window to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeSignIn {
+    /// Asking the forge for a code.
+    Starting,
+    /// Waiting for the reviewer to enter `code` on `page` and approve it.
+    Waiting { code: String, page: String },
+    /// Approved: the account is kept.
+    Connected,
+    /// Ended without an account, in words for the reviewer.
+    Failed(String),
+}
+
+struct SignInRun {
+    provider: String,
+    state: ForgeSignIn,
+    _task: Task<()>,
 }
 
 /// What the application does with a review that is about to be sent, before
@@ -261,6 +284,9 @@ impl ExtensionHost {
             AccountStore::in_data_home(sources.data_home()),
             sources.forge_api_bases().clone(),
         );
+        forge
+            .borrow_mut()
+            .configure_sign_in(sources.forge_sign_in_origins().clone());
 
         let components = match surface::registry() {
             Ok(components) => components,
@@ -359,6 +385,7 @@ impl ExtensionHost {
             sending: None,
             submitting: None,
             journal: None,
+            sign_in: None,
         }
     }
 
@@ -391,6 +418,7 @@ impl ExtensionHost {
             sending: None,
             submitting: None,
             journal: None,
+            sign_in: None,
         }
     }
 
@@ -757,6 +785,115 @@ impl ExtensionHost {
 
     pub fn connect_forge_account(&mut self, provider: &str, token: &str) -> Result<(), String> {
         self.forge.borrow().connect_account(provider, token)
+    }
+
+    /// Whether the reviewer can sign in to the provider's account on the
+    /// forge's own page instead of pasting a token.
+    pub fn forge_offers_sign_in(&self, provider: &str) -> bool {
+        self.forge.borrow().sign_in(provider).is_some()
+    }
+
+    /// Start signing in to the provider's account on the forge's page,
+    /// replacing any sign-in in progress.
+    ///
+    /// The host asks the forge for a code, then asks every few seconds whether
+    /// the reviewer approved it, until the code expires. An approved token is
+    /// kept like a pasted one, for the API address the provider uses now; it
+    /// never reaches the window or the provider. [`forge_sign_in`] says where
+    /// the sign-in stands.
+    ///
+    /// [`forge_sign_in`]: Self::forge_sign_in
+    pub fn start_forge_sign_in(
+        &mut self,
+        provider: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (endpoints, accounts, base) = self.forge.borrow().sign_in_job(provider)?;
+        let owner = provider.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            let show = |state: ForgeSignIn, cx: &mut gpui_kit::AsyncApp| {
+                let _ = this.update(cx, |host, cx| {
+                    if let Some(run) = &mut host.sign_in {
+                        run.state = state;
+                        cx.notify();
+                    }
+                });
+            };
+            let started = cx
+                .background_spawn({
+                    let endpoints = endpoints.clone();
+                    async move { device::request_code(&endpoints) }
+                })
+                .await;
+            let pending = match started {
+                Ok(pending) => std::sync::Arc::new(pending),
+                Err(problem) => return show(ForgeSignIn::Failed(problem), cx),
+            };
+            show(
+                ForgeSignIn::Waiting {
+                    code: pending.user_code().to_owned(),
+                    page: pending.page().to_owned(),
+                },
+                cx,
+            );
+            let mut interval = pending.interval();
+            let mut left = pending.lifetime();
+            loop {
+                if left.is_zero() {
+                    return show(
+                        ForgeSignIn::Failed(
+                            "The code expired before it was approved. Start the sign-in again."
+                                .to_owned(),
+                        ),
+                        cx,
+                    );
+                }
+                let wait = interval.min(left);
+                cx.background_executor().timer(wait).await;
+                left = left.saturating_sub(wait);
+                let outcome = cx
+                    .background_spawn({
+                        let (endpoints, pending, accounts, owner, base) = (
+                            endpoints.clone(),
+                            pending.clone(),
+                            accounts.clone(),
+                            owner.clone(),
+                            base.clone(),
+                        );
+                        async move { device::poll(&endpoints, &pending, &accounts, &owner, &base) }
+                    })
+                    .await;
+                match outcome {
+                    Poll::Waiting => {}
+                    Poll::SlowDown(longer) => interval = longer,
+                    Poll::Connected => return show(ForgeSignIn::Connected, cx),
+                    Poll::Failed(problem) => return show(ForgeSignIn::Failed(problem), cx),
+                }
+            }
+        });
+        self.sign_in = Some(SignInRun {
+            provider: provider.to_owned(),
+            state: ForgeSignIn::Starting,
+            _task: task,
+        });
+        cx.notify();
+        Ok(())
+    }
+
+    /// Where the sign-in for the provider stands, when one was started.
+    pub fn forge_sign_in(&self, provider: &str) -> Option<&ForgeSignIn> {
+        self.sign_in
+            .as_ref()
+            .filter(|run| run.provider == provider)
+            .map(|run| &run.state)
+    }
+
+    /// Stop the sign-in in progress, or forget the one that ended. The forge
+    /// is asked nothing more; a code already approved there is left unused.
+    pub fn end_forge_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.sign_in.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn disconnect_forge_account(&mut self, provider: &str) -> Result<(), String> {

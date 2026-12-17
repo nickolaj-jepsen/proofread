@@ -953,6 +953,7 @@ mod tests {
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
                     source: None,
+                    sign_in: None,
                 },
             )
             .expect("declared");
@@ -1342,6 +1343,7 @@ mod tests {
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
                     source: None,
+                    sign_in: None,
                 },
             )
             .expect("declared again");
