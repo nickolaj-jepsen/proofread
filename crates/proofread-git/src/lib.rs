@@ -13,7 +13,9 @@
 //! Every operation here but one is a read of the object store: opening a
 //! repository, listing the commits reachable from `HEAD` and every local or
 //! locally cached remote-tracking ref, enumerating its existing worktrees,
-//! comparing two trees, and following one file's history through them. Reads never touch the index, the working files, refs,
+//! comparing two trees, following one file's history through them, and
+//! comparing a checkout's index and files with what it has committed (see
+//! [`read_uncommitted`]). Reads never write the index, the working files, refs,
 //! or `HEAD`; the adapter does not stage, commit, stash, branch, fetch, or push,
 //! and the crate is built without network features. A root commit is compared
 //! against libgit2's null tree, so reviewing it does not create the empty-tree
@@ -102,6 +104,7 @@ mod open;
 mod problem;
 mod remotes;
 mod time;
+mod uncommitted;
 pub mod wire_path;
 
 pub use branch::{
@@ -129,6 +132,10 @@ pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
 pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
+pub use uncommitted::{
+    UncommittedChanges, UncommittedReview, UncommittedSide, read_uncommitted,
+    read_uncommitted_side, uncommitted_id,
+};
 
 use proofread_comparison::ComparisonId;
 

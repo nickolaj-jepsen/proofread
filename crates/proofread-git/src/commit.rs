@@ -428,7 +428,8 @@ pub(crate) fn changed_files(
             .nth(index)
             .ok_or_else(|| Problem::new("A changed file disappeared while it was being read."))?;
         let status = delta.status();
-        if matches!(status, git2::Delta::Unmodified) {
+        // A file in conflict has no one entry in an index to compare.
+        if matches!(status, git2::Delta::Unmodified | git2::Delta::Conflicted) {
             continue;
         }
         let old = delta.old_file();
@@ -600,13 +601,22 @@ pub(crate) fn diff_against<'repo>(
     options.context_lines(3);
     options.include_typechange(true);
     let mut diff = repository.diff_tree_to_tree(baseline, Some(tree), Some(&mut options))?;
+    find_renames(repository, &mut diff)?;
+    Ok(diff)
+}
+
+/// Pair the renames of one diff between stored blobs, within the bound
+/// [`diff_against`] states.
+pub(crate) fn find_renames(
+    repository: &git2::Repository,
+    diff: &mut git2::Diff<'_>,
+) -> Result<(), git2::Error> {
     let mut find = git2::DiffFindOptions::new();
     find.renames(true);
-    if !similarity_candidates_are_bounded(repository, &diff) {
+    if !similarity_candidates_are_bounded(repository, diff) {
         find.exact_match_only(true);
     }
-    diff.find_similar(Some(&mut find))?;
-    Ok(diff)
+    diff.find_similar(Some(&mut find))
 }
 
 /// The largest added or deleted side whose content libgit2 may read while
@@ -674,7 +684,7 @@ pub(crate) fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileI
 }
 
 /// The path this side had, in the same escaped display form as the row's path.
-fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
+pub(crate) fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
     file.path()
         .map(display_path)
         .unwrap_or_else(|| fallback.to_owned())
@@ -754,7 +764,7 @@ fn push_escape(display: &mut String, byte: u8) {
 /// without a textual hunk — a pure rename, a mode-only change, a submodule
 /// pointer — instead of drawing an empty diff. They stay opaque tokens outside
 /// this crate: the review model and the built-in tool only display them.
-fn side_facts(file: &git2::DiffFile<'_>) -> SideFacts {
+pub(crate) fn side_facts(file: &git2::DiffFile<'_>) -> SideFacts {
     SideFacts::new()
         .with_identity(file.id().to_string())
         .with_mode(mode_text(file.mode()))
@@ -762,7 +772,7 @@ fn side_facts(file: &git2::DiffFile<'_>) -> SideFacts {
 
 /// A Git file mode as the octal text a patch header uses (`100644`, `100755`,
 /// `120000`, `160000`).
-fn mode_text(mode: git2::FileMode) -> String {
+pub(crate) fn mode_text(mode: git2::FileMode) -> String {
     format!("{:06o}", i32::from(mode))
 }
 
@@ -780,11 +790,11 @@ fn mode_text(mode: git2::FileMode) -> String {
 /// it accepts this source media and validates its own format. A larger binary,
 /// a side over [`MAX_TEXT_SIDE_BYTES`], a submodule pointer, or an object that
 /// cannot be read is never presented as an empty text change.
-fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Content {
+pub(crate) fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Content {
     if matches!(file.mode(), git2::FileMode::Commit) {
         // A submodule entry is a pointer to a commit in another repository: it
         // has no blob here and no size this repository can report.
-        return Content::unloaded_unknown_size(SUBMODULE_MEDIA, SUBMODULE_SCHEMA);
+        return submodule_content();
     }
     blob_content(repository, file.id())
 }
@@ -800,10 +810,7 @@ pub fn read_side_content(
 ) -> Result<Content, Problem> {
     let repository = open_repository(path.as_ref())?;
     if mode == Some(mode_text(git2::FileMode::Commit).as_str()) {
-        return Ok(Content::unloaded_unknown_size(
-            SUBMODULE_MEDIA,
-            SUBMODULE_SCHEMA,
-        ));
+        return Ok(submodule_content());
     }
     let oid = git2::Oid::from_str(id)
         .map_err(|error| Problem::new(format!("`{id}` is not an object id: {error}")))?;
@@ -811,7 +818,7 @@ pub fn read_side_content(
 }
 
 /// The content of the blob `oid`, as [`side_content`] describes it.
-fn blob_content(repository: &git2::Repository, oid: git2::Oid) -> Content {
+pub(crate) fn blob_content(repository: &git2::Repository, oid: git2::Oid) -> Content {
     let Ok(odb) = repository.odb() else {
         return unreadable_object();
     };
@@ -820,17 +827,23 @@ fn blob_content(repository: &git2::Repository, oid: git2::Oid) -> Content {
     };
     let size = size as u64;
     if size > MAX_TEXT_SIDE_BYTES as u64 {
-        return Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, size);
+        return too_large(size);
     }
     let Ok(blob) = repository.find_blob(oid) else {
         return unreadable_object();
     };
     let loaded = blob.size() as u64;
     if loaded > MAX_TEXT_SIDE_BYTES as u64 {
-        return Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, loaded);
+        return too_large(loaded);
     }
-    let bytes = blob.content();
-    if blob.is_binary() {
+    bytes_content(blob.content(), blob.is_binary())
+}
+
+/// Bytes within [`MAX_TEXT_SIDE_BYTES`] as content: text when they are UTF-8
+/// and not `binary`, and opaque bytes otherwise.
+pub(crate) fn bytes_content(bytes: &[u8], binary: bool) -> Content {
+    let loaded = bytes.len() as u64;
+    if binary {
         return bounded_artifact(loaded, bytes);
     }
     match std::str::from_utf8(bytes) {
@@ -847,6 +860,16 @@ fn bounded_artifact(loaded: u64, bytes: &[u8]) -> Content {
         return Content::artifact(OPAQUE_MEDIA, OPAQUE_SCHEMA, bytes);
     }
     Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, loaded)
+}
+
+/// A side over [`MAX_TEXT_SIDE_BYTES`], described by its size instead of loaded.
+pub(crate) fn too_large(size: u64) -> Content {
+    Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, size)
+}
+
+/// A pointer to a commit of another repository, which has no content here.
+pub(crate) fn submodule_content() -> Content {
+    Content::unloaded_unknown_size(SUBMODULE_MEDIA, SUBMODULE_SCHEMA)
 }
 
 /// The one generic media type this adapter declares for binary content.
@@ -869,6 +892,6 @@ const SUBMODULE_SCHEMA: &str = "git/submodule";
 ///
 /// No size is claimed: reporting “0 bytes” would describe an empty file, which
 /// is a different fact from an object nobody could read.
-fn unreadable_object() -> Content {
+pub(crate) fn unreadable_object() -> Content {
     Content::unloaded_unknown_size(OPAQUE_MEDIA, "git/blob/unreadable")
 }
