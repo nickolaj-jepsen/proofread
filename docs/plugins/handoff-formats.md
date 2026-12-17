@@ -37,7 +37,7 @@ new HandoffFormatter("markdown", this.token, this.format);
                   "written_against": { "base": "<id>", "head": "<id>" } } ] }
 ```
 
-`path`, `old_path`, `side`, `line` and `snippet` are present for the scopes that have them; `written_against` only when the finding was written against other revisions than `revisions`. `revisions.since` is the full id of the head the reviewer last read when the review was narrowed to what is new since; otherwise `null`. `base`, `head` and `merge_base` stay the review's own. The request carries only the findings the reviewer selected for the handoff: never an unselected finding, the forge selection or summary, coverage, publication history, a token or a local path.
+`path`, `old_path`, `side`, `line` and `snippet` are present for the scopes that have them; `written_against` only when the finding was written against other revisions than `revisions`. `revisions.since` is the full id of the head the reviewer last read when the review was narrowed to what is new since; otherwise `null`. `base`, `head` and `merge_base` stay the review's own. When the review is of files that were not committed, `head.name` is `uncommitted changes`, or `uncommitted changes in <worktree>` (no reference has a space in its name), and `head.id` names a copy only Proofread has: do not offer it as a commit to look up. The request carries only the findings the reviewer selected for the handoff: never an unselected finding, the forge selection or summary, coverage, publication history, a token or a local path.
 
 ## The answer: `proofread.handoff-document/1`
 

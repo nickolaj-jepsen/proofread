@@ -148,6 +148,12 @@ function describeRepository(repository) {
   return lines;
 }
 
+// No reference has a space in its name: this is the host's name for files that
+// were never committed, whose ids the recipient's Git does not have.
+function isUncommitted(revisions) {
+  return /^uncommitted changes( in |$)/.test(revisions.head.name);
+}
+
 function describeRevisions(revisions) {
   const lines = [];
   const mergeBased = revisions.comparison === "merge-base-to-head";
@@ -158,18 +164,37 @@ function describeRevisions(revisions) {
       : "- Comparison read: tip to tip, the base and the head exactly as they stand.",
   );
   lines.push(`- Base: ${inline(revisions.base.name)} at ${inline(revisions.base.id)}`);
-  lines.push(`- Head: ${inline(revisions.head.name)} at ${inline(revisions.head.id)}`);
+  const uncommitted = isUncommitted(revisions);
+  lines.push(
+    uncommitted
+      ? `- Head: ${inline(revisions.head.name)}: files on disk, staged or not, that no commit holds.`
+      : `- Head: ${inline(revisions.head.name)} at ${inline(revisions.head.id)}`,
+  );
   lines.push(
     revisions.merge_base
       ? `- Merge base: ${inline(revisions.merge_base)}`
       : "- Merge base: none; the base and the head share no common ancestor.",
   );
-  if (revisions.since) {
+  if (revisions.since && uncommitted) {
+    lines.push(
+      "- Range: the reviewer was looking at what changed since they last read these files; the " +
+        "base and the head above are the whole review.",
+    );
+  } else if (revisions.since) {
     const short = clean(revisions.since).replace(/\s+/g, "").slice(0, 7);
     lines.push(
       `- Range: since \`${short}\`. The reviewer had read the head up to ${inline(revisions.since)} ` +
         "and was looking at what came after it; the base and the head above are the whole review.",
     );
+  }
+  if (uncommitted) {
+    const base = clean(revisions.base.id).replace(/\s+/g, "");
+    return {
+      lines,
+      command:
+        "In the checkout that was reviewed, this shows its changes as they are now, but not " +
+        `untracked files (\`git status\` lists those):\n\n${block([`git diff ${base}`], "sh")}`,
+    };
   }
   const from = mergeBased && revisions.merge_base ? revisions.merge_base : revisions.base.id;
   const command = `git diff ${clean(from).replace(/\s+/g, "")} ${clean(revisions.head.id).replace(/\s+/g, "")}`;
@@ -226,7 +251,7 @@ function snippetBlock(finding) {
   ].join("\n");
 }
 
-function describeFinding(index, finding) {
+function describeFinding(index, finding, uncommitted) {
   const parts = [heading(index, finding), "", quote(finding.text)];
   const notes = [];
   if (finding.old_path) {
@@ -234,7 +259,9 @@ function describeFinding(index, finding) {
   }
   const earlier = finding.written_against;
   const earlierWords = earlier
-    ? `written against earlier revisions (base ${inline(earlier.base)}, head ${inline(earlier.head)})`
+    ? uncommitted
+      ? "written against an earlier version of these files"
+      : `written against earlier revisions (base ${inline(earlier.base)}, head ${inline(earlier.head)})`
     : null;
   if (finding.standing === "moved") {
     notes.push(
@@ -312,7 +339,7 @@ function format(request, contract, document) {
     `## Observations (${plural(findings.length, "observation", "observations")})`,
   ];
   findings.forEach((finding, at) => {
-    out.push("", describeFinding(at + 1, finding));
+    out.push("", describeFinding(at + 1, finding, isUncommitted(data.revisions)));
   });
   return {
     schema: DOCUMENT_SCHEMA,
