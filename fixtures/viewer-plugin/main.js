@@ -1,5 +1,3 @@
-// Contract: docs/plugins/comparison-tools.md. Run it: docs/plugins/README.md, "Run an example".
-//
 // A separately supplied fixture plugin that contributes ONLY a comparison tool:
 // no forge provider and no grouping provider. It exists so a review can run it
 // side by side with a different package (the grouping fixture) and show that

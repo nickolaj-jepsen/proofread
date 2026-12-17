@@ -287,9 +287,7 @@ pub type SubmissionJournal =
 /// list of host functions a plugin may import, with their signatures.
 ///
 /// This is the one place the module's functions are declared to plugin authors
-/// (editors read it as the module's types); the contract documentation under
-/// `docs/plugins/` is checked against it, so a function added here without a
-/// page, or a page naming a function that is not here, fails a test.
+/// (editors read it as the module's types).
 pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_tool(id: string, title: string, \
      mediaType: string, sourceMediaTypes?: string[]): number;\n\
      export function register_forge_provider(id: string, title: string, \

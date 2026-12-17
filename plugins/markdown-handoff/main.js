@@ -1,5 +1,3 @@
-// Contract: docs/plugins/handoff-formats.md. Run it: docs/plugins/README.md, "Run an example".
-//
 // Proofread's bundled Markdown handoff formatter.
 //
 // This is an ordinary handoff-format plugin: it uses the same contract any

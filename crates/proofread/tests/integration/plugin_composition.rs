@@ -856,21 +856,19 @@ fn registered(
 }
 
 #[gpui_kit::test]
-fn every_documented_example_loads_through_the_production_loader_and_registers_what_the_docs_say(
+fn every_example_loads_through_the_production_loader_and_registers_its_contributions(
     cx: &mut TestAppContext,
 ) {
-    let examples = documented_examples();
-    assert!(examples.len() >= 8, "the docs name their examples");
-    for example in examples {
+    for &(package, registers) in EXAMPLES {
         // One package at a time, as a plugin author tries it: installed
         // manually into the plugin directory, approved in the sheet. The
         // bundled packages are installed the same way, so that the same loader
         // and registration path are what is exercised.
-        let name = example.package.rsplit('/').next().unwrap();
+        let name = package.rsplit('/').next().unwrap();
         let mut app = cx.new_app();
         let environment = Environment::new("http://127.0.0.1:9".to_owned()).without_bundled();
         copy_directory(
-            &fixture_or_bundled(&example.package),
+            &fixture_or_bundled(package),
             &environment.directory.path().join("plugins").join(name),
         );
         let manifest: serde_json::Value = serde_json::from_str(
@@ -889,25 +887,15 @@ fn every_documented_example_loads_through_the_production_loader_and_registers_wh
         let (handle, view) = open(&mut app, &environment);
         load_in_sheet(&mut app, handle, &id);
 
-        let mut expected: Vec<String> = example
-            .registers
-            .iter()
-            .map(|(kind, id)| format!("{kind}:{id}"))
-            .collect();
-        expected.sort();
-        assert_eq!(
-            registered(&mut app, &view),
-            expected,
-            "{} registers what docs/plugins/README.md says",
-            example.package
-        );
+        let mut expected = registers.to_vec();
+        expected.sort_unstable();
+        assert_eq!(registered(&mut app, &view), expected, "{package}");
         app.update(|cx| {
             let host = view.read(cx).extensions().read(cx);
             assert_eq!(
                 host.status(&id),
                 proofread_extensions::PluginStatus::Loaded,
-                "{} is loaded",
-                example.package
+                "{package} is loaded"
             );
         });
     }

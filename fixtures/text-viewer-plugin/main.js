@@ -1,9 +1,5 @@
 // Example comparison viewer: counts the lines a text file gained and lost.
 //
-// Contract: docs/plugins/comparison-tools.md (comparison tools, versioned
-// `proofread.comparison-result/1`). Run it: docs/plugins/README.md, "Run an
-// example".
-//
 // It declares one comparison tool for `text/plain`, the media type every text
 // file of a local branch review and of a pull request carries, so it can be
 // chosen ("Show as") on any text file of any review, whichever forge supplied

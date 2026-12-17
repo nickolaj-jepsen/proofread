@@ -65,48 +65,34 @@ pub struct Environment {
     forge_api: Vec<(String, String)>,
 }
 
-/// One row of the documented examples table: a package, the contract pages
-/// it points at, and the contributions the docs say it registers.
-pub struct DocumentedExample {
-    pub package: String,
-    pub pages: Vec<String>,
-    /// `(kind, id)`, for example `("comparison-tool", "line-stats")`.
-    pub registers: Vec<(String, String)>,
-}
-
-/// The examples `docs/plugins/README.md` names.
-pub fn documented_examples() -> Vec<DocumentedExample> {
-    let readme = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/README.md"),
-    )
-    .expect("the contract index exists");
-    let mut rows = Vec::new();
-    for line in readme.lines() {
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-        if cells.len() != 5
-            || !(cells[1].starts_with("`fixtures/") || cells[1].starts_with("`plugins/"))
-        {
-            continue;
-        }
-        rows.push(DocumentedExample {
-            package: cells[1].trim_matches('`').to_owned(),
-            pages: cells[2]
-                .split(',')
-                .map(|page| page.trim().to_owned())
-                .collect(),
-            registers: cells[3]
-                .split('`')
-                .skip(1)
-                .step_by(2)
-                .map(|entry| {
-                    let (kind, id) = entry.split_once(':').expect("kind:id");
-                    (kind.to_owned(), id.to_owned())
-                })
-                .collect(),
-        });
-    }
-    rows
-}
+/// An example package and the contributions it registers, as `kind:id`.
+pub const EXAMPLES: &[(&str, &[&str])] = &[
+    (
+        "fixtures/forge-example-plugin",
+        &["forge-provider:example-forge"],
+    ),
+    ("plugins/github", &["forge-provider:github"]),
+    (
+        "fixtures/text-viewer-plugin",
+        &["comparison-tool:line-stats"],
+    ),
+    ("fixtures/viewer-plugin", &["comparison-tool:size-view"]),
+    (
+        "fixtures/grouping-plugin",
+        &["grouping-provider:review-groups"],
+    ),
+    (
+        "fixtures/review-tools-plugin",
+        &[
+            "file-filter:tests-only",
+            "file-filter:docs-only",
+            "finding-action:mark-as-nit",
+            "finding-action:copy-as-todo",
+        ],
+    ),
+    ("fixtures/analyzer-plugin", &["analyzer:example-analyzer"]),
+    ("plugins/markdown-handoff", &["handoff-format:markdown"]),
+];
 
 impl Environment {
     /// Bundled plugins are the checkout's own; GitHub's requests go to `api`.

@@ -1,5 +1,3 @@
-// Contract: docs/plugins/file-filters.md and docs/plugins/finding-actions.md. Run it: docs/plugins/README.md, "Run an example".
-//
 // The example review tools: a small, runnable plugin that uses two public
 // contracts, and the package the integration tests load.
 //

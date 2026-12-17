@@ -72,7 +72,6 @@
             ./Cargo.toml
             ./Cargo.lock
             ./crates
-            ./docs/plugins
             ./fixtures
             ./plugins
           ];
