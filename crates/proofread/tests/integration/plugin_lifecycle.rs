@@ -1,13 +1,3 @@
-//! UI integration tests: the plugin lifecycle the feasibility gate depends on.
-//!
-//! One approved fixture runs in the production workspace, and these scenarios
-//! observe what happens when its work does not finish, when its code asks for
-//! authority it was never granted, and when the plugin is unloaded while work
-//! it started is still pending. Everything happens through the surfaces the
-//! application ships — the plugin sheet, the comparison-tool selector, the
-//! review navigation, the unload command — against a plugin separately
-//! supplied from the repository's fixture directory.
-
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
@@ -32,11 +22,8 @@ const RECORD_COMMIT: usize = 6;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with a copy of the repository's fixture.
 struct Fixtures {
     base: PathBuf,
-    /// The fixture's entry as it was supplied, so a test can put back what it
-    /// rewrote.
     original: String,
 }
 
@@ -67,15 +54,12 @@ impl Fixtures {
         self.base.join("plugins/comparison-plugin/main.js")
     }
 
-    /// Rewrite the separately supplied plugin source, as a plugin author does
-    /// between two loads of the same host binary.
     fn rewrite(&self, change: impl FnOnce(&str) -> String) {
         let path = self.entry();
         let source = fs::read_to_string(&path).expect("read the fixture entry");
         fs::write(&path, change(&source)).expect("rewrite the fixture entry");
     }
 
-    /// Put the supplied fixture entry back.
     fn restore(&self) {
         fs::write(self.entry(), &self.original).expect("restore the fixture entry");
     }
@@ -130,44 +114,20 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
-/// Wait, within a bound, for the plugin's computed summary to be drawn.
-///
-/// The plugin computes inside the frame that materializes its surface, under the
-/// runtime's own fixed 2 s budget, so the outcome is a production fact rather
-/// than a test timing. What this helper removes is the assumption that the
-/// result appears within a fixed number of frames: a loaded machine may need
-/// more frames to reach the same outcome, and waiting for the outcome keeps the
-/// assertion about the result the one under test.
-/// What the plugin request produced, observed at the production outcome.
 enum PluginOutcome {
-    /// The host drew the plugin's computed summary.
     Summary(String),
-    /// The host reported a failure (for example the runtime's own deadline).
     Failed(String),
 }
 
 /// The runtime's own per-item budget message, as the host reports it.
-///
-/// The preserved failure from this suite was:
-/// "The comparison tool failed: A list item ran for 2 s without returning and was
-/// stopped." followed by the plugin's stack. `PluginComparisonError` carries only
-/// this message, so the runtime's sentence is what identifies a budget stop;
-/// every other failure is a different fact and must be reported as one.
+/// `PluginComparisonError` carries only this message, so the runtime's sentence
+/// is what identifies a budget stop.
 const RUNTIME_BUDGET_SENTENCE: &str = "A list item ran for 2 s without returning and was stopped";
 
-/// Whether a reported failure is the runtime stopping an item at its budget.
 fn is_runtime_budget_stop(message: &str) -> bool {
     message.contains(RUNTIME_BUDGET_SENTENCE)
 }
 
-/// Wait, within a bound, for the plugin request to reach an outcome.
-///
-/// The plugin computes inside the frame that materializes its surface. The
-/// runtime stops any item that runs longer than its budget — 2 s for the
-/// approved fixture proof — so a loaded machine can produce that outcome instead
-/// of a summary. Waiting stops as soon as either outcome exists, so a failed
-/// request is reported at once instead of spinning frames that compete with the
-/// other tests in this binary.
 fn wait_for_plugin_outcome(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
@@ -189,7 +149,6 @@ fn wait_for_plugin_outcome(
     None
 }
 
-/// A budget stop is the only failure this test retries.
 #[test]
 fn only_the_runtimes_budget_message_is_treated_as_retryable() {
     let preserved = "The comparison tool failed: A list item ran for 2 s without returning and was stopped.\nCheck for a loop that never ends; prepare item data ahead of time so rendering one item stays cheap.\n    at digest (main.js:310:1)";
@@ -211,7 +170,6 @@ fn only_the_runtimes_budget_message_is_treated_as_retryable() {
     }
 }
 
-/// Select one sample commit through its production history row.
 fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usize) {
     let id = proofread_sample::SampleReview::new().commits()[index]
         .comparison()
@@ -221,7 +179,6 @@ fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usi
     render(window, cx);
 }
 
-/// Approve the fixture once through the production plugin sheet.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
@@ -236,7 +193,6 @@ fn select_tool(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
-/// A history row for one comparison identity.
 fn commit_row(id: &str) -> gpui_kit::ElementId {
     history_identity::commit_row(&proofread_review::ComparisonId::new(id))
 }
@@ -271,7 +227,6 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
 /// and a two-byte value length leave this much for the value.
 const LARGE_NOTE_BYTES: usize = proofread_comparison::MAX_ARTIFACT_SIDE_BYTES - 14;
 
-/// A `PRR1` record of exactly one side bound's worth of bytes.
 fn large_record(fill: u8) -> Vec<u8> {
     let note = String::from_utf8(vec![fill; LARGE_NOTE_BYTES]).expect("ascii");
     record(&[("note", note.as_str())])
@@ -289,11 +244,6 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
-    // The supplied fixture asks for its own storage and nothing else. This
-    // variant of its code attempts the authority classes its manifest never
-    // requested, through the runtime's own supported modules (`fetch`, `net`,
-    // `fs/promises`, `process`), and reports what each returned. Nothing here is
-    // a host stub: every refusal is the runtime's.
     fixtures.rewrite(|source| {
         let source = source.replace(
             "import { View, div } from \"gpui-kit\";",
@@ -352,8 +302,6 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
             "no ungranted authority was silently permitted: {message}"
         );
 
-        // The grant the user approved is the one still in force: the sheet
-        // lists the plugin's own storage and nothing more, after the denials.
         support::run_command(window, cx, "Plugins");
         window.render_frame(cx);
         let requests = window
@@ -365,8 +313,6 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
         window.click("plugins-close", cx);
         render(window, cx);
 
-        // The workspace recovers without unloading: the built-in route is one
-        // click away and drops the plugin failure.
         window.click("proofread-comparison-tool-text", cx);
         render(window, cx);
         assert!(
@@ -397,7 +343,6 @@ const FORGE_RECORD_ENTRY: &str = "            file(\n              \"fixtures/fo
 
 const DOC_V1: &str = "# Fixture forge review\n\n- Supplied by the plugin's forge provider.\n";
 
-/// Add one more file to the fixture's `review-12/v1` comparison.
 fn with_extra_file(source: &str, name: &str, original: &str, modified: &str) -> String {
     let extra =
         format!("{FORGE_RECORD_ENTRY}\n            file({name:?}, {original}, {modified}),");
@@ -411,8 +356,6 @@ fn with_extra_file(source: &str, name: &str, original: &str, modified: &str) -> 
 #[gpui_kit::test]
 fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
-    // Four kilobytes on one side: far past what one plain number per byte could
-    // carry before the content encoding changed, and well inside the side bound.
     fixtures.rewrite(|source| {
         source.replace("textSide(DOC_V1)", "textSide(DOC_V1 + \"x\".repeat(4000))")
     });
@@ -431,8 +374,6 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
                 error.label()
             );
         }
-        // The built-in text route presents the supplied document, so this is a
-        // usable review and not just a stored answer.
         window.click(
             commit_row("forge/fixture-forge/comparison/review-12/v1"),
             cx,
@@ -447,7 +388,6 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
     })
     .unwrap();
 
-    // The bytes the host kept are exactly the bytes the provider encoded.
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         let reviews = host.forge_reviews().expect("the supplied reviews");
@@ -486,8 +426,6 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
-    // One side of exactly the contract's per-side bound, supplied by the
-    // provider and then carried back to the tool as the selected artifact.
     let note = LARGE_NOTE_BYTES;
     fixtures.rewrite(|source| {
         with_extra_file(
@@ -531,10 +469,7 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
         // At most one retry, and only when the runtime reports that it stopped
         // the item at its 2 s budget: the fixture computation is deterministic
         // and cheap, and a machine busy with the rest of this binary can starve
-        // one item past that budget. Any other failure — a malformed result, a
-        // stale generation, a refused artifact — and a missing outcome fail
-        // immediately, so this retry cannot hide an ordinary regression. The
-        // assertions below still require the exact computed digests.
+        // one item past that budget.
         let mut outcome = wait_for_plugin_outcome(window, cx, &view);
         let budget_stop = matches!(
             &outcome,
@@ -563,7 +498,6 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
             .label()
             .expect("the plugin's digests")
             .to_string();
-        // The digest of 65536 bytes can only be right if every byte arrived.
         assert_eq!(
             digests,
             format!(
@@ -596,8 +530,7 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
 #[gpui_kit::test]
 fn an_artifact_over_the_side_bound_is_refused_without_truncation(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
-    // Two fields of forty kilobytes: one side past the per-side bound. The
-    // answer is refused, never truncated to fit.
+    // Two fields of forty kilobytes: one side past the per-side bound.
     fixtures.rewrite(|source| {
         with_extra_file(
             source,
@@ -621,7 +554,6 @@ fn an_artifact_over_the_side_bound_is_refused_without_truncation(cx: &mut TestAp
             "the refusal names the side bound: {message}"
         );
 
-        // The failure belongs to the source: the built-in review still works.
         support::run_command(window, cx, "Open sample review");
         render(window, cx);
         assert_eq!(
@@ -709,8 +641,6 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
     })
     .unwrap();
 
-    // The supplied empty comparison has no file at all: the tool stays
-    // selected, nothing is prepared, and no old result may answer it.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             commit_row("forge/fixture-forge/comparison/review-13/empty"),
@@ -738,9 +668,6 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
             "{:?}",
             message.label()
         );
-        // The detail region and the rest of the workspace stay usable, and the
-        // built-in tool is one palette command away (an empty comparison has no
-        // diff bar to choose it in).
         assert!(window.find("proofread-list-column").visible());
         support::run_command(window, cx, "Show as: Text");
         render(window, cx);
@@ -802,7 +729,6 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
     })
     .unwrap();
 
-    // The preparation the host started before the unload completes on its own.
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
@@ -826,8 +752,6 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
                 .is_none(),
             "only the built-in tool is left, so there is nothing to choose"
         );
-        // The built-in comparison still presents the comparison the workspace
-        // moved to, so the unload left the review usable rather than empty.
         let selected = proofread_sample::SampleReview::new().commits()[MIXED_COMMIT]
             .comparison()
             .id()
@@ -858,8 +782,6 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
-    // The plugin's own computation, in the separately supplied copy, never
-    // returns. The runtime's frame budget is the only thing that can stop it.
     fixtures.rewrite(|source| {
         source.replace(
             "  const before = content(",
@@ -894,9 +816,6 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
             "the runtime's own deadline report reaches the region: {message}"
         );
 
-        // The rest of the workspace is untouched: the detail region still
-        // shows the comparison, history is still listed, and the built-in
-        // route is selectable without unloading anything.
         assert!(window.find("proofread-list-column").visible());
         assert!(window.find("proofread-file-indicator").visible());
         window.click("proofread-comparison-tool-text", cx);
@@ -923,8 +842,6 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
         );
     });
 
-    // The runtime itself survived being cut off: the supplied fixture, put
-    // back and loaded again on this host, computes its result again.
     cx.update_window(handle, |_, window, cx| {
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         render(window, cx);

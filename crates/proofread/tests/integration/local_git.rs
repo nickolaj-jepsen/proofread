@@ -1,11 +1,3 @@
-//! UI integration tests: open a real repository and review a commit.
-//!
-//! Every test drives the production Proofread window: the chrome's open
-//! command and its path dialog, the history rows, the detail region, and the
-//! same keyboard bindings a user has. The repositories are temporary ones
-//! created for each test with libgit2, never a developer's own repository, and
-//! their durable state is compared before and after the workflow.
-
 use crate::support;
 use proofread_ui_repositories::graph::ref_colour;
 use proofread_ui_repositories::identity as history_identity;
@@ -18,7 +10,6 @@ use gpui_kit::{
 };
 use tempfile::TempDir;
 
-/// A temporary real repository, created with libgit2.
 struct Fixture {
     dir: TempDir,
     repository: git2::Repository,
@@ -38,7 +29,6 @@ impl Fixture {
         self.dir.path()
     }
 
-    /// Write `files`, stage everything, and commit on `HEAD`.
     fn commit(&self, message: &str, files: &[(&str, &str)]) -> git2::Oid {
         let bytes: Vec<(&str, &[u8])> = files
             .iter()
@@ -47,7 +37,6 @@ impl Fixture {
         self.commit_bytes(message, &bytes)
     }
 
-    /// Write `files` as exact bytes, stage everything, and commit on `HEAD`.
     fn commit_bytes(&self, message: &str, files: &[(&str, &[u8])]) -> git2::Oid {
         for (path, content) in files {
             let full = self.path().join(path);
@@ -87,17 +76,12 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Create `name` at `oid`, so a branch or a cached remote ref exists before
-    /// the history is read.
     fn branch_at(&self, name: &str, oid: git2::Oid) {
         self.repository
             .reference(name, oid, true, "fixture ref")
             .expect("a fixture reference");
     }
 
-    /// Write and stage `files`, then commit them on `reference` with an explicit
-    /// author time.
-    ///
     /// The graph's order is a fact of the repository, so a fixture that asserts
     /// a row order states distinct times instead of relying on a tie.
     fn commit_on_at(
@@ -150,7 +134,6 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Commit a merge of two commits on `reference`.
     fn merge_on(
         &self,
         reference: &str,
@@ -180,8 +163,6 @@ impl Fixture {
             .expect("a merge commit")
     }
 
-    /// Write one file whose path is raw bytes, which Git allows and UTF-8
-    /// text cannot always spell.
     fn write_raw(&self, path: &[u8], bytes: &[u8]) {
         use std::os::unix::ffi::OsStringExt as _;
 
@@ -192,7 +173,6 @@ impl Fixture {
         std::fs::write(full, bytes).expect("write a raw-path fixture file");
     }
 
-    /// Delete one file whose path is raw bytes.
     fn remove_raw(&self, path: &[u8]) {
         use std::os::unix::ffi::OsStringExt as _;
 
@@ -200,12 +180,10 @@ impl Fixture {
         std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
     }
 
-    /// Delete one file from the working tree before the next commit.
     fn remove(&self, path: &str) {
         std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
     }
 
-    /// Mark one working file executable, so the next commit records mode 100755.
     fn make_executable(&self, path: &str) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -214,7 +192,6 @@ impl Fixture {
             .expect("make a fixture file executable");
     }
 
-    /// Write one file into the working tree without staging it.
     fn write_text(&self, path: &str, content: &str) {
         let full = self.path().join(path);
         if let Some(parent) = full.parent() {
@@ -223,7 +200,6 @@ impl Fixture {
         std::fs::write(full, content).expect("a fixture file");
     }
 
-    /// Stage every working file.
     fn stage_all(&self) {
         let mut index = self.repository.index().expect("a fixture index");
         index
@@ -231,7 +207,6 @@ impl Fixture {
             .expect("stage fixture files");
     }
 
-    /// Commit what is already staged.
     fn commit_staged(&self, message: &str) -> git2::Oid {
         let tree_id = {
             let mut index = self.repository.index().expect("a fixture index");
@@ -272,11 +247,6 @@ impl Fixture {
             .expect("a head target")
     }
 
-    /// A tree built from these files, without touching the index or the
-    /// working tree.
-    ///
-    /// It lets the fixture arrange a side branch, or a resolution no side has,
-    /// while the checkout stays on the branch the workspace opens.
     fn tree(&self, files: &[(&str, &str)]) -> git2::Oid {
         let mut builder = self
             .repository
@@ -294,8 +264,6 @@ impl Fixture {
         builder.write().expect("a fixture tree")
     }
 
-    /// Commit `tree` with explicit parents, updating `reference` when named.
-    ///
     /// `None` leaves every ref alone, which is how the fixture makes a commit
     /// reachable only as one parent of a merge.
     fn commit_tree(
@@ -333,8 +301,6 @@ impl Fixture {
         .expect("a signature")
     }
 
-    /// Remove one loose object, so a read that needs it fails.
-    ///
     /// The fixture writes loose objects only, and this is a temporary
     /// repository: nothing else in the workflow reads the object again.
     fn remove_loose_object(&self, oid: git2::Oid) {
@@ -407,14 +373,12 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
     }
 }
 
-/// The commits of [`history_fixture`], in history order.
 struct Commits {
     root: git2::Oid,
     second: git2::Oid,
     head: git2::Oid,
 }
 
-/// A repository with a root commit, a normal commit and one more normal commit.
 fn history_fixture() -> (Fixture, Commits) {
     let fixture = Fixture::empty();
     let root = fixture.commit(
@@ -453,8 +417,6 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     handle
 }
 
-/// Open `path` through the production dialog: the chrome command, the path
-/// field, and the dialog's own confirm button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
     support::run_command(window, cx, "switch repository");
@@ -464,8 +426,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued foreground work until `done` observes the expected state.
-///
 /// The repository read and the comparison preparation happen on the background
 /// executor, so the test waits for that outcome instead of assuming a frame is
 /// enough. The bound is wall-clock, not a frame count: a loaded machine (or a
@@ -529,7 +489,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s: {diagnostics}");
 }
 
-/// The commits of [`merge_fixture`].
 struct Merged {
     root: git2::Oid,
     main_side: git2::Oid,
@@ -539,14 +498,11 @@ struct Merged {
 }
 
 impl Merged {
-    /// Every parent of the merge, in Git's own order.
     fn parents(&self) -> [git2::Oid; 3] {
         [self.main_side, self.side_side, self.docs_side]
     }
 }
 
-/// A merge of three sides, whose tree differs from every one of its parents.
-///
 /// Each parent keeps a file neither other parent has, and the merge adds a
 /// resolution no parent has, so choosing a different parent has to recompute
 /// different content rather than relabel one comparison.
@@ -590,15 +546,11 @@ fn merge_fixture() -> (Fixture, Merged) {
     )
 }
 
-/// The commits of [`wide_merge_fixture`].
 struct WideMerge {
     merge: git2::Oid,
     parents: Vec<git2::Oid>,
 }
 
-/// A merge of five sides, whose parent choices cannot all fit the band at once
-/// in the minimum window.
-///
 /// Every side changes the same file to its own literal content, and the merge
 /// resolves it, so each parent's comparison shows exactly one changed file whose
 /// original side names that parent — readable at any window size.
@@ -618,8 +570,6 @@ fn wide_merge_fixture() -> (Fixture, WideMerge) {
     let mut parents = Vec::new();
     for (index, (content, message)) in sides.iter().enumerate() {
         let tree = fixture.tree(&[("base.txt", "base\n"), ("notes.txt", content)]);
-        // The first parent is on the checked-out branch; the others exist only
-        // in the object store.
         let reference = if index == 0 { Some("HEAD") } else { None };
         parents.push(fixture.commit_tree(message, tree, &[root], reference));
     }
@@ -632,7 +582,6 @@ fn wide_merge_fixture() -> (Fixture, WideMerge) {
     (fixture, WideMerge { merge, parents })
 }
 
-/// A short object id, as the workspace labels a commit.
 fn short(oid: &git2::Oid) -> String {
     oid.to_string()[..7].to_owned()
 }
@@ -665,8 +614,6 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // Opening the repository selected the merge, and a merge's comparison
-        // starts from its first parent with both endpoints named.
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(
@@ -679,8 +626,6 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
             )
         );
 
-        // Every parent the commit actually has is offered, in Git's order, and
-        // the one the comparison uses is the selected choice.
         for (index, parent) in merged.parents().iter().enumerate() {
             let choice = window.find(proofread::identity::parent_choice(
                 &row,
@@ -726,9 +671,6 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
             Some("File 1 of 3")
         );
 
-        // A commit with one parent, and a root commit, offer no choice at all:
-        // an enabled parent control there would claim a choice that does not
-        // exist.
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
             cx,
@@ -810,8 +752,6 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
     let parents = merged.parents();
     let choice = |parent: &git2::Oid| proofread::identity::parent_choice(&row, &parent.to_string());
 
-    // The second parent by pointer: the comparison becomes that parent's, named
-    // by the parent itself.
     cx.update_window(handle, |_, window, cx| {
         window.click(choice(&parents[1]), cx);
     })
@@ -860,7 +800,6 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
             "the side branch's file is this parent's own"
         );
 
-        // The third parent, still by pointer.
         window.click(choice(&parents[2]), cx);
     })
     .expect("the second parent's comparison");
@@ -890,7 +829,6 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
             "the docs branch's file belongs to this parent"
         );
 
-        // Choosing the first parent returns to the commit's own comparison.
         window.click(choice(&parents[0]), cx);
     })
     .expect("the third parent's comparison");
@@ -915,7 +853,6 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
     })
     .expect("the first parent's comparison");
 
-    // Reading a merge from three different baselines changed nothing durable.
     assert_eq!(fixture.head(), head_before, "HEAD is unchanged");
     assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
     assert_eq!(
@@ -956,8 +893,6 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
             short(&merged.merge)
         )
     };
-    // The keyboard owner starts in the history list; the command is the
-    // window's, so it works from where the user already is.
     settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
@@ -987,8 +922,6 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
             .is_some_and(|label| label == parent_label(2))
     });
 
-    // There is no fourth parent: the command stays on the last one rather than
-    // wrapping to an endpoint the user did not ask for.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-n", cx);
         assert_eq!(
@@ -1016,8 +949,6 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
             "the keyboard choice is the comparison on screen"
         );
 
-        // A single-parent commit ignores the same command: there is no second
-        // baseline to move to, and the target must not change.
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
             cx,
@@ -1065,7 +996,6 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
         )
     };
 
-    // A readable comparison first: the second parent really is on screen.
     cx.update_window(handle, |_, window, cx| {
         window.click(choice(&parents[1]), cx);
     })
@@ -1084,7 +1014,6 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
             })
     });
 
-    // The third parent's tree is gone, so that comparison cannot be read.
     let third_tree = fixture
         .repository
         .find_commit(parents[2])
@@ -1102,8 +1031,6 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The band must describe the attempt that failed, not the readable
-        // comparison it replaced: those endpoints are no longer displayed.
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(format!("{} · not available", label(2)).as_str()),
@@ -1124,7 +1051,6 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
             "the replaced comparison's bytes are not presented as the current one"
         );
 
-        // One click on the readable parent is enough to recover.
         window.click(choice(&parents[1]), cx);
     })
     .expect("the failed parent");
@@ -1202,9 +1128,6 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
             .is_some_and(|label| label == second_label)
     });
 
-    // The repository picker owns the keyboard while it is open: its own search
-    // field is focused, and the window's parent shortcuts must not change the
-    // comparison behind it.
     cx.update_window(handle, |_, window, cx| {
         support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
@@ -1253,8 +1176,6 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
     })
     .expect("the picker's keyboard ownership");
 
-    // Dismissing the picker restores the workspace's own keyboard path: the same
-    // shortcut now really selects the next parent.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.render_frame(cx);
@@ -1318,8 +1239,6 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
             .is_some_and(|target| target == label(0))
     });
 
-    // The application's real minimum window at a 20 px interface font: the
-    // choices cannot all fit side by side.
     let minimum = cx.update(|cx| {
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
         proofread::min_window_size(cx)
@@ -1363,9 +1282,6 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     })
     .expect("the minimum zoomed window");
 
-    // Every parent the commit has is still reachable at this size, and each one
-    // computes its own comparison: walk them with the workspace command and
-    // check the label and a line only that parent introduces.
     let own_lines = [
         "side branch only",
         "docs branch only",
@@ -1413,8 +1329,6 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     .expect("the fifth parent's choice");
 }
 
-// Return to the commit's controls without moving the reading position inside
-// the diff. The file toolbar stays reachable when the message is offscreen.
 fn reveal_commit_header(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.scroll(
         "proofread-detail-caption",
@@ -1450,7 +1364,6 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
             .is_some_and(|target| target == first_label)
     });
 
-    // Move within the comparison the commit starts from: the second file.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -1462,9 +1375,6 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
     })
     .expect("navigate to the second file");
 
-    // Choosing the commit's own baseline — the first parent, whose choice is
-    // already current — is not a new comparison. It must not reset the region,
-    // drop the file selection, or restart the read.
     cx.update_window(handle, |_, window, cx| {
         reveal_commit_header(window, cx);
         window.click(
@@ -1518,8 +1428,6 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
     let head_before = fixture.head();
     let index_before = fixture.index_bytes();
     let worktree_before = fixture.worktree_bytes();
-    // The first parent's tree is gone, so the commit's own baseline cannot be
-    // read while the history and the other parents stay intact.
     let first_tree = fixture
         .repository
         .find_commit(merged.parents()[0])
@@ -1551,9 +1459,6 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
             error.contains(&short(&merged.parents()[0])),
             "the failure names the parent that could not be read: {error}"
         );
-        // The commit's own facts survived the failed baseline: its band and the
-        // parents it really has are still there, with no parent presented as
-        // the shown comparison.
         assert_eq!(
             window.find("proofread-commit-subject").label(),
             Some("Merge every side"),
@@ -1585,7 +1490,6 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
     })
     .expect("the failed baseline's band");
 
-    // One choice of a readable parent computes that parent's real comparison.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             proofread::identity::parent_choice(&row, &merged.parents()[1].to_string()),
@@ -1620,7 +1524,6 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
     })
     .expect("the readable parent's comparison");
 
-    // Reading a commit whose parent object is missing mutated nothing.
     assert_eq!(fixture.head(), head_before, "HEAD is unchanged");
     assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
     assert_eq!(
@@ -1648,7 +1551,6 @@ fn a_commit_that_disappeared_reports_in_the_comparison_region(cx: &mut TestAppCo
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
-    // The row is already listed; its object disappears before it is chosen.
     fixture.remove_loose_object(root);
     cx.update_window(handle, |_, window, cx| {
         window.click(
@@ -1711,8 +1613,6 @@ fn rapid_parent_changes_show_only_the_newest_comparison(cx: &mut TestAppContext)
     })
     .expect("the merge's own comparison");
 
-    // Ask for the third parent and then for the second before either read can
-    // be displayed: the second choice is the one that is still current.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             proofread::identity::parent_choice(&row, &parents[2].to_string()),
@@ -1722,8 +1622,6 @@ fn rapid_parent_changes_show_only_the_newest_comparison(cx: &mut TestAppContext)
             proofread::identity::parent_choice(&row, &parents[1].to_string()),
             cx,
         );
-        // The band describes the request while it is in flight: it names the
-        // parent the workspace is comparing with, not the one it last showed.
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(
@@ -1798,8 +1696,6 @@ fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut T
     let row = proofread_git_comparison(&merged.merge);
     let parents = merged.parents();
 
-    // The third parent's tree is removed from the fixture's object store, so
-    // choosing that parent cannot be read at all.
     let third_tree = fixture
         .repository
         .find_commit(parents[2])
@@ -1838,7 +1734,6 @@ fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut T
             "the parents the commit really has stay available after a failure"
         );
 
-        // Both other parents still work from the same band.
         window.click(
             proofread::identity::parent_choice(&row, &parents[1].to_string()),
             cx,
@@ -1887,8 +1782,6 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The chrome's breadcrumb names the repository and says where the data
-        // came from; the checked-out branch is shown as the worktree's fact.
         assert_eq!(
             window.find("proofread-titlebar-repository").label(),
             Some(
@@ -1900,15 +1793,12 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
                     .as_ref()
             )
         );
-        // The breadcrumb is the provenance and the source title for a local
-        // repository; the notice band is reserved for sample and extension data.
         assert!(window.try_find("proofread-repository-notice").is_none());
         assert_eq!(
             window.find("proofread-repository-head").label(),
             Some("branch main")
         );
 
-        // Both commits are listed newest first, from their own metadata.
         assert!(
             window
                 .find(history_identity::commit_row(&proofread_git_comparison(
@@ -1932,7 +1822,6 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
             "the row leads with its short id and subject"
         );
 
-        // Opening selects the newest commit and shows its real content.
         assert_eq!(
             window
                 .find(history_identity::commit_row(&proofread_git_comparison(
@@ -1976,7 +1865,6 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
     .expect("render the Proofread window");
 }
 
-/// The comparison identity the history row uses for a commit.
 fn proofread_git_comparison(oid: &git2::Oid) -> proofread_review::ComparisonId {
     proofread_review::ComparisonId::new(format!("git/{oid}"))
 }
@@ -1994,8 +1882,6 @@ fn the_root_commit_is_reviewed_against_the_empty_tree(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The oldest commit is the root: End moves to it, and it compares
-        // against an explicit empty tree rather than showing no changes.
         window.click("proofread-list-column", cx);
         window.press("end", cx);
     })
@@ -2037,8 +1923,6 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
     let typed = directory.path().display().to_string();
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
-        // The sample is on screen: a path that cannot be opened must not cost
-        // the reviewer what they were reading.
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         open_repository(window, cx, directory.path());
@@ -2061,8 +1945,6 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
             1,
             "the failure names the path the user chose, once: {label}"
         );
-        // The picker stays open on the path that was typed, and the window
-        // still shows what it showed.
         assert_eq!(
             support::picker_input(window).and_then(|input| input.value().map(str::to_owned)),
             Some(typed.clone())
@@ -2073,7 +1955,6 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
         );
         assert!(window.try_find("proofread-repository-unusable").is_none());
 
-        // Editing the path clears the stale reason.
         window.input("/", cx);
     })
     .expect("render the Proofread window");
@@ -2088,8 +1969,6 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The command is reachable from the keyboard wherever focus sits in the
-        // window, and it opens the same picker the pointer reaches.
         window.press("ctrl-shift-o", cx);
         window.render_frame(cx);
         assert!(
@@ -2139,8 +2018,6 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
-    // Ask for the root commit, then immediately for another one, before either
-    // preparation can be applied.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&root)),
@@ -2159,9 +2036,6 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        // The second commit is the current selection, and its content is what is
-        // shown: the abandoned root selection never becomes the displayed
-        // review.
         assert_eq!(
             window
                 .find(history_identity::commit_row(&proofread_git_comparison(
@@ -2203,8 +2077,6 @@ fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut Tes
     settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
-    // Visit both commits, including the root commit whose baseline is the empty
-    // tree, and let both comparisons be prepared.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
         window.press("end", cx);
@@ -2254,8 +2126,6 @@ fn history_is_read_a_page_at_a_time_as_the_list_is_scrolled(cx: &mut TestAppCont
         .expect("the root commit")
         .id();
     cx.update_window(handle, |_, window, _| {
-        // The page is bounded, and the list is virtualized: only the rows in
-        // view are rendered, so the page's own size is not a row count.
         let rendered = window.find_all_by_role(Role::ListItem).len();
         assert!(
             rendered < proofread_git::HISTORY_PAGE_SIZE,
@@ -2276,8 +2146,6 @@ fn history_is_read_a_page_at_a_time_as_the_list_is_scrolled(cx: &mut TestAppCont
     })
     .expect("the bounded first page");
 
-    // Scrolling towards the end of what was read reads the next page, so the
-    // wheel alone reaches the root commit, which only the second page holds.
     scroll_history_until(cx, handle, 200., "the root commit", |window| {
         window
             .try_find(history_identity::commit_row(&proofread_git_comparison(
@@ -2320,9 +2188,6 @@ fn the_list_is_as_long_as_the_history_and_a_jump_reads_through_to_it(cx: &mut Te
         .expect("the root commit")
         .id();
 
-    // One long scroll lands at the end of the list: it is as long as the whole
-    // history, not as what was read, and the four pages above the root are
-    // read without scrolling on.
     cx.update_window(handle, |_, window, cx| {
         window.scroll(
             "proofread-list-column",
@@ -2356,7 +2221,6 @@ fn the_list_is_as_long_as_the_history_and_a_jump_reads_through_to_it(cx: &mut Te
     .expect("the end of the history");
 }
 
-/// The repository opened and its first page of history is listed.
 fn first_page_shown(window: &Window, fixture: &Fixture) -> bool {
     window
         .try_find(history_identity::commit_row(&proofread_git_comparison(
@@ -2421,7 +2285,6 @@ fn the_arrows_still_move_after_the_row_menu_closes_and_its_row_scrolls_away(
     settle_until(cx, handle, |window, _| {
         window.find("proofread-commit-subject").label() == Some("Commit 54")
     });
-    // The row's menu opens from the keyboard and closes again.
     for _ in 0..200 {
         let open = cx
             .update_window(handle, |_, window, cx| {
@@ -2444,7 +2307,6 @@ fn the_arrows_still_move_after_the_row_menu_closes_and_its_row_scrolls_away(
         assert!(window.try_find("proofread-review-preset/commit").is_none());
     })
     .expect("close the row's menu");
-    // The selected row scrolls out of view, and the arrows still move.
     scroll_history_until(cx, handle, 200., "the selected row out of view", |window| {
         window
             .try_find(head.clone())
@@ -2482,7 +2344,6 @@ fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext
             "an unreadable HEAD is a failure of the named folder, not an empty history: {label}"
         );
         assert_eq!(problem.role(), Some(Role::Alert));
-        // The rest of the workspace still works.
         window.press("escape", cx);
         window.press("escape", cx);
         window.render_frame(cx);
@@ -2534,14 +2395,6 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
     .expect("render the Proofread window");
 }
 
-/// Every metadata line keeps its own height, at the sizes the workspace is for.
-///
-/// The band is a column of single lines; if a line were compressed, the glyphs
-/// clip and the comparison's baseline — which snapshot pair the patch is against
-/// — becomes unreadable. This asserts resolved geometry, not the presence of a
-/// label: the attribution and the target must each have at least one text line's
-/// height and lie inside the detail pane, for a normal commit and for a root
-/// commit whose target names the empty tree.
 fn assert_metadata_lines_are_readable(window: &gpui_kit::Window, context: &str) {
     let pane = window.find("proofread-main-area").bounds();
     let one_line = window.find("proofread-commit-subject").bounds().size.height;
@@ -2587,7 +2440,6 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
     })
     .expect("the newest commit's metadata");
 
-    // The root commit's target names the empty tree, and must stay readable too.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&commits.root)),
@@ -2606,7 +2458,6 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
     })
     .expect("the root commit's metadata");
 
-    // A larger window, the way a reviewer would size it.
     cx.simulate_window_resize(handle, gpui_kit::size(px(1400.), px(1000.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2614,8 +2465,6 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
     })
     .expect("the resized window");
 
-    // Zoomed in: the band's lines follow the interface scale instead of
-    // clipping, because nothing in the band is measured in fixed pixels.
     cx.update_window(handle, |_, window, cx| {
         gpui_kit::component::Theme::update(cx, |theme| {
             theme.font_size = px(20.);
@@ -2651,7 +2500,6 @@ fn graph_fixture() -> GraphFixture {
         &[("app.txt", "two\n")],
         1_709_543_580,
     );
-    // A local branch with its own commit, and a branch nothing has merged yet.
     fixture.branch_at("refs/heads/topic", root);
     let topic = fixture.commit_on_at(
         "refs/heads/topic",
@@ -2659,8 +2507,6 @@ fn graph_fixture() -> GraphFixture {
         &[("lane.txt", "topic\n")],
         1_709_543_640,
     );
-    // A commit that exists only through a locally cached remote-tracking ref:
-    // reading it must not fetch anything or create a local branch.
     fixture.branch_at("refs/remotes/origin/release", root);
     let released = fixture.commit_on_at(
         "refs/remotes/origin/release",
@@ -2706,16 +2552,12 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
     });
 
     cx.update_window(handle, |_, window, _| {
-        // The graph uses the whole row height: a focus border must not leave
-        // a seam between the lanes of successive commits.
         for oid in [merge, released] {
             let id = proofread_git_comparison(&oid);
             let row = window.find(history_identity::commit_row(&id)).bounds();
             let cell = window.find(history_identity::graph_cell(&id)).bounds();
             assert_eq!((cell.top(), cell.bottom()), (row.top(), row.bottom()));
         }
-        // The merge's row is on two lanes because its commit really has two
-        // parents: the graph is the rows, not a picture beside a linear list.
         assert_eq!(
             window
                 .find(history_identity::graph_cell(&proofread_git_comparison(
@@ -2724,8 +2566,6 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
                 .label(),
             Some("Graph: lane 1 of 2 · 2 parents")
         );
-        // The cached remote ref's commit is a tip of its own, so its row opens
-        // a lane rather than being folded into the checked-out branch.
         assert_eq!(
             window
                 .find(history_identity::graph_cell(&proofread_git_comparison(
@@ -2734,9 +2574,6 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
                 .label(),
             Some("Graph: lane 3 of 3 · 1 parent")
         );
-        // A root commit has no edge below it, and it sits on the checked-out
-        // branch's lane: the branches beside it come to it, the trunk does
-        // not step right to meet them.
         assert_eq!(
             window
                 .find(history_identity::graph_cell(&proofread_git_comparison(
@@ -2746,8 +2583,6 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
             Some("Graph: lane 1 of 3 · root commit · continues")
         );
 
-        // Every available tip is labelled with its full ref name, and the local
-        // branch and the remote-tracking ref are different labels.
         assert_eq!(
             window
                 .find(history_identity::ref_chip(
@@ -2806,8 +2641,6 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
         window.find_all_by_role(Role::ListItem).len() == 5
     });
 
-    // Opening selects the newest commit, which is the checked-out branch's tip:
-    // that is the branch, not a ref being inspected.
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window
@@ -2828,7 +2661,6 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     })
     .expect("the checked-out branch's tip");
 
-    // Moving to the next ref tip inspects that branch instead.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
         window.press("ctrl-down", cx);
@@ -2941,9 +2773,6 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
     .expect("open the repository dialog");
     settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
-    // The second page is not read yet, so the tip of the cached remote ref is
-    // not a row: navigating to it must read further instead of selecting a
-    // different commit that happens to be nearby.
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
@@ -2957,9 +2786,6 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
     .expect("the bounded first page");
 
     cx.update_window(handle, |_, window, cx| {
-        // Selecting the newest row both focuses the list and puts the selection
-        // on the checked-out branch's tip, which is where ref-tip navigation
-        // starts from.
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&fixture.head())),
             cx,
@@ -2972,7 +2798,6 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
     });
     cx.update_window(handle, |_, window, _| {
         assert!(support::is_inspecting(window, "refs/remotes/origin/legacy"));
-        // The commit that was navigated to is revealed, not just selected.
         let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &root,
         )));
@@ -2981,8 +2806,6 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
             row.visible(),
             "the selected row is scrolled into view: {row:?}"
         );
-        // The lane carried across the page boundary: the root's row still
-        // continues the line that entered the first page.
         assert_eq!(
             window
                 .find(history_identity::graph_cell(&proofread_git_comparison(
@@ -3018,7 +2841,6 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
             1_709_543_520 + i64::from(index) * 60,
         );
     }
-    // The last commit of the first page, and the oldest commit of all.
     let page_end = fixture
         .repository
         .revparse_single("HEAD~49")
@@ -3037,8 +2859,6 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
     settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
     cx.update_window(handle, |_, window, _| {
-        // The page is read in full but only the rows in view are rendered: a
-        // long history does not build an element per commit.
         let rendered = window.find_all_by_role(Role::ListItem).len();
         assert!(
             rendered < proofread_git::HISTORY_PAGE_SIZE,
@@ -3055,7 +2875,6 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
     })
     .expect("the virtualized page");
 
-    // Keyboard selection reaches a row that does not exist yet and reveals it.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
         window.press("end", cx);
@@ -3080,8 +2899,6 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
         );
         assert_eq!(row.selected(), Some(true));
         assert!(row.visible(), "the selected row is revealed, not just set");
-        // The row's graph cell is derived from the same commit identity, so the
-        // topology stays attached to this commit rather than to a position.
         assert_eq!(
             window
                 .find(history_identity::graph_cell(&proofread_git_comparison(
@@ -3128,9 +2945,6 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // Both names are shown on the tip's row, and neither has been
-        // inspected: opening a repository is not a request to inspect a ref.
-        // The remote twin of the local branch is drawn inside its pill.
         assert_eq!(
             window
                 .find(history_identity::ref_chip(
@@ -3158,8 +2972,6 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
             "an ordinary open inspects no reference"
         );
 
-        // Stepping visits each distinct commit once, so the alias cannot make
-        // the selection look like an inspection of `origin/main`.
         window.click("proofread-list-column", cx);
         window.press("ctrl-down", cx);
         window.render_frame(cx);
@@ -3171,12 +2983,6 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
     .expect("the clone-shaped repository");
 }
 
-/// Every loaded row's subject starts at the same x, whatever lanes it uses.
-///
-/// The graph gutter is one width for the whole history; if a row computed its
-/// own, a merge or a root commit would indent its subject by a lane and the
-/// column would drift. This asserts resolved geometry, not the presence of a
-/// label.
 fn assert_subject_spine(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -3185,7 +2991,6 @@ fn assert_subject_spine(
 ) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Resolved bounds from the real layout, not a recomputed constant.
         let spines: Vec<gpui_kit::Pixels> = commits
             .iter()
             .map(|oid| {
@@ -3218,8 +3023,6 @@ fn history_rows_share_one_subject_spine_for_every_lane_count(cx: &mut TestAppCon
         released,
         merge,
     } = graph_fixture();
-    // The merge row uses two lanes and the root row three; their subjects must
-    // still line up.
     let commits = [merge, topic, released, root];
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -3231,7 +3034,6 @@ fn history_rows_share_one_subject_spine_for_every_lane_count(cx: &mut TestAppCon
     });
     assert_subject_spine(cx, handle, &commits, "default window");
 
-    // A wider window, then zoomed: the spine is rem-derived, so it must hold.
     cx.simulate_window_resize(handle, gpui_kit::size(px(1400.), px(1000.)));
     assert_subject_spine(cx, handle, &commits, "1400x1000");
     cx.update_window(handle, |_, window, cx| {
@@ -3249,7 +3051,6 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
     let fixture = Fixture::empty();
     let root = fixture.commit_on_at("HEAD", "Root", &[("log.txt", "0\n")], 1_709_543_520);
     let newest = fixture.commit_on_at("HEAD", "Newest", &[("log.txt", "1\n")], 1_709_543_580);
-    // A cached remote-tracking ref, so both kinds of tip are covered.
     fixture.branch_at("refs/remotes/origin/main", newest);
     // Orphan the checkout: `HEAD` names a branch nothing created.
     std::fs::write(
@@ -3268,8 +3069,6 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
         window.find_all_by_role(Role::ListItem).len() == 2
     });
     cx.update_window(handle, |_, window, _| {
-        // "No commits yet" would be a false claim about a repository that holds
-        // these commits.
         assert!(
             window.try_find("proofread-repository-unborn").is_none(),
             "an orphaned HEAD does not hide the repository's history"
@@ -3290,8 +3089,6 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
                 ),
             "the row leads with its short id and subject"
         );
-        // The local branch and its cached remote twin name the same commit,
-        // so they are one pill, and both names are in it.
         assert_eq!(
             window
                 .find(history_identity::ref_chip(
@@ -3339,8 +3136,6 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
     .expect("open the repository dialog");
     settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
-    // Ask for the cached remote tip (whose page is not read), then choose a
-    // visible commit before that page can arrive.
     let newest = fixture.head();
     let chosen = fixture
         .repository
@@ -3400,8 +3195,6 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
     .expect("the later choice");
 }
 
-/// Open `fixture`, wait for the newest commit's comparison, and leave the
-/// detail on the selected file.
 fn open_and_settle(cx: &mut TestAppContext, fixture: &Fixture, files: usize) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -3437,9 +3230,6 @@ fn an_added_and_a_deleted_file_keep_their_missing_side_explicit(cx: &mut TestApp
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
-        // The deleted file exists only in the parent: the component paints its
-        // deleted-file marker and the content that side had, and there is no
-        // modified column at all.
         assert!(
             visible_label(window, "removed later"),
             "a deleted file still shows the content its original side had"
@@ -3540,8 +3330,6 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        // The file says so once, in its own header, with its size; no band above
-        // the diff repeats it.
         assert!(window.try_find("proofread-unsupported-artifacts").is_none());
         let summary = window
             .find("proofread-no-text-diff/image.bin")
@@ -3605,8 +3393,6 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
             "both sides of the changed line are the repository's real content"
         );
 
-        // The component's own line selection is the copy route: selecting the
-        // original side and copying yields the original file's text.
         window.within(("old", 1usize)).click(("line", 1usize), cx);
     })
     .expect("select a source line");
@@ -3628,13 +3414,6 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
     );
 }
 
-/// A rename between raw paths that are not valid UTF-8 is presented as a
-/// rename, not as a file whose content happens to be the same.
-///
-/// A lossy text conversion renders `0xfe` and `0xfd` identically, which made a
-/// real filename change look like an unchanged file. The Git adapter's escaped
-/// display form keeps both paths, and the production comparison parses and
-/// states the rename.
 #[gpui_kit::test]
 fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
@@ -3673,11 +3452,6 @@ fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut Tes
     .expect("render the Proofread window");
 }
 
-/// A file whose name contains a quote is reviewed like any other file.
-///
-/// The patch serialises the display path as a quoted token, so the Diff
-/// component's parser reads it back as the same path instead of failing the
-/// whole comparison on a header that ends with a quote.
 #[gpui_kit::test]
 fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
@@ -3710,11 +3484,6 @@ fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContex
     .expect("render the Proofread window");
 }
 
-// ---------------------------------------------------------------------------
-// Navigation position remembered per comparison
-// ---------------------------------------------------------------------------
-
-/// The commits of [`positioned_fixture`].
 struct Positioned {
     root: git2::Oid,
     head: git2::Oid,
@@ -3722,10 +3491,6 @@ struct Positioned {
 
 /// A repository whose newest commit changes three files, one of them in two
 /// separate places.
-///
-/// File AND change navigation both have somewhere to go — with one file and one
-/// change, a restored position would be indistinguishable from a fresh one —
-/// and the older commit's comparison has its own, different file list.
 fn positioned_fixture() -> (Fixture, Positioned) {
     let fixture = Fixture::empty();
     let mut lines = String::new();
@@ -3759,7 +3524,6 @@ fn positioned_fixture() -> (Fixture, Positioned) {
     (fixture, Positioned { root, head })
 }
 
-/// The visible file and change the detail region reports.
 fn file_and_change(window: &gpui_kit::Window) -> (Option<String>, Option<String>) {
     let label = |id: &'static str| {
         window
@@ -3780,7 +3544,6 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     let head = proofread_git_comparison(&positioned.head);
     let root = proofread_git_comparison(&positioned.root);
 
-    // Leave the newest commit on its second file, second change.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -3807,8 +3570,6 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     })
     .expect("the newest commit's position");
 
-    // The older commit has a comparison of its own; it starts at its own first
-    // file instead of inheriting the newest commit's second file.
     cx.update_window(handle, |_, window, cx| {
         window.click(history_identity::commit_row(&root), cx);
     })
@@ -3827,8 +3588,6 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     })
     .expect("the older commit's position");
 
-    // Coming back restores the file AND the change: a position is not merely
-    // "the second file", which a changed comparison could name differently.
     cx.update_window(handle, |_, window, cx| {
         window.click(history_identity::commit_row(&head), cx);
     })
@@ -3851,9 +3610,6 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
             "a remembered position is navigation, not a failure"
         );
 
-        // Choosing the commit already on screen is not a navigation step: it
-        // must not restart the read, so the region never shows a preparation
-        // and the reviewer's file and change are still there.
         window.click(history_identity::commit_row(&head), cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -3876,7 +3632,6 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     })
     .expect("the same commit again");
 
-    // And its own remembered position still survives the repetition.
     cx.update_window(handle, |_, window, cx| {
         window.click(history_identity::commit_row(&root), cx);
     })
@@ -3919,7 +3674,6 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
             .is_some_and(|label| label == target(&parents[0]))
     });
 
-    // The commit's own comparison is left on file 2.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -3928,8 +3682,6 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
     .expect("navigate within the commit's own comparison");
     render_settled(cx, handle);
 
-    // The second parent is a different comparison: it starts at its own first
-    // file rather than inheriting the other baseline's second one.
     cx.update_window(handle, |_, window, cx| {
         reveal_commit_header(window, cx);
         window.click(choice(&parents[1]), cx);
@@ -3959,8 +3711,6 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
     })
     .expect("the second parent's position");
 
-    // Each baseline returns to its own file: the parent that was left on file
-    // 2 lands on file 2, the one left on file 3 lands on file 3.
     cx.update_window(handle, |_, window, cx| {
         reveal_commit_header(window, cx);
         window.click(choice(&parents[0]), cx);
@@ -4007,7 +3757,6 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
     render_settled(cx, handle);
     let head = proofread_git_comparison(&positioned.head);
 
-    // Leave the newest commit on its second file.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -4019,10 +3768,6 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
     })
     .expect("the newest commit's position");
 
-    // Another review source, then back: the repository opens as it always does,
-    // at its first commit's first file. A remembered place belongs to the review
-    // it was read in — the same commit identity in another review (a second
-    // clone of one repository, for instance) is not the same review.
     cx.update_window(handle, |_, window, cx| {
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
@@ -4182,7 +3927,6 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
 #[gpui_kit::test]
 fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppContext) {
     let (fixture, commits) = aged_fixture(&[300, 10]);
-    // Two pills a row at most: the tag stands beside the checkout's branch.
     fixture.branch_at("refs/tags/v1.0", commits[1]);
     fixture.branch_at("refs/heads/topic", commits[0]);
     fixture.branch_at("refs/remotes/upstream/elsewhere", commits[0]);
@@ -4308,8 +4052,6 @@ fn past_two_pills_a_row_collapses_the_rest_into_one_count(cx: &mut TestAppContex
     .expect("the row with three branches");
 }
 
-/// The background painted exactly over `target` in the last frame with its
-/// alpha kept: an element's own tint, not laid over the row it sits on.
 fn own_background(window: &Window, target: Bounds<Pixels>) -> Background {
     let scale = window.scale_factor();
     let want = [target.left(), target.top(), target.right(), target.bottom()].map(f32::from);
@@ -4331,14 +4073,9 @@ fn own_background(window: &Window, target: Bounds<Pixels>) -> Background {
         .unwrap_or_else(|| panic!("nothing fills {target:?}"))
 }
 
-/// The pill a ref's row draws is tinted with that ref's own colour, so two
-/// branches naming one commit — or three, one of them folded into the count —
-/// are told apart by colour, not all painted in the row's line colour.
 #[gpui_kit::test]
 fn each_pill_is_painted_in_its_own_ref_colour(cx: &mut TestAppContext) {
     let (fixture, commits) = aged_fixture(&[300, 10]);
-    // Three branches on the older commit, which the checked-out branch's line
-    // reaches from above: the row's line takes none of their colours.
     let (alpha, beta, delta) = ("refs/heads/alpha", "refs/heads/beta", "refs/heads/delta");
     for name in [alpha, beta, delta] {
         fixture.branch_at(name, commits[0]);
@@ -4415,9 +4152,6 @@ fn the_commit_header_copies_the_full_id(cx: &mut TestAppContext) {
         Some(full),
         "the whole id is copied, not the short one"
     );
-    // The button is the Kit's: it shows its own check mark for a moment, and
-    // every commit's header has its own, so another commit's starts unmarked.
-    // Its id is copied whole as well.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&commits.second)),
@@ -4465,7 +4199,6 @@ fn the_bar_under_the_header_counts_the_files_and_the_lines_added_and_removed(
     })
     .expect("the newest commit's bar");
 
-    // A commit that replaces a line counts it on both sides.
     for (commit, totals) in [
         (
             &commits.second,
@@ -4497,7 +4230,6 @@ fn while_a_repository_is_read_the_history_says_what_it_is_waiting_for(cx: &mut T
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository");
-    // Watch every frame between choosing the repository and its commits.
     let mut said: Vec<String> = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -4545,12 +4277,9 @@ fn while_a_repository_is_read_the_history_says_what_it_is_waiting_for(cx: &mut T
     .expect("the settled history");
 }
 
-/// How a commit's files are stacked: one scroll or one file at a time, unified
-/// or split, and the keys through its changes and files.
 mod stacked {
     use super::*;
 
-    /// Whether a file's header (its collapse control) is on screen.
     fn header_shown(window: &gpui_kit::Window, path: &str) -> bool {
         !window
             .find_all_by_label(&format!("Collapse {path}"))
@@ -4598,8 +4327,6 @@ mod stacked {
         })
         .expect("one file");
 
-        // The file buttons of the bar choose the file where no list is beside
-        // the diff.
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-next-file", cx);
         })
@@ -4627,8 +4354,6 @@ mod stacked {
             let minimum = cx.update(|cx| proofread::min_window_size(cx));
             cx.simulate_window_resize(handle, minimum);
             settle_frames(cx, handle);
-            // The commit list: its rows are on screen, whole, in a column of
-            // their own, and the window does not scroll as a whole.
             cx.update_window(handle, |_, window, _| {
                 let viewport = window.viewport_size();
                 let rem = window.rem_size();
@@ -4669,7 +4394,6 @@ mod stacked {
                 }
             })
             .expect("measure the repository view");
-            // Choosing the older commit shows its own files, stacked.
             cx.update_window(handle, |_, window, cx| {
                 use gpui_kit::test::TestEventExt as _;
                 let older = window
@@ -4703,7 +4427,6 @@ mod stacked {
                 );
             })
             .expect("the older commit's files");
-            // Back to the newest, for the next size.
             cx.update_window(handle, |_, window, cx| {
                 window.press("up", cx);
                 window.render_frame(cx);
@@ -4716,7 +4439,6 @@ mod stacked {
         });
     }
 
-    /// A commit that changes `files` files of sixty lines each in two places.
     fn tall_commit(files: usize) -> Fixture {
         let fixture = Fixture::empty();
         let body = |edited: bool| -> String {
@@ -4804,7 +4526,6 @@ mod stacked {
         })
         .expect("choose on a commit");
 
-        // The reviewer's choice, not the commit's: a review has it too.
         cx.update_window(handle, |_, window, cx| {
             support::start_comparison(window, cx);
             window.render_frame(cx);
@@ -4893,8 +4614,6 @@ mod stacked {
         })
         .expect("the file at the top");
 
-        // The wheel moves the position with the scroll, and the keys go on
-        // from where the scroll is.
         wheel(cx, handle, 1_500.);
         let (file, _) = position(cx, handle);
         assert_ne!(file, "File 2 of 8", "the indicator follows the wheel");
@@ -4974,7 +4693,6 @@ mod stacked {
         })
         .expect("press the review keys on a commit");
 
-        // The palette says why they cannot run.
         cx.update_window(handle, |_, window, cx| {
             for (query, id) in [
                 ("reviewed", "mark-reviewed"),
@@ -5040,8 +4758,6 @@ mod stacked {
         })
         .expect("the second parent's stack");
 
-        // Single file keeps following the parent: its one file is the chosen
-        // parent's first.
         cx.update_window(handle, |_, window, cx| {
             support::read_single_file(window, cx);
             window.click(
@@ -5062,7 +4778,6 @@ mod stacked {
         .expect("the third parent's first file");
     }
 
-    /// Choose `name` in the file picker, as a reviewer does.
     fn pick_file(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
         cx.update_window(handle, |_, window, cx| {
             window.press("ctrl-g", cx);
@@ -5105,7 +4820,6 @@ mod stacked {
         let handle = open_and_settle(cx, &fixture, 300);
         settle_frames(cx, handle);
 
-        // To the end by the keyboard, then a file by name, then back.
         pick_file(cx, handle, "file299");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
@@ -5144,7 +4858,6 @@ mod stacked {
         })
         .expect("the top");
 
-        // One file at a time holds only the chosen file.
         cx.update_window(handle, |_, window, cx| {
             support::read_single_file(window, cx)
         })
@@ -5162,10 +4875,6 @@ mod stacked {
     }
 }
 
-// ---------------------------------------------------------------------------
-// A range of commits
-// ---------------------------------------------------------------------------
-
 /// Five commits on `main`, each adding one file of its own, so a review of a
 /// range lists exactly the files its commits added.
 fn range_fixture() -> (Fixture, [git2::Oid; 5]) {
@@ -5182,7 +4891,6 @@ fn range_row(oid: &git2::Oid) -> gpui_kit::ElementId {
     history_identity::commit_row(&proofread_git_comparison(oid))
 }
 
-/// The commits whose rows read as selected, among `oids`.
 fn selected_among(window: &Window, oids: &[git2::Oid]) -> Vec<git2::Oid> {
     oids.iter()
         .copied()
@@ -5209,8 +4917,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
     cx.update_window(handle, |_, window, cx| {
         window.click(range_row(&three), cx);
         window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
-        // Until the branch that names the review is read, the range waits
-        // for it rather than being reviewed on no branch.
         window.render_frame(cx);
         assert_eq!(window.find("proofread-range-review").disabled(), Some(true));
         assert_eq!(
@@ -5228,9 +4934,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
             .is_some_and(|button| button.disabled() != Some(true))
     });
     cx.update_window(handle, |_, window, _| {
-        // The main area sums the range up in place of one commit's header:
-        // what the review will be called, its commits, and the button that
-        // starts it, at the header's trailing edge.
         assert!(
             window.try_find("proofread-commit-subject").is_none(),
             "the range's summary replaces the commit's header"
@@ -5273,16 +4976,12 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
             button.right() > summary.right() - button.size.width * 2.,
             "the button sits at the summary's trailing edge"
         );
-        // The list's footer only says what is selected and how to leave it.
         assert_eq!(
             range_label(window, "proofread-range-status").as_deref(),
             Some("3 selected \u{b7} Esc clears")
         );
     })
     .expect("the range's summary");
-    // Under the summary is the range's combined diff, what its review will
-    // show: from the oldest commit's parent to the newest, not the commit
-    // the selection ends on.
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-range-totals").is_some()
     });
@@ -5295,7 +4994,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         })
         .expect("the range's combined diff");
     cx.update_window(handle, |_, window, cx| {
-        // The row's Review menu leads with the same item.
         window.press("shift-f10", cx);
     })
     .expect("open the row's menu");
@@ -5309,7 +5007,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         );
         window.press("escape", cx);
         window.render_frame(cx);
-        // Enter in the list starts the range's review.
         window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
         window.render_frame(cx);
         assert!(
@@ -5347,7 +5044,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         for path in ["base.txt", "four.txt"] {
             assert!(!names(path), "{path} is outside the range");
         }
-        // The diff the summary showed is the one the review opened.
         assert_eq!(range_files(window), ["one.txt", "three.txt", "two.txt"]);
         assert_eq!(
             range_label(window, "proofread-diff-totals").as_deref(),
@@ -5357,7 +5053,6 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
     .expect("the range's review");
 }
 
-/// The range fixture's files the diff on screen shows, by name, sorted.
 fn range_files(window: &Window) -> Vec<String> {
     let mut files: Vec<String> = ["base.txt", "one.txt", "two.txt", "three.txt", "four.txt"]
         .into_iter()
@@ -5375,8 +5070,6 @@ fn range_files(window: &Window) -> Vec<String> {
 /// Every non-plain fill of a commit row keeps this WCAG contrast against the
 /// plain row, so a row's state shows in lightness for a reader who sees no hue.
 const ROW_FILL_MIN_CONTRAST: f32 = 1.1;
-/// The range's rows and the selected row, the two a reader must not confuse,
-/// keep this much contrast between them.
 const RANGE_SELECTED_MIN_CONTRAST: f32 = 1.15;
 /// Every pair of plain, hovered, range and selected fills differs by this much
 /// in OKLab, in hue as well as lightness: 0.05 is a step told apart at a glance.
@@ -5454,8 +5147,6 @@ fn hover_selected_and_range_rows_are_distinct_in_both_themes(cx: &mut TestAppCon
     }
 }
 
-/// The keyboard's place in the history list is a 1 px inset in `ring` on the
-/// selected row alone, and the ring reads against that row's own fill.
 #[gpui_kit::test]
 fn the_list_taking_the_keyboard_rings_the_selected_row_and_no_other(cx: &mut TestAppContext) {
     let (fixture, commits) = range_fixture();
@@ -5476,8 +5167,6 @@ fn the_list_taking_the_keyboard_rings_the_selected_row_and_no_other(cx: &mut Tes
             gpui_kit::component::Theme::change(appearance, None, cx);
         });
         cx.update_window(handle, |_, window, cx| {
-            // Down then Up keeps the selection on `two` and leaves the list
-            // holding the keys.
             window.press("down", cx);
             window.press("up", cx);
         })
@@ -5509,7 +5198,6 @@ fn the_list_taking_the_keyboard_rings_the_selected_row_and_no_other(cx: &mut Tes
                 "{theme}: the outline is {:?}, not the ring role {ring:?}",
                 outline.color
             );
-            // The surface the ring is drawn over is the selected row's fill.
             let selected = cx_selected;
             assert!(
                 support::painted::oklab_distance(outline.backdrop, selected) < 0.01,
@@ -5590,7 +5278,6 @@ fn shift_arrows_extend_the_range_and_esc_or_a_plain_click_clears_it(cx: &mut Tes
             && window.try_find("proofread-range-review").is_none()
     });
 
-    // Shift+Up from there extends upwards; a plain click then clears it.
     cx.update_window(handle, |_, window, cx| {
         window.press("shift-up", cx);
     })
@@ -5652,7 +5339,6 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
             range_label(window, "proofread-range-fix").as_deref(),
             Some("Select the merge\u{2019}s line")
         );
-        // The summary is in a warning tone.
         let summary = window.find("proofread-range-summary").bounds();
         let tone = support::painted::own_fill_of(window, summary, 1.)
             .expect("the summary paints a tone of its own");
@@ -5662,7 +5348,6 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
                     < support::painted::oklab_distance(background, warning),
             "the summary's fill {tone:?} is not a warning tone"
         );
-        // Only the rows on the merge's own line keep the range's tint.
         let row = |oid: &git2::Oid| window.find(range_row(oid)).bounds();
         assert!(
             support::painted::own_fill_of(window, row(&merged.merge), 1.).is_some(),
@@ -5679,8 +5364,6 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
     })
     .expect("the unavailable range");
 
-    // The fix selects the merge's line down to its first side, the deepest
-    // row there with a parent: a range that can be reviewed.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-range-fix", cx);
     })
@@ -5701,11 +5384,6 @@ fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mu
     .expect("the merge's line");
 }
 
-// ---------------------------------------------------------------------------
-// Overlays and pills
-// ---------------------------------------------------------------------------
-
-/// A subject long enough to be cut in any column the tests open.
 const LONG_SUBJECT: &str = "Teach the scanner to read a tokenizer state that was written by an \
     older release, keep the states it cannot name, and report the ones it dropped to the reader";
 
@@ -5720,7 +5398,6 @@ fn popovers(window: &Window, cx: &gpui_kit::App) -> usize {
         .count()
 }
 
-/// Rest the pointer on `id` long enough for its tooltip to show.
 fn rest_on(cx: &mut TestAppContext, handle: AnyWindowHandle, id: gpui_kit::ElementId) {
     cx.update_window(handle, |_, window, cx| {
         window.hover(id, cx);
@@ -5734,7 +5411,6 @@ fn rest_on(cx: &mut TestAppContext, handle: AnyWindowHandle, id: gpui_kit::Eleme
         .expect("draw the tooltip");
 }
 
-/// Whether the window draws a menu's items.
 fn menu_open(window: &Window) -> bool {
     !window.find_all_by_role(Role::MenuItem).is_empty()
 }
@@ -5787,8 +5463,6 @@ fn overlay_fixture(topic: &str) -> (GraphFixture, String) {
         &[("lane.txt", "topic\n")],
         1_709_543_640,
     );
-    // A second branch on the same tip, and none of them under `main`, so the
-    // tip's menu has a section for each.
     fixture.branch_at("refs/heads/also", tip);
     (
         GraphFixture {
@@ -5824,7 +5498,6 @@ fn no_tooltip_is_drawn_while_a_menu_is_open(cx: &mut TestAppContext) {
     let before = cx
         .update_window(handle, |_, window, cx| popovers(window, cx))
         .expect("count the surfaces");
-    // A row whose subject is cut still explains itself.
     rest_on(cx, handle, row.clone());
     let at_rest = cx
         .update_window(handle, |_, window, cx| popovers(window, cx))
@@ -5939,7 +5612,6 @@ fn hostile_branch_names_keep_one_row_and_a_bounded_width(cx: &mut TestAppContext
         let (graph, reference) = overlay_fixture(&name);
         let handle = open_overlay(cx, &graph);
         cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
-        // The narrow window collapses the sidebar; bring it back to see its row.
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             support::show_sidebar(window, cx);
@@ -6017,7 +5689,6 @@ fn a_menu_with_a_long_branch_name_stays_in_the_window(cx: &mut TestAppContext) {
         }
     })
     .expect("the long name");
-    // The heading is cut in the middle; the whole name is in its tooltip.
     let heading = format!("proofread-review-heading/{name}");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -6281,7 +5952,6 @@ fn preview_fixture() -> (Fixture, [git2::Oid; 5]) {
     (fixture, [root, main, one, two, three])
 }
 
-/// The rows, among `oids`, that paint a fill of their own.
 fn filled_among(window: &Window, oids: &[git2::Oid]) -> Vec<git2::Oid> {
     oids.iter()
         .copied()
@@ -6313,7 +5983,6 @@ fn a_highlighted_menu_item_tints_the_rows_it_would_review_until_the_menu_closes(
     settle_until(cx, handle, |window, _| {
         selected_among(window, &[root]) == [root]
     });
-    // The menu of `two`, once the branch holding it is read.
     for _ in 0..200 {
         open_row_menu(cx, handle, range_row(&two));
         let listed = cx
@@ -6340,8 +6009,6 @@ fn a_highlighted_menu_item_tints_the_rows_it_would_review_until_the_menu_closes(
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            // The menu's own row is marked as the selection; the others that
-            // paint a fill are the item's.
             filled_among(window, &[main, one, three])
         })
         .expect("the rows' fills")

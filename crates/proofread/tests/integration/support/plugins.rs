@@ -1,12 +1,4 @@
-//! Shared setup and observations for tests that run several plugin packages in
-//! one review through the production window.
-//!
-//! The packages are the repository's real ones: the bundled directory is the
-//! checkout's `plugins/`, and manually installed packages are copies of the
-//! checkout's `fixtures/` placed in a temporary plugin directory. GitHub is the
-//! stand-in from [`proofread_github_standin`]; nothing here reaches the network.
-
-#![allow(dead_code)] // Not every helper has a caller today.
+#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,8 +16,6 @@ pub const MERGE_BASE_SHA: &str = "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7";
 pub const GITHUB_ID: &str = "dev.proofread.github";
 pub const MARKDOWN_ID: &str = "dev.proofread.markdown-handoff";
 
-/// The pull request every composition test reviews: `src/lib.rs` (modified)
-/// first, then `docs/notes.md` (added).
 pub fn pull_request() -> PullRequest {
     PullRequest {
         owner: "octo",
@@ -57,7 +47,6 @@ pub fn pull_request() -> PullRequest {
     }
 }
 
-/// Temporary plugin, data and state directories.
 pub struct Environment {
     pub directory: tempfile::TempDir,
     api: String,
@@ -65,7 +54,6 @@ pub struct Environment {
     forge_api: Vec<(String, String)>,
 }
 
-/// An example package and the contributions it registers, as `kind:id`.
 pub const EXAMPLES: &[(&str, &[&str])] = &[
     (
         "fixtures/forge-example-plugin",
@@ -95,7 +83,6 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
 ];
 
 impl Environment {
-    /// Bundled plugins are the checkout's own; GitHub's requests go to `api`.
     pub fn new(api: String) -> Self {
         Self {
             directory: tempfile::tempdir().expect("temporary directory"),
@@ -105,7 +92,6 @@ impl Environment {
         }
     }
 
-    /// Install copies of these fixture packages manually.
     pub fn with_manual(self, fixtures: &[&str]) -> Self {
         for name in fixtures {
             copy_directory(
@@ -116,8 +102,6 @@ impl Environment {
         self
     }
 
-    /// Install copies of the checkout's own first-party packages **manually**,
-    /// as any author's package is installed, with no bundled directory at all.
     pub fn with_first_party_installed_manually(self, packages: &[&str]) -> Self {
         for name in packages {
             copy_directory(
@@ -128,7 +112,6 @@ impl Environment {
         self.without_bundled()
     }
 
-    /// A bundled directory with nothing in it: no first-party plugin loads.
     pub fn without_bundled(mut self) -> Self {
         let empty = self.directory.path().join("no-bundled");
         std::fs::create_dir_all(&empty).expect("create an empty bundled directory");
@@ -136,7 +119,6 @@ impl Environment {
         self
     }
 
-    /// Change a manually installed package's script (see [`rewrite_script`]).
     pub fn with_manual_changed(self, fixture: &str, from: &str, to: &str) -> Self {
         rewrite_script(
             &self.directory.path().join("plugins").join(fixture),
@@ -146,7 +128,6 @@ impl Environment {
         self
     }
 
-    /// Bundle a copy of the checkout's plugins, changed by `change`.
     pub fn with_bundled_changed(mut self, change: impl FnOnce(&Path)) -> Self {
         let bundled = self.directory.path().join("bundled");
         copy_directory(&bundled_plugins(), &bundled);
@@ -155,7 +136,6 @@ impl Environment {
         self
     }
 
-    /// Send a provider's requests to another endpoint.
     pub fn with_forge_api(mut self, provider: &str, api: &str) -> Self {
         self.forge_api.push((provider.to_owned(), api.to_owned()));
         self
@@ -176,8 +156,6 @@ impl Environment {
         self.directory.path().join("state")
     }
 
-    /// Every file of the review's durable state (drafts with their selections,
-    /// coverage and publications), by path relative to the state directory.
     /// The workspace file is excluded: it records reading position, which moves
     /// as the reviewer reads.
     pub fn review_files(&self) -> BTreeMap<String, Vec<u8>> {
@@ -223,7 +201,6 @@ pub fn copy_directory(from: &Path, to: &Path) {
     }
 }
 
-/// Open the production window with state on disk.
 pub fn open(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -238,7 +215,6 @@ pub fn open(
     (handle, view)
 }
 
-/// Run queued work and frames until `done` observes the expected state.
 pub fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -261,7 +237,6 @@ pub fn settle_until(
     panic!("the workspace did not reach the expected state");
 }
 
-/// Press `key`, let queued work run, and draw the window.
 pub fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -281,7 +256,6 @@ pub fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
         .expect("render");
 }
 
-/// Click the element `id` with the pointer.
 pub fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -300,7 +274,6 @@ pub fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Whether an element with exactly this label is on screen.
 pub fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
     super::find_all_by_name(window, label)
         .iter()
@@ -322,7 +295,6 @@ pub fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
         .collect()
 }
 
-/// The row of the draft that holds `words`.
 pub fn row_with(window: &gpui_kit::Window, words: &str) -> String {
     super::finding_rows(window)
         .into_iter()
@@ -364,7 +336,6 @@ pub fn ticks_of(
     (github, handoff)
 }
 
-/// The text in the handoff side's preview field, exactly.
 pub fn preview_of(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -374,12 +345,10 @@ pub fn preview_of(window: &gpui_kit::Window) -> String {
         .unwrap_or_default()
 }
 
-/// Open the pull request by URL, as a reviewer types it.
 pub fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     open_review_at(cx, handle, PR_URL);
 }
 
-/// Open the review a provider supplies for this address, as a reviewer types it.
 pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-p", cx);
@@ -395,14 +364,12 @@ pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &st
     });
 }
 
-/// Write a private finding on the first changed line of the file on show.
 pub fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
 
-/// Show the findings: open the Findings tab, as a reviewer does.
 pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| super::show_findings(window, cx))
         .unwrap();
@@ -411,8 +378,6 @@ pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open Finish review on its Agent handoff side from the palette and wait for
-/// it.
 pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     super::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -420,17 +385,14 @@ pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the plugin sheet.
 pub fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     super::run_command_via(cx, handle, "Plugins");
 }
 
-/// Close the plugin sheet.
 pub fn close_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     click(cx, handle, "plugins-close");
 }
 
-/// Scroll the sheet's list until the row's button is reachable, then press it.
 fn press_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, button: String) {
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..12 {
@@ -460,22 +422,18 @@ fn press_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, button: Stri
         .unwrap();
 }
 
-/// Approve (or, for a bundled package, load) a package through the sheet.
 pub fn load_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     open_sheet(cx, handle);
     press_in_sheet(cx, handle, format!("plugin-approve-{id}"));
     close_sheet(cx, handle);
 }
 
-/// Disable (unload) a package through the sheet.
 pub fn disable_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     open_sheet(cx, handle);
     press_in_sheet(cx, handle, format!("plugin-unload-{id}"));
     close_sheet(cx, handle);
 }
 
-/// Make the host answer from this plugin's own source: replaces `from` with
-/// `to` in a copied package's script, failing if `from` is not there.
 pub fn rewrite_script(package: &Path, from: &str, to: &str) {
     let main = package.join("main.js");
     let source = std::fs::read_to_string(&main).expect("the package script");
@@ -483,7 +441,6 @@ pub fn rewrite_script(package: &Path, from: &str, to: &str) {
     std::fs::write(&main, source.replace(from, to)).expect("write the changed script");
 }
 
-/// Connect an account to a forge provider, as the account dialog does.
 pub fn connect_account(
     cx: &mut TestAppContext,
     view: &Entity<proofread::Proofread>,

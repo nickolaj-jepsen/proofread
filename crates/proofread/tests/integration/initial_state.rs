@@ -1,12 +1,8 @@
-//! UI integration tests: the production Proofread window renders its initial
-//! workspace in a headless GPUI window.
-
 use crate::support;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 
-/// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
     let (handle, _view) = support::open_app(cx, support::Entry::Default);
@@ -29,8 +25,6 @@ fn opens_with_the_application_title(cx: &mut TestAppContext) {
         assert_eq!(title.label(), Some("Proofread"));
         assert!(title.visible());
 
-        // The band states the workspace context instead of implying a
-        // repository is loaded.
         let context = window.find("proofread-context");
         assert_eq!(context.role(), Some(Role::Status));
         assert_eq!(context.label(), Some("No repository"));
@@ -83,12 +77,6 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // Every control in the empty workspace can do its work: opening a real
-        // local repository, reviewing a pull request by its address, comparing
-        // two branches, the bundled sample review in the empty state, and the
-        // command palette, which holds everything else. There is no placeholder
-        // command, and no button for the sample review or the plugin sheet in
-        // the title bar.
         let buttons = window.find_all_by_role(Role::Button);
         let mut labels: Vec<String> = buttons
             .iter()
@@ -100,17 +88,10 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
             labels,
             vec![
                 "Commands".to_owned(),
-                // The sidebar's own control, at the head of the title bar.
                 "Hide the repository sidebar".to_owned(),
-                // The empty state offers a repository and the sample; the
-                // repository is the first step. The commit list's head has no
-                // button for it: the palette and Ctrl-O are its other ways.
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
-                // A repository on another host is the repository's second way.
                 "Remote repository…".to_owned(),
-                // The title bar's review picker, where a pull request is
-                // reviewed by its address and two branches are compared.
                 "Reviews".to_owned(),
             ],
             "the empty workspace offers a repository, the review picker, the sample review in its empty state, and the palette"
@@ -129,9 +110,6 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
             );
         }
 
-        // Opening the sample fills the review and retires its own command: the
-        // palette still lists it, as unavailable, and the plugin sheet stays
-        // reachable from it beside the review.
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(

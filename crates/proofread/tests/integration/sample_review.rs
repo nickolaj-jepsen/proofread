@@ -1,9 +1,3 @@
-//! UI integration tests: the production sample review flow.
-//!
-//! Every test drives the real Proofread window through its production action,
-//! pointer and keyboard input, and asserts the visible result plus the normal
-//! owner state. No test sets an entity directly.
-
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
@@ -12,8 +6,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use proofread_review::ComparisonId;
 use proofread_sample::SampleReview;
 
-/// Whether any rendered element with this accessible label is visible.
-///
 /// Split mode renders an unchanged line once per side, so a source line can
 /// have more than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -22,25 +14,20 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
         .any(|element| element.visible())
 }
 
-/// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
     let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
-/// The sample catalogue the production action opens; used only to know the
-/// expected domain identities and copy.
 fn sample() -> SampleReview {
     SampleReview::new()
 }
 
-/// The comparison identity of the sample commit at `ix`.
 fn commit_id(ix: usize) -> ComparisonId {
     sample().commits()[ix].comparison().id().clone()
 }
 
-/// Open the sample review through its production action.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
     support::run_command(window, cx, "Open sample review");
@@ -65,8 +52,6 @@ fn the_sample_action_opens_a_review_that_says_it_is_sample_data(cx: &mut TestApp
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
 
-        // The chrome names the sample source and discloses that it is sample
-        // data rather than an opened repository.
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
@@ -75,7 +60,6 @@ fn the_sample_action_opens_a_review_that_says_it_is_sample_data(cx: &mut TestApp
         assert_eq!(notice.label(), Some("Sample data"));
         assert!(notice.visible());
 
-        // Every sample commit is listed, labelled from its own metadata.
         for commit in sample().commits() {
             let row = window.find(history_identity::commit_row(commit.comparison().id()));
             let metadata = commit.metadata();
@@ -130,7 +114,6 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.press("ctrl-k", cx);
         window.render_frame(cx);
 
-        // No repository is open, so a check out has nothing to act on.
         let row = window.find("proofread-command/check-out-branch");
         assert_eq!(
             row.label(),
@@ -141,7 +124,6 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
             "an unavailable command is listed, not hidden"
         );
 
-        // Choosing it does nothing: the palette stays open.
         window.input("check out", cx);
         window.render_frame(cx);
         window.press("enter", cx);
@@ -150,8 +132,6 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // The sample review, once open, is the one thing that cannot be opened
-        // again, and the palette says so.
         window.press("ctrl-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
@@ -159,7 +139,6 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.render_frame(cx);
         window.press("ctrl-k", cx);
         window.render_frame(cx);
-        // Narrowed to it, as a reviewer finds it among the review's commands.
         window.input("sample", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -184,7 +163,6 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         open_sample(window, cx);
 
-        // Opening the sample selects its first commit and shows that commit.
         let first_row = window.find(history_identity::commit_row(first.comparison().id()));
         assert_eq!(first_row.selected(), Some(true));
         assert_eq!(
@@ -196,8 +174,6 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
             Some(first.metadata().short_id())
         );
 
-        // Clicking another commit moves the persistent selection, the metadata
-        // and the changes together.
         let second_row = history_identity::commit_row(second.comparison().id());
         window.click(second_row.clone(), cx);
         window.render_frame(cx);
@@ -239,7 +215,6 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
             )
         );
 
-        // The detail shows the second commit's changes, not the first commit's.
         window.render_frame(cx);
         match support::find_all_by_name(window, CHANGED_LINE).as_slice() {
             [line] => assert!(
@@ -249,8 +224,6 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
             lines => panic!("one line reads {CHANGED_LINE:?}, not {}", lines.len()),
         }
 
-        // The file navigation starts on the comparison's first file, and the
-        // first change of it.
         assert_eq!(
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 3")
@@ -274,8 +247,6 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, cx| {
         open_sample(window, cx);
 
-        // Opening the sample leaves the keyboard in the history list, where
-        // reviewing starts, and the first commit is selected.
         assert_eq!(
             window.find("proofread-list-column").focused(),
             Some(true),
@@ -320,16 +291,12 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
             Some(subject(0))
         );
 
-        // Going past the ends keeps the end selection instead of wrapping to
-        // an unrelated commit.
         window.press("up", cx);
         assert_eq!(window.find(row(0)).selected(), Some(true));
         window.press("end", cx);
         window.press("down", cx);
         assert_eq!(window.find(row(last)).selected(), Some(true));
 
-        // A pointer selection is the starting point for the next key, so the
-        // two input paths share one persistent selection.
         window.click(row(1), cx);
         window.render_frame(cx);
         assert_eq!(window.find(row(1)).selected(), Some(true));
@@ -348,8 +315,6 @@ fn the_sample_command_is_reachable_from_the_keyboard_and_moves_focus_into_the_re
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The palette is one key away from wherever the keyboard is, and the
-        // sample review is a command in it.
         window.press("ctrl-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
@@ -399,8 +364,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.render_frame(cx);
 
-        // The comparison opens on its first file and first change, and that
-        // file's changed source is the rendered content.
         assert_eq!(
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 3")
@@ -411,15 +374,12 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         assert!(visible_label(window, FIRST_FILE_LINE));
 
-        // Unified is the default: an unchanged source line is drawn once.
         assert_eq!(
             support::find_all_by_name(window, "//! Proofread's application composition boundary.")
                 .len(),
             1,
             "unified mode draws an unchanged line once"
         );
-        // Split is the reviewer's choice: the line is rendered once per side,
-        // side by side on one row.
         support::choose_reading(window, cx, "proofread-diff-layout-split");
     })
     .unwrap();
@@ -445,7 +405,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the original side sits left of the modified side"
         );
 
-        // Pointer: the next-file button reveals the second file's own source.
         window.click("proofread-next-file", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -465,8 +424,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the previous file's source is no longer in the viewport"
         );
 
-        // Pointer: the next-change button moves within the file and reveals
-        // the second changed group.
         support::click_next_change(window, cx);
         window.render_frame(cx);
         assert_eq!(
@@ -478,8 +435,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the second changed group's source is visible"
         );
 
-        // Two more changes end the second file; the next one crosses into the
-        // third file, a deleted file, whose removed source is what must be shown.
         for _ in 0..2 {
             support::click_next_change(window, cx);
             window.render_frame(cx);
@@ -503,7 +458,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the deleted file's removed source is visible"
         );
 
-        // A disabled end-of-comparison button does nothing.
         support::click_next_change(window, cx);
         window.render_frame(cx);
         assert_eq!(
@@ -515,7 +469,6 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             Some("Change 1 of 1")
         );
 
-        // Keyboard: the detail pane's bindings navigate the same positions.
         window.click("proofread-main-area", cx);
         window.press("[", cx);
         window.render_frame(cx);
@@ -576,8 +529,6 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
             .map(str::to_owned);
         assert!(visible_label(window, FIRST_FILE_LINE));
 
-        // Wheel input over the comparison moves the Diff component's own
-        // viewport, and nothing else.
         window.scroll(
             "diff-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-600.))),
@@ -615,8 +566,6 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
             "selection is not lost while scrolling"
         );
 
-        // Scrolling back restores the same content: reading the comparison
-        // never mutates it.
         window.scroll(
             "diff-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(600.))),
@@ -633,8 +582,6 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
             subject
         );
 
-        // Selection and its detail survive ordinary re-rendering, and
-        // returning to a comparison shows exactly the same content again.
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(window.find(row.clone()).selected(), Some(true));
@@ -674,9 +621,6 @@ fn the_root_sample_commit_is_reviewed_against_a_genuine_empty_baseline(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         open_sample(window, cx);
 
-        // The displayed comparison target is the empty baseline, so both of
-        // the root commit's files must be presented as additions of their
-        // current content, with no original side at all.
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some("Empty baseline → 4f2a1c9")

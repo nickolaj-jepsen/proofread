@@ -1,12 +1,3 @@
-//! UI integration tests: open a GitHub pull request by its URL, with no local
-//! clone, through the real bundled GitHub plugin.
-//!
-//! The plugin is the one the repository ships under `plugins/`, loaded as the
-//! bundled directory exactly as an installed application loads it. Its API base
-//! is pointed at a controlled local endpoint that behaves like GitHub, and the
-//! tests inspect what that endpoint actually received: which requests were
-//! made, and whether an account credential accompanied them.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -57,13 +48,10 @@ fn pull_request() -> PullRequest {
     }
 }
 
-/// Temporary plugin and data directories, with the repository's own bundled
-/// plugins as the bundled directory.
 struct Environment {
     directory: tempfile::TempDir,
     api: String,
     extra_api: Vec<(String, String)>,
-    /// Bundled plugins other than the repository's own.
     bundled: Option<PathBuf>,
 }
 
@@ -77,8 +65,6 @@ impl Environment {
         }
     }
 
-    /// Also install one of the repository's fixture plugins manually, and send
-    /// the named provider's requests to `api`.
     fn with_manual_plugin(mut self, fixture: &str, provider: &str, api: &str) -> Self {
         copy_directory(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -90,8 +76,6 @@ impl Environment {
         self
     }
 
-    /// Bundle a copy of the repository's plugins in which the GitHub provider
-    /// declares only `operations`, as a provider that does less would.
     fn with_github_operations(mut self, operations: &str) -> Self {
         let bundled = self.directory.path().join("bundled");
         copy_directory(&bundled_plugins(), &bundled);
@@ -111,7 +95,6 @@ impl Environment {
         self
     }
 
-    /// As [`Self::with_github_operations`], and the provider is titled `title`.
     fn with_github_declaration(mut self, operations: &str, title: &str) -> Self {
         self = self.with_github_operations(operations);
         let main = self
@@ -159,8 +142,6 @@ fn bundled_plugins() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
-/// Open the window with application state on disk, so a second window on the
-/// same environment is a restart.
 fn open_persistent(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -194,7 +175,6 @@ fn open(
     (handle, view)
 }
 
-/// Run queued work and frames until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -226,7 +206,6 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
         .any(|element| element.visible())
 }
 
-/// Open the "Open pull request" dialog and submit `url` with the keyboard.
 fn open_pull_request(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, url: &str) {
     window.press("ctrl-shift-p", cx);
     window.render_frame(cx);
@@ -260,8 +239,6 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             window.try_find("proofread-review-description").is_none(),
             "the description is within reach, not in the default view"
         );
-        // The description and the commits are Commits under the column's more
-        // menu; only a local branch review has them as a tab.
         assert!(
             window
                 .find_all_by_label("Commits")
@@ -294,7 +271,6 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 2")
         );
-        // Read one file at a time, the diff shows the selected file alone.
         support::choose_reading(window, cx, "proofread-files-view-single");
         window.render_frame(cx);
         assert!(visible_label(window, "Collapse docs/notes.md"));
@@ -331,7 +307,6 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
 
 const TOKEN: &str = "ghp_exampleAccessToken0123456789";
 
-/// The label of an alert that is on screen, or fail the test with what is.
 fn alert(window: &gpui_kit::Window, id: &str) -> String {
     let element = window.find(id.to_owned());
     assert_eq!(element.role(), Some(Role::Alert), "{id} is an alert");
@@ -422,10 +397,6 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
     );
 }
 
-/// The token is bound, when it is kept, to the origin of the address the
-/// provider uses at that moment. The dialog names that origin, scheme and
-/// port included, before the reviewer hands the token over, so an address
-/// that is not the forge's own can be seen.
 #[gpui_kit::test]
 fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
@@ -446,8 +417,6 @@ fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mu
             .label()
             .unwrap_or_default()
             .to_string();
-        // The fixture answers on the loopback host, the one place `http` is
-        // allowed; its address is already an origin.
         let origin = github.url();
         assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
         assert_eq!(
@@ -472,7 +441,6 @@ fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mu
     );
 }
 
-/// Keep `token` as the GitHub account directly through the host.
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>, token: &str) {
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
@@ -481,8 +449,6 @@ fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>,
     .expect("keep the account");
 }
 
-/// Connect `token` as the GitHub account through the host, as the account
-/// dialog does, and open the address again.
 fn connect_with_dialog(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, token: &str) {
     window.click("proofread-forge-connect", cx);
     window.render_frame(cx);
@@ -519,7 +485,6 @@ fn a_pull_request_that_does_not_exist_is_reported_and_the_workspace_stays_usable
                 && window.try_find("proofread-forge-unreachable").is_none(),
             "a missing pull request is not mistaken for another failure"
         );
-        // The workspace is still usable: the built-in review opens.
         window.click("proofread-forge-recover", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -610,7 +575,6 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
         assert!(window.find("proofread-forge-recover").visible());
     })
     .unwrap();
-    // The workspace stays usable: another pull request can still be asked for.
     cx.update_window(handle, |_, window, cx| {
         let review =
             support::command_label(window, cx, "Review pull request", "review-pull-request")
@@ -619,7 +583,6 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
     })
     .unwrap();
 
-    // The service comes back at the same address; Try again opens the review.
     let github = GitHub::serving_at(&address.to_string(), [pull_request()]);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-forge-retry", cx);
@@ -677,8 +640,6 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
     })
     .unwrap();
 
-    // A GitHub link that is not a pull request is the provider's own refusal,
-    // shown where the review would be.
     cx.update_window(handle, |_, window, cx| {
         open_pull_request(window, cx, "https://github.com/octo/proofread/issues/3")
     })
@@ -696,8 +657,6 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
     );
 }
 
-/// Approve one manually installed fixture through the production plugin sheet.
-///
 /// Two bundled plugins are listed above the fixture, so at the default window
 /// size the sheet's list scrolls: the reviewer turns the wheel until the
 /// control is on screen, and then presses it.
@@ -766,8 +725,6 @@ fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itse
         );
     })
     .unwrap();
-    // The host made the request on the plugin's behalf, with the credential the
-    // plugin never saw.
     let received = github.received();
     assert_eq!(received.len(), 1, "{received:?}");
     assert_eq!(
@@ -819,8 +776,6 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
             window.find("proofread-review-title").label(),
             Some("Add the pull request reader")
         );
-        // Selecting the other provider's source shows its own reviews; the
-        // GitHub review does not leak into it.
         support::run_command(window, cx, "Source: Fixture forge");
         window.render_frame(cx);
         window.render_frame(cx);
@@ -837,7 +792,6 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     })
     .unwrap();
 
-    // Unloading the other plugin leaves the bundled provider working.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             "proofread-plugin-unload/dev.proofread.fixture.comparison",
@@ -1011,7 +965,6 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
     );
 }
 
-/// Open the Threads tab of the list column.
 fn open_threads_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.within("proofread-list-tabs").click(2usize, cx);
@@ -1022,7 +975,6 @@ fn open_threads_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.run_until_parked();
 }
 
-/// The labels of every element of `role` that is on screen.
 fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
     window
         .find_all_by_role(role)
@@ -1056,12 +1008,10 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
             !window.find_all_by_label("Findings · 0").is_empty(),
             "the Findings tab says how many findings the draft has"
         );
-        // Findings: the draft's list, with its empty state in words.
         window.within("proofread-list-tabs").click(1usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-findings-empty").is_some());
-        // Threads: the discussion's list, every thread with a way to it.
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -1075,8 +1025,6 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
                 .map(|t| (t.label().map(str::to_owned), t.selected()))
                 .collect::<Vec<_>>()
         );
-        // Every thread has a row with its place, its comment count and its first
-        // words; the ones that have no place in the diff are drawn in full.
         let row = label_of(window, "proofread-thread-row/github/1001").unwrap();
         assert!(
             row.starts_with("Thread on GitHub · 2 comments · line 2 of src/lib.rs")
@@ -1117,8 +1065,6 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The list says, in text, which files carry threads. The outdated
-        // thread is not on a line of the comparison, so it is not counted.
         let rows = labels_of(window, Role::ListItem);
         assert!(
             rows.iter()
@@ -1130,7 +1076,6 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
                 .any(|row| row.contains("docs/notes.md") && row.ends_with("1 GitHub thread")),
             "{rows:?}"
         );
-        // And as a labelled count on the file's own row, never a bare number.
         assert!(
             window
                 .find_all_by_label("1 thread")
@@ -1140,13 +1085,11 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
                 >= 2,
             "both files say `1 thread` on their rows"
         );
-        // A thread is not a private finding: the private draft is unchanged.
         assert!(
             !window.find_all_by_label("Findings · 0").is_empty(),
             "the draft is unchanged"
         );
 
-        // The file-level thread is at its file's header, the first file.
         window.render_frame(cx);
         let label = window
             .find("proofread-thread/github/1003")
@@ -1160,8 +1103,6 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             "{label}"
         );
 
-        // The outdated thread, the conversation and the review summary are in
-        // the Threads tab, read-only.
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -1200,7 +1141,6 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             window.try_find("proofread-conversation/2").is_none(),
             "a review with no words of its own is not a summary"
         );
-        // Nothing resolves, reopens, edits or deletes a published comment.
         for label in labels_of(window, Role::Button) {
             let lowered = label.to_lowercase();
             for banned in ["resolve", "reopen", "delete", "edit this comment"] {
@@ -1272,7 +1212,6 @@ fn a_long_discussion_is_read_page_by_page_without_an_account(cx: &mut TestAppCon
         "a public pull request's discussion is read with no account: {received:?}"
     );
     cx.update_window(handle, |_, window, _| {
-        // The thread that was only on the second page is not missing.
         assert!(window.try_find("proofread-thread/github/1001").is_some());
         assert!(
             window.try_find("proofread-discussion-truncated").is_none(),
@@ -1443,7 +1382,6 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
         window.try_find("proofread-thread/github/1001").is_some()
     });
 
-    // Someone answers on GitHub; the refresh command reads it.
     let mut updated = discussion();
     updated.review_comments.push(ReviewComment {
         id: 1005,
@@ -1470,7 +1408,6 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
         );
     })
     .unwrap();
-    // Reading again is a command in the palette.
     support::run_command_via(cx, handle, "Read the threads again");
     settle_until(cx, handle, |window| {
         window
@@ -1480,9 +1417,7 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
             .contains("Fair enough.")
     });
 
-    // A slow answer for this review arrives after another review was opened.
     github.delay_discussion(12, std::time::Duration::from_millis(1200));
-    // And a control of the Threads tab.
     open_threads_tab(cx, handle);
     click_by_id(cx, handle, "proofread-threads-refresh");
     github.set_discussion(
@@ -1528,7 +1463,6 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
     .unwrap();
 }
 
-/// Press `key`, let queued work run, and draw the window.
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -1546,7 +1480,6 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     cx.run_until_parked();
 }
 
-/// The "at 9f8e7d6" part of the header's detail line, when it has one.
 fn pinned_head_of(window: &gpui_kit::Window) -> Option<String> {
     label_of(window, "proofread-review-detail")?
         .rsplit(" · ")
@@ -1563,8 +1496,6 @@ fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
 const REPLY: &str = "Thanks, the second reader\nis for the cache.";
 const THREAD_PATH: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";
 
-/// A pull request with its discussion, a connected account, and the first
-/// thread selected from the keyboard.
 fn reviewer_with_account(
     cx: &mut TestAppContext,
 ) -> (
@@ -1588,14 +1519,11 @@ fn reviewer_with_account(
     (github, environment, handle, view)
 }
 
-/// Start a reply to the first thread from the keyboard and type `text`.
 fn start_reply(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     open_reply(cx, handle);
     type_text(cx, handle, text);
 }
 
-/// Open the reply field under the first thread with its "Reply on GitHub…"
-/// button.
 fn open_reply(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     click_by_id(cx, handle, "proofread-thread-reply/github/1001");
     cx.update_window(handle, |_, window, _| {
@@ -1624,15 +1552,11 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
     assert!(coverage, "coverage is offered for a pull request");
     start_reply(cx, handle, REPLY);
 
-    // Asking to review the reply sends nothing: it only asks the provider to
-    // describe it.
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        // The facts a reviewer checks come first, in one line: who posts it, on
-        // which pull request, and where.
         let lead = label_of(window, "proofread-reply-confirm-lead").unwrap();
         for part in ["Reply as grace", "octo/proofread#12", "src/lib.rs:2"] {
             assert!(lead.contains(part), "{part}: {lead}");
@@ -1643,8 +1567,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
                 && note.contains("public to the pull request's participants"),
             "nothing is sent yet, and posting is public: {note}"
         );
-        // The words are on screen once: the card above no longer previews the
-        // unsent reply its own field or confirmation holds.
         let words = REPLY.split_whitespace().collect::<Vec<_>>().join(" ");
         let shown: Vec<String> = window
             .elements()
@@ -1662,8 +1584,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
             Some(REPLY),
             "the exact text of the reply"
         );
-        // The transport — the account on this device, the destination and the
-        // request — is behind the disclosure, not in the way of the facts.
         for id in [
             "proofread-reply-confirm-account",
             "proofread-reply-confirm-destination",
@@ -1682,7 +1602,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         github.writes()
     );
 
-    // The request details are a click away, and say all of it exactly.
     click_by_id(cx, handle, "proofread-reply-confirm-details");
     cx.update_window(handle, |_, window, _| {
         let destination = label_of(window, "proofread-reply-confirm-destination").unwrap();
@@ -1717,7 +1636,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         "reading the details sends nothing: {:?}",
         github.writes()
     );
-    // And they fold away again, leaving the facts and the words.
     click_by_id(cx, handle, "proofread-reply-confirm-details");
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1736,8 +1654,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         github.writes()
     );
 
-    // Opening and closing the details leaves the keyboard in the confirmation:
-    // Esc still goes back to the field, with the text.
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-reply-confirmation").is_none());
@@ -1754,7 +1670,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         window.try_find("proofread-reply-confirmation").is_some()
     });
 
-    // Confirming posts it; a second confirmation finds nothing to post.
     press(cx, handle, "ctrl-shift-enter");
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
@@ -1805,8 +1720,6 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
     .unwrap();
 }
 
-/// Open the editor on the first thread, type `text`, review it and wait for
-/// the confirmation.
 fn confirmation_for(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     start_reply(cx, handle, text);
     press(cx, handle, "ctrl-enter");
@@ -1833,7 +1746,6 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     });
 
     confirmation_for(cx, handle, REPLY);
-    // Esc goes back from what will be posted to the field, with the text.
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-reply-confirmation").is_none());
@@ -1845,7 +1757,6 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
         assert_eq!(field.value(), Some(REPLY));
     })
     .unwrap();
-    // And Esc again closes the field, keeping the text.
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-reply-editor").is_none());
@@ -1861,7 +1772,6 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     .unwrap();
     assert!(github.writes().is_empty(), "cancelling sends nothing");
 
-    // Switching files and back keeps it too.
     press(cx, handle, "]");
     press(cx, handle, "[");
     cx.update_window(handle, |_, window, _| {
@@ -1873,8 +1783,6 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     })
     .unwrap();
 
-    // A restart finds the unsent reply with the thread, and the editor opens on
-    // it.
     drop(view);
     let mut restarted = cx.new_app();
     let (reopened, _view) = open_persistent(&mut restarted, &environment);
@@ -1911,8 +1819,6 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     assert!(github.writes().is_empty());
 }
 
-/// Review the reply that is in the editor, confirm it, and wait for what the
-/// thread says came of it.
 fn post_and_wait_for_problem(cx: &mut TestAppContext, handle: AnyWindowHandle) -> String {
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {
@@ -1965,7 +1871,6 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
             "{problem}"
         );
     }
-    // A response that never came is not a refusal: it is not known.
     github.on_reply(ReplyBehavior::Drop);
     let problem = post_and_wait_for_problem(cx, handle);
     assert!(
@@ -1987,7 +1892,6 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
         "every attempt was for the thread that was answered: {attempts:?}"
     );
 
-    // Closing the editor says the same on the thread, and keeps the text.
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         let card = label_of(window, "proofread-thread/github/1001").unwrap();
@@ -2005,7 +1909,6 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
     })
     .unwrap();
 
-    // The forge recovers: the same reply is posted on the next try.
     github.on_reply(ReplyBehavior::Accept);
     click_by_id(cx, handle, "proofread-thread-reply/github/1001");
     press(cx, handle, "ctrl-enter");
@@ -2033,7 +1936,6 @@ fn a_reply_to_an_unreachable_service_keeps_the_text_and_does_not_claim_it_was_se
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
-    // The network goes away between reading the confirmation and confirming.
     github.stop();
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
@@ -2072,8 +1974,6 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
     start_reply(cx, handle, REPLY);
     let reads = github.received().len();
 
-    // Posting is done as an account, and there is none: the field says so and
-    // links to the account dialog, and keeps the words.
     cx.update_window(handle, |_, window, cx| {
         let said = label_of(window, "proofread-reply-no-account").expect("the field says so");
         assert!(said.contains("No GitHub account is connected"), "{said}");
@@ -2164,8 +2064,6 @@ fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut
     );
 }
 
-/// The height of the diff body at the minimum laptop size, once the discussion
-/// has loaded.
 fn diff_height(cx: &mut TestAppContext, handle: AnyWindowHandle) -> gpui_kit::Pixels {
     cx.simulate_window_resize(
         handle,
@@ -2185,7 +2083,6 @@ fn diff_height(cx: &mut TestAppContext, handle: AnyWindowHandle) -> gpui_kit::Pi
 
 #[gpui_kit::test]
 fn threads_add_nothing_to_the_diffs_height_and_t_steps_through_them(cx: &mut TestAppContext) {
-    // Without any discussion: the height the diff has anyway.
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
@@ -2202,8 +2099,6 @@ fn threads_add_nothing_to_the_diffs_height_and_t_steps_through_them(cx: &mut Tes
         with, without,
         "a thread under its line and a count on its file cost the diff nothing"
     );
-    // `t` goes to the next thread, in reading order, and the thread says it is
-    // the one selected.
     press(&mut second, handle, "t");
     press(&mut second, handle, "t");
     settle_until(&mut second, handle, |window| {
@@ -2228,7 +2123,6 @@ fn threads_add_nothing_to_the_diffs_height_and_t_steps_through_them(cx: &mut Tes
             );
         })
         .unwrap();
-    // The third is the one that has no place in the diff: it is in the tab.
     press(&mut second, handle, "t");
     second
         .update_window(handle, |_, window, _| {
@@ -2241,7 +2135,6 @@ fn threads_add_nothing_to_the_diffs_height_and_t_steps_through_them(cx: &mut Tes
             assert!(window.try_find("proofread-threads-tab").is_some());
         })
         .unwrap();
-    // After the last it goes back to the first, and says so.
     press(&mut second, handle, "t");
     second
         .update_window(handle, |_, window, _| {
@@ -2299,15 +2192,9 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// A pull request that moves while it is open
-// ---------------------------------------------------------------------------
-
 const NEWER_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const NEWER_BASE_SHA: &str = "fedcba0987654321fedcba0987654321fedcba09";
 
-/// The pull request after someone pushed to it: another head, and the library
-/// grew a line above the one that was read.
 fn pushed_pull_request(head_sha: &'static str, base_sha: &'static str) -> PullRequest {
     let mut pull = pull_request();
     pull.head_sha = head_sha;
@@ -2316,8 +2203,6 @@ fn pushed_pull_request(head_sha: &'static str, base_sha: &'static str) -> PullRe
     pull
 }
 
-/// The pull request after a force-push rewrote the line a finding was
-/// written on: the same file, with none of the text it had.
 fn rewritten_pull_request(head_sha: &'static str) -> PullRequest {
     let mut pull = pull_request();
     pull.head_sha = head_sha;
@@ -2325,7 +2210,6 @@ fn rewritten_pull_request(head_sha: &'static str) -> PullRequest {
     pull
 }
 
-/// The window's slow clock, run long enough that a pull request is looked at.
 fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..12 {
         cx.executor()
@@ -2354,7 +2238,6 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-title").is_some()
     });
-    // A finding is being written when the push happens.
     press(cx, handle, "shift-c");
     type_text(cx, handle, "half a thought");
     let before = cx
@@ -2416,7 +2299,6 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
         "one read of the pull request itself and nothing else"
     );
 
-    // When the base moved too, the notice says both.
     github.advance(pushed_pull_request(NEWER_HEAD_SHA, NEWER_BASE_SHA));
     look_again(cx, handle);
     let expected = format!(
@@ -2445,17 +2327,13 @@ fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_err
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-title").is_some()
     });
-    // Asking when nothing moved says so.
     support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-revision-checked").as_deref()
             == Some("Checked just now: the pull request is where this review is pinned.")
     });
 
-    // The service goes away: the check says it could not be made, and the
-    // review is still readable.
     github.stop();
-    // The command is in the palette; the header has no button for it.
     cx.update_window(handle, |_, window, cx| {
         assert!(window.try_find("proofread-revision-check").is_none());
         support::run_command(window, cx, "check for a newer revision")
@@ -2477,7 +2355,6 @@ fn an_update_whose_line_is_gone_keeps_a_finding_as_it_was_rather_than_moving_it(
     cx: &mut TestAppContext,
 ) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
-    // A finding on the library's second line.
     confirmation_for(cx, handle, REPLY);
     press(cx, handle, "escape");
     press(cx, handle, "escape");
@@ -2521,7 +2398,6 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     cx: &mut TestAppContext,
 ) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
-    // An unsent reply, and a private finding on the library's second line.
     confirmation_for(cx, handle, REPLY);
     press(cx, handle, "escape");
     press(cx, handle, "escape");
@@ -2581,8 +2457,6 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
         );
     })
     .unwrap();
-    // The thread was written on the old head, so the newer one lists it as
-    // outdated, in the Threads tab; its unsent reply is still with it.
     open_threads_tab(cx, handle);
     settle_until(cx, handle, |window| {
         window
@@ -2669,7 +2543,6 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
         })
         .unwrap();
 
-    // The service goes away between the announcement and the update.
     github.stop();
     press(cx, handle, "ctrl-shift-u");
     settle_until(cx, handle, |window| {
@@ -2726,9 +2599,6 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
         .expect("an update summary");
     drop(view);
 
-    // Killed right after the update: the reopened window reads the updated
-    // revisions, with the same notes, and says nothing about a revision it is
-    // already at.
     let mut restarted = cx.new_app();
     let (reopened, view) = open_persistent(&mut restarted, &environment);
     settle_until(&mut restarted, reopened, |window| {
@@ -2750,8 +2620,6 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
         .unwrap();
     drop(view);
 
-    // It moves while the application is closed: reopened, it is read at the
-    // revisions it was left at, and the newer head is announced.
     github.advance(pushed_pull_request(
         "abcdef0123456789abcdef0123456789abcdef01",
         BASE_SHA,
@@ -2782,15 +2650,6 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
         .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Coverage across an update of a pull request.
-//
-// A pull request file's change is identified by its path (and the path it was
-// renamed from), a digest of the content read at the merge base, a digest of
-// the content read at the head, and the file's mode on each side (read from
-// GitHub's Git trees; see "File modes" below).
-// ---------------------------------------------------------------------------
-
 const NEWER_MERGE_BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn open_and_cover_everything(
@@ -2812,7 +2671,6 @@ fn open_and_cover_everything(
         window.try_find("proofread-file-indicator").is_some()
             && window.try_find("proofread-file-name-filter").is_some()
     });
-    // The first file is on show: mark it and the next.
     press(cx, handle, "r");
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
@@ -2912,8 +2770,6 @@ fn a_moved_base_with_an_identical_head_file_needs_another_look_and_says_why(
     cx: &mut TestAppContext,
 ) {
     let (github, _environment, handle, _view) = open_and_cover_everything(cx);
-    // The base branch moved and changed the library; the head's library is the
-    // very same bytes as before, so only the merge-base side differs.
     let mut moved = pull_request();
     moved.base_sha = NEWER_BASE_SHA;
     moved.merge_base_sha = NEWER_MERGE_BASE_SHA;
@@ -2968,12 +2824,6 @@ fn a_pull_request_file_the_new_head_renames_needs_another_look_on_its_new_row(
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// File modes. GitHub's comparison names no mode, so the provider reads the Git
-// trees of the merge base and the head; a mode-only change is then named as it
-// is in a local branch review.
-// ---------------------------------------------------------------------------
-
 const SCRIPT: &str = "#!/bin/sh\necho build\n";
 
 fn pull_request_with_a_script() -> PullRequest {
@@ -3021,7 +2871,6 @@ fn a_mode_only_change_in_a_pull_request_is_named_as_it_is_in_a_local_review(
             row.contains("Mode changed 100644 → 100755 (now executable), content unchanged"),
             "{row}"
         );
-        // The file is selected through the list, as in a local review.
         window.press("]", cx);
         window.press("]", cx);
         window.render_frame(cx);
@@ -3070,7 +2919,6 @@ fn a_mark_does_not_carry_across_an_update_that_changed_the_files_mode(cx: &mut T
         );
     })
     .unwrap();
-    // The same bytes at a newer head, but the library became executable.
     let mut pushed = pull_request();
     pushed.head_sha = NEWER_HEAD_SHA;
     github.set_modes("src/lib.rs", "100644", "100755");
@@ -3177,7 +3025,6 @@ fn a_mark_made_while_modes_were_known_carries_when_the_update_cannot_read_them(
     .unwrap();
     press(cx, handle, "r");
     press(cx, handle, "r");
-    // The newer revisions' trees cannot be read.
     github.on_trees(proofread_github_standin::Trees::Status(404));
     let mut pushed = pull_request();
     pushed.head_sha = NEWER_HEAD_SHA;
@@ -3199,8 +3046,6 @@ fn a_mark_made_while_modes_were_known_carries_when_the_update_cannot_read_them(
     .unwrap();
 }
 
-/// What opening a pull request that has a mode-only change asks of the trees
-/// endpoint when it refuses the undocumented `{sha}:{directory}` form.
 fn modes_after_the_directory_form_is_refused(cx: &mut TestAppContext, status: u16) {
     let github = GitHub::serving([pull_request_with_a_script()]).with_modes(
         "tools/build.sh",
@@ -3247,10 +3092,6 @@ fn modes_are_read_by_a_documented_request_when_the_directory_form_answers_422(
 ) {
     modes_after_the_directory_form_is_refused(cx, 422);
 }
-
-// ---------------------------------------------------------------------------
-// A pull request's individual commits, one disclosure away (Ctrl-Shift-H).
-// ---------------------------------------------------------------------------
 
 fn commit_id(index: usize) -> String {
     proofread_github_standin::commit_sha(index + 1)
@@ -3342,7 +3183,6 @@ fn the_commits_follow_the_description_oldest_first_and_are_read_only_when_wanted
         )],
         "the pinned comparison, one page for three commits, read when first wanted"
     );
-    // Hiding and showing again reads nothing more.
     github.clear_received();
     press(cx, handle, "ctrl-shift-h");
     press(cx, handle, "ctrl-shift-h");
@@ -3547,8 +3387,6 @@ fn the_list_stays_on_the_pinned_head_when_the_head_moves_and_follows_the_pins_af
     let environment = Environment::new(github.url());
     let (handle, _view) = reading(cx, &github, &environment);
 
-    // The head moves and the reviewer has not updated: the list is wanted now
-    // and describes what they are reading.
     github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
@@ -3572,7 +3410,6 @@ fn the_list_stays_on_the_pinned_head_when_the_head_moves_and_follows_the_pins_af
         "the pinned comparison"
     );
 
-    // After Update review the list describes the new pins.
     update_pull_request(cx, handle);
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-pr-commits-heading").as_deref()
@@ -3586,13 +3423,6 @@ fn the_list_stays_on_the_pinned_head_when_the_head_moves_and_follows_the_pins_af
         compare_targets(&github)
     );
 }
-
-// ---------------------------------------------------------------------------
-// A pull request of many files. GitHub's comparison lists all changed files (at
-// most 300) on its first page and pages its commits; the provider reads that
-// page only, lists every file, and reads a file's content only when the
-// reviewer opens it.
-// ---------------------------------------------------------------------------
 
 const API: &str = "/repos/octo/proofread";
 
@@ -3697,7 +3527,6 @@ fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_p
     );
     assert!(trees.iter().all(|target| target.ends_with("?recursive=1")));
 
-    // The last file: choose it and read it.
     github.clear_received();
     press(cx, handle, "end");
     settle_until(cx, handle, |window| {
@@ -3723,7 +3552,6 @@ fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_p
     );
 }
 
-/// The paths of the files whose contents were asked for.
 fn files_read(targets: &[String]) -> std::collections::BTreeSet<String> {
     targets
         .iter()
@@ -3791,8 +3619,6 @@ fn a_comparison_listing_fewer_files_than_the_pull_request_changes_says_both_numb
 fn a_list_of_exactly_300_files_for_revisions_that_are_not_the_current_ones_may_be_cut_off(
     cx: &mut TestAppContext,
 ) {
-    // Current revisions: the pull request counts 300 files, GitHub lists 300,
-    // so the list is whole and nothing is said.
     let github = GitHub::serving([big_pull_request(300)]);
     let environment = Environment::new(github.url());
     let (handle, view) = open_persistent(cx, &environment);
@@ -3866,7 +3692,6 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
         visible_label(window, "fn new_239() {}")
     });
 
-    // A finding on the first changed line of that file, in the GitHub selection.
     press(cx, handle, "c");
     type_text(cx, handle, "THIRD: why is this renamed?");
     press(cx, handle, "ctrl-enter");
@@ -4006,7 +3831,7 @@ fn updating_a_large_pull_request_reads_the_newer_comparison_once(cx: &mut TestAp
 #[gpui_kit::test]
 fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAppContext) {
     let mut pull = big_pull_request(60);
-    pull.files[0].new = None; // GitHub has no content at the head for this path.
+    pull.files[0].new = None;
     let github = GitHub::serving([pull]);
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
@@ -4063,17 +3888,10 @@ fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAp
     );
 }
 
-/// The path of file `n` of `many_files`.
 fn many_files_path(n: usize) -> String {
     format!("src/d{:02}/file{n:03}.rs", n % 30)
 }
 
-/// Opens `pull`, then starts slow reads by moving on through its files, and
-/// returns the files whose header said they were being read while they were
-/// open, with the window.
-///
-/// The test executor runs a read inline when the window next waits, so a read
-/// is seen only between the closure that starts it and the next wait.
 fn headers_while_files_are_read(
     cx: &mut TestAppContext,
     pull: PullRequest,
@@ -4123,7 +3941,6 @@ fn a_file_whose_content_is_being_read_says_so_in_its_header_until_it_arrives(
     let (_github, handle, said) = headers_while_files_are_read(cx, big_pull_request(60));
     assert!(!said.is_empty(), "a file being read says so: {said:?}");
     let header = format!("proofread-file-reading/{}", many_files_path(said[0].0));
-    // The read ends when the window next waits.
     settle_until(cx, handle, |window| label_of(window, &header).is_none());
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -4138,11 +3955,9 @@ fn a_file_whose_content_is_being_read_says_so_in_its_header_until_it_arrives(
 fn a_file_read_that_fails_replaces_the_reading_header_with_its_problem(cx: &mut TestAppContext) {
     let mut pull = big_pull_request(60);
     for file in &mut pull.files[6..] {
-        file.new = None; // GitHub has no content at the head for these paths.
+        file.new = None;
     }
     let (_github, handle, said) = headers_while_files_are_read(cx, pull);
-    // The files being read are not those of the list's first rows: pick one of
-    // the files that have no content.
     let (failing, _) = said
         .iter()
         .find(|(number, _)| *number >= 6)
@@ -4162,12 +3977,6 @@ fn a_file_read_that_fails_replaces_the_reading_header_with_its_problem(cx: &mut 
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// A reply that got no answer is never shown as plainly unsent
-// ---------------------------------------------------------------------------
-
-/// A reviewer who posted a reply whose answer was lost, with the editor closed
-/// and the window still open.
 fn lost_reply(
     cx: &mut TestAppContext,
     behavior: ReplyBehavior,
@@ -4193,7 +4002,6 @@ fn lost_reply(
     (github, environment, handle)
 }
 
-/// The same review in a new process over the same state directory.
 fn restarted_on_the_thread(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -4206,8 +4014,6 @@ fn restarted_on_the_thread(
     (restarted, reopened)
 }
 
-/// Click a control on a thread's card, turning the diff's wheel until the
-/// card's lower edge, where its buttons are, is on screen.
 fn click_on_card(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     for _ in 0..20 {
         window.render_frame(cx);
@@ -4322,10 +4128,8 @@ fn the_handoff_command_still_works_after_the_threads_tab_was_used(cx: &mut TestA
 fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_settled(
     cx: &mut TestAppContext,
 ) {
-    // The forge took the reply, and the answer never came.
     let (github, environment, handle) = lost_reply(cx, ReplyBehavior::AcceptThenDrop);
 
-    // In the same session: never plainly unsent, never sent.
     cx.update_window(handle, |_, window, _| {
         let card = thread_card(window);
         assert!(card.contains("Sent, not confirmed"), "{card}");
@@ -4335,7 +4139,6 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
     })
     .unwrap();
 
-    // After a restart the thread says the same, and nothing is sent by it.
     let (mut app, reopened) = restarted_on_the_thread(cx, &environment);
     app.update_window(reopened, |_, window, _| {
         let card = thread_card(window);
@@ -4350,7 +4153,6 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
     .unwrap();
     assert_eq!(github.writes().len(), 1, "the restart sent nothing");
 
-    // Sending it again shows the warning where the reviewer confirms.
     click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
     press(&mut app, reopened, "ctrl-enter");
     settle_until(&mut app, reopened, |window| {
@@ -4373,7 +4175,6 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
         "cancelling the confirmation sends nothing"
     );
 
-    // "It is on GitHub": the private text is released, nothing is sent.
     app.update_window(reopened, |_, window, cx| {
         click_on_card(window, cx, "proofread-thread-settle-on/github/1001");
     })
@@ -4426,7 +4227,6 @@ fn a_not_confirmed_reply_that_is_not_there_becomes_an_ordinary_unsent_reply_agai
         );
     })
     .unwrap();
-    // Posting it now needs no duplicate warning.
     click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
     press(&mut app, reopened, "ctrl-enter");
     settle_until(&mut app, reopened, |window| {
@@ -4462,10 +4262,6 @@ fn a_not_confirmed_reply_can_be_discarded(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// The review's header
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
@@ -4513,7 +4309,6 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             window.find("proofread-finish-review").label(),
             Some("Finish review…")
         );
-        // One row: every part sits inside the header, on the title's line.
         let line = window
             .find("proofread-review-title")
             .bounds()
@@ -4527,7 +4322,6 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
                 "{id} is in the header"
             );
         }
-        // Line 1 is the title and its actions; line 2 says what it is made of.
         let finish = window.find("proofread-finish-review").bounds();
         assert!(
             (finish.center().y.as_f32() - line).abs() < 2.,
@@ -4537,7 +4331,6 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             window.try_find("proofread-revision-update").is_none(),
             "the pull request has not moved, so nothing is there to update"
         );
-        // "Finish review…" opens the panel.
         window.click("proofread-finish-review", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-finish").is_some());
@@ -4574,17 +4367,9 @@ fn a_check_that_could_not_be_made_is_said_in_the_header_row(cx: &mut TestAppCont
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Waiting for your review: the review picker's "Needs you" rows
-// ---------------------------------------------------------------------------
-
-/// The review picker's row for one pull request waiting for the reviewer,
-/// before its number.
 const WAITING_CHOICE: &str = "proofread-waiting-choice/";
-/// The review picker's one row that says why the waiting list is not shown.
 const WAITING_STATUS: &str = "proofread-waiting-status";
 
-/// A temporary repository with one commit and, when given, an `origin` remote.
 fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("a temporary repository");
     let mut options = git2::RepositoryInitOptions::new();
@@ -4622,7 +4407,6 @@ fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
     directory
 }
 
-/// Open `path` through the production command, its path field and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
     support::run_command(window, cx, "switch repository");
@@ -4648,8 +4432,6 @@ fn open_repository_in(
     });
 }
 
-/// Open the title bar's review picker, where what waits for the reviewer is
-/// listed.
 fn open_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.click("proofread-review-switch", cx);
     window.render_frame(cx);
@@ -4659,7 +4441,6 @@ fn open_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     );
 }
 
-/// Close the review picker with Esc, as a reviewer does.
 fn close_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.press("escape", cx);
     window.render_frame(cx);
@@ -4669,8 +4450,6 @@ fn close_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     );
 }
 
-/// The numbers of the pull requests the open review picker lists as waiting
-/// for the reviewer, in the order it lists them.
 fn waiting_numbers(window: &gpui_kit::Window) -> Vec<String> {
     let mut numbers: Vec<String> = Vec::new();
     for element in window.elements() {
@@ -4686,8 +4465,6 @@ fn waiting_numbers(window: &gpui_kit::Window) -> Vec<String> {
     numbers
 }
 
-/// Open the review picker, read the waiting rows' numbers and what its status
-/// row says, and close it again.
 fn read_waiting(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
@@ -4699,9 +4476,6 @@ fn read_waiting(
     (numbers, status)
 }
 
-/// Run queued work and frames until `done` observes the expected state, with
-/// the window and the application, so it may open and close a picker. Whether
-/// it did within the deadline.
 fn settled_with(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -4724,8 +4498,6 @@ fn settled_with(
     false
 }
 
-/// Run queued work and frames until `done` accepts what the review picker
-/// lists as waiting: the rows' numbers, and what its status row says.
 fn settle_until_waiting(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -4743,9 +4515,6 @@ fn settle_until_waiting(
     );
 }
 
-/// Run queued work and frames until the palette's "Refresh what is waiting
-/// for your review" says `words`: the one place the window says why it lists
-/// nothing for a repository.
 fn settle_until_refresh_says(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     let mut last = None;
     let reached = settled_with(cx, handle, |window, cx| {
@@ -4788,7 +4557,6 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
     let (github, environment) = waiting_environment();
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, TOKEN);
-    // The remote carries a credential, which is never shown or sent.
     let repository =
         repository_with_remote(Some("https://user:secret@github.com/octo/proofread.git"));
     open_repository_in(cx, handle, &repository);
@@ -4797,7 +4565,6 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The title bar says how many ask for the reviewer.
         assert_eq!(
             window.find("proofread-review-switch").label(),
             Some("Reviews · 2 need you")
@@ -4812,7 +4579,6 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
             window.find("proofread-waiting-choice/13").label(),
             Some("#13 Carry a mark across a rename · Requested · grace")
         );
-        // The ways to start any other review are still offered beside them.
         for id in [
             "proofread-review-start/pull-request",
             "proofread-review-start/branches",
@@ -4878,7 +4644,6 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
 fn the_review_picker_lists_nothing_when_none_waits_or_the_repository_has_no_forge_remote(
     cx: &mut TestAppContext,
 ) {
-    // None waiting: once GitHub has answered, the picker has no row about it.
     let github = GitHub::serving([pull_request()]).with_waiting("octo", "proofread", vec![]);
     let environment = Environment::new(github.url());
     let (handle, view) = open(cx, &environment);
@@ -4897,7 +4662,6 @@ fn the_review_picker_lists_nothing_when_none_waits_or_the_repository_has_no_forg
     });
     let asked = searched();
 
-    // The repository has no forge remote: none, and one nobody lists.
     for remote in [None, Some("https://example.org/octo/proofread.git")] {
         let repository = repository_with_remote(remote);
         open_repository_in(cx, handle, &repository);
@@ -4951,7 +4715,6 @@ fn without_an_account_the_review_picker_says_so_and_connecting_one_lists_what_wa
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The same dialog the palette's "Connect GitHub account…" opens.
         assert!(window.try_find("proofread-account-token").is_some());
         window.input(TOKEN, cx);
         window.render_frame(cx);
@@ -4987,7 +4750,6 @@ fn a_list_that_could_not_be_read_says_why_and_can_be_read_again(cx: &mut TestApp
             )
     });
     github.fail_waiting(None);
-    // Choosing the row reads the list again.
     cx.update_window(handle, |_, window, cx| {
         open_review_picker(window, cx);
         window.click(WAITING_STATUS, cx);
@@ -5087,8 +4849,6 @@ fn a_provider_that_does_not_declare_list_adds_nothing_to_the_review_picker(
     );
 }
 
-/// Ask the host for the open pull request of `branch` and settle until the
-/// look has an answer.
 fn look_for_branch_pull(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -5138,7 +4898,6 @@ fn the_pull_request_of_a_branch_is_found_by_its_head(cx: &mut TestAppContext) {
     assert_eq!(pull.url(), "https://github.com/octo/proofread/pull/12");
     assert_eq!(pull.title(), "Add the pull request reader");
 
-    // A branch that heads nothing is the answer "none", not a failure.
     let none = look_for_branch_pull(cx, handle, &view, "unrelated");
     let proofread_extensions::ForgeBranchPull::Loaded(none) = none else {
         panic!("not loaded: {none:?}");
@@ -5262,9 +5021,6 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
         numbers.iter().any(|number| number == "13")
     });
 
-    // The next read is slow. Nothing here waits for it: the window answers a
-    // click while it is being read, and another repository is opened before
-    // the answer comes.
     github.delay_waiting("octo", "proofread", std::time::Duration::from_millis(1500));
     let other = repository_with_remote(Some("https://github.com/octo/other.git"));
     cx.update_window(handle, |_, window, cx| {
@@ -5318,7 +5074,6 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
         window.try_find("proofread-file-indicator").is_some()
             && window.try_find("proofread-file-name-filter").is_some()
     });
-    // Reading it makes it a review in progress.
     press(cx, handle, "r");
     support::run_command_via(cx, handle, "Back to the repository");
     settle_until(cx, handle, |window| {
@@ -5380,7 +5135,6 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
             Some("#12 Add the pull request reader · ada")
         );
         assert!(window.try_find("proofread-waiting-choice/13").is_some());
-        // Choosing one opens it.
         window.click("proofread-waiting-choice/12", cx);
         window.render_frame(cx);
     })
@@ -5396,7 +5150,6 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
     })
     .unwrap();
 
-    // A typed address that is not in the list is opened as before.
     cx.update_window(handle, |_, window, cx| {
         open_pull_request(window, cx, "https://github.com/octo/proofread/pull/20")
     })
@@ -5408,14 +5161,9 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
     });
 }
 
-// ---------------------------------------------------------------------------
-// Threads in the diff and in the Threads tab
-// ---------------------------------------------------------------------------
-
 mod threads_in_place {
     use super::*;
 
-    /// One thread on the library's second line with five comments.
     fn long_thread() -> Discussion {
         let comment =
             |id: u64, reply: Option<u64>, author: &'static str, body: &'static str| ReviewComment {
@@ -5526,8 +5274,6 @@ mod threads_in_place {
             window.try_find("proofread-thread/github/1001").is_some()
                 && window.try_find("proofread-file-name-filter").is_some()
         });
-        // Mark the library, the second and last file, Reviewed: it collapses to
-        // its header.
         press(cx, handle, "]");
         press(cx, handle, "r");
         settle_until(cx, handle, |window| {
@@ -5548,7 +5294,6 @@ mod threads_in_place {
                 label_of(window, "proofread-files-coverage").unwrap()
             })
             .unwrap();
-        // `t` goes to the thread: its file opens, and keeps its mark.
         press(cx, handle, "t");
         settle_until(cx, handle, |window| {
             window
@@ -5611,13 +5356,10 @@ mod threads_in_place {
         cx: &mut TestAppContext,
     ) {
         let (github, _environment, handle, _view) = reviewer_with_account(cx);
-        // A window wide enough for the list, the diff and the panel together.
         cx.simulate_window_resize(
             handle,
             gpui_kit::size(gpui_kit::px(1900.), gpui_kit::px(1000.)),
         );
-        // The Finish review panel is open beside the diff; its own send waits
-        // while a reply is open.
         click_by_id(cx, handle, "proofread-finish-review");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-finish").is_some()
@@ -5628,10 +5370,7 @@ mod threads_in_place {
             cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                 .unwrap();
         }
-        // The reply is written and confirmed under its thread; the keyboard is in
-        // what will be posted.
         confirmation_for(cx, handle, REPLY);
-        // A click on what will be posted keeps the keyboard in it.
         click_by_id(cx, handle, "proofread-reply-confirm-text");
         for _ in 0..3 {
             cx.run_until_parked();
@@ -5727,7 +5466,6 @@ mod threads_in_place {
             );
         })
         .unwrap();
-        // The Threads button opens the list over the diff.
         click_by_id(cx, handle, "proofread-narrow-threads");
         slide_in(cx, handle);
         settle_until(cx, handle, |window| {
@@ -5752,7 +5490,6 @@ mod threads_in_place {
             }
         })
         .unwrap();
-        // A thread with no place is replied to in the list, as in a wide window.
         click_by_id(cx, handle, "proofread-outdated-thread-reply/github/1004");
         type_text(cx, handle, REPLY);
         press(cx, handle, "ctrl-enter");
@@ -5833,8 +5570,6 @@ mod threads_in_place {
             writes[0].target,
             "/repos/octo/proofread/pulls/12/comments/1004/replies"
         );
-        // Choosing a thread that has a place closes the list over the diff and
-        // goes to it. The list is scrolled back up to its row first.
         for _ in 0..12 {
             let seen = cx
                 .update_window(handle, |_, window, _| {
@@ -5872,7 +5607,6 @@ mod threads_in_place {
             assert!(window.find("proofread-thread/github/1001").visible());
         })
         .unwrap();
-        // `t` steps to the next thread in the diff without the list.
         press(cx, handle, "t");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-list-column").is_none());
@@ -5896,8 +5630,6 @@ mod threads_in_place {
     }
 }
 
-/// What a pull request's header says, as a reviewer reads it, and what a commit
-/// of the repository shows after the pull request is left.
 mod by_eye {
     use super::*;
     use gpui_kit::test::TestEventExt as _;
@@ -5932,8 +5664,6 @@ mod by_eye {
                 label_of(window, "proofread-review-detail").as_deref(),
                 Some("#12 · pr-reader into main · at 9f8e7d6")
             );
-            // What the provider wrote for itself, and the whole ids, are not in
-            // the row.
             for gone in [
                 "proofread-review-id",
                 "proofread-review-context",
@@ -5949,8 +5679,6 @@ mod by_eye {
         })
         .unwrap();
 
-        // The title is the last thing to be cut: at the default window it is
-        // as wide as it is in a window with room to spare.
         cx.simulate_window_resize(
             handle,
             gpui_kit::size(gpui_kit::px(3000.), gpui_kit::px(1200.)),
@@ -5961,7 +5689,6 @@ mod by_eye {
             "the title is whole at the default window"
         );
 
-        // The facts left out are in the Commits view, whole.
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-list-more", cx);
             window.render_frame(cx);
@@ -5972,8 +5699,6 @@ mod by_eye {
                 label_of(window, "proofread-review-revision/head").as_deref(),
                 Some(format!("Head pr-reader · {HEAD_SHA}").as_str())
             );
-            // Both revisions of the comparison are named whole, as the row that
-            // said "main@… → …" named them.
             assert_eq!(
                 label_of(window, "proofread-review-revision/base").as_deref(),
                 Some(format!("Base main · {BASE_SHA}").as_str())
@@ -5985,7 +5710,6 @@ mod by_eye {
         })
         .unwrap();
 
-        // The Finish review panel names the pull request the same way.
         press(cx, handle, "s");
         cx.update_window(handle, |_, window, _| {
             let account = label_of(window, "proofread-finish-account").expect("the account line");
@@ -6046,7 +5770,6 @@ mod by_eye {
     }
 }
 
-/// The Review menu of a commit offers the pull request of its branch.
 mod commit_menu {
     use super::*;
 
@@ -6164,8 +5887,6 @@ mod commit_menu {
         let fixture = fixture();
         open_commit(cx, handle, &fixture);
 
-        // Open the menu once. It lists the local comparisons, and the pull
-        // request joins it without the menu being opened again.
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-review-menu", cx);
             window.render_frame(cx);
@@ -6198,7 +5919,6 @@ mod commit_menu {
         })
         .unwrap();
 
-        // Choosing it opens the pull request the way the waiting list does.
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-review-preset/pull", cx)
         })
@@ -6209,7 +5929,6 @@ mod commit_menu {
         });
     }
 
-    /// The bounds of the menu item `id`, when it is on screen.
     fn bounds_of(
         window: &gpui_kit::Window,
         id: &str,
@@ -6227,9 +5946,6 @@ mod commit_menu {
         .expect("open the Review menu");
     }
 
-    /// Open the menu on the topic commit and watch it while the forge's answer
-    /// comes in: the item above the pull request's slot and the one below it
-    /// stay where they were at every step, until `done`.
     fn watch_slot_fill(
         cx: &mut TestAppContext,
         handle: AnyWindowHandle,
@@ -6265,9 +5981,6 @@ mod commit_menu {
         });
     }
 
-    /// While the forge is asked, the pull request's slot says so; when the
-    /// answer is in, the pull request takes that slot and the items around it
-    /// stay where they were.
     #[gpui_kit::test]
     fn the_pull_request_fills_its_reserved_slot_without_moving_the_items_above(
         cx: &mut TestAppContext,
@@ -6290,8 +6003,6 @@ mod commit_menu {
         .unwrap();
     }
 
-    /// The line that says how the head differs is held while it is counted:
-    /// its answer does not push the item below it down.
     #[gpui_kit::test]
     fn the_pull_requests_second_line_is_held_while_it_is_counted(cx: &mut TestAppContext) {
         let fixture = fixture();
@@ -6309,8 +6020,6 @@ mod commit_menu {
         });
     }
 
-    /// A branch without a pull request keeps the slot, quiet, so the item
-    /// below does not move up when the answer is that there is none.
     #[gpui_kit::test]
     fn a_missing_pull_request_leaves_a_quiet_slot_in_place(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()]);
@@ -6323,8 +6032,6 @@ mod commit_menu {
         });
     }
 
-    /// The pull request replaces the whole-branch item when it is the same
-    /// diff: its head is the local tip.
     #[gpui_kit::test]
     fn a_pull_request_at_the_local_tip_replaces_the_whole_branch_item(cx: &mut TestAppContext) {
         let fixture = fixture();
@@ -6353,8 +6060,6 @@ mod commit_menu {
         .unwrap();
     }
 
-    /// Open the menu, optionally move the highlight one item down, and check
-    /// that it is where it was once the pull request has joined the menu.
     fn highlight_survives_the_fill(cx: &mut TestAppContext, moved: bool) {
         let github = GitHub::serving([on_topic()]);
         let environment = Environment::new(github.url());
@@ -6406,7 +6111,6 @@ mod commit_menu {
         highlight_survives_the_fill(cx, true);
     }
 
-    /// A pull request's title is the forge's text: a long one stays one row.
     #[gpui_kit::test]
     fn a_long_pull_request_title_stays_one_truncated_row(cx: &mut TestAppContext) {
         let long: &'static str = "word ".repeat(60).leak();
@@ -6442,7 +6146,6 @@ mod commit_menu {
         .unwrap();
     }
 
-    /// A pull request whose head is not the local tip says how they differ.
     #[gpui_kit::test]
     fn a_pull_request_behind_the_local_tip_says_local_is_ahead(cx: &mut TestAppContext) {
         let fixture = fixture();
@@ -6471,8 +6174,6 @@ mod commit_menu {
             window.render_frame(cx);
         })
         .expect("open the Review menu");
-        // The provider is asked, and its answer is in, before the menu is
-        // judged.
         settle_until(cx, handle, |window| {
             asked_for_pulls(github) && !visible_label(window, "Looking for a pull request…")
         });
@@ -6515,8 +6216,6 @@ mod commit_menu {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(pulls_asked(&github), 1, "asked once while the menu is open");
-        // Opening the menu again asks again: an account connected meanwhile
-        // would find the pull request.
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-review-menu", cx);
@@ -6526,12 +6225,6 @@ mod commit_menu {
         settle_until(cx, handle, |_| pulls_asked(&github) == 2);
     }
 
-    // ---------------------------------------------------------------------------
-    // The provider going away while a review is on screen.
-    // ---------------------------------------------------------------------------
-
-    /// Type the pull request's address and wait for its reader, with state on disk
-    /// so the review's draft outlives the window's own memory.
     fn open_the_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         cx.update_window(handle, |_, window, cx| {
             open_pull_request(window, cx, PR_URL)
@@ -6542,11 +6235,6 @@ mod commit_menu {
         });
     }
 
-    /// The review a provider supplied is the reader's only while the provider is
-    /// loaded: unloading it takes the draft, marks and threads of that review with
-    /// it, in the same turn. The words are not lost — they reach the draft on this
-    /// device first — and they are read again when the plugin and the review are
-    /// opened again.
     #[gpui_kit::test]
     fn unloading_the_provider_takes_the_reviews_inputs_with_it_and_keeps_its_draft(
         cx: &mut TestAppContext,
@@ -6556,8 +6244,6 @@ mod commit_menu {
         let (handle, _view) = open_persistent(cx, &environment);
         open_the_pull_request(cx, handle);
 
-        // A finding the reviewer wrote, and words still being typed at the same
-        // line: both belong to this pull request's draft.
         crate::support::plugins::write_line(cx, handle, "The reader's note");
         crate::support::plugins::press(cx, handle, "c");
         crate::support::plugins::type_text(cx, handle, "Words still being typed");
@@ -6573,7 +6259,6 @@ mod commit_menu {
         })
         .unwrap();
 
-        // The plugin is unloaded through the sheet, as the reviewer does.
         crate::support::plugins::disable_in_sheet(cx, handle, "dev.proofread.github");
         cx.update_window(handle, |_, window, _| {
             assert!(
@@ -6591,8 +6276,6 @@ mod commit_menu {
         })
         .unwrap();
 
-        // Both kinds of words are in the draft on this device: the finding, and the
-        // words that were only being typed.
         let drafts = std::fs::read_dir(environment.directory.path().join("state").join("drafts"))
             .expect("the drafts directory")
             .map(|entry| {

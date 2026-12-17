@@ -1,13 +1,3 @@
-//! UI integration tests: hand selected findings to an agent as Markdown.
-//!
-//! Every test drives the production Proofread window as a reviewer does, with
-//! the real bundled GitHub and Markdown handoff plugins, a controlled local
-//! endpoint in place of GitHub, and real temporary repositories for local
-//! review. What is asserted is what the reviewer sees and what actually leaves
-//! the application: the preview text, the clipboard, the saved file and the
-//! requests the endpoint received. Nothing here reaches github.com, the real
-//! clipboard or a real user directory.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -76,7 +66,6 @@ impl Environment {
         }
     }
 
-    /// Bundle a copy of the repository's plugins, changed by `change`.
     fn with_plugins(mut self, change: impl FnOnce(&Path)) -> Self {
         let bundled = self.directory.path().join("bundled");
         copy_directory(&bundled_plugins(), &bundled);
@@ -110,8 +99,6 @@ fn bundled_plugins() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
-/// Open the window with application state on disk, so a second window on the
-/// same environment is a restart.
 fn open(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -133,7 +120,6 @@ fn open(
     (handle, view)
 }
 
-/// Run queued work and frames until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -156,7 +142,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state");
 }
 
-/// Press `key`, let queued work run, and draw the window.
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -176,7 +161,6 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
         .expect("render");
 }
 
-/// Click the element `id` with the pointer.
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -195,7 +179,6 @@ fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Every label the window shows, for "nothing anywhere says ...".
 fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
     window
         .elements()
@@ -204,9 +187,6 @@ fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
         .collect()
 }
 
-/// Mark the file on show reviewed, as the palette's command does, and let the
-/// next file come up. Coverage is showing first, so the command is on offer and
-/// the panel has a total to report.
 fn mark_reviewed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     // The progress footer only appears after the first mark. Wait for a file
     // control instead, so the very first mark can be made.
@@ -219,7 +199,6 @@ fn mark_reviewed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("render");
 }
 
-/// The text in the handoff dialog's preview field, exactly.
 fn preview_of(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -229,7 +208,6 @@ fn preview_of(window: &gpui_kit::Window) -> String {
         .unwrap_or_default()
 }
 
-/// The row of the draft that holds `words`.
 fn row_with(window: &gpui_kit::Window, words: &str) -> String {
     support::finding_rows(window)
         .into_iter()
@@ -256,7 +234,6 @@ struct Reviewer {
     view: Entity<proofread::Proofread>,
 }
 
-/// A reviewer with a connected account who has opened the pull request.
 fn reviewer(cx: &mut TestAppContext, github: GitHub, environment: Option<Environment>) -> Reviewer {
     let environment = environment.unwrap_or_else(|| Environment::new(github.url()));
     let (handle, view) = open(cx, &environment);
@@ -285,15 +262,12 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Write a private finding on the first changed line of the file on show.
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
 
-/// Press Tab until the element `id` has the keyboard, as a reviewer reaches a
-/// control with no pointer.
 fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     for _ in 0..120 {
         window.render_frame(cx);
@@ -305,8 +279,6 @@ fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     panic!("{id} is not reachable with Tab");
 }
 
-/// Toggle a finding's tick in the handoff with the keyboard alone: Tab to its
-/// control in the panel, then Space.
 fn select_with_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     let control = format!("proofread-finish-handoff-tick/{id}");
     cx.update_window(handle, |_, window, cx| tab_to(window, cx, &control))
@@ -314,7 +286,6 @@ fn select_with_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &s
     press(cx, handle, "space");
 }
 
-/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
@@ -323,8 +294,6 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open Finish review on its Agent handoff side from the palette and wait for
-/// it.
 fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -332,9 +301,6 @@ fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Both ticks of a finding as Finish review shows them, `(GitHub, handoff)`: the
-/// panel is opened to look, and closed again. A side with no tick for the finding
-/// (no forge, or a finding GitHub cannot take) says `None`.
 fn ticks_of(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -366,7 +332,6 @@ fn ticks_of(
     (github, handoff)
 }
 
-/// Wait until the preview holds `part`.
 fn preview_holds(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &str) {
     settle_until(cx, handle, |window| preview_of(window).contains(part));
 }
@@ -380,7 +345,6 @@ fn clipboard(cx: &TestAppContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
 
-/// Let the pause after the last keystroke pass, so what was typed is prepared.
 fn after_the_pause(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(2));
@@ -389,8 +353,6 @@ fn after_the_pause(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("render");
 }
 
-/// Put the keyboard in the requested outcome with the pointer, as a reviewer
-/// does: the panel keeps the keyboard itself when it opens.
 fn focus_outcome(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     use gpui_kit::MouseButton;
     use gpui_kit::test::TestEventExt as _;
@@ -406,7 +368,6 @@ fn focus_outcome(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Write the requested outcome and wait until the document says it.
 fn write_outcome(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| focus_outcome(window, cx))
         .unwrap();
@@ -414,7 +375,6 @@ fn write_outcome(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) 
     after_the_pause(cx, handle);
 }
 
-/// What the last copy or save said.
 fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
     cx.update_window(handle, |_, window, _| {
         label_of(window, "proofread-finish-handoff-note")
@@ -422,14 +382,12 @@ fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
     .unwrap()
 }
 
-/// Whether the panel's tick for `id` is set on the handoff side.
 fn handoff_tick(window: &gpui_kit::Window, id: &str) -> Option<bool> {
     window
         .find(format!("proofread-finish-handoff-tick/{id}"))
         .checked()
 }
 
-/// Whether the panel's tick for `id` is set on the GitHub side.
 fn github_tick(window: &gpui_kit::Window, id: &str) -> Option<bool> {
     window.find(format!("proofread-finish-tick/{id}")).checked()
 }
@@ -453,8 +411,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     press(cx, handle, "[");
     write_line(cx, handle, SECOND);
 
-    // In the panel, the first is ticked for GitHub only and the second for the
-    // handoff only. Each side keeps its own ticks.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -485,7 +441,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     })
     .unwrap();
 
-    // A summary written for GitHub, which the handoff must never carry.
     cx.update_window(handle, |_, window, cx| {
         support::focus_finish_summary(window, cx)
     })
@@ -528,8 +483,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         );
     }
 
-    // Copy puts exactly the previewed text on the clipboard, and says only
-    // what happened.
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(
         note_of(cx, handle).as_deref(),
@@ -542,8 +495,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         github.writes()
     );
 
-    // The private originals and both selections are as they were, and no
-    // marker claims delivery.
     press(cx, handle, "escape");
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -564,7 +515,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         "the copied finding is handed off, so the next handoff starts without it"
     );
 
-    // Submitting the first to GitHub does not carry the second.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -584,8 +534,6 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     assert!(!body.contains(SECOND), "{body}");
 }
 
-/// A reviewer who wrote FIRST and SECOND, left FIRST out of the handoff, and
-/// has the panel open on the handoff's preview.
 fn second_in_the_panel(cx: &mut TestAppContext, reviewer: &Reviewer) {
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
@@ -596,7 +544,6 @@ fn second_in_the_panel(cx: &mut TestAppContext, reviewer: &Reviewer) {
     preview_holds(cx, handle, SECOND);
 }
 
-/// Answer the save prompt with `path`.
 fn choose_save_path(cx: &mut TestAppContext, handle: AnyWindowHandle, path: PathBuf) {
     cx.run_until_parked();
     cx.simulate_new_path_selection(move |_| Some(path));
@@ -618,7 +565,6 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     let shown = preview(cx, handle);
     let before = reviewer.github.received().len();
 
-    // Copy is the panel's primary here and Save sits beside it.
     cx.update_window(handle, |_, window, _| {
         let copy = window.find("proofread-finish-handoff-copy");
         let save = window.find("proofread-finish-handoff-save");
@@ -642,8 +588,6 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
         Some("Copied to the clipboard.")
     );
 
-    // Save asks the platform where, proposes nothing it was not asked, and
-    // writes exactly the previewed text.
     let target = reviewer.environment.directory.path().join("task.md");
     click(cx, handle, "proofread-finish-handoff-save");
     choose_save_path(cx, handle, target.clone());
@@ -662,8 +606,6 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     );
     assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
 
-    // Copying again is allowed: nothing was used up, nothing delivered, and the
-    // ticks and the outcome are where they were.
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(preview(cx, handle), shown, "the preview did not change");
     cx.update_window(handle, |_, window, _| {
@@ -683,7 +625,6 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
         "exporting contacts nothing"
     );
 
-    // Nothing says it was sent: no marker, no publication record.
     press(cx, handle, "escape");
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -781,7 +722,6 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
     second_in_the_panel(cx, &reviewer);
     let shown = preview(cx, handle);
 
-    // The reviewer closes the save prompt.
     click(cx, handle, "proofread-finish-handoff-save");
     cx.run_until_parked();
     cx.simulate_new_path_selection(|_| None);
@@ -793,7 +733,6 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
         Some("Save cancelled. Nothing was written.")
     );
 
-    // A destination that cannot be written.
     let missing = reviewer
         .environment
         .directory
@@ -810,7 +749,6 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
     assert!(note.ends_with("Nothing was written."), "{note}");
     assert!(!missing.exists());
 
-    // A failed save leaves everything as it was, and the reviewer may try again.
     assert_eq!(preview(cx, handle), shown);
     let target = reviewer.environment.directory.path().join("again.md");
     click(cx, handle, "proofread-finish-handoff-save");
@@ -837,7 +775,6 @@ fn nothing_ticked_means_nothing_to_copy_or_save_and_the_panel_says_why(cx: &mut 
     write_line(cx, handle, FIRST);
     begin_handoff(cx, handle);
     preview_holds(cx, handle, FIRST);
-    // An empty outcome is allowed: the document says so.
     assert!(
         preview(cx, handle).contains("No outcome was requested"),
         "{}",
@@ -868,7 +805,6 @@ fn nothing_ticked_means_nothing_to_copy_or_save_and_the_panel_says_why(cx: &mut 
     assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
     assert_eq!(note_of(cx, handle), None, "a disabled button says nothing");
 
-    // Ticking it again prepares the text again.
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
     preview_holds(cx, handle, FIRST);
 }
@@ -954,7 +890,6 @@ fn a_finding_already_sent_to_github_can_be_ticked_for_the_handoff(cx: &mut TestA
     assert!(clipboard(cx).is_some_and(|text| text.contains(FIRST)));
 }
 
-/// A reviewer whose bundled plugins were changed, with FIRST in the handoff.
 fn with_changed_formatter(cx: &mut TestAppContext, change: impl FnOnce(&Path)) -> Reviewer {
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url()).with_plugins(change);
@@ -1045,7 +980,6 @@ fn a_formatter_that_is_turned_off_takes_its_format_away_without_touching_the_dra
         assert!(selected.starts_with("1 finding selected"), "{selected}");
     })
     .unwrap();
-    // The GitHub provider, which is another package, is still there.
     cx.update(|cx| {
         let host = reviewer.view.read(cx).extensions().read(cx);
         assert!(host.forge_account_connected("github"));
@@ -1205,7 +1139,6 @@ fn scopes_pull_request() -> PullRequest {
     pull
 }
 
-/// Write with the command bound to `key`.
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
         cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
@@ -1218,8 +1151,6 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
     press(cx, handle, "ctrl-enter");
 }
 
-/// Write a finding on the original side of `line` of the file on show, from
-/// the diff's own add control, which sits left of the modified one.
 fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usize, words: &str) {
     cx.update_window(handle, |_, window, cx| {
         // A line of the original side has its own control only side by side,
@@ -1276,8 +1207,6 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
     preview_holds(cx, handle, "About the rename.");
     let text = preview(cx, handle);
 
-    // The structure is the document's own: exactly these headings, at the
-    // start of a line, whatever the findings say.
     let headings: Vec<&str> = text.lines().filter(|line| line.starts_with('#')).collect();
     assert_eq!(
         headings,
@@ -1295,7 +1224,6 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         ],
         "{text}"
     );
-    // Every line of what the reviewer wrote is quoted, unaltered.
     for line in COMPARISON_WORDS.lines() {
         assert!(
             text.lines().any(|held| held == format!("> {line}")),
@@ -1306,14 +1234,11 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         text.contains("> About the fences.\n>\n> ```\n> not closed"),
         "{text}"
     );
-    // The rename names its old path, and the unequal fences survive: the
-    // snippet's fence is longer than the four backticks it holds.
     assert!(text.contains("it was `old_name.txt` before"), "{text}");
     assert!(
         text.contains("\n`````text\n> 1 | ````\n  2 | let x = `y`;\n  3 | ```\n`````\n"),
         "{text}"
     );
-    // Both sides of a changed line are quoted from their own side.
     assert!(text.contains("> 2 | fn two() -> u8 { 2 }"), "{text}");
     assert!(text.contains("> 2 | fn two() {}"), "{text}");
     assert!(
@@ -1324,17 +1249,12 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         text.contains("the modified side (the head of the comparison)"),
         "{text}"
     );
-    // No outcome was asked for, and the document says so.
     assert!(
         text.contains("No outcome was requested: these are observations"),
         "{text}"
     );
     assert!(!text.contains('\r'));
 }
-
-// ---------------------------------------------------------------------------
-// A local branch review: no forge, no token
-// ---------------------------------------------------------------------------
 
 /// ```text
 /// root --- main (checked out; adds target-only.txt)
@@ -1428,7 +1348,6 @@ fn local_repository() -> Local {
     }
 }
 
-/// Refs, index and every working file, byte for byte.
 fn repository_state(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
         for entry in std::fs::read_dir(directory).unwrap() {
@@ -1511,7 +1430,6 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
         (None, Some(true)),
         "only the handoff has a tick here"
     );
-    // The panel's own tick leaves it out.
     begin_handoff(cx, handle);
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
     cx.update_window(handle, |_, window, _| {
@@ -1613,11 +1531,6 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     assert!(text.contains("Second note.") && !text.contains("First note."));
 }
 
-// ---------------------------------------------------------------------------
-// The pull request moves
-// ---------------------------------------------------------------------------
-
-/// The pull request after a push that rewrote the line that was read.
 fn rewritten_pull_request() -> PullRequest {
     let mut pull = pull_request();
     pull.head_sha = NEWER_HEAD_SHA;
@@ -1625,7 +1538,6 @@ fn rewritten_pull_request() -> PullRequest {
     pull
 }
 
-/// The window's slow clock, run long enough that a pull request is looked at.
 fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..12 {
         cx.executor()
@@ -1652,8 +1564,6 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
 
-    // Someone pushes: the review is behind, and the handoff says so without
-    // changing what it describes.
     github.advance(rewritten_pull_request());
     look_again(cx, handle);
     settle_until(cx, handle, |window| {
@@ -1676,7 +1586,6 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     .unwrap();
     press(cx, handle, "escape");
 
-    // The reviewer updates; the line was not found in the new revisions.
     press(cx, handle, "ctrl-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
@@ -1732,8 +1641,6 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     ] {
         assert!(text.contains(wanted), "{wanted:?} in:\n{text}");
     }
-    // One thing is said about the place: it is where it was written, on the
-    // earlier revisions, not a line of the revisions described above.
     assert!(
         text.contains(
             "### 1. Line 2 of `src/lib.rs`, modified side, as written on earlier revisions"
@@ -1751,11 +1658,6 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Keyboard and layout
-// ---------------------------------------------------------------------------
-
-/// Press Tab until the text field named `label` has the keyboard.
 fn tab_to_field(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
     for _ in 0..120 {
         window.render_frame(cx);
@@ -1777,14 +1679,12 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
-    // The palette opens the panel on the handoff side.
     press(cx, handle, "ctrl-k");
     type_text(cx, handle, "Agent handoff");
     press(cx, handle, "enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
-    // Leave the finding out with Tab and Space, and put it back with Space again.
     select_with_keyboard(cx, handle, "finding-1");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(handoff_tick(window, "finding-1"), Some(false));
@@ -1803,7 +1703,6 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Tab reaches the outcome and then the buttons, with no pointer.
     cx.update_window(handle, |_, window, cx| {
         tab_to_field(window, cx, "Requested outcome of the handoff")
     })
@@ -1878,10 +1777,6 @@ fn the_panel_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_ins
     }
 }
 
-// ---------------------------------------------------------------------------
-// Where the handoff is the only destination
-// ---------------------------------------------------------------------------
-
 #[gpui_kit::test]
 fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_github_is_off(
     cx: &mut TestAppContext,
@@ -1911,7 +1806,6 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
     })
     .unwrap();
     preview_holds(cx, handle, "The local finding.");
-    // The disabled side cannot be chosen by a click either.
     click(cx, handle, "proofread-finish-destination/github");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish-send").is_none());
@@ -1920,18 +1814,12 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
     .unwrap();
     press(cx, handle, "escape");
 
-    // The palette's Finish review… is available here too, and the history,
-    // which is GitHub's, is not.
     support::run_command_via(cx, handle, "Finish review");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
 }
 
-/// The Finish review panel of a local review with nothing to hand off: how far
-/// the review got and the way out. It never asks for a finding to tick, it does
-/// not offer a handoff that cannot exist, and it calls the review finished only
-/// when every file is reviewed.
 #[gpui_kit::test]
 fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_way_out(
     cx: &mut TestAppContext,
@@ -1940,8 +1828,6 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
     let state = tempfile::tempdir().unwrap();
     let handle = open_local_review(cx, state.path(), &local);
 
-    // Nothing written and nothing reviewed: no destination to choose, nothing
-    // to copy, and no claim that the review is finished.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-nothing-to-hand-off")
@@ -1992,8 +1878,6 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
     })
     .unwrap();
 
-    // One of the two files reviewed: still not finished, and it says what is
-    // left rather than claiming completion.
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_none()
@@ -2019,8 +1903,6 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
     })
     .unwrap();
 
-    // Every file reviewed: the panel says the review is finished, and Done
-    // leaves the review where it is.
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_none()
@@ -2058,8 +1940,6 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
     .unwrap();
 }
 
-/// A finished local review leaves for the repository it was opened from, from
-/// the same receipt.
 #[gpui_kit::test]
 fn a_finished_local_review_returns_to_the_repository_from_the_receipt(cx: &mut TestAppContext) {
     let local = local_repository();
@@ -2080,17 +1960,12 @@ fn a_finished_local_review_returns_to_the_repository_from_the_receipt(cx: &mut T
     });
 }
 
-/// A review whose files are all reviewed but whose draft holds words that are
-/// not a finding is not finished: Esc keeps them for later, and the receipt says
-/// so instead of calling the review done.
 #[gpui_kit::test]
 fn all_files_reviewed_with_a_paused_finding_is_not_called_finished(cx: &mut TestAppContext) {
     let local = local_repository();
     let state = tempfile::tempdir().unwrap();
     let handle = open_local_review(cx, state.path(), &local);
 
-    // A finding written and paused with Esc: the words are kept, and are not a
-    // finding in the draft.
     press(cx, handle, "c");
     type_text(cx, handle, "Half a thought");
     press(cx, handle, "escape");
@@ -2126,8 +2001,6 @@ fn all_files_reviewed_with_a_paused_finding_is_not_called_finished(cx: &mut Test
     .unwrap();
 }
 
-/// With coverage off nothing says how much of the review is read, so the panel
-/// says nothing of it and never speaks of files no one marked.
 #[gpui_kit::test]
 fn a_local_review_with_no_findings_and_coverage_off_claims_no_completion(cx: &mut TestAppContext) {
     let local = local_repository();
@@ -2160,8 +2033,6 @@ fn a_local_review_with_no_findings_and_coverage_off_claims_no_completion(cx: &mu
     .unwrap();
 }
 
-/// Open the window as a restart does, straight into the branch review of
-/// `local` (main and topic), with the repository's sidebar beside it.
 fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> AnyWindowHandle {
     let git_dir = std::fs::canonicalize(local.dir.path().join(".git")).unwrap();
     let worktree = std::fs::canonicalize(local.dir.path()).unwrap();
@@ -2202,15 +2073,9 @@ fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) ->
     handle
 }
 
-/// The long finding the narrow panel has to wrap.
 const NARROW_FINDING: &str =
     "NARROW: this sentence is long enough to wrap in the panel's own width, and it still goes on.";
 
-/// A branch review reopened at start keeps the repository's sidebar beside
-/// the list and the diff, so the panel has the least room there. Opened with
-/// `s`, as a reviewer does, it stays inside the window and its text wraps to
-/// the panel's width: the close button and the last button of the foot are
-/// reachable.
 #[gpui_kit::test]
 fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_its_text(
     cx: &mut TestAppContext,
@@ -2285,7 +2150,6 @@ fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_i
                     "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
                 );
             }
-            // Long text wraps to the panel's width instead of widening it.
             for (what, id) in [
                 (
                     "the reason GitHub is off",
@@ -2330,8 +2194,6 @@ fn a_local_handoff_names_a_remote_added_after_the_repository_opened(cx: &mut Tes
     );
 }
 
-/// Copying a handoff hands its findings off: the next one starts with only what
-/// was written since ticked, and a finding can be ticked again on purpose.
 #[gpui_kit::test]
 fn what_was_handed_off_starts_unticked_in_the_next_handoff(cx: &mut TestAppContext) {
     let local = local_repository();
@@ -2360,7 +2222,6 @@ fn what_was_handed_off_starts_unticked_in_the_next_handoff(cx: &mut TestAppConte
     preview_holds(cx, handle, "The second finding.");
     assert!(!preview(cx, handle).contains("The first finding."));
 
-    // Ticking the handed-off one hands it off again.
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
     preview_holds(cx, handle, "The first finding.");
     cx.update_window(handle, |_, window, _| {

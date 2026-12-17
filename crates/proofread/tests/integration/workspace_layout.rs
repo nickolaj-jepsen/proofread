@@ -1,29 +1,22 @@
-//! UI integration tests: the production review workspace is a real resizable
-//! split with comfortable proportions, usable minima, and pane-owned geometry.
-
 use gpui_kit::component::Theme;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, TestAppContext, Window, point, px, size};
 
 use crate::support;
 
-/// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
     let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
-/// The resolved width of a pane, by its production element id.
 fn pane_width(window: &Window, pane_id: &'static str) -> Pixels {
     window.find(pane_id).bounds().size.width
 }
 
-/// The divider between two regions: `0` is the sidebar's, `1` the list column's.
 const SIDEBAR_DIVIDER: usize = 0;
 const LIST_DIVIDER: usize = 1;
 
-/// Whether a region is drawn with room, not merely present.
 fn region_shown(window: &mut Window, id: &'static str) -> bool {
     window
         .try_find(id)
@@ -72,7 +65,6 @@ fn dragging_the_list_columns_divider_resizes_it_and_the_main_area(cx: &mut TestA
             "the split keeps filling the same width: {total_after} vs {total_before}"
         );
 
-        // The divider's position is retained by rendering, not recomputed.
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
@@ -82,7 +74,6 @@ fn dragging_the_list_columns_divider_resizes_it_and_the_main_area(cx: &mut TestA
         );
         assert_eq!(pane_width(window, "proofread-main-area"), main_after);
 
-        // Dragging back hands the width to the main area again.
         let divider = window.find(("resizable-handle", LIST_DIVIDER));
         let start = divider.bounds().center();
         window.drag(start, point(start.x - px(80.), start.y), cx);
@@ -129,8 +120,6 @@ fn dragging_the_sidebars_divider_trades_width_with_the_list_column(cx: &mut Test
     .expect("render the Proofread window");
 }
 
-/// Bring back the sidebar a narrow repository view collapses, as a reviewer
-/// does with Ctrl+B, so that all three regions are measured side by side.
 fn show_sidebar(window: &mut Window, cx: &mut gpui_kit::App) {
     if !region_shown(window, "proofread-sidebar") {
         window.press("ctrl-b", cx);
@@ -138,9 +127,6 @@ fn show_sidebar(window: &mut Window, cx: &mut gpui_kit::App) {
     }
 }
 
-/// The production window minimum keeps every region useful: no header is
-/// clipped, the regions sit side by side without overlapping, each respects its
-/// declared minimum, and nothing asks the window as a whole to scroll.
 fn assert_workspace_usable(window: &Window) {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
@@ -229,8 +215,6 @@ fn minimum_window_size_keeps_every_region_usable_when_zoomed(cx: &mut TestAppCon
     })
     .expect("render the minimum-size Proofread window");
 
-    // The theme's base font is the application's zoom axis: every rem-based
-    // size, pane minimum, and the window minimum follow it together.
     cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(20.)));
     let zoomed_minimum = cx.update(|cx| proofread::min_window_size(cx));
     assert!(
@@ -260,9 +244,6 @@ fn the_window_follows_light_and_dark_and_keeps_its_zoom_across_a_change(cx: &mut
         "the headless system shows the light appearance, and the window follows it"
     );
 
-    // The window follows the system through the Kit's theme mode, so a change
-    // while running is a mode change. Zoom the interface first: the change must
-    // neither reset the zoom nor leave the workspace unusable.
     cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(20.)));
     for dark in [true, false, true] {
         cx.update(|cx| {
@@ -297,8 +278,6 @@ fn keyboard_focus_belongs_to_a_region_and_moves_between_them(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // The workspace opens with an explicit keyboard owner: the list column,
-        // which is where reviewing starts.
         assert_eq!(
             window.find("proofread-list-column").focused(),
             Some(true),
@@ -307,8 +286,6 @@ fn keyboard_focus_belongs_to_a_region_and_moves_between_them(cx: &mut TestAppCon
         assert_eq!(window.find("proofread-sidebar").focused(), Some(false));
         assert_eq!(window.find("proofread-main-area").focused(), Some(false));
 
-        // Every region is a tab stop, in reading order: sidebar, list column,
-        // main area. The keyboard reaches each without a pointer.
         window.press("shift-tab", cx);
         assert_eq!(
             window.find("proofread-sidebar").focused(),
@@ -332,7 +309,6 @@ fn keyboard_focus_belongs_to_a_region_and_moves_between_them(cx: &mut TestAppCon
             "shift-tab returns focus to the list column"
         );
 
-        // Pointer focus is explicit too.
         window.click("proofread-main-area", cx);
         assert_eq!(
             window.find("proofread-main-area").focused(),
@@ -492,7 +468,6 @@ fn topic_repository() -> TopicRepository {
     TopicRepository { dir }
 }
 
-/// Run queued work until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -515,7 +490,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s");
 }
 
-/// Open the repository at `size` and wait for its history.
 fn open_topic_repository(
     cx: &mut TestAppContext,
     fixture: &TopicRepository,
@@ -538,7 +512,6 @@ fn open_topic_repository(
     handle
 }
 
-/// Start the review of `topic` into `main` through the title bar's picker.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -565,8 +538,6 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Every control that says how the diff is read is one row inside `holder`:
-/// none is pushed to a second line and none is cut off at its end.
 fn assert_controls_on_one_row(window: &Window, holder: &'static str, ids: &[&str], context: &str) {
     let holder = window.find(holder).bounds();
     let row = window.find(ids[0].to_owned()).bounds().center().y;
@@ -583,7 +554,6 @@ fn assert_controls_on_one_row(window: &Window, holder: &'static str, ids: &[&str
     }
 }
 
-/// The controls of a review beside its list, in the review header.
 const IN_THE_HEADER: [&str; 4] = [
     "proofread-branch-comparison",
     "proofread-file-indicator",
@@ -633,8 +603,6 @@ fn the_reading_controls_keep_to_one_row_in_a_commit_and_in_a_review(cx: &mut Tes
     }
 }
 
-/// In a review beside its list nothing stands between the header and the first
-/// file: no bar, no line of ids, no line of hints.
 #[gpui_kit::test]
 fn the_diff_of_a_review_starts_right_under_its_header(cx: &mut TestAppContext) {
     let fixture = topic_repository();
@@ -654,7 +622,6 @@ fn the_diff_of_a_review_starts_right_under_its_header(cx: &mut TestAppContext) {
     .expect("render the branch review");
 }
 
-/// Resizing changes where the choices live, not which ones the reviewer made.
 #[gpui_kit::test]
 fn how_the_diff_is_read_survives_a_window_too_narrow_for_the_list(cx: &mut TestAppContext) {
     let fixture = topic_repository();

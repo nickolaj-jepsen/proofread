@@ -1,10 +1,3 @@
-//! `proofread`'s integration tests: one Cargo target with a module per area.
-//!
-//! Each file directly under `tests/` would be its own binary, and linking a
-//! GPUI test binary costs far more than compiling a test file, so new areas
-//! belong here as modules. Run one area with
-//! `cargo test --locked -p proofread --test integration <module>::`.
-
 mod branch_review;
 mod checkout;
 mod coverage;

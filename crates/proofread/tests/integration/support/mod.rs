@@ -1,4 +1,3 @@
-//! Native observations and physical input helpers shared by the integration tests.
 pub mod painted;
 pub mod plugins;
 
@@ -10,27 +9,15 @@ use gpui_kit::{
 };
 use proofread::{ExtensionSources, Proofread, StateStore};
 
-/// Which of `proofread`'s entry points a test opens the production window
-/// through.
 #[allow(dead_code)]
 pub enum Entry {
-    /// `proofread::open`: plugins from the environment, no workspace state.
     Default,
-    /// `proofread::open_with`: these extension sources, no workspace state.
     Sources(ExtensionSources),
-    /// `proofread::open_with_state`: these sources and this workspace state.
     State(ExtensionSources, Option<StateStore>),
-    /// `proofread::open_without_state_directory`: a host that names no state
-    /// directory.
     NoStateDirectory(ExtensionSources),
-    /// `proofread::open_with_repository`: these sources and this state, with
-    /// this repository named on the command line.
     Repository(ExtensionSources, Option<StateStore>, std::path::PathBuf),
 }
 
-/// Open the production window through `entry`, as the application does, and
-/// settle until it is open: the window opens on a later turn of the loop, so
-/// the queued work runs before the handle and the view are returned.
 pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Entity<Proofread>) {
     let opening = cx.update(|cx| match entry {
         Entry::Default => proofread::open(cx),
@@ -44,7 +31,6 @@ pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Enti
     settle_opening(cx, opening)
 }
 
-/// Settle until a window `opening` started is open, and return it.
 pub fn settle_opening(
     cx: &mut TestAppContext,
     opening: proofread::Opening,
@@ -60,9 +46,8 @@ pub fn settle_opening(
     }
 }
 
-/// An element's accessible name: its label or, for a `Label` node without
-/// one, its value. The Kit names a diff's source line by its value, so a
-/// line's text is its name as a control's label is.
+/// The Kit names a diff's source line by its value, so a line's text is its
+/// name as a control's label is.
 pub fn name(element: &ElementSnapshot) -> Option<&str> {
     element.label().or_else(|| {
         (element.role() == Some(Role::Label))
@@ -71,10 +56,6 @@ pub fn name(element: &ElementSnapshot) -> Option<&str> {
     })
 }
 
-/// Every element whose accessible name is exactly `name`, drawn or not, in the
-/// order of `elements`: a control by its label, a diff line by its text.
-/// Whether an element, by its id path, is in the copy of a file's header the
-/// diff pins over the top of the viewport, rather than in the scroll.
 pub fn in_pinned_header(path: &[gpui_kit::ElementId]) -> bool {
     path.iter().any(|id| {
         matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name == "diff-pinned-header")
@@ -89,13 +70,9 @@ pub fn find_all_by_name(window: &Window, name: &str) -> Vec<ElementSnapshot> {
         .collect()
 }
 
-/// Run a command from the palette as a reviewer does: open the palette with the
-/// Commands control, type a few words of the command's name, press Enter. The
-/// command runs in the keypress.
-///
 /// The control, not Ctrl+K: a test that has just closed a dialog or removed the
 /// control that held the keyboard has nothing focused yet, where a reviewer's
-/// keypress comes a moment later. Ctrl+K has tests of its own.
+/// keypress comes a moment later.
 #[allow(dead_code)]
 pub fn run_command(window: &mut Window, cx: &mut App, name: &str) {
     window.click("proofread-commands", cx);
@@ -105,8 +82,6 @@ pub fn run_command(window: &mut Window, cx: &mut App, name: &str) {
     window.press("enter", cx);
 }
 
-/// Start choosing the two branches of a review, as a reviewer does: the title
-/// bar's review picker, and its "Compare any two branches…" row.
 #[allow(dead_code)]
 pub fn start_comparison(window: &mut Window, cx: &mut App) {
     window.click("proofread-review-switch", cx);
@@ -114,17 +89,12 @@ pub fn start_comparison(window: &mut Window, cx: &mut App) {
     window.click("proofread-review-start/branches", cx);
 }
 
-/// Whether a repository is open and a comparison can be started: the title bar
-/// names the repository, or a resumed review is on screen.
 #[allow(dead_code)]
 pub fn can_compare(window: &Window) -> bool {
     window.try_find("proofread-titlebar-repository").is_some()
         || window.try_find("proofread-branch-title").is_some()
 }
 
-/// The accessible name of the palette's row `id` once `query` is typed, or
-/// `None` when the palette does not list it. The palette is opened and closed
-/// again, so what was focused is focused after.
 #[allow(dead_code)]
 pub fn command_label(window: &mut Window, cx: &mut App, query: &str, id: &str) -> Option<String> {
     window.click("proofread-commands", cx);
@@ -144,15 +114,12 @@ pub fn command_label(window: &mut Window, cx: &mut App, query: &str, id: &str) -
     label
 }
 
-/// [`run_command`] in a window update of its own, for a test that holds the
-/// handle and not the window.
 #[allow(dead_code)]
 pub fn run_command_via(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     cx.update_window(handle, |_, window, cx| run_command(window, cx, name))
         .expect("run a command from the palette");
 }
 
-/// The id of the Review menu's row the menu highlights, when one is.
 #[allow(dead_code)]
 pub fn highlighted_menu_row(window: &Window) -> Option<String> {
     let elements = window.elements();
@@ -186,14 +153,6 @@ pub fn assert_highlighted(window: &Window, destination: &str) {
     );
 }
 
-/// The review picker's rows of reviews started on this device, in the order
-/// they are drawn: each row's identity as the picker names it, and the row's
-/// accessible name.
-///
-/// A test reads a row off the screen rather than spelling out how the picker
-/// makes an identity, so the identity can name the whole review — the
-/// repository it was read in as well as its branches — without every test
-/// following it.
 pub fn review_rows(window: &Window) -> Vec<(String, String)> {
     let mut rows: Vec<_> = window
         .find_all_by_role(Role::Button)
@@ -210,8 +169,6 @@ pub fn review_rows(window: &Window) -> Vec<(String, String)> {
     rows.into_iter().map(|(_, id, label)| (id, label)).collect()
 }
 
-/// The identity the review picker draws the one row whose accessible name
-/// starts with `words` under; `None` when it lists no such row.
 pub fn review_row(window: &Window, words: &str) -> Option<String> {
     let mut named = review_rows(window)
         .into_iter()
@@ -224,8 +181,6 @@ pub fn review_row(window: &Window, words: &str) -> Option<String> {
     row
 }
 
-/// Choose the review picker's row whose accessible name starts with `words`,
-/// as a reviewer does.
 pub fn click_review_row(window: &mut Window, cx: &mut App, words: &str) {
     let row =
         review_row(window, words).unwrap_or_else(|| panic!("the review picker lists {words:?}"));
@@ -250,8 +205,6 @@ pub fn click_picker_input(window: &mut Window, cx: &mut App) {
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Whether the sidebar's worktree row of that name is the selected one: the
-/// checkout the window is showing.
 #[allow(dead_code)]
 pub fn worktree_is_current(window: &Window, name: &str) -> bool {
     window
@@ -259,8 +212,6 @@ pub fn worktree_is_current(window: &Window, name: &str) -> bool {
         .is_some_and(|row| row.selected() == Some(true))
 }
 
-/// Whether the sidebar marks that full reference name (`refs/heads/topic`,
-/// `refs/remotes/origin/topic`) as the history being shown.
 #[allow(dead_code)]
 pub fn is_inspecting(window: &Window, full_name: &str) -> bool {
     window
@@ -268,10 +219,6 @@ pub fn is_inspecting(window: &Window, full_name: &str) -> bool {
         .is_some_and(|row| row.selected() == Some(true))
 }
 
-/// Whether the sidebar marks no reference: nothing has been revealed from it and
-/// no reference is inspected. The worktree row of this window is always marked,
-/// and is the only row exempt. False when the sidebar's rows are not rendered,
-/// so the answer never rests on an absent sidebar.
 #[allow(dead_code)]
 pub fn no_ref_marked(window: &Window) -> bool {
     let in_sidebar = |row: &ElementSnapshot, prefix: &str| {
@@ -298,8 +245,6 @@ pub fn finding_menu(window: &mut Window, cx: &mut App, index: usize) {
     window.render_frame(cx);
 }
 
-/// Bring back the sidebar that a repository view narrower than about 1100 px
-/// collapses, as a reviewer does with Ctrl+B.
 #[allow(dead_code)]
 pub fn show_sidebar(window: &mut Window, cx: &mut App) {
     let shown = window
@@ -311,7 +256,6 @@ pub fn show_sidebar(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The words of a View menu choice, by the name a test gives it.
 #[allow(dead_code)]
 fn choice_words(choice_id: &str) -> &'static str {
     match choice_id {
@@ -323,8 +267,8 @@ fn choice_words(choice_id: &str) -> &'static str {
     }
 }
 
-/// Choose how the diff is read as a reviewer does, in the View menu. The menu
-/// closes when the update that chose is over: park before the next key or click.
+/// The menu closes when the update that chose is over: park before the next key
+/// or click.
 #[allow(dead_code)]
 pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
     let words = choice_words(choice_id);
@@ -356,9 +300,6 @@ pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
     window.render_frame(cx);
 }
 
-/// The header of the file the reading position is at, by the status that says
-/// which of its changes is the current one: its id and its words. A file with
-/// no changed lines has none.
 fn current_change(window: &Window) -> Option<(String, String)> {
     window.elements().into_iter().find_map(|element| {
         let path = match element.path().last()? {
@@ -370,16 +311,11 @@ fn current_change(window: &Window) -> Option<(String, String)> {
     })
 }
 
-/// Which change of its file the reviewer is on ("Change 2 of 3"), as the header
-/// of the file being read says it.
 #[allow(dead_code)]
 pub fn change_indicator(window: &Window) -> Option<String> {
     current_change(window).map(|(_, words)| words)
 }
 
-/// The file the reading position is at and everything its header says of the
-/// change: its path (or both of a rename), the kind of change, what a change
-/// with no text means and why there is none.
 #[allow(dead_code)]
 pub fn file_header_says(window: &Window, path: &str) -> String {
     [
@@ -398,8 +334,6 @@ pub fn file_header_says(window: &Window, path: &str) -> String {
     .join(" | ")
 }
 
-/// The path of the file being read: the one whose header is drawn in the diff
-/// and says it is current, or the one the notice of a file with no text names.
 #[allow(dead_code)]
 pub fn read_path(window: &Window) -> Option<String> {
     window
@@ -408,8 +342,6 @@ pub fn read_path(window: &Window) -> Option<String> {
         .or_else(|| current_change(window).map(|(path, _)| path))
 }
 
-/// Go to the next change with the pointer: the control in the header of the
-/// file being read.
 #[allow(dead_code)]
 pub fn click_next_change(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
@@ -430,21 +362,16 @@ pub fn click_next_change(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
 }
 
-/// Read one file at a time, as a reviewer does: the "Single file" choice of
-/// the View menu.
 #[allow(dead_code)]
 pub fn read_single_file(window: &mut Window, cx: &mut App) {
     choose_reading(window, cx, "proofread-files-view-single");
 }
 
-/// Read every file in one scroll: the "Continuous" choice of the View menu.
 #[allow(dead_code)]
 pub fn read_continuously(window: &mut Window, cx: &mut App) {
     choose_reading(window, cx, "proofread-files-view-continuous");
 }
 
-/// Whether `choice_id` is what the View menu has chosen: the menu's name says
-/// it.
 #[allow(dead_code)]
 pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
     let words = choice_words(choice_id);
@@ -454,9 +381,6 @@ pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
         .is_some_and(|label| label.split(" · ").skip(1).any(|part| part == words))
 }
 
-/// Put the keyboard in the Finish review panel's summary field, as a reviewer
-/// does: click it. The panel keeps the keyboard itself when it opens, so that
-/// `1`, `2` and `3` choose a verdict.
 #[allow(dead_code)]
 pub fn focus_finish_summary(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
@@ -471,8 +395,7 @@ pub fn focus_finish_summary(window: &mut Window, cx: &mut App) {
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Open the list column's tab `index` as a reviewer does: click it. 0 is Files,
-/// 1 Findings, 2 Threads.
+/// 0 is Files, 1 Findings, 2 Threads.
 #[allow(dead_code)]
 pub fn open_list_tab(window: &mut Window, cx: &mut App, index: usize) {
     window.render_frame(cx);
@@ -480,9 +403,6 @@ pub fn open_list_tab(window: &mut Window, cx: &mut App, index: usize) {
     window.render_frame(cx);
 }
 
-/// The Findings list, opened as a reviewer opens it: its tab beside the diff, or
-/// the Findings button of the diff bar where the window has no list column (the
-/// list then opens over the diff).
 #[allow(dead_code)]
 pub fn show_findings(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
@@ -494,7 +414,6 @@ pub fn show_findings(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The Threads list, opened the same way.
 #[allow(dead_code)]
 pub fn show_threads(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
@@ -513,14 +432,11 @@ pub fn show_commits(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 2);
 }
 
-/// The Files tab, opened.
 #[allow(dead_code)]
 pub fn show_files_tab(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 0);
 }
 
-/// [`open_list_tab`] in the window `handle`, and let what the click started
-/// settle.
 #[allow(dead_code)]
 pub fn open_list_tab_in(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
     cx.update_window(handle, |_, window, cx| open_list_tab(window, cx, index))
@@ -530,9 +446,8 @@ pub fn open_list_tab_in(cx: &mut TestAppContext, handle: AnyWindowHandle, index:
         .expect("render");
 }
 
-/// Open the Files tab as a reviewer does and wait until no other view of the
-/// list column is showing: with coverage Off the Files tab has no footer to
-/// wait for, so what settles is the other views being gone.
+/// With coverage Off the Files tab has no footer to wait for, so what settles
+/// is the other views being gone.
 #[allow(dead_code)]
 pub fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| show_files_tab(window, cx))
@@ -560,7 +475,6 @@ pub fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     panic!("the Files tab did not replace the other views of the list column");
 }
 
-/// Remove a finding as a reviewer does: through the menu on its card.
 #[allow(dead_code)]
 pub fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
@@ -577,8 +491,7 @@ pub fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &s
 
 /// Rows are read off the screen: a test that reads them while another tab of
 /// the list column is showing sees none, and a negative or universal assertion
-/// (`is_empty`, `all`) would pass on nothing. The readers below refuse to read
-/// unless the Findings list is the one showing.
+/// (`is_empty`, `all`) would pass on nothing.
 #[allow(dead_code)]
 pub fn assert_findings_tab_is_showing(window: &Window) {
     assert!(
@@ -587,8 +500,6 @@ pub fn assert_findings_tab_is_showing(window: &Window) {
     );
 }
 
-/// The Findings tab's rows of saved findings as they stand on screen, top to
-/// bottom: each finding's identity and the row's accessible name.
 #[allow(dead_code)]
 pub fn finding_rows(window: &Window) -> Vec<(String, String)> {
     assert_findings_tab_is_showing(window);
@@ -611,7 +522,6 @@ pub fn finding_rows(window: &Window) -> Vec<(String, String)> {
     rows.into_iter().map(|(_, id, label)| (id, label)).collect()
 }
 
-/// The Findings tab's rows of what is still being written, top to bottom.
 #[allow(dead_code)]
 pub fn writing_rows(window: &Window) -> Vec<String> {
     assert_findings_tab_is_showing(window);
@@ -629,7 +539,6 @@ pub fn writing_rows(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// What the Findings tab says of itself in the strip: "Findings · 2".
 #[allow(dead_code)]
 pub fn findings_tab_label(window: &Window) -> Option<String> {
     window
@@ -639,12 +548,8 @@ pub fn findings_tab_label(window: &Window) -> Option<String> {
         .find(|label| label.starts_with("Findings"))
 }
 
-/// Put the keyboard in the main area as a reviewer does where no list is beside
-/// it: click the diff bar where nothing is drawn, at its top-left corner inside
-/// the padding.
 #[allow(dead_code)]
 pub fn focus_main_area(window: &mut Window, cx: &mut App) {
-    // Beside its list a review has no bar: the corner is the diff's own.
     let region = match window.try_find("proofread-detail-caption") {
         Some(_) => "proofread-detail-caption",
         None => "proofread-main-area",
@@ -656,9 +561,6 @@ pub fn focus_main_area(window: &mut Window, cx: &mut App) {
     );
 }
 
-/// Run queued work until `done` holds, rendering a frame each time, for at
-/// most `within`: whether it held. For reads on other threads, where the bound
-/// is wall-clock.
 pub fn settle_within(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -682,7 +584,6 @@ pub fn settle_within(
     false
 }
 
-/// Wait for what a window writes after a change to reach `file`.
 pub fn wait_for_file(cx: &mut TestAppContext, file: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline && !file.exists() {
@@ -691,7 +592,6 @@ pub fn wait_for_file(cx: &mut TestAppContext, file: &std::path::Path) {
     }
 }
 
-/// Focus the field `id` by clicking it, and type `text`.
 pub fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str, text: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -704,8 +604,6 @@ pub fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static 
     .expect("type into the field");
 }
 
-/// Open the header's Comparison… popover, when it is not open: the merge base,
-/// the whole ids, the base switch and the check for new revisions are in it.
 pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
     if window.try_find("proofread-branch-merge-base").is_none() {
         window.render_frame(cx);
@@ -715,8 +613,6 @@ pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
     }
 }
 
-/// Make a fixture's index and files what its `HEAD` holds.
-///
 /// A fixture that commits trees directly, or moves `HEAD` itself, leaves the
 /// files of another commit behind, which the window rightly shows as
 /// uncommitted changes.

@@ -1,12 +1,3 @@
-//! UI integration tests: submit the selected findings and a verdict to a GitHub
-//! pull request, through the real bundled GitHub plugin and a controlled local
-//! endpoint.
-//!
-//! The tests drive the real window with physical keys and pointer, and assert
-//! what the endpoint actually received: which requests, with which bodies. The
-//! endpoint is the only thing standing in for GitHub; nothing here can reach
-//! github.com.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
@@ -62,8 +53,6 @@ fn pull_request() -> PullRequest {
     }
 }
 
-/// A second pull request in the same repository, so a test can leave the one
-/// it is reading for another review.
 fn other_pull_request() -> PullRequest {
     let mut pull = pull_request();
     pull.number = 13;
@@ -81,7 +70,6 @@ fn pushed_pull_request() -> PullRequest {
     pull
 }
 
-/// A pull request after a push that rewrote the line that was read.
 fn rewritten_pull_request() -> PullRequest {
     let mut pull = pull_request();
     pull.head_sha = NEWER_HEAD_SHA;
@@ -104,8 +92,6 @@ impl Environment {
         }
     }
 
-    /// Bundle a copy of the repository's plugins whose GitHub provider
-    /// declares `operations`, as a provider that does less would.
     fn with_github_operations(mut self, operations: &str) -> Self {
         let bundled = self.directory.path().join("bundled");
         copy_directory(&bundled_plugins(), &bundled);
@@ -125,8 +111,6 @@ impl Environment {
         self
     }
 
-    /// Bundle a copy of the repository's plugins whose GitHub provider
-    /// declares only `verdicts`.
     fn with_github_verdicts(mut self, verdicts: &str) -> Self {
         let bundled = self.directory.path().join("bundled");
         copy_directory(&bundled_plugins(), &bundled);
@@ -171,8 +155,6 @@ fn bundled_plugins() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
-/// Open the window with application state on disk, so a second window on the
-/// same environment is a restart.
 fn open(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -194,7 +176,6 @@ fn open(
     (handle, view)
 }
 
-/// Run queued work and frames until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -217,7 +198,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state");
 }
 
-/// Press `key`, let queued work run, and draw the window.
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -235,7 +215,6 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     cx.run_until_parked();
 }
 
-/// Click the element `id` with the pointer.
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -254,7 +233,6 @@ fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// What is typed in the summary field of the submission dialog.
 fn summary_of(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -266,8 +244,6 @@ fn summary_of(window: &gpui_kit::Window) -> String {
         .to_owned()
 }
 
-/// Press Tab until the element `id` has the keyboard, as a reviewer reaches a
-/// control with no pointer.
 fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     for _ in 0..80 {
         window.render_frame(cx);
@@ -285,10 +261,9 @@ fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     panic!("{id} is not reachable with Tab; focused: {focused:?}");
 }
 
-/// The window of a reviewer, with what has to outlive it: the GitHub helper and
-/// the directory of the account and drafts. Keep the whole `Reviewer` bound for
-/// the test's duration (`let reviewer = reviewer(..)`, then `reviewer.handle()`);
-/// destructuring it into `handle` and `..` drops the directory at once.
+/// Keep the whole `Reviewer` bound for the test's duration
+/// (`let reviewer = reviewer(..)`, then `reviewer.handle()`); destructuring it
+/// into `handle` and `..` drops the directory at once.
 struct Reviewer {
     github: GitHub,
     environment: Environment,
@@ -296,7 +271,6 @@ struct Reviewer {
 }
 
 impl Reviewer {
-    /// The window, while the reviewer stays bound.
     fn handle(&self) -> AnyWindowHandle {
         self.handle
     }
@@ -310,7 +284,6 @@ fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>)
     .expect("keep the account");
 }
 
-/// A reviewer with a connected account who has opened the pull request.
 fn reviewer(cx: &mut TestAppContext, github: GitHub, environment: Option<Environment>) -> Reviewer {
     let environment = environment.unwrap_or_else(|| Environment::new(github.url()));
     let (handle, view) = open(cx, &environment);
@@ -338,14 +311,12 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Write a private finding on the first changed line of the file on show.
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
 
-/// Write a private finding with the command bound to `key`.
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
         cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
@@ -358,7 +329,6 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
     press(cx, handle, "ctrl-enter");
 }
 
-/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
@@ -367,9 +337,6 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Press a finding's tick in Finish review with the pointer, opening the panel
-/// first when it is not open: it leaves a finding out of the review, or puts it
-/// back.
 fn leave_out(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     let open = cx
         .update_window(handle, |_, window, _| {
@@ -382,8 +349,6 @@ fn leave_out(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     click(cx, handle, &format!("proofread-finish-tick/{id}"));
 }
 
-/// Whether the finding's tick in Finish review is ticked, with the panel opened
-/// to look and closed again. `None` when the finding has no tick there.
 fn is_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Option<bool> {
     let open = cx
         .update_window(handle, |_, window, _| {
@@ -406,8 +371,6 @@ fn is_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Opti
     ticked
 }
 
-/// Whether Finish review holds a finding back from the review with its
-/// "Send again…" and no tick, with the panel opened to look and closed again.
 fn is_held_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> bool {
     begin_submission(cx, handle);
     let held = cx
@@ -424,7 +387,6 @@ fn is_held_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> b
     held
 }
 
-/// The same control, pressed to put a finding back (or in again).
 fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     let open = cx
         .update_window(handle, |_, window, _| {
@@ -450,8 +412,6 @@ fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     click(cx, handle, &target);
 }
 
-/// Wheel the Finish review panel's body until `id` is on screen, as a reviewer
-/// does when the finding they want is below the fold of a small window.
 fn scroll_panel_to(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     for _ in 0..40 {
         let seen = cx
@@ -481,7 +441,6 @@ fn scroll_panel_to(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     }
 }
 
-/// Open Finish review from the keyboard.
 fn begin_submission(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
@@ -493,8 +452,6 @@ fn choose(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str) {
     click(cx, handle, &format!("proofread-finish-verdict/{verdict}"));
 }
 
-/// Type into the panel's summary field, the way a reviewer does: put the
-/// keyboard there first.
 fn write_summary(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -525,7 +482,6 @@ fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Send with the keyboard and wait for what came of it.
 fn confirm(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
@@ -542,7 +498,6 @@ fn posted(github: &GitHub) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Every byte of every request the endpoint received, as one text.
 fn everything_received(github: &GitHub) -> String {
     github
         .received()
@@ -574,14 +529,12 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         })
         .unwrap();
 
-    // Two distinguishable findings, on two files.
     // The library is the second file: the notes sort before it in the tree.
     press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     press(cx, handle, "[");
     write_line(cx, handle, SECOND);
 
-    // Both are ticked without any action, each in full.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         for (id, words) in [("finding-1", FIRST), ("finding-2", SECOND)] {
@@ -596,7 +549,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     })
     .unwrap();
 
-    // Only the first goes to GitHub: the reviewer unticks the second.
     click(cx, handle, "proofread-finish-tick/finding-2");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -624,8 +576,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         );
     })
     .unwrap();
-    // Nothing has been asked of GitHub's write endpoint, and the chord does
-    // nothing without a verdict either.
     press(cx, handle, "ctrl-shift-enter");
     assert!(github.writes().is_empty());
 
@@ -652,7 +602,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         github.writes()
     );
 
-    // What the reviewer reads is the prepared request.
     cx.update_window(handle, |_, window, _| {
         let account = label_of(window, "proofread-finish-account").unwrap();
         assert!(account.contains("grace"), "who it is posted as: {account}");
@@ -679,7 +628,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     })
     .unwrap();
 
-    // The raw request is the request that is sent.
     click(cx, handle, "proofread-finish-raw-request");
     let raw = cx
         .update_window(handle, |_, window, _| {
@@ -706,7 +654,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     })
     .unwrap();
 
-    // Exactly one request left the host, with exactly the first finding.
     let writes = github.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(writes[0].method, "POST");
@@ -736,8 +683,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         "the second finding is in no request at all: {all}"
     );
 
-    // The receipt is finished: it holds no finding, tick or action of the next
-    // review, only where the record of what was sent is.
     cx.update_window(handle, |_, window, _| {
         for id in ["finding-1", "finding-2"] {
             assert!(
@@ -764,7 +709,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
             "the history holds what was sent: {:?}",
             all_labels(window)
         );
-        // Both originals are still in the private draft.
         assert_eq!(
             support::findings_tab_label(window).as_deref(),
             Some("Findings · 2")
@@ -777,7 +721,6 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     })
     .unwrap();
 
-    // A second submission does not send the first finding again by default.
     close_dialog(cx, handle);
     prepare(cx, handle, "approve", None);
     preview(cx, handle);
@@ -822,7 +765,6 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     press(cx, handle, "ctrl-shift-enter");
     assert!(github.writes().is_empty(), "the chord sends nothing either");
 
-    // The words are still there to be saved, and the panel catches up.
     press(cx, handle, "ctrl-enter");
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -841,11 +783,6 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Verdicts
-// ---------------------------------------------------------------------------
-
-/// Open the panel, choose `verdict` and (when given) type a summary.
 fn prepare(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str, summary: Option<&str>) {
     begin_submission(cx, handle);
     choose(cx, handle, verdict);
@@ -854,7 +791,6 @@ fn prepare(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str, summ
     }
 }
 
-/// Close the panel with Esc.
 fn close_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
@@ -879,7 +815,6 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
         })
         .unwrap();
 
-    // Approve needs no words at all, and no finding.
     prepare(cx, handle, "approve", None);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -916,8 +851,6 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     confirm(cx, handle);
     close_dialog(cx, handle);
 
-    // Comment and Request changes with nothing to send need a summary, and say
-    // so before anything is asked of GitHub.
     for (verdict, event, words, summary) in [
         ("comment", "COMMENT", "Comment", "Reads well to me."),
         (
@@ -981,10 +914,6 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// General and file-level findings
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_preview_says(
@@ -1050,10 +979,6 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
     );
 }
 
-// ---------------------------------------------------------------------------
-// Confirmation
-// ---------------------------------------------------------------------------
-
 #[gpui_kit::test]
 fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -1068,11 +993,9 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
 
     prepare(cx, handle, "comment", Some("Kept for later."));
     preview(cx, handle);
-    // Escape closes the panel and sends nothing.
     close_dialog(cx, handle);
     assert!(github.writes().is_empty(), "cancelling sends nothing");
 
-    // Everything is where it was left: the verdict, the summary, the ticks.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1086,7 +1009,6 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
         );
     })
     .unwrap();
-    // Cancel sends nothing either, and closes the panel.
     click(cx, handle, "proofread-finish-cancel");
     assert!(github.writes().is_empty());
     cx.update_window(handle, |_, window, _| {
@@ -1094,7 +1016,6 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     })
     .unwrap();
 
-    // Asking again and sending twice in a row posts once.
     begin_submission(cx, handle);
     preview(cx, handle);
     press(cx, handle, "ctrl-shift-enter");
@@ -1106,14 +1027,6 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     assert_eq!(github.review_posts().len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// A review that was sent
-// ---------------------------------------------------------------------------
-
-/// The panel is a finished state once the forge accepted the review: the
-/// heading says what was done, the receipt and the publication history stay,
-/// and Done is the way out. Another review is started on purpose, never by an
-/// empty form that reads like input that was lost.
 #[gpui_kit::test]
 fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     cx: &mut TestAppContext,
@@ -1129,7 +1042,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     prepare(cx, handle, "request-changes", Some("Please look."));
     preview(cx, handle);
 
-    // Before it is sent the panel says what will happen, never that it has.
     cx.update_window(handle, |_, window, _| {
         let account = label_of(window, "proofread-finish-account").expect("the account line");
         assert!(
@@ -1161,7 +1073,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
             Some("Your private findings are kept. See the publication history for exactly what was sent."),
             "the receipt is short and points at the record"
         );
-        // The exact record stays in the publication history, address and all.
         assert!(
             window
                 .try_find("proofread-finish-history-heading")
@@ -1173,7 +1084,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
             "the history names the review it became: {:?}",
             all_labels(window)
         );
-        // Nothing of the form is left to read as input that was lost.
         assert!(window.try_find("proofread-finish-verdict-label").is_none());
         assert!(
             window
@@ -1184,7 +1094,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         );
         assert!(window.try_find("proofread-finish-send").is_none());
         assert!(window.try_find("proofread-finish-cancel").is_none());
-        // Done is the way out, and another review is a deliberate action.
         assert!(
             window
                 .find("proofread-finish-done")
@@ -1202,8 +1111,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
             "{:?}",
             window.find("proofread-finish-another").label()
         );
-        // The forge gave the review's address: the action that opens it is
-        // offered beside Done, and only for a plain web address.
         assert!(
             window
                 .find("proofread-finish-view-review")
@@ -1216,7 +1123,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     })
     .unwrap();
 
-    // A verdict shortcut must not silently replace the receipt with a new draft.
     press(cx, handle, "2");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish-accepted").is_some());
@@ -1224,8 +1130,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     })
     .unwrap();
 
-    // Nor does the palette: the receipt is the only finished state, and its
-    // actions say how to start another rather than doing it here.
     let before = github.writes().len();
     cx.update_window(handle, |_, window, cx| {
         let verdict = support::command_label(window, cx, "Verdict: Approve", "verdict-approve");
@@ -1246,7 +1150,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     .unwrap();
     assert_eq!(github.writes().len(), before, "the palette sends nothing");
 
-    // Another review is started on purpose, and the sent one is not carried in.
     click(cx, handle, "proofread-finish-another");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-verdict-label").is_some()
@@ -1275,14 +1178,9 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         "starting another sends nothing"
     );
 
-    // The second review goes when the reviewer chooses and confirms, and it
-    // does not send the first one's finding again. While the summary is being
-    // written the old preview is refused, not sent.
     choose(cx, handle, "comment");
     write_summary(cx, handle, "Second look.");
     preview(cx, handle);
-    // More words make the prepared request out of date: it is not what the
-    // reviewer would send, so the old preview is refused, never sent.
     type_text(cx, handle, " Now.");
     cx.update_window(handle, |_, window, _| {
         let why = label_of(window, "proofread-finish-blocked").unwrap();
@@ -1305,7 +1203,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         "the finding the first review sent is not sent again"
     );
 
-    // Done closes the panel; the review it was about stays on screen.
     click(cx, handle, "proofread-finish-done");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_none()
@@ -1315,7 +1212,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     })
     .unwrap();
 
-    // Reopening is today's reset, and the durable history is still there.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1336,8 +1232,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
 fn an_older_unresolved_record_settles_under_the_receipt_without_editing_or_sending(
     cx: &mut TestAppContext,
 ) {
-    // The first attempt was posted and the answer never came; the application
-    // restarted with it not confirmed.
     let github = GitHub::serving([pull_request()]);
     github.on_review(ReplyBehavior::Drop);
     let Reviewer {
@@ -1350,8 +1244,6 @@ fn an_older_unresolved_record_settles_under_the_receipt_without_editing_or_sendi
     assert_eq!(records(&environment)[0]["state"], "not-confirmed");
     let older = records(&environment)[0]["id"].as_str().unwrap().to_owned();
 
-    // A second review is sent on purpose, so the panel shows its receipt while
-    // the older record is still unresolved in the same history.
     let (mut app, handle) = restart(cx, &environment);
     github.on_review(ReplyBehavior::Accept);
     show_draft(&mut app, handle);
@@ -1364,8 +1256,6 @@ fn an_older_unresolved_record_settles_under_the_receipt_without_editing_or_sendi
     })
     .unwrap();
 
-    // The history is where the older record is settled, while the receipt is
-    // what the reviewer is looking at.
     open_history(&mut app, handle);
     let writes = github.writes().len();
     let received = github.received().len();
@@ -1376,8 +1266,6 @@ fn an_older_unresolved_record_settles_under_the_receipt_without_editing_or_sendi
         &format!("proofread-finish-history-not-on-github/{older}"),
     );
 
-    // The record settles, and only the record: no draft was edited, nothing
-    // was prepared or sent, and the receipt is still the panel.
     assert_eq!(records(&environment)[0]["state"], "not-submitted");
     assert_eq!(records(&environment)[0]["settled_by"], "reviewer");
     assert_eq!(draft_text(&environment), draft, "the draft is unchanged");
@@ -1435,7 +1323,6 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
                 .is_some_and(|record| record["state"] == "pending")
     });
 
-    // Leave for another pull request before any answer is read.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.press("ctrl-shift-p", cx);
@@ -1450,12 +1337,8 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
             && window.try_find("proofread-finding-menu").is_some()
     });
 
-    // Now the connection closes without an answer.
     held.release();
 
-    // The answer is read while the other review is on screen. It settles the
-    // attempt in the history it was sent from, and never as a receipt, a notice
-    // or a change of the review on screen.
     settle_until(cx, handle, |_| {
         if publication_files(&environment).is_empty() {
             return false;
@@ -1489,7 +1372,6 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
     })
     .unwrap();
 
-    // Its Finish review is still the form, with none of the first's receipt.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1537,7 +1419,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     );
     assert_eq!(github.review_posts().len(), 1, "the post has arrived");
 
-    // Leave for another pull request while the answer is still held.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.press("ctrl-shift-p", cx);
@@ -1552,8 +1433,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
             && window.try_find("proofread-file-indicator").is_some()
     });
 
-    // It is really the other review on screen, with its own empty draft, and
-    // the first review is still the attempt that has not been settled.
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-review-title").as_deref(),
@@ -1579,8 +1458,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     );
     assert_eq!(github.review_posts().len(), 1, "nothing is sent while held");
 
-    // Its Finish review is still the form while the answer is held: none of the
-    // first review's receipt, and nothing of it to send.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1597,7 +1474,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     })
     .unwrap();
 
-    // Now the forge answers the post that was already on record.
     held.release();
     settle_until(cx, handle, |_| {
         records(&environment)
@@ -1605,9 +1481,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
             .is_some_and(|record| record["state"] != "pending")
     });
 
-    // The accepted answer settles the attempt in the history it was sent from,
-    // exactly once, and is never the receipt, notice or draft change of the
-    // review now on screen.
     let settled = records(&environment);
     assert_eq!(settled.len(), 1, "one post, one attempt: {settled:?}");
     assert_eq!(settled[0]["state"], "confirmed");
@@ -1644,8 +1517,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     })
     .unwrap();
 
-    // Reopening the first review does not show its earlier receipt, and does
-    // not send its finding again by default.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.press("ctrl-shift-p", cx);
@@ -1687,11 +1558,6 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     assert_eq!(github.review_posts().len(), 1, "reopening sends nothing");
 }
 
-// ---------------------------------------------------------------------------
-// The pull request moves
-// ---------------------------------------------------------------------------
-
-/// The window's slow clock, run long enough that a pull request is looked at.
 fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..12 {
         cx.executor()
@@ -1730,7 +1596,6 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
 
-    // Someone pushes before the reviewer sends.
     github.advance(pushed_pull_request());
     prepare(cx, handle, "comment", Some("About the reader."));
     preview(cx, handle);
@@ -1752,7 +1617,6 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     );
     assert!(github.writes().is_empty(), "nothing is posted");
 
-    // Everything the reviewer decided is kept, and the panel offers the update.
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
@@ -1763,8 +1627,6 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     })
     .unwrap();
 
-    // The reviewer updates; the finding moves with its line, and the panel
-    // prepares the request again at the new head.
     update_review(cx, handle);
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1901,10 +1763,6 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
     assert!(!everything_received(&github).contains(FIRST));
 }
 
-// ---------------------------------------------------------------------------
-// Lines GitHub's diff does not contain
-// ---------------------------------------------------------------------------
-
 /// The diff GitHub shows for the library when only its first line changed: the
 /// second line, where the reviewer wrote, is not in it.
 const NARROW_PATCH: &str = "@@ -1 +1 @@\n-fn one() {}\n+fn changed() {}";
@@ -1955,7 +1813,6 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
         "and still selected"
     );
 
-    // Once GitHub's diff contains the line, the same finding goes out at it.
     github.set_patch("src/lib.rs", Some(WIDE_PATCH));
     prepare_again(cx, handle);
     preview(cx, handle);
@@ -1966,7 +1823,6 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
     );
 }
 
-/// Open the dialog again on a review whose verdict and summary were kept.
 fn prepare_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -2018,10 +1874,6 @@ fn a_line_githubs_own_answer_refuses_is_shown_and_the_draft_is_kept(cx: &mut Tes
     );
 }
 
-// ---------------------------------------------------------------------------
-// Refusals and silence
-// ---------------------------------------------------------------------------
-
 #[gpui_kit::test]
 fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
     cx: &mut TestAppContext,
@@ -2061,7 +1913,6 @@ fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
     .unwrap();
     assert_eq!(github.review_posts().len(), 1);
 
-    // The reviewer chooses another verdict and tries again: it is sent once.
     github.on_review(ReplyBehavior::Accept);
     choose(cx, handle, "comment");
     preview(cx, handle);
@@ -2182,10 +2033,6 @@ fn an_unreachable_service_stops_a_submission_before_anything_is_sent(cx: &mut Te
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Account and provider
-// ---------------------------------------------------------------------------
-
 #[gpui_kit::test]
 fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -2221,8 +2068,6 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
     })
     .unwrap();
 
-    // Connecting the account leads back to the panel, with the verdict and the
-    // summary the reviewer had, and the request is prepared.
     type_text(cx, handle, TOKEN);
     click(cx, handle, "proofread-account-connect");
     preview(cx, handle);
@@ -2253,8 +2098,6 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
         ..
     } = reviewer(cx, github, Some(environment));
     write_line(cx, handle, FIRST);
-    // The panel opens on the handoff side; the GitHub side is shown disabled
-    // with the provider's reason, and nothing offers to send.
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish").is_some());
@@ -2275,10 +2118,6 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
     .unwrap();
     assert!(github.writes().is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// Restart, keyboard and layout
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn the_selection_and_the_summary_survive_a_restart(cx: &mut TestAppContext) {
@@ -2302,7 +2141,6 @@ fn the_selection_and_the_summary_survive_a_restart(cx: &mut TestAppContext) {
     );
     close_dialog(cx, handle);
 
-    // A second application context on the same data directory is a restart.
     let mut restarted = cx.new_app();
     let (handle, _view) = open(&mut restarted, &environment);
     open_pull_request(&mut restarted, handle);
@@ -2337,7 +2175,6 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
     press(cx, handle, "]");
     write_line(cx, handle, FIRST);
 
-    // Open Finish review with its key and choose the verdict with its key.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -2350,7 +2187,6 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
         );
     })
     .unwrap();
-    // Untick the finding with Tab and Space, and tick it again.
     cx.update_window(handle, |_, window, cx| {
         tab_to(window, cx, "proofread-finish-tick/finding-1");
         window.press("space", cx);
@@ -2415,7 +2251,6 @@ fn a_long_finding_scrolls_inside_the_panel_and_the_send_button_stays_on_screen(
     preview(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The panel is beside the diff, so it costs the diff no height.
         let height = window.viewport_size().height;
         let diff = window.find("diff-body").bounds();
         let panel = window.find("proofread-finish").bounds();
@@ -2431,7 +2266,6 @@ fn a_long_finding_scrolls_inside_the_panel_and_the_send_button_stays_on_screen(
     })
     .unwrap();
     close_dialog(cx, handle);
-    // The smallest window the workspace is designed for.
     cx.simulate_window_resize(
         handle,
         gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
@@ -2487,7 +2321,6 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
         }
     })
     .unwrap();
-    // Not even its key chooses one.
     press(cx, handle, "2");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -2504,12 +2337,6 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// What was actually published
-// ---------------------------------------------------------------------------
-
-/// Another run of the application on the same data directory, with the account
-/// connected and the pull request open again.
 fn restart(
     cx: &mut TestAppContext,
     environment: &Environment,
@@ -2521,7 +2348,6 @@ fn restart(
     (app, handle)
 }
 
-/// The publication files of the review, as the application keeps them.
 fn publication_files(environment: &Environment) -> Vec<PathBuf> {
     let directory = environment.directory.path().join("state/publications");
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -2544,7 +2370,6 @@ fn publication_text(environment: &Environment) -> String {
     std::fs::read_to_string(&files[0]).expect("read the publication file")
 }
 
-/// The records of the review's publication file.
 fn records(environment: &Environment) -> Vec<serde_json::Value> {
     let document: serde_json::Value =
         serde_json::from_str(&publication_text(environment)).expect("a readable document");
@@ -2565,7 +2390,6 @@ fn draft_text(environment: &Environment) -> String {
         .collect()
 }
 
-/// Every label in the window, visible or not.
 fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
     window
         .elements()
@@ -2586,8 +2410,6 @@ fn draft_row(window: &gpui_kit::Window, words: &str) -> String {
         .unwrap_or_else(|| panic!("a row of the Findings tab about {words}"))
 }
 
-/// The publication history is a section of the Finish review panel: the
-/// palette's command opens the panel with that section on screen.
 fn open_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     support::run_command_via(cx, handle, "what was sent");
     settle_until(cx, handle, |window| {
@@ -2633,7 +2455,6 @@ fn a_history_with_no_attempts_says_nothing_was_sent_yet(cx: &mut TestAppContext)
     .unwrap();
 }
 
-/// Two findings; the first goes to GitHub with the verdict Approve.
 fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
@@ -2651,7 +2472,6 @@ fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     reviewer
 }
 
-/// Submit the selection with the verdict Comment and a summary, from the draft.
 fn submit_comment(cx: &mut TestAppContext, handle: AnyWindowHandle, summary: &str) {
     show_draft(cx, handle);
     prepare(cx, handle, "comment", Some(summary));
@@ -2667,7 +2487,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
         handle,
     } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
 
-    // At once: the finding says where it went, and the tab counts it.
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
@@ -2693,7 +2512,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
         );
     })
     .unwrap();
-    // The record is on disk before anyone is told it was sent.
     let on_disk = records(&environment);
     assert_eq!(on_disk.len(), 1);
     assert_eq!(on_disk[0]["state"], "confirmed");
@@ -2702,7 +2520,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     assert_eq!(on_disk[0]["findings"][0]["text"], FIRST);
     assert_eq!(on_disk[0]["findings"][0]["place"]["line"], 2);
 
-    // Close and reopen.
     let (mut app, handle) = restart(cx, &environment);
     show_draft(&mut app, handle);
     app.update_window(handle, |_, window, _| {
@@ -2718,7 +2535,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     .unwrap();
     assert!(is_held_back(&mut app, handle, "finding-1"));
 
-    // The history lists the submission exactly as sent.
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
@@ -2737,7 +2553,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     .unwrap();
     close_history(&mut app, handle);
 
-    // The dialog does not carry the first finding again.
     begin_submission(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
@@ -2753,7 +2568,6 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     .unwrap();
     close_dialog(&mut app, handle);
 
-    // A second submission of only the second finding sends only the second.
     show_draft(&mut app, handle);
     put_back(&mut app, handle, "finding-2");
     submit_comment(&mut app, handle, "The second one.");
@@ -2793,7 +2607,6 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
         is_held_back(&mut app, handle, "finding-1"),
         "editing does not select it"
     );
-    // On the finding itself, the published copy is read beside the new words.
     press(&mut app, handle, "escape");
     press(&mut app, handle, "[");
     settle_until(&mut app, handle, |window| {
@@ -2828,7 +2641,6 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     assert!(drafts.contains("reworded after sending") && !drafts.contains(FIRST));
     assert!(published.contains(FIRST) && !published.contains("reworded"));
 
-    // Removing the original leaves the record.
     support::remove_from_card(&mut app, handle, "finding-1");
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
@@ -2973,8 +2785,6 @@ fn a_review_github_refused_is_remembered_as_not_submitted_and_never_as_sent(
     );
 }
 
-/// A review whose answer never came: the finding was selected, the connection
-/// dropped, and the application was restarted.
 fn dropped_and_restarted(
     cx: &mut TestAppContext,
 ) -> (GitHub, Environment, TestAppContext, AnyWindowHandle) {
@@ -3024,7 +2834,6 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
             label_of(window, "proofread-findings-summary").as_deref(),
             Some("1 not confirmed")
         );
-        // The card says the same in its own words.
         assert_eq!(
             label_of(window, "proofread-finding-stands/finding-1").as_deref(),
             Some("Not confirmed"),
@@ -3038,8 +2847,6 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
         );
     })
     .unwrap();
-    // Submitting again waits for the reviewer's check, and the panel says so in
-    // its note and beside the finding.
     prepare(&mut app, handle, "comment", Some("Trying again."));
     app.update_window(handle, |_, window, _| {
         let uncertain = label_of(window, "proofread-finish-uncertain").unwrap();
@@ -3056,7 +2863,6 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     assert_eq!(github.review_posts().len(), 1, "never resent by itself");
     press(&mut app, handle, "escape");
 
-    // The reviewer checked: it is on GitHub. Worded as the reviewer's own word.
     open_history(&mut app, handle);
     let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
     click(
@@ -3096,7 +2902,6 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
     let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, cx| {
-        // Read it: the record names itself, where it went and what it carried.
         assert!(says(window, "Not confirmed · it is not known whether"));
         assert!(says(window, "Verdict: Comment"));
         assert!(says(
@@ -3172,7 +2977,6 @@ fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_co
     let () = pending;
     assert_eq!(seen, 1);
 
-    // A later run on what the dead one left behind.
     let after = Environment::new(github.url());
     copy_directory(
         &at_that_moment.path().join("state"),
@@ -3232,8 +3036,6 @@ fn after_a_review_update_the_record_keeps_the_old_head_and_the_finding_still_say
     open_history(cx, handle);
     let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
     cx.update_window(handle, |_, window, _| {
-        // The panel's own line names the head it would attach to now; the
-        // attempt keeps the head it was sent against.
         let revision =
             label_of(window, &format!("proofread-finish-history-revision/{id}")).unwrap();
         assert!(
@@ -3264,7 +3066,6 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
     let (mut app, handle) = restart(cx, &environment);
     show_draft(&mut app, handle);
     put_back(&mut app, handle, "finding-2");
-    // The panel opens: it says what is wrong instead of refusing to open.
     prepare(&mut app, handle, "comment", Some("Trying anyway."));
     app.executor()
         .advance_clock(std::time::Duration::from_secs(2));
@@ -3279,7 +3080,6 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
             window.try_find("proofread-finish-history-empty").is_none(),
             "not shown as empty"
         );
-        // Sending is unavailable, and the reason is the file's.
         let blocked = label_of(window, "proofread-finish-blocked").unwrap();
         assert!(
             blocked.contains("cannot be read") && blocked.contains("writes nothing over it"),
@@ -3324,8 +3124,6 @@ fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_siz
             );
             assert!(window.find("proofread-finish-send").visible());
             assert!(window.find("proofread-finish-cancel").visible());
-            // The panel is beside the diff, not over it: at the common size
-            // the diff keeps at least half the window's height.
             if width > 1000. {
                 assert!(window.find("diff-body").bounds().size.height >= viewport.height / 2.);
             }
@@ -3335,11 +3133,6 @@ fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_siz
     }
 }
 
-/// A pull request review starts with the repository's sidebar hidden; shown
-/// again, it leaves the panel less room than the panel's starting width. The
-/// panel still opens inside the window, beside the diff, and its text wraps to
-/// the panel's width: the close button and the button that sends are
-/// reachable.
 #[gpui_kit::test]
 fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text(
     cx: &mut TestAppContext,
@@ -3381,7 +3174,6 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
                     "beside the diff at {width}x{height}, not over it: {diff:?} and {panel:?}"
                 );
             }
-            // The long finding wraps to the panel's width instead of widening it.
             for id in [
                 "proofread-finish-close",
                 "proofread-finish-cancel",
@@ -3408,10 +3200,6 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// The decisive journey, with its restart
-// ---------------------------------------------------------------------------
-
 /// The pull request with a second file that changes in two separate places, so
 /// a reading position can be a particular change.
 fn two_change_pull_request() -> PullRequest {
@@ -3426,7 +3214,6 @@ fn two_change_pull_request() -> PullRequest {
     pull
 }
 
-/// The text in the handoff side's preview field.
 fn handoff_preview(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -3436,7 +3223,6 @@ fn handoff_preview(window: &gpui_kit::Window) -> String {
         .unwrap_or_default()
 }
 
-/// What shows where the reviewer is reading: the file and the change.
 fn reading_position(window: &gpui_kit::Window) -> (Option<String>, Option<String>) {
     (
         label_of(window, "proofread-file-indicator"),
@@ -3456,9 +3242,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         ..
     } = reviewer(cx, github, None);
 
-    // Read: the library, the second file, is marked reviewed by hand after the
-    // first finding; the reviewer goes back to the notes, the first file, and
-    // on to its second change.
     press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     press(cx, handle, "r");
@@ -3478,7 +3261,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     let second_change = position.1.clone().expect("a change position");
     assert!(second_change.contains('2'), "{second_change}");
 
-    // The first finding goes to GitHub, the second to a handoff.
     leave_out(cx, handle, "finding-2");
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -3492,7 +3274,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     confirm(cx, handle);
     close_dialog(cx, handle);
 
-    // GitHub received only the first, at the pinned head.
     let writes = github.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(
@@ -3506,7 +3287,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     );
     assert!(!everything_received(&github).contains("needs an owner"));
 
-    // The handoff has only the second finding and names the revisions.
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         handoff_preview(window).contains(SECOND)
@@ -3528,7 +3308,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     });
     let writes_before_restart = github.writes().len();
 
-    // Close and open a new window over the same state directory.
     let mut app = cx.new_app();
     let (reopened, view) = open(&mut app, &environment);
     connect_account(&mut app, &view);
@@ -3537,7 +3316,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
             && window.try_find("proofread-finding-menu").is_some()
     });
 
-    // The reading position and coverage are as they were left.
     app.update_window(reopened, |_, window, _| {
         assert_eq!(
             reading_position(window),
@@ -3551,7 +3329,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     })
     .unwrap();
 
-    // Both private originals, word for word, with where each stands.
     show_draft(&mut app, reopened);
     app.update_window(reopened, |_, window, _| {
         let first = draft_row(window, FIRST);
@@ -3569,7 +3346,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         assert!(on_disk.contains(words), "{words} is kept word for word");
     }
 
-    // The publication history shows the first as sent against that head.
     open_history(&mut app, reopened);
     app.update_window(reopened, |_, window, _| {
         assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
@@ -3585,7 +3361,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     .unwrap();
     close_history(&mut app, reopened);
 
-    // The restart sent nothing.
     assert_eq!(
         github.writes().len(),
         writes_before_restart,
@@ -3594,11 +3369,6 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     assert_eq!(github.review_posts().len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// The line selected for a finding belongs to the file it was made in
-// ---------------------------------------------------------------------------
-
-/// The pull request whose second file adds three lines in one change.
 fn three_line_pull_request() -> PullRequest {
     let mut pull = pull_request();
     pull.files[1].new = Some("# Reader notes\nsecond line\nthird line\n");
@@ -3609,7 +3379,6 @@ fn three_line_pull_request() -> PullRequest {
 fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
     let handle = reviewer.handle();
-    // Choose a line of the first file, the notes, by clicking its line number.
     cx.update_window(handle, |_, window, cx| {
         let number = window
             .find_all_by_label("Select Modified line 2")
@@ -3623,9 +3392,6 @@ fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext
     .unwrap();
     cx.run_until_parked();
 
-    // Moving to the next file leaves that selection behind: the same key
-    // selects a line of the file on screen and writes on it, instead of writing
-    // about the file left.
     press(cx, handle, "]");
     press(cx, handle, "c");
     cx.update_window(handle, |_, window, _| {
@@ -3691,7 +3457,6 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     github.advance(rewritten_pull_request());
     update_review(cx, handle);
 
-    // In the summary of the update.
     cx.update_window(handle, |_, window, _| {
         let summary = label_of(window, "proofread-update-summary").expect("the update summary");
         assert!(
@@ -3704,7 +3469,6 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     })
     .unwrap();
 
-    // And in the submission dialog, until it has been seen.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let narrowed = label_of(window, "proofread-finish-narrowed")
@@ -3772,8 +3536,6 @@ fn closing_the_window_with_a_finding_still_being_typed_keeps_the_words_and_does_
     );
     drop(visual);
 
-    // The words are there, waiting where they were written, when the review is
-    // opened again.
     let (mut app, restarted) = restart(cx, &environment);
     app.update_window(restarted, |_, window, _| {
         let waiting = [Role::Label, Role::Status]
@@ -3854,10 +3616,6 @@ fn a_sent_finding_says_on_github_since_a_date_and_carries_the_link(cx: &mut Test
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// The panel beside the diff
-// ---------------------------------------------------------------------------
-
 mod panel {
     use super::*;
 
@@ -3881,7 +3639,6 @@ mod panel {
         let reviewer = reviewer(cx, github, None);
         let handle = reviewer.handle();
 
-        // With the panel closed, a verdict key means nothing.
         press(cx, handle, "2");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-finish").is_none());
@@ -3897,7 +3654,6 @@ mod panel {
         })
         .unwrap();
 
-        // In the summary, the same keys are letters and nothing else.
         write_summary(cx, handle, "s123");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(summary_of(window), "s123");
@@ -3908,7 +3664,6 @@ mod panel {
         })
         .unwrap();
 
-        // Out of the field, 1, 2 and 3 choose, and `s` finds the panel open.
         press(cx, handle, "tab");
         for (key, verdict) in [("3", "Request changes"), ("1", "Comment"), ("2", "Approve")] {
             cx.update_window(handle, |_, window, cx| {
@@ -3940,8 +3695,6 @@ mod panel {
         } = reviewer(cx, github, None);
         write_line(cx, handle, FIRST);
         prepare(cx, handle, "comment", Some("Before."));
-        // While the reviewer is typing the request is out of date, and the send
-        // button says so.
         cx.update_window(handle, |_, window, _| {
             assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
             let why = label_of(window, "proofread-finish-blocked").unwrap();
@@ -3955,7 +3708,6 @@ mod panel {
             "nothing goes while it is out of date"
         );
 
-        // After the pause it is prepared with the words as they stand.
         preview(cx, handle);
         click(cx, handle, "proofread-finish-raw-request");
         cx.update_window(handle, |_, window, _| {
@@ -3965,7 +3717,6 @@ mod panel {
         })
         .unwrap();
 
-        // A tick changes the request.
         click(cx, handle, "proofread-finish-tick/finding-1");
         preview(cx, handle);
         click(cx, handle, "proofread-finish-raw-request");
@@ -3979,7 +3730,6 @@ mod panel {
         })
         .unwrap();
 
-        // So does a verdict.
         choose(cx, handle, "request-changes");
         preview(cx, handle);
         click(cx, handle, "proofread-finish-raw-request");
@@ -4047,8 +3797,6 @@ mod panel {
             window.render_frame(cx);
         })
         .unwrap();
-        // The wheel scrolls the diff with the panel open, until the second
-        // file is the one at the top.
         let mut reached = false;
         for _ in 0..60 {
             cx.update_window(handle, |_, window, cx| {
@@ -4076,7 +3824,6 @@ mod panel {
         }
         assert!(reached, "the wheel scrolled the diff beside the panel");
 
-        // A file is chosen by name with the panel still open.
         cx.update_window(handle, |_, window, cx| {
             window.press("ctrl-g", cx);
             window.render_frame(cx);
@@ -4114,7 +3861,6 @@ mod panel {
         })
         .unwrap();
 
-        // In the summary the same keys are letters.
         write_summary(cx, handle, "cCe");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(summary_of(window), "cCe");
@@ -4127,8 +3873,6 @@ mod panel {
         })
         .unwrap();
 
-        // Out of the field, `c` writes on the selected line, the panel stays,
-        // and sending waits for the composer.
         press(cx, handle, "c");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-composer").is_some(), "c");
@@ -4171,11 +3915,9 @@ mod panel {
     }
 }
 
-/// The publication history and what was sent before, in the Finish review panel.
 mod history {
     use super::*;
 
-    /// Open the panel on a later run of the application, as a reviewer does.
     fn reopened(
         cx: &mut TestAppContext,
         environment: &Environment,
@@ -4185,7 +3927,6 @@ mod history {
         (app, handle)
     }
 
-    /// Send a review with only a verdict and a summary, from the panel.
     fn send_summary(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
         begin_submission(cx, handle);
         choose(cx, handle, "comment");
@@ -4238,7 +3979,6 @@ mod history {
             );
         })
         .unwrap();
-        // Choosing a verdict alone sends nothing of it.
         choose(&mut app, handle, "comment");
         write_summary(&mut app, handle, "Again.");
         preview(&mut app, handle);
@@ -4251,7 +3991,6 @@ mod history {
         })
         .unwrap();
 
-        // Send again…, on purpose.
         click(&mut app, handle, "proofread-finish-again/finding-1");
         preview(&mut app, handle);
         app.update_window(handle, |_, window, _| {
@@ -4293,8 +4032,6 @@ mod history {
         assert_eq!(bodies[1]["comments"][0]["body"], FIRST);
         assert_eq!(records(&environment).len(), 2);
 
-        // Sending spent it: it is back to being on GitHub, unticked, listed
-        // once for each time.
         close_dialog(&mut app, handle);
         begin_submission(&mut app, handle);
         app.update_window(handle, |_, window, _| {
@@ -4326,7 +4063,6 @@ mod history {
             );
         })
         .unwrap();
-        // The tick can be taken off again, and the finding stays in its group.
         click(cx, handle, "proofread-finish-tick/finding-1");
         cx.update_window(handle, |_, window, _| {
             assert!(
@@ -4501,7 +4237,6 @@ mod history {
             handle,
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(480.)),
         );
-        // With the panel opened as usual, the history is below the fold.
         begin_submission(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let panel = window.find("proofread-finish").bounds();
@@ -4514,7 +4249,6 @@ mod history {
         .unwrap();
         close_dialog(cx, handle);
 
-        // The palette's command opens it at the history.
         support::run_command_via(cx, handle, "what was sent");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-finish").is_some()
@@ -4529,7 +4263,6 @@ mod history {
         })
         .unwrap();
 
-        // With the panel already open higher up, the command takes it there.
         cx.update_window(handle, |_, window, cx| {
             window.press("home", cx);
         })
@@ -4554,7 +4287,6 @@ mod history {
     }
 }
 
-/// Everything a finding's card says under its words, in one string.
 fn card_text(window: &gpui_kit::Window, id: &str) -> String {
     let mut text = label_of(window, &format!("proofread-finding-stands/{id}")).unwrap_or_default();
     for index in 0..8 {
@@ -4566,7 +4298,6 @@ fn card_text(window: &gpui_kit::Window, id: &str) -> String {
     text
 }
 
-/// The verdict is kept with the draft, like the summary and the ticks.
 mod verdict_kept {
     use super::*;
 
@@ -4684,17 +4415,13 @@ mod verdict_kept {
     }
 }
 
-/// The Finish review panel in a narrow window.
 mod narrow_panel {
     use super::*;
 
-    /// Scroll the panel's body, as a reviewer does with the wheel, until the
-    /// finding's tick is on screen.
     fn scroll_to_tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         for _ in 0..12 {
             let seen = cx
                 .update_window(handle, |_, window, _| {
-                    // Whole inside the scrolling body, not under the panel's foot.
                     let body = window.find("proofread-finish-body").bounds();
                     window
                         .try_find("proofread-finish-tick/finding-1")
@@ -4723,7 +4450,6 @@ mod narrow_panel {
         panic!("the tick can be reached by scrolling the panel");
     }
 
-    /// Draw frames until the finish panel (or the way back from it) has settled.
     fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         for _ in 0..4 {
             cx.run_until_parked();
@@ -4806,7 +4532,6 @@ mod narrow_panel {
                 assert_eq!(summary_of(window), "Needs a second look");
             })
             .expect("the panel at the minimum window");
-            // The way back is the close button, and it keeps everything.
             click(cx, handle, "proofread-finish-close");
             settle_until(cx, handle, |window| {
                 window.try_find("proofread-finish").is_none()
@@ -4838,7 +4563,6 @@ mod narrow_panel {
                 );
             })
             .expect("everything is kept");
-            // Esc is the other way back; what was chosen stays for the next size.
             close_dialog(cx, handle);
         }
         cx.update(|cx| {
@@ -4847,13 +4571,6 @@ mod narrow_panel {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The decisive journey, from the first screen to the second submission
-// ---------------------------------------------------------------------------
-
-/// The whole of a review as the spec tells it, with physical input only: from
-/// a repository whose remote has a pull request waiting, to the restart and a
-/// second submission that does not repeat what was sent.
 mod decisive_journey {
     use super::*;
     use proofread_github_standin::{Discussion, ReviewComment, Waiting};
@@ -4866,7 +4583,6 @@ mod decisive_journey {
     const HALF_WORDS: &str = "HALF: not finished";
     const REPLY_WORDS: &str = "REPLY: the second reader is for the cache.";
 
-    /// A temporary repository with one commit and an `origin` on GitHub.
     fn repository_with_remote() -> tempfile::TempDir {
         let directory = tempfile::tempdir().expect("a temporary repository");
         let mut options = git2::RepositoryInitOptions::new();
@@ -4903,7 +4619,6 @@ mod decisive_journey {
         directory
     }
 
-    /// One thread of another reviewer, on the second line of the library.
     fn one_thread() -> Discussion {
         Discussion {
             review_comments: vec![ReviewComment {
@@ -4937,8 +4652,6 @@ mod decisive_journey {
             .is_some_and(|element| element.visible())
     }
 
-    /// Whether the element starts inside the diff's own scroll: it is drawn in
-    /// the diff, and the diff is still on screen.
     fn in_the_diff(window: &gpui_kit::Window, id: &str) -> bool {
         let Some(element) = window.try_find(id.to_owned()) else {
             return false;
@@ -4948,7 +4661,6 @@ mod decisive_journey {
         element.visible() && card.top() >= diff.top() && card.top() < diff.bottom()
     }
 
-    /// What is typed in the finding composer, when it is open.
     fn composer_text(window: &gpui_kit::Window) -> Option<String> {
         window
             .find_all_by_role(Role::MultilineTextInput)
@@ -4957,7 +4669,6 @@ mod decisive_journey {
             .map(|input| input.value().unwrap_or_default().to_owned())
     }
 
-    /// Open the repository from the title bar's own control, with its path.
     fn open_repository_at(
         cx: &mut TestAppContext,
         handle: AnyWindowHandle,
@@ -4996,10 +4707,8 @@ mod decisive_journey {
         let (handle, view) = open(cx, &environment);
         connect_account(cx, &view);
 
-        // A repository whose remote has a pull request waiting for the reviewer.
         let repository = repository_with_remote();
         open_repository_at(cx, handle, &repository);
-        // The title bar says one asks for the reviewer once the list is read.
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-review-switch").as_deref() == Some("Reviews · 1 needs you")
         });
@@ -5012,8 +4721,6 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // Open it from the review picker: the sidebar gives its width to the
-        // review.
         click(cx, handle, "proofread-waiting-choice/12");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-file-indicator").is_some()
@@ -5028,7 +4735,6 @@ mod decisive_journey {
                 !shown(window, "proofread-sidebar-ref/refs/heads/main"),
                 "opening a review collapses the sidebar"
             );
-            // Continuous scroll is the default: both files are in one scroll.
             assert!(support::is_chosen(
                 window,
                 "proofread-files-view-continuous"
@@ -5038,11 +4744,8 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // Mark the library, the last file, Reviewed with one key: it collapses to
-        // its header, which is at the top of the scroll.
         press(cx, handle, "]");
         press(cx, handle, "r");
-        // The wheel looks back at the notes above it.
         cx.update_window(handle, |_, window, cx| {
             window.scroll(
                 "diff-body",
@@ -5067,11 +4770,8 @@ mod decisive_journey {
             assert!(total.contains("1 by you"), "{total}");
         })
         .unwrap();
-        // And back to the notes, where the reading goes on.
         press(cx, handle, "[");
 
-        // A line finding, a file finding and a whole-change finding, each written
-        // where it belongs with the diff still on screen.
         write_line(cx, handle, LINE_WORDS);
         cx.update_window(handle, |_, window, _| {
             assert!(in_the_diff(window, "proofread-finding/finding-1"));
@@ -5092,8 +4792,6 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // Esc in a half-written finding closes the composer; the words are
-        // there again when a composer opens at that place.
         press(cx, handle, "c");
         type_text(cx, handle, HALF_WORDS);
         press(cx, handle, "escape");
@@ -5108,8 +4806,6 @@ mod decisive_journey {
         .unwrap();
         press(cx, handle, "escape");
 
-        // Reply to the thread in place: `t` goes to it (opening its file and
-        // keeping the mark), the reply is written and confirmed under it.
         press(cx, handle, "t");
         settle_until(cx, handle, |window| {
             shown(window, "proofread-thread/github/1001")
@@ -5150,7 +4846,6 @@ mod decisive_journey {
         );
         assert!(github.review_posts().is_empty(), "a reply is not a review");
 
-        // Finish review: untick the file finding, choose a verdict, send.
         begin_submission(cx, handle);
         click(cx, handle, "proofread-finish-tick/finding-2");
         cx.update_window(handle, |_, window, _| {
@@ -5198,8 +4893,6 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // The endpoint received the verdict, the pinned head and exactly the
-        // ticked findings, each in its group.
         assert_eq!(
             posted(&github),
             vec![serde_json::json!({
@@ -5220,8 +4913,6 @@ mod decisive_journey {
         }
         close_dialog(cx, handle);
 
-        // Agent handoff, in the same panel, carries its own selection: every
-        // finding but the one this side leaves out, sent ones included.
         support::run_command_via(cx, handle, "Agent handoff…");
         settle_until(cx, handle, |window| {
             handoff_preview(window).contains(LINE_WORDS)
@@ -5244,7 +4935,6 @@ mod decisive_journey {
         close_dialog(cx, handle);
         assert_eq!(github.review_posts().len(), 1, "a handoff sends nothing");
 
-        // The reading place and the diff choices, as they are left.
         press(cx, handle, "]");
         cx.update_window(handle, |_, window, cx| {
             support::choose_reading(window, cx, "proofread-files-view-single");
@@ -5263,7 +4953,6 @@ mod decisive_journey {
         assert_eq!(place.0.as_deref(), Some("File 2 of 2"), "{place:?}");
         let writes_before_restart = github.writes().len();
 
-        // Close and reopen over the same state directory.
         let mut app = cx.new_app();
         let (reopened, view) = open(&mut app, &environment);
         connect_account(&mut app, &view);
@@ -5272,7 +4961,6 @@ mod decisive_journey {
                 && window.try_find("proofread-findings-tab").is_some()
         });
 
-        // The review, the place, the tab and the diff choices are back.
         app.update_window(reopened, |_, window, _| {
             assert_eq!(
                 label_of(window, "proofread-review-title").as_deref(),
@@ -5288,7 +4976,6 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // The findings, where each stands, and the words kept with Esc.
         app.update_window(reopened, |_, window, _| {
             assert_eq!(support::finding_rows(window).len(), 3);
             assert!(draft_row(window, LINE_WORDS).contains("On GitHub since "));
@@ -5300,7 +4987,6 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // What was left out of each destination, and what was sent.
         assert_eq!(is_ticked(&mut app, reopened, "finding-2"), Some(false));
         assert!(is_held_back(&mut app, reopened, "finding-1"));
         assert!(is_held_back(&mut app, reopened, "finding-3"));
@@ -5328,7 +5014,6 @@ mod decisive_journey {
         .unwrap();
         close_dialog(&mut app, reopened);
 
-        // The publication history is back.
         open_history(&mut app, reopened);
         app.update_window(reopened, |_, window, _| {
             assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
@@ -5345,8 +5030,6 @@ mod decisive_journey {
             "the restart sent nothing"
         );
 
-        // A second submission, with the file finding put back in, does not
-        // repeat the two findings that were sent.
         put_back(&mut app, reopened, "finding-2");
         choose(&mut app, reopened, "comment");
         write_summary(&mut app, reopened, "Second pass.");
@@ -5381,8 +5064,6 @@ fn the_verdict_buttons_show_the_keys_the_keymap_binds(cx: &mut TestAppContext) {
         ..
     } = reviewer(cx, github, None);
     begin_submission(cx, handle);
-    // The keys are the ones that choose the verdict: pressing each one chooses
-    // the verdict whose button shows it.
     for (verdict, key, chosen) in [
         ("comment", "1", "Verdict: Comment"),
         ("approve", "2", "Verdict: Approve"),

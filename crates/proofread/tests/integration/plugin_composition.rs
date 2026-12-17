@@ -1,16 +1,3 @@
-//! UI integration tests: three distinct, separately installed packages in one
-//! review, each playing exactly one role.
-//!
-//! - the forge provider is the bundled GitHub package, reading a pull request
-//!   opened by URL from the local GitHub helper;
-//! - the comparison viewer is `fixtures/text-viewer-plugin`, installed manually
-//!   and chosen by the reviewer for a file of that same pull request;
-//! - the handoff formatter is the bundled Markdown package.
-//!
-//! These tests cover the trusted plugin contract: packages compose, unload and
-//! fail independently, and none of it costs the reviewer's draft. They are not
-//! adversarial isolation tests.
-
 use crate::support;
 
 use gpui_kit::test::TestWindowExt as _;
@@ -32,8 +19,6 @@ fn on_the_library(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     press(cx, handle, "]");
 }
 
-/// Open the pull request, choose the viewer's result for the library, write
-/// one finding and select it for the handoff.
 fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     open_pull_request(cx, handle);
     on_the_library(cx, handle);
@@ -49,7 +34,6 @@ fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     show_draft(cx, handle);
 }
 
-/// The viewer's result for the library is on screen.
 fn assert_viewer_shows(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -65,8 +49,6 @@ fn assert_viewer_shows(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandl
     .unwrap();
 }
 
-/// The handoff of the selected finding is produced by the formatter package and
-/// names this review's repository and exact revisions.
 fn assert_handoff_exports(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     begin_handoff(cx, handle);
     settle_until(cx, handle, |window| preview_of(window).contains(FINDING));
@@ -97,7 +79,6 @@ fn assert_handoff_exports(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHa
     press(cx, handle, "escape");
 }
 
-/// The review is open and readable through the built-in text comparison.
 fn assert_review_readable(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -117,28 +98,22 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
     load_in_sheet(cx, handle, VIEWER_ID);
     compose(cx, handle);
 
-    // The forge package supplied the review, and the window names it.
     cx.update_window(handle, |_, window, cx| {
         let title = label_of(window, "proofread-review-title").unwrap_or_default();
         assert!(title.contains("Add the pull request reader"), "{title}");
-        // The source is named in the palette, not in the title bar.
         assert!(window.try_find("proofread-context").is_none());
         assert_eq!(
             support::command_label(window, cx, "source: github", "source/github").as_deref(),
             Some("Source: GitHub")
         );
-        // The viewer package computed its result, and names itself.
         assert_eq!(
             label_of(window, "proofread-plugin-comparison-provider").as_deref(),
             Some("Provided by the plugin Example text viewer")
         );
     })
     .unwrap();
-    // The private finding is in the draft, in both selections.
     assert_eq!(ticks_of(cx, handle, "finding-1"), (Some(true), Some(true)));
 
-    // The formatter package produced the export of that finding from this
-    // review, and the viewer's result is still on screen.
     assert_viewer_shows(cx, handle);
     assert_handoff_exports(cx, handle);
     assert!(
@@ -152,7 +127,6 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
     );
 }
 
-/// A composed review whose three packages are all loaded and in use.
 struct Composed {
     github: GitHub,
     environment: Environment,
@@ -220,7 +194,6 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     );
     assert!(github.writes().is_empty());
 
-    // Loading it again offers its tool again.
     load_in_sheet(cx, handle, VIEWER_ID);
     click(
         cx,
@@ -288,8 +261,6 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
 
     disable_in_sheet(cx, handle, GITHUB_ID);
 
-    // The review was the forge package's: the workspace says so and shows no
-    // review, and nothing of the viewer's remains for a review nobody can see.
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-forge-unloaded").as_deref(),
@@ -300,7 +271,6 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
         );
         assert!(!visible(window, "proofread-review-title"));
         assert!(!visible(window, "proofread-plugin-comparison-summary"));
-        // The viewer and the formatter packages are untouched.
         assert!(visible(
             window,
             &format!("proofread-plugin-view/{VIEWER_ID}")
@@ -313,8 +283,6 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
         "the draft and its selections are byte-identical"
     );
 
-    // Loading the provider again and opening the same pull request brings the
-    // review back with its finding, and the other two packages work on it.
     load_in_sheet(cx, handle, GITHUB_ID);
     open_pull_request(cx, handle);
     on_the_library(cx, handle);
@@ -334,8 +302,6 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     assert!(github.writes().is_empty());
 }
 
-/// Everything but the viewer keeps working while the viewer's computation
-/// throws, and the draft is untouched.
 #[gpui_kit::test]
 fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -378,21 +344,17 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // The built-in comparison is one click away, and reads the same file.
     click(cx, handle, "proofread-comparison-tool-text");
     cx.update_window(handle, |_, window, _| {
         assert!(visible_label(window, "fn two_reader() {}"));
     })
     .unwrap();
 
-    // The forge package's review and the formatter's export are unaffected.
     assert_review_readable(cx, handle);
     assert_handoff_exports(cx, handle);
     assert_eq!(environment.review_files(), before);
 }
 
-/// A formatter whose document the host refuses fails alone: the reviewer is
-/// told, the viewer and the review work, and the draft and selection stay.
 #[gpui_kit::test]
 fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -431,10 +393,6 @@ fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
     assert_eq!(environment.review_files(), before);
 }
 
-// ---------------------------------------------------------------------------
-// A provider that does not support every operation, said honestly
-// ---------------------------------------------------------------------------
-
 const EXAMPLE_FORGE_URL: &str = "https://forge.example.test/acme/widgets/pull/7";
 const EXAMPLE_FINDING: &str = "EXAMPLE: is this label final?";
 
@@ -447,7 +405,6 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     open_review_at(cx, handle, EXAMPLE_FORGE_URL);
 
     cx.update_window(handle, |_, window, cx| {
-        // Threads are said in the Threads tab.
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -485,7 +442,6 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     })
     .unwrap();
 
-    // Everything else works: a private finding, and the handoff of it.
     write_line(cx, handle, EXAMPLE_FINDING);
     show_draft(cx, handle);
     press(cx, handle, "s");
@@ -512,8 +468,6 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
 
 const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
 
-/// The bundled GitHub package, declaring only `operations`, as a provider that
-/// does less would.
 fn github_declaring(api: String, operations: &str) -> Environment {
     let operations = format!("operations: {operations},");
     Environment::new(api).with_bundled_changed(move |bundled| {
@@ -521,7 +475,6 @@ fn github_declaring(api: String, operations: &str) -> Environment {
     })
 }
 
-/// What the endpoint was asked, as paths: the reads GitHub's `open` makes.
 fn targets(github: &GitHub) -> Vec<String> {
     github
         .received()
@@ -573,8 +526,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
             .is_some()
     });
 
-    // Threads: said in words in the Threads tab, with the provider named; not an
-    // empty list, a spinner or a failure.
     cx.update_window(handle, |_, window, cx| {
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
@@ -594,7 +545,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
         );
         assert!(!visible(window, "proofread-discussion-loading"));
         assert!(!visible(window, "proofread-discussion-failed"));
-        // Revisions: where the reviewer looks for the update check.
         assert_eq!(
             label_of(window, "proofread-revision-unsupported").as_deref(),
             Some(
@@ -602,8 +552,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
                  for a newer revision. You keep reading the revisions you opened."
             )
         );
-        // The check is a palette command only, shown unavailable with the
-        // provider's limit as its reason.
         assert!(window.try_find("proofread-revision-check").is_none());
         let row = support::command_label(
             window,
@@ -621,8 +569,7 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
 
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    // The commands themselves ask nothing of the plugin and say the same. The
-    // check is unavailable, so choosing its row does nothing and the palette
+    // The check is unavailable, so choosing its row does nothing and the palette
     // stays open until Esc closes it.
     support::run_command_via(cx, handle, "Check for a newer revision");
     for _ in 0..3 {
@@ -638,8 +585,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     }
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        // The panel opens on the handoff side, with GitHub's shown disabled and
-        // the provider's own reason.
         assert!(visible(window, "proofread-finish"), "the panel opens");
         assert!(visible(window, "proofread-finish-handoff-format"));
         assert_eq!(
@@ -663,7 +608,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     );
     assert!(github.writes().is_empty());
 
-    // Everything else works: the finding is private, and the handoff has it.
     begin_handoff(cx, handle);
     settle_until(cx, handle, |window| preview_of(window).contains(FINDING));
     cx.update_window(handle, |_, window, _| {
@@ -803,11 +747,6 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// The published contracts: examples and the bundled integrations
-// ---------------------------------------------------------------------------
-
-/// What the host says is registered, as `kind:id`.
 fn registered(
     cx: &mut TestAppContext,
     view: &gpui_kit::Entity<proofread::Proofread>,
@@ -860,10 +799,6 @@ fn every_example_loads_through_the_production_loader_and_registers_its_contribut
     cx: &mut TestAppContext,
 ) {
     for &(package, registers) in EXAMPLES {
-        // One package at a time, as a plugin author tries it: installed
-        // manually into the plugin directory, approved in the sheet. The
-        // bundled packages are installed the same way, so that the same loader
-        // and registration path are what is exercised.
         let name = package.rsplit('/').next().unwrap();
         let mut app = cx.new_app();
         let environment = Environment::new("http://127.0.0.1:9".to_owned()).without_bundled();
@@ -911,9 +846,6 @@ fn fixture_or_bundled(package: &str) -> std::path::PathBuf {
 
 #[gpui_kit::test]
 fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestAppContext) {
-    // No bundled directory at all: the GitHub provider and the Markdown
-    // formatter are ordinary packages in the plugin directory, approved
-    // through the sheet like the viewer. The journey is the same.
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url())
         .with_manual(&["text-viewer-plugin"])
@@ -933,8 +865,6 @@ fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestA
     assert_viewer_shows(cx, handle);
     assert_handoff_exports(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        // The one difference is presentation: a manually installed plugin
-        // always shows its band with its identity and Unload.
         assert!(visible(
             window,
             &format!("proofread-plugin-view/{GITHUB_ID}")
@@ -944,15 +874,9 @@ fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestA
     assert!(github.writes().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Core wording names the provider that supplied the review
-// ---------------------------------------------------------------------------
-
 const RETITLED_PROVIDER: &str = "Acme Forge";
 const PUSHED_HEAD: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
-/// The bundled provider under another title, so every operation is available
-/// and the only thing that differs is the name the reviewer reads.
 fn retitled_github(api: String) -> Environment {
     Environment::new(api).with_bundled_changed(|bundled| {
         rewrite_script(
@@ -971,7 +895,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     connect_account(cx, &view, "github");
     open_pull_request(cx, handle);
 
-    // Finish review names the provider by the title it declares, never GitHub.
     write_line(cx, handle, FINDING);
     press(cx, handle, "s");
     settle_until(cx, handle, |window| visible(window, "proofread-finish"));
@@ -992,7 +915,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     .unwrap();
     press(cx, handle, "escape");
 
-    // The revision notice after a push.
     let mut pushed = pull_request();
     pushed.head_sha = PUSHED_HEAD;
     github.advance(pushed);
@@ -1013,8 +935,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     })
     .unwrap();
 
-    // The publication history, a section of the Finish review panel, where
-    // nothing has been sent yet.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-history-note").is_some()
@@ -1029,7 +949,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     .unwrap();
     press(cx, handle, "escape");
 
-    // Finish review.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| visible(window, "proofread-finish"));
     cx.update_window(handle, |_, window, _| {

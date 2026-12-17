@@ -1,11 +1,3 @@
-//! UI integration tests: a repository on another host, read through the
-//! helper.
-//!
-//! The helper is `proofread_remote::serve` on a thread, reached through a
-//! connector made of two pipes, so the window's reads cross the real protocol
-//! without ssh. The repository is a temporary one on this disk, named as
-//! `ssh://test/<path>`.
-
 use crate::support;
 use crate::support::plugins::{click, press, type_text};
 
@@ -19,7 +11,6 @@ use proofread::{RemoteLocation, RepositoryLocation};
 use proofread_remote_client::{Alias, Channel, Connector};
 use tempfile::TempDir;
 
-/// A repository with `subjects` committed in order, oldest first.
 fn repository(dir: &Path, subjects: &[&str]) {
     let mut options = git2::RepositoryInitOptions::new();
     options.initial_head("main");
@@ -49,9 +40,6 @@ fn repository(dir: &Path, subjects: &[&str]) {
     }
 }
 
-/// The helper on a thread, through two pipes: what ssh would carry. Every
-/// helper it starts is counted in `started`.
-///
 /// The window asks for `asked`, a path that exists nowhere on this disk; a relay
 /// on the request pipe names `real` to the helper instead, and one on the
 /// answers names `asked` back. A history can then
@@ -60,8 +48,6 @@ fn in_process(started: Arc<AtomicUsize>, asked: String, real: String) -> Arc<dyn
     in_process_with_budget(started, asked, real, proofread_remote::CONTENT_BUDGET)
 }
 
-/// [`in_process`], whose helper keeps a review's loaded content up to `budget`
-/// encoded bytes: a small one shows what is past it without megabytes.
 fn in_process_with_budget(
     started: Arc<AtomicUsize>,
     asked: String,
@@ -75,14 +61,11 @@ fn in_process_with_budget(
     })
 }
 
-/// The helper on a thread behind the relays [`in_process`] describes: the
-/// app's end to read answers from, and its end to write requests to.
 fn relayed_helper(
     asked: &str,
     real: &str,
     budget: usize,
 ) -> Result<(std::io::PipeReader, std::io::PipeWriter), proofread_git::Problem> {
-    /// Copy lines from `from` to `to`, naming `to_name` where they say `from_name`.
     fn relay(
         from: impl std::io::Read + Send + 'static,
         mut to: impl std::io::Write + Send + 'static,
@@ -120,13 +103,9 @@ fn relayed_helper(
     Ok((app_input, app_output))
 }
 
-/// A link to the host `test` that the test can take down, bring back, and cut
-/// without telling either end.
 #[derive(Clone, Default)]
 struct Link {
-    /// While set, ssh cannot reach the host: it exits before the helper starts.
     down: Arc<std::sync::atomic::AtomicBool>,
-    /// How many helpers were started.
     opened: Arc<AtomicUsize>,
     /// Every connection up to this number has silently dropped: it reads as
     /// ended at its next answer.
@@ -134,17 +113,12 @@ struct Link {
 }
 
 impl Link {
-    /// Drop every connection made so far, as a link that went away while
-    /// nothing was being read.
     fn cut(&self) {
         self.cut_through
             .store(self.opened.load(Ordering::SeqCst), Ordering::SeqCst);
     }
 
-    /// A connector over this link to the helper reading `root`, named
-    /// `/remote-only` to the window as in [`relayed`].
     fn connector(&self, root: &Path) -> Arc<dyn Connector> {
-        /// The app's end of one connection, which ends once the link is cut.
         struct Cuttable {
             inner: std::io::PipeReader,
             number: usize,
@@ -201,8 +175,6 @@ fn remote_folder(subjects: &[&str]) -> TempDir {
     root
 }
 
-/// Open `ssh://test/remote-only/repo` on `root`'s repository and wait for its
-/// history to list `subject`.
 fn opened(
     cx: &mut TestAppContext,
     state: &TempDir,
@@ -218,8 +190,6 @@ fn opened(
     handle
 }
 
-/// Commit `file` with `text` on a new branch `name` from `main`'s tip, leaving
-/// the checkout on `main`.
 fn branch_with_commit(dir: &Path, name: &str, file: &str, text: &str) {
     let repository = git2::Repository::open(dir).expect("the repository");
     let tip = repository
@@ -257,7 +227,6 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Open the window on `ssh://test<path>`, as `proofread ssh://test/…` does.
 fn open_remote(
     cx: &mut TestAppContext,
     state: &TempDir,
@@ -269,7 +238,6 @@ fn open_remote(
     open_remote_with(cx, sources, state, path, connector).0
 }
 
-/// As [`open_remote`], with the extension `sources` the window loads.
 fn open_remote_with(
     cx: &mut TestAppContext,
     sources: proofread::ExtensionSources,
@@ -306,8 +274,6 @@ fn allow_remote_threads(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
 }
 
-/// [`support::settle_within`] for 30 seconds: the reads run on the helper's
-/// threads, so the bound is wall-clock.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -350,7 +316,6 @@ fn a_remote_repository_named_on_the_command_line_shows_its_history(cx: &mut Test
     );
 }
 
-/// Read the id of a tip on the helper's disk, to identify its row in the window.
 fn remote_row(repo: &Path, revision: &str) -> String {
     let oid = git2::Repository::open(repo)
         .expect("the helper's repo")
@@ -417,8 +382,6 @@ fn hiding_a_remote_ref_changes_its_history_and_a_remote_range_is_reviewable(
     );
 }
 
-/// Open the window as the next run does: no repository named, the same state
-/// folder, the helper reached through `connector`.
 fn restart_remote(
     cx: &mut TestAppContext,
     state: &TempDir,
@@ -435,7 +398,6 @@ fn restart_remote(
     support::settle_opening(cx, opening).0
 }
 
-/// Compare `main` with `topic`, and wait for the review of its one file.
 fn compare_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -464,8 +426,6 @@ fn compare_topic(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     );
 }
 
-/// Compare `main` with `topic`, then write one finding on the topic's file and
-/// mark it reviewed.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     compare_topic(cx, handle);
     press(cx, handle, "enter");
@@ -585,7 +545,6 @@ fn new_since_reopens_the_remote_review_with_its_finding(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &mut TestAppContext) {
-    // A local repository, reviewed first, with a finding in its draft.
     let local = remote_folder(&["Begin the notes"]);
     branch_with_commit(&local.path().join("repo"), "topic", "topic.txt", "topic\n");
     let local_root = local.path().canonicalize().expect("the local folder");
@@ -630,7 +589,6 @@ fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &m
     let before = drafts(&state);
     assert_eq!(before.len(), 1, "one draft holds the local finding");
 
-    // A helper whose repository reports the local repository's own commondir.
     let other = remote_folder(&["Begin the notes"]);
     branch_with_commit(&other.path().join("repo"), "topic", "topic.txt", "topic\n");
     let started = Arc::new(AtomicUsize::new(0));
@@ -708,8 +666,6 @@ fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &m
     );
 }
 
-/// A workspace file whose `active` is a remote checkout but whose review is of
-/// a local repository must not show that review, or its local draft.
 #[gpui_kit::test]
 fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
     cx: &mut TestAppContext,
@@ -736,7 +692,6 @@ fn a_saved_review_of_another_repository_than_the_active_one_is_not_resumed(
     support::wait_for_file(cx, &file);
     cx.run_until_parked();
 
-    // Point `active` at a remote checkout, leaving the local review as it is.
     let mut document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).expect("saved")).expect("json");
     document["active"] = serde_json::json!({
@@ -782,8 +737,6 @@ fn a_remote_commit_shows_its_files(cx: &mut TestAppContext) {
     let root = remote_folder(&["Begin the notes", "Keep the notes short"]);
     let state = TempDir::new().expect("a temporary state folder");
     let handle = opened(cx, &state, &root, "Keep the notes short");
-    // The window selects the newest commit; its one file is read through the
-    // helper, and the comparison is prepared here.
     assert!(
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
@@ -811,7 +764,6 @@ fn a_remote_branch_review_compares_two_branches(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .expect("open the target picker");
-    // The branches come from the catalog, read through the helper.
     for row in [
         "proofread-branch-target/refs/heads/main",
         "proofread-branch-feature/refs/heads/topic",
@@ -923,7 +875,6 @@ fn check_out_is_not_offered_for_a_remote_repository(cx: &mut TestAppContext) {
             ),
             "the palette lists the command and says why it cannot run"
         );
-        // Its key explains itself instead of offering branches to check out.
         window.press("ctrl-shift-c", cx);
         window.render_frame(cx);
         assert!(
@@ -1004,7 +955,6 @@ fn a_remote_repository_lists_the_pull_requests_waiting_on_its_forge_remote(
     );
 }
 
-/// As [`settle_until`], with the review picker open while `done` looks.
 fn settle_until_picker(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -1031,8 +981,6 @@ fn settle_until_picker(
     false
 }
 
-/// Wait until `file` holds something other than `before`; the window did not
-/// save when it does not.
 fn wait_for_change(cx: &mut TestAppContext, file: &Path, before: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
@@ -1045,8 +993,6 @@ fn wait_for_change(cx: &mut TestAppContext, file: &Path, before: &str) {
     panic!("{} did not change", file.display());
 }
 
-/// A first run that reviews `topic` in a remote repository, with one finding
-/// and a reviewed mark, and leaves it on disk.
 fn reviewed_remotely(cx: &mut TestAppContext, state: &TempDir, root: &TempDir) {
     let handle = opened(cx, state, root, "Begin the notes");
     review_topic(cx, handle, "Name the topic");
@@ -1093,7 +1039,6 @@ fn a_restored_review_whose_host_is_unreachable_opens_with_its_finding_and_retrie
         window.click("proofread-repository-retry", cx)
     })
     .expect("retry");
-    // The failed reopen showed the Findings tab, which stays.
     assert!(
         settle_until(&mut next, handle, |window| {
             window.try_find("proofread-branch-title").is_some()
@@ -1113,7 +1058,6 @@ fn a_review_saved_while_its_host_was_unreachable_comes_back_once_it_is_reachable
     let state = TempDir::new().expect("a temporary state folder");
     reviewed_remotely(cx, &state, &root);
 
-    // The next run cannot reach the host, and saves the workspace meanwhile.
     let link = Link::default();
     link.down.store(true, Ordering::SeqCst);
     let mut offline = cx.new_app();
@@ -1130,7 +1074,6 @@ fn a_review_saved_while_its_host_was_unreachable_comes_back_once_it_is_reachable
     wait_for_change(&mut offline, &file, &before);
     offline.run_until_parked();
 
-    // The run after it reaches the host again.
     let mut online = cx.new_app();
     let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
     let handle = restart_remote(&mut online, &state, connector);
@@ -1179,8 +1122,6 @@ fn a_read_after_the_connection_dropped_reconnects_by_itself(cx: &mut TestAppCont
     );
 }
 
-/// Commit each of `files` on a new branch `name` from `main`'s tip, in one
-/// commit.
 fn branch_with_files(dir: &Path, name: &str, files: &[(&str, &str)]) {
     let repository = git2::Repository::open(dir).expect("the repository");
     let tip = repository
@@ -1214,7 +1155,6 @@ fn branch_with_files(dir: &Path, name: &str, files: &[(&str, &str)]) {
         .expect("commit on the branch");
 }
 
-/// Every visible file row's accessible label.
 fn file_rows(window: &gpui_kit::Window) -> Vec<String> {
     window
         .find_all_by_role(gpui_kit::Role::ListItem)
@@ -1311,8 +1251,6 @@ fn a_commit_past_the_helpers_budget_reads_its_later_file_when_it_is_opened(
     );
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("render the tall window");
-    // The newest commit is selected: its two files are listed, the second
-    // without its text.
     assert!(
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
@@ -1325,7 +1263,6 @@ fn a_commit_past_the_helpers_budget_reads_its_later_file_when_it_is_opened(
         window.press("]", cx);
     })
     .expect("open the second file");
-    // A file with no text to show says why in a banner; one with text has none.
     assert!(
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-file-indicator").as_deref() == Some("File 2 of 2")
@@ -1342,9 +1279,6 @@ fn a_commit_past_the_helpers_budget_reads_its_later_file_when_it_is_opened(
     );
 }
 
-/// A connector that sets its host up before starting the helper, as the ssh
-/// connector does when it installs it, and holds the setup open until the
-/// test releases it.
 struct Installing {
     helper: Arc<dyn Connector>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -1385,7 +1319,6 @@ fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut
         settle_until(cx, handle, |window| shows(window, "Setting up test…")),
         "the history region says the host is being set up"
     );
-    // Still installing: the status stays, and no history has come.
     for _ in 0..20 {
         assert!(
             !support::settle_within(cx, handle, std::time::Duration::from_millis(10), |window| {
@@ -1403,7 +1336,6 @@ fn the_history_says_the_host_is_being_set_up_until_the_install_finishes(cx: &mut
     );
 }
 
-/// A window with nothing open, whose connector counts its connections.
 fn nothing_open(
     cx: &mut TestAppContext,
     root: &TempDir,
@@ -1445,9 +1377,6 @@ fn the_remote_form_opens_a_repository_through_the_helper(cx: &mut TestAppContext
     assert!(started.load(Ordering::SeqCst) >= 1);
 }
 
-/// A save that fails after the remote form's fields were accepted returns the
-/// reviewer to the editor itself: the form that asked for the destination must
-/// not stay over the words, still opening, with the keyboard away from them.
 #[gpui_kit::test]
 fn a_failed_save_after_the_remote_form_validated_dismisses_the_form(cx: &mut TestAppContext) {
     let root = remote_folder(&["Begin the notes"]);
@@ -1475,8 +1404,6 @@ fn a_failed_save_after_the_remote_form_validated_dismisses_the_form(cx: &mut Tes
     std::fs::rename(&drafts, &aside).expect("move the drafts aside");
     std::fs::write(&drafts, b"not a directory").expect("obstruct the drafts");
 
-    // The form's fields are checked here, and the repository on the host is
-    // read successfully: only keeping the words can refuse the navigation.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         support::run_command(window, cx, "switch repository");
@@ -1514,7 +1441,6 @@ fn a_failed_save_after_the_remote_form_validated_dismisses_the_form(cx: &mut Tes
     .expect("the editor and its reason");
 }
 
-/// The words in the open finding editor, where the reviewer can change them.
 fn composer_words(window: &gpui_kit::Window) -> Option<String> {
     window
         .find_all_by_role(gpui_kit::Role::MultilineTextInput)
@@ -1523,7 +1449,6 @@ fn composer_words(window: &gpui_kit::Window) -> Option<String> {
         .and_then(|input| input.value().map(str::to_owned))
 }
 
-/// Whether the keyboard is in the open finding editor.
 fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
     window
         .find_all_by_role(gpui_kit::Role::MultilineTextInput)
@@ -1582,7 +1507,6 @@ fn a_bad_alias_or_relative_path_is_refused_and_opens_nothing(cx: &mut TestAppCon
     let root = remote_folder(&["Begin the notes"]);
     let (handle, _state, started) = nothing_open(cx, &root);
 
-    // The form.
     for (host, path, said) in [
         ("-oProxyCommand=x", "/remote-only/repo", "starts with `-`"),
         ("test", "remote-only/repo", "not absolute"),
@@ -1601,7 +1525,6 @@ fn a_bad_alias_or_relative_path_is_refused_and_opens_nothing(cx: &mut TestAppCon
         .expect("read the form");
     }
 
-    // The typed field.
     for (typed, said) in [
         ("ssh://-oProxyCommand=x/remote-only/repo", "starts with `-`"),
         ("test:remote-only/repo", "not absolute"),
@@ -1667,8 +1590,6 @@ fn the_empty_state_lists_a_visited_remote_repository_with_its_host(cx: &mut Test
     );
 }
 
-/// A connector whose install starts and then ends without an answer, as a
-/// panic on the open thread does.
 struct Abandoning;
 
 impl Connector for Abandoning {
@@ -1704,15 +1625,11 @@ fn a_failed_install_clears_the_status_line(cx: &mut TestAppContext) {
     );
 }
 
-/// A connector to the helper reading `root` with a content `budget`, as
-/// [`in_process_with_budget`], whose connection ends as a dropped link does
-/// when a side read's answer arrives while `drop_sides` is set.
 fn dropping_side_reads(
     root: &Path,
     budget: usize,
     drop_sides: Arc<std::sync::atomic::AtomicBool>,
 ) -> Arc<dyn Connector> {
-    /// The app's end of the answers, which ends at a side's answer.
     struct Dropping {
         lines: std::io::BufReader<std::io::PipeReader>,
         pending: Vec<u8>,
@@ -1832,8 +1749,6 @@ fn a_side_that_cannot_be_read_says_why_and_is_read_on_retry(cx: &mut TestAppCont
     );
 }
 
-/// Compare `main` with `feature` through the target picker, and wait for its
-/// one file.
 fn compare_with(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -1883,7 +1798,6 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
     review_topic(cx, handle, "Name the topic");
     compare_with(cx, handle, "extra");
 
-    // The host goes away, and the reviewer goes back to the first review.
     link.down.store(true, Ordering::SeqCst);
     link.cut();
     cx.update_window(handle, |_, window, cx| {
@@ -1954,8 +1868,6 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
         .expect("read the window")
     );
 
-    // A remote repository saved by one run, and restored by the next while
-    // its host is down.
     let state = TempDir::new().expect("a temporary state folder");
     let mut online = cx.new_app();
     opened(&mut online, &state, &root, "Begin the notes");
@@ -1983,7 +1895,6 @@ fn every_repository_that_cannot_be_opened_is_said_the_same_way(cx: &mut TestAppC
     );
 }
 
-/// Press the control named `name` that is drawn, as a pointer does.
 fn click_named(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2066,8 +1977,6 @@ fn a_side_read_later_arrives_where_the_reviewer_is_without_reopening_what_was_co
     .expect("read the window");
 }
 
-/// Compare `main` with `topic` through the target picker, and wait for its
-/// three files.
 fn compare_with_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -2096,7 +2005,6 @@ fn compare_with_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     );
 }
 
-/// A second commit on `branch`, adding `file`.
 fn extend_branch(dir: &Path, branch: &str, file: &str, text: &str) {
     let repository = git2::Repository::open(dir).expect("the repository");
     let reference = format!("refs/heads/{branch}");
@@ -2136,7 +2044,6 @@ fn a_remote_branch_review_is_updated_when_the_feature_moves_on_the_host(cx: &mut
     let handle = opened(cx, &state, &root, "Begin the notes");
     compare_topic(cx, handle);
 
-    // The feature moves on the host; the review notices at its next check.
     extend_branch(&repo, "topic", "more.txt", "more\n");
     let noticed = settle_until_clock(cx, handle, |window| {
         window.try_find("proofread-revision-notice").is_some()

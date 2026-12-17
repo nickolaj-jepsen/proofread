@@ -1,12 +1,3 @@
-//! UI integration tests: navigate repositories, existing worktrees, and refs.
-//!
-//! Every test drives the production Proofread window: the chrome's breadcrumb,
-//! its searchable pickers, the history rows, and the detail region, through the
-//! same pointer and keyboard surfaces a reviewer has. Repositories are
-//! temporary, created per test with libgit2 (including their linked worktrees),
-//! and the durable state of every checkout is compared before and after the
-//! workflow: inspecting a ref or opening another worktree changes nothing.
-
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
@@ -16,7 +7,6 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use tempfile::TempDir;
 
-/// A temporary real repository, created with libgit2.
 struct Fixture {
     dir: TempDir,
     repository: git2::Repository,
@@ -36,7 +26,6 @@ impl Fixture {
         self.dir.path()
     }
 
-    /// The directory name the chrome shows for this repository.
     fn display_name(&self) -> String {
         self.path()
             .file_name()
@@ -84,7 +73,6 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Create an existing linked worktree on its own branch at `at`.
     fn link_worktree(&self, name: &str, at: git2::Oid) -> (TempDir, PathBuf) {
         let checkout = TempDir::new().expect("a temporary checkout directory");
         let linked = checkout.path().join(name);
@@ -107,7 +95,6 @@ impl Fixture {
         (checkout, linked)
     }
 
-    /// Record a cached remote-tracking ref at `oid`.
     fn cache_remote_ref(&self, name: &str, oid: git2::Oid) {
         self.repository
             .reference(
@@ -186,7 +173,6 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
     }
 }
 
-/// A repository with three commits on `main`.
 fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     let fixture = Fixture::empty();
     let root = fixture.commit(
@@ -216,10 +202,6 @@ fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     (fixture, [root, second, head])
 }
 
-/// Initialise an unrelated repository at `path` with one commit.
-///
-/// Used to prove that a worktree path replaced by another repository is never
-/// adopted as part of the repository the reviewer is browsing.
 fn unrelated_repository_at(path: &Path, branch: &str, subject: &str, file: &str) {
     let mut options = git2::RepositoryInitOptions::new();
     options.initial_head(branch);
@@ -249,7 +231,6 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     handle
 }
 
-/// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
     support::run_command(window, cx, "switch repository");
@@ -259,7 +240,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued foreground work until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -415,7 +395,6 @@ fn the_sidebar_lists_the_histories_the_repository_can_show(cx: &mut TestAppConte
     .expect("read the sidebar");
 }
 
-/// Whether the commit list marks the commit `oid` as the selected row.
 fn commit_selected(window: &gpui_kit::Window, oid: git2::Oid) -> bool {
     window
         .try_find(history_identity::commit_row(
@@ -524,7 +503,6 @@ fn the_keyboard_reaches_the_sidebar_and_reveals_a_tip(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Shift-Tab from the list column reaches the sidebar.
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.render_frame(cx);
@@ -554,7 +532,6 @@ fn the_keyboard_reaches_the_sidebar_and_reveals_a_tip(cx: &mut TestAppContext) {
         support::is_inspecting(window, "refs/heads/main") && commit_selected(window, head)
     });
 
-    // Right opens the remote under the cursor and Left closes it.
     cx.update_window(handle, |_, window, cx| {
         // main, side, topic, then the origin remote.
         for _ in 0..3 {
@@ -626,8 +603,6 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
         window.press("ctrl-k", cx);
         window.render_frame(cx);
 
-        // The commands that were buttons in the title bar, and the two that were
-        // reachable by chord only, are listed with the keys they already have.
         for (id, name) in [
             ("review-pull-request", "Review pull request… · Ctrl+Shift+P"),
             ("compare-branches", "Compare branches… · Ctrl+Shift+D"),
@@ -639,7 +614,6 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
                 "toggle-sidebar",
                 "Show or hide the repository sidebar · Ctrl+B",
             ),
-            // A command without a key is listed by name alone.
             ("open-sample", "Open sample review"),
             ("plugins", "Plugins…"),
         ] {
@@ -647,7 +621,6 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
             assert_eq!(row.label(), Some(name), "{id}");
         }
 
-        // Typing filters the list; the other commands leave it.
         window.input("worktree", cx);
         window.render_frame(cx);
         assert!(
@@ -660,8 +633,6 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
             "a command that does not match is not listed"
         );
 
-        // Enter runs the highlighted command: the worktree chooser opens in the
-        // place of the palette.
         window.press("enter", cx);
         window.render_frame(cx);
     })
@@ -721,8 +692,6 @@ fn the_review_picker_starts_a_review_through_the_pickers_the_palette_uses(cx: &m
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Both starting actions are in the title bar's review picker; the
-        // sidebar keeps only the repository.
         assert!(
             window
                 .try_find("proofread-sidebar-compare-branches")
@@ -737,13 +706,9 @@ fn the_review_picker_starts_a_review_through_the_pickers_the_palette_uses(cx: &m
         );
         assert!(window.try_find("proofread-review-start/branches").is_some());
 
-        // "Review a pull request by its address…" asks for a link in the
-        // picker, and says in words what it takes while the field is empty and
-        // once it holds text.
         window.click("proofread-review-start/pull-request", cx);
     })
     .expect("choose to review a pull request by its address");
-    // The address picker opens once the review picker has closed.
     settle_until(cx, handle, |window| {
         support::picker_input(window).is_some_and(|input| input.focused() == Some(true))
     });
@@ -758,13 +723,11 @@ fn the_review_picker_starts_a_review_through_the_pickers_the_palette_uses(cx: &m
             window.find("proofread-picker-empty").label(),
             Some("Press Enter to review this pull request.")
         );
-        // Esc clears the field, then closes the picker.
         window.press("escape", cx);
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_none());
 
-        // "Compare any two branches…" opens the target picker.
         support::start_comparison(window, cx);
     })
     .expect("start reviews from the review picker");
@@ -889,9 +852,6 @@ fn switching_to_an_existing_worktree_opens_its_review_context_without_moving_any
     settle_until(cx, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
     });
-    // The default history is every available tip of the shared repository, so
-    // the union of commits is unchanged; what changed is the checkout being
-    // reviewed.
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1017,7 +977,6 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
             Some("Open the workspace")
         );
 
-        // Revealing a tip from the sidebar leaves the scope again.
         window.click("proofread-sidebar-ref/refs/heads/main", cx);
     })
     .expect("return to the checked-out branch");
@@ -1072,7 +1031,6 @@ fn clicking_this_windows_worktree_reveals_the_checked_out_branch_tip(cx: &mut Te
         window.try_find(worktree.clone()).is_some()
     });
 
-    // Read an older commit first, so the tip is not already the selection.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_review::ComparisonId::new(format!(
@@ -1188,7 +1146,6 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
         assert_eq!(window.find("proofread-list-column").focused(), Some(true));
-        // The picker is reachable from the keyboard wherever focus sits.
         window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
         assert!(
@@ -1237,8 +1194,6 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     })
     .expect("the restored workspace");
 
-    // The same picker is a keyboard path: the command opens it from wherever
-    // focus sits, and Escape dismisses it back to the region that opened it.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
@@ -1282,8 +1237,6 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
         window.try_find("proofread-commit-subject").is_some()
     });
 
-    // Inspect the first ref, then ask for the second before the first result
-    // can be shown: only the current request may reach the detail region.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
@@ -1321,9 +1274,6 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
         support::is_inspecting(window, "refs/remotes/origin/two")
     });
     cx.update_window(handle, |_, window, _| {
-        // The detail region never pairs the newly inspected ref with the
-        // abandoned ref's commit: it is either cleared while the new history is
-        // read, or already showing the new ref's own tip.
         let subject = window
             .try_find("proofread-commit-subject")
             .and_then(|element| element.label().map(str::to_owned));
@@ -1428,8 +1378,6 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     })
     .expect("the second repository");
 
-    // Both repositories are offered by name; typing narrows the picker to the
-    // first one, and choosing that row returns to it without retyping a path.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-repository-switch", cx);
         window.render_frame(cx);
@@ -1688,7 +1636,6 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
         support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/topic");
         window.press("up", cx);
         support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/main");
-        // Standard Command clears its query before dismissing the modal.
         window.press("escape", cx);
     })
     .unwrap();
@@ -1746,7 +1693,6 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
 
-    // The catalog lists the linked checkout while it still belongs here.
     cx.update_window(handle, |_, window, cx| {
         // The keyboard command is not affected by the closing overlay.
         window.press("ctrl-shift-w", cx);
@@ -1757,8 +1703,6 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
         window.try_find("proofread-worktree/review").is_some()
     });
 
-    // The path is replaced by an unrelated repository before the stale row is
-    // chosen.
     std::fs::remove_dir_all(&linked).expect("remove the linked checkout");
     unrelated_repository_at(&linked, "intruder", "Intruder commit", "intruder.txt");
     let intruder_head = git2::Repository::open(&linked)
@@ -1980,8 +1924,6 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
     })
     .expect("open the repository dialog");
 
-    // As soon as the first history page is on screen — with the catalog read
-    // still outstanding — confirm HEAD in the ref picker.
     settle_until(cx, handle, |window| row_count(window) > 0);
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-b", cx);
@@ -2001,8 +1943,6 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
     cx.run_until_parked();
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
 
-    // The catalog read was neither cancelled nor allowed to go stale: the ref
-    // picker filters an actual cached ref.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
@@ -2023,8 +1963,6 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
             window.try_find("proofread-ref-head").is_none(),
             "the search narrowed the destinations"
         );
-        // Confirming closes the picker and inspects the ref through the
-        // catalog the in-flight read delivered.
         window.press("enter", cx);
     })
     .expect("confirm the searched ref");
@@ -2066,7 +2004,6 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
     assert!(checkouts.iter().all(|(_, path)| path.exists()));
 }
 
-/// The local chrome keeps its controls inside the band at the sizes it targets.
 fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
     let band = window.find("proofread-titlebar").bounds();
     let ids = [
@@ -2110,15 +2047,11 @@ fn the_title_bar_and_every_region_fit_the_minimum_window_and_zoom(cx: &mut TestA
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The narrow window collapses the sidebar; the reviewer brings it back
-        // and every region still fits.
         support::show_sidebar(window, cx);
         assert_chrome_fits(window, "minimum window");
     })
     .expect("the minimum window without an inspection");
 
-    // Inspect a cached ref from the sidebar, then exercise the same bounds at
-    // both sizes.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-sidebar-remote/origin", cx);
         window.render_frame(cx);
@@ -2187,8 +2120,6 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
     })
     .expect("choose one file at a time and a split diff");
 
-    // The older commit is its own stack, read the way the reviewer chose, and
-    // its position starts at its first file.
     cx.update_window(handle, |_, window, cx| {
         window.click(
             history_identity::commit_row(&proofread_review::ComparisonId::new(format!(
@@ -2226,14 +2157,6 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
     settle_until(cx, handle, |window| shown(window, "src/detail.rs"));
 }
 
-// ---------------------------------------------------------------------------
-// Every command of the spec's key table is in the palette
-// ---------------------------------------------------------------------------
-
-/// Typing a command's task name narrows the palette to its row, whether or not
-/// the command can run in this window (the row then says why, in place of its
-/// key). The keys themselves are checked against the keymap in the library test
-/// `the_keys_of_the_table_are_bound_to_the_commands_that_show_them`.
 #[gpui_kit::test]
 fn every_command_with_a_key_in_the_table_is_in_the_palette_by_its_task_name(
     cx: &mut TestAppContext,
@@ -2307,8 +2230,6 @@ fn every_command_with_a_key_in_the_table_is_in_the_palette_by_its_task_name(
     }
 }
 
-/// Commit on `reference` with `parent`'s tree, at `seconds`: a row of its own
-/// in the graph, with nothing to read.
 fn commit_on(
     fixture: &Fixture,
     reference: &str,
@@ -2632,8 +2553,6 @@ fn a_shown_ref_has_its_eye_drawn_only_while_its_row_is_hovered_or_focused(cx: &m
     })
     .expect("the eye follows the pointer");
 
-    // The keyboard cursor draws it too: Shift-Tab to the sidebar, Down to the
-    // second row (topic).
     cx.update_window(handle, |_, window, cx| {
         window.hover("proofread-titlebar-repository", cx);
         window.press("shift-tab", cx);
@@ -2647,7 +2566,6 @@ fn a_shown_ref_has_its_eye_drawn_only_while_its_row_is_hovered_or_focused(cx: &m
     })
     .expect("focused eye");
 
-    // A hidden ref keeps its eye drawn, so what is hidden can be seen.
     click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
     settle_until(cx, handle, |window| row_count(window) == 3);
     hover(cx, handle, "proofread-sidebar-ref/refs/heads/main");
@@ -2727,8 +2645,6 @@ fn a_heading_whose_refs_are_some_hidden_reads_mixed_and_a_click_shows_all(cx: &m
     .expect("all shown again");
 }
 
-/// The sidebar never paints a selection fill: the commit list holds the one
-/// selected row, and the sidebar says where it came from in text alone.
 #[gpui_kit::test]
 fn the_revealed_row_and_this_window_carry_no_selection_fill_in_both_themes(
     cx: &mut TestAppContext,
@@ -2774,8 +2690,6 @@ fn the_revealed_row_and_this_window_carry_no_selection_fill_in_both_themes(
     }
 }
 
-/// A reveal from the sidebar pulses the commit row it lands on for a moment,
-/// and with reduced motion shows the same tint still instead of fading it.
 #[gpui_kit::test]
 fn a_reveal_pulses_the_commit_row_briefly_and_holds_still_with_reduced_motion(
     cx: &mut TestAppContext,
@@ -2813,8 +2727,6 @@ fn a_reveal_pulses_the_commit_row_briefly_and_holds_still_with_reduced_motion(
     }
 }
 
-/// The application state of one test: the workspace file and the plugin
-/// directories, outside every repository.
 fn state_root() -> TempDir {
     TempDir::new().expect("a temporary state directory")
 }
@@ -2831,7 +2743,6 @@ fn open_with_state(cx: &mut TestAppContext, root: &TempDir) -> AnyWindowHandle {
 #[gpui_kit::test]
 fn eyes_survive_a_restart_and_a_ref_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
     let (fixture, own) = eye_fixture();
-    // A branch hidden by its own name, and deleted before the next start.
     let first = fixture
         .repository
         .revparse_single("refs/heads/topic~2")
@@ -2888,8 +2799,6 @@ fn eyes_survive_a_restart_and_a_ref_that_is_gone_is_forgotten(cx: &mut TestAppCo
     );
 }
 
-/// Hiding Remotes is saved as the group, not as each branch: every remote
-/// branch stays hidden after a restart, including one fetched while hidden.
 #[gpui_kit::test]
 fn hiding_remotes_survives_a_restart_for_every_remote_branch_even_a_later_one(
     cx: &mut TestAppContext,
@@ -3234,8 +3143,6 @@ fn an_opened_tags_section_stays_open_after_a_restart(cx: &mut TestAppContext) {
         .expect("the tags came back open");
 }
 
-/// While a tag is inspected its section is held open, so Left on its row
-/// cannot close it; it must not forget that the reviewer opened it either.
 #[gpui_kit::test]
 fn left_on_an_inspected_tag_keeps_the_tags_section_as_it_was(cx: &mut TestAppContext) {
     let (fixture, _, _) = folder_fixture();
@@ -3249,7 +3156,6 @@ fn left_on_an_inspected_tag_keeps_the_tags_section_as_it_was(cx: &mut TestAppCon
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Tab through the panes to the sidebar; its cursor is on the tag.
         for _ in 0..6 {
             if window.find("proofread-sidebar").focused() == Some(true) {
                 break;
@@ -3267,7 +3173,6 @@ fn left_on_an_inspected_tag_keeps_the_tags_section_as_it_was(cx: &mut TestAppCon
         );
     })
     .expect("Left on the inspected tag");
-    // Another ref is revealed: the section is as the reviewer left it, open.
     click(cx, handle, "proofread-sidebar-ref/refs/heads/claude/one");
     settle_until(cx, handle, |window| {
         support::is_inspecting(window, "refs/heads/claude/one")
@@ -3370,7 +3275,6 @@ fn left_and_right_close_and_open_a_folder_as_they_do_a_remote(cx: &mut TestAppCo
         window.press("right", cx);
         window.render_frame(cx);
         assert!(window.try_find(child).is_some(), "Right opens it");
-        // On a branch in the folder, Left closes the folder and lands on it.
         window.press("down", cx);
         window.press("left", cx);
         window.render_frame(cx);
@@ -3478,11 +3382,6 @@ fn a_commit_hidden_from_the_graph_says_so_and_show_brings_it_back(cx: &mut TestA
     });
 }
 
-// ---------------------------------------------------------------------------
-// The palette's Review commands, their keys and their order
-// ---------------------------------------------------------------------------
-
-/// Select the first commit row of the history, so the commit's own commands can run.
 fn select_first_commit(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         let row = window

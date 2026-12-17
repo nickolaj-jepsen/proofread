@@ -1,13 +1,3 @@
-//! UI integration tests: track which changed files of a review are marked
-//! Reviewed, by hand.
-//!
-//! Every test drives the production Proofread window as a reviewer does, against
-//! a real temporary repository and an application state directory of its own.
-//! A restart is a second, freshly constructed window on the same state
-//! directory. Assertions are about what the reviewer can see and reach, and
-//! about what a fresh workspace shows afterwards - never widget nesting.
-//! Coverage is not approval: nothing here is a verdict, and nothing is sent.
-
 use crate::support;
 
 use proofread_github_standin::{GitHub, PrFile, PullRequest};
@@ -21,8 +11,6 @@ use gpui_kit::{
 use proofread::{ExtensionSources, StateStore};
 use tempfile::TempDir;
 
-/// Run a scenario twice, once reading one file at a time and once in the one
-/// scroll of every file: the rules the two share are tested in both.
 macro_rules! in_both_scrolls {
     ($scenario:ident) => {
         mod $scenario {
@@ -128,7 +116,6 @@ fn fixture() -> Fixture {
             &[&root_commit],
         )
         .expect("the topic commit");
-    // A second feature from the same root: another review of the same target.
     let extra_tree = tree(
         &repository,
         &[
@@ -163,7 +150,6 @@ impl Fixture {
     }
 }
 
-/// The application's own state directory, which outlives a window.
 struct Data {
     dir: TempDir,
 }
@@ -175,16 +161,12 @@ impl Data {
         }
     }
 
-    /// A state directory whose preferences document says how coverage is
-    /// collected, as a reviewer writes it by hand before opening the window.
     fn preferring(mode: &str) -> Self {
         let data = Self::new();
         data.prefer(mode);
         data
     }
 
-    /// Write the preferences document: the next window opened on this directory
-    /// reads it.
     fn prefer(&self, mode: &str) {
         let directory = self.dir.path().join("state");
         std::fs::create_dir_all(&directory).expect("the state directory");
@@ -203,7 +185,6 @@ impl Data {
         )
     }
 
-    /// Open a window on this state directory with these extension sources.
     fn open_with(&self, sources: ExtensionSources, cx: &mut TestAppContext) -> AnyWindowHandle {
         cx.update(proofread::init);
         let root = self.dir.path();
@@ -212,7 +193,6 @@ impl Data {
         handle
     }
 
-    /// Every coverage file on this device.
     fn coverage_files(&self) -> Vec<PathBuf> {
         let directory = self.dir.path().join("state").join("coverage");
         std::fs::read_dir(directory)
@@ -224,7 +204,6 @@ impl Data {
             .unwrap_or_default()
     }
 
-    /// Every draft file on this device.
     fn drafts(&self) -> Vec<PathBuf> {
         let directory = self.dir.path().join("state").join("drafts");
         std::fs::read_dir(directory)
@@ -272,14 +251,12 @@ fn label_of(window: &Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Whether some visible element is named exactly `label`.
 fn sees(window: &Window, label: &str) -> bool {
     support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
 
-/// Whether some visible element is named with `part` in it.
 fn sees_part(window: &Window, part: &str) -> bool {
     visible_labels(window)
         .iter()
@@ -312,7 +289,6 @@ fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_k
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Open the repository, compare `main` with `topic`, and wait for the files.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     open_repository(cx, handle, fixture);
     compare(cx, handle, "main", "topic");
@@ -331,7 +307,6 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &F
     settle_until(cx, handle, |window, _| support::can_compare(window));
 }
 
-/// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -363,7 +338,6 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     });
 }
 
-/// Select the file whose row is named `row`, as a reviewer clicks it.
 fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     cx.update_window(handle, |_, window, cx| {
         let element = window
@@ -392,7 +366,6 @@ fn reviewed(row: &str) -> String {
     format!("{row}, reviewed")
 }
 
-/// Press one key and let its effects land.
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -447,13 +420,10 @@ fn wheel(cx: &mut TestAppContext, handle: AnyWindowHandle, pixels: f32) {
     settle_frames(cx, handle);
 }
 
-/// The top edge of the diff's scroll.
 fn scroll_top(window: &Window) -> gpui_kit::Pixels {
     window.find("diff-body").bounds().top()
 }
 
-/// The top edge of the header of the file at `path`, whether it is open or
-/// collapsed.
 fn header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> {
     [format!("Collapse {path}"), format!("Expand {path}")]
         .iter()
@@ -494,8 +464,6 @@ fn marking_a_file_collapses_it_in_the_scroll_and_brings_the_next_unreviewed_file
         );
     })
     .expect("moved on");
-    // Looking back up, the marked file is its header alone and the scroll is
-    // shorter by what it held.
     wheel(cx, handle, -40.);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -510,24 +478,20 @@ fn total(window: &Window) -> Option<String> {
     label_of(window, "proofread-files-coverage")
 }
 
-/// What the header of the file at `path` says of its mark, in full.
 fn file_state(window: &Window, path: &str) -> Option<String> {
     window
         .try_find(format!("proofread-file-mark/{path}"))
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Whether the diff shows the file at `path` as its header alone.
 fn is_collapsed(window: &Window, path: &str) -> bool {
     sees(window, &format!("Expand {path}"))
 }
 
-/// Whether the diff shows the file at `path` open.
 fn is_open(window: &Window, path: &str) -> bool {
     sees(window, &format!("Collapse {path}"))
 }
 
-/// Mark `row` reviewed with the keyboard from the list, then come back to it.
 fn mark_row(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     open_file(cx, handle, row);
     press(cx, handle, "r");
@@ -555,8 +519,6 @@ fn a_reviewed_file_is_unmarked_without_moving_and_marking_twice_adds_nothing(
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
     mark_row(cx, handle, LIB);
-    // Back on the file that was marked: marking it again adds nothing, and the
-    // reviewer is moved on as before.
     open_file(cx, handle, &reviewed(LIB));
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
@@ -628,7 +590,6 @@ fn the_pointer_marks_with_the_reviewed_control_of_a_header_and_a_collapsed_heade
     })
     .expect("collapsed with its mark");
 
-    // Opening it again, with the header's own chevron, keeps the mark.
     cx.update_window(handle, |_, window, cx| {
         let chevron = window
             .find_all_by_label("Expand src/lib.rs")
@@ -646,7 +607,6 @@ fn the_pointer_marks_with_the_reviewed_control_of_a_header_and_a_collapsed_heade
     })
     .expect("opened without unmarking");
 
-    // The control unmarks it.
     click_id(cx, handle, "proofread-file-reviewed/src/lib.rs");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -672,8 +632,6 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
         assert_eq!(control.label(), Some("Reviewed"));
     })
     .expect("the command is named in the header");
-    // LIB is the last file: the diff holds the keyboard, the mark is made, the
-    // list is not wrapped, and the reviewer is told.
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, &reviewed(LIB)));
@@ -708,7 +666,6 @@ fn a_collapsed_last_file_still_has_the_room_that_lets_it_reach_the_top(cx: &mut 
     review_topic(cx, handle, &fixture);
     mark_row(cx, handle, LIB);
     settle_frames(cx, handle);
-    // The reviewer is on the last file, which is now its header alone.
     cx.update_window(handle, |_, window, _| {
         assert!(is_collapsed(window, "src/lib.rs"));
         assert!(
@@ -723,7 +680,6 @@ fn a_collapsed_last_file_still_has_the_room_that_lets_it_reach_the_top(cx: &mut 
         );
     })
     .expect("a collapsed last file at the top");
-    // Opened by hand, it is the same: the end of its diff and the room under it.
     cx.update_window(handle, |_, window, cx| {
         let chevron = window
             .find_all_by_label("Expand src/lib.rs")
@@ -771,7 +727,6 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     })
     .expect("collapsed");
 
-    // The Findings tab leads to the finding where it was written.
     support::open_list_tab_in(cx, handle, 1);
     click_id(cx, handle, "proofread-finding-row/finding-1");
     settle_frames(cx, handle);
@@ -817,7 +772,6 @@ fn a_composer_opened_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     })
     .expect("collapsed");
 
-    // `c` writes on the file's first changed line, and the line has to be seen.
     press(cx, handle, "c");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -882,7 +836,6 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
                 .any(|label| label.starts_with("Reviewed by you, manually · ")),
             "the row's lane says who: {labels:#?}"
         );
-        // Not-yet-reviewed files say so in a symbol and in words.
         assert_eq!(
             labels
                 .iter()
@@ -890,7 +843,6 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
                 .count(),
             2
         );
-        // Nothing here says approval.
         for label in visible_labels(window) {
             let lower = label.to_lowercase();
             assert!(
@@ -902,7 +854,6 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
     .expect("attribution");
 }
 
-/// Write a private finding on the selected file with the keyboard.
 fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| window.press("shift-c", cx))
         .expect("open the editor");
@@ -962,7 +913,6 @@ fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppConte
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about this file.");
-    // Looking through the findings and back changes nothing.
     support::open_list_tab_in(cx, handle, 1);
     support::open_list_tab_in(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
@@ -1003,7 +953,6 @@ fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing
     })
     .expect("collapsed while Manual");
 
-    // The reviewer sets Off in the preferences document and starts again.
     data.prefer("off");
     let (mut off, reopened) = reopen_topic(cx, &data);
     off.update_window(reopened, |_, window, _| {
@@ -1025,7 +974,6 @@ fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing
     })
     .expect("off hides coverage");
 
-    // The keys are not offered and do nothing, wherever the keyboard is.
     off.update_window(reopened, |_, window, cx| {
         for key in ["mark-reviewed", "unreview"] {
             let label = support::command_label(window, cx, "reviewed", key);
@@ -1055,7 +1003,6 @@ fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing
     assert_eq!(data.coverage_files().len(), 1, "and so is the mark");
     let marks = coverage_text(&data);
 
-    // Back to Manual: the marks were never erased, and they collapse again.
     data.prefer("manual");
     let (mut manual, again) = reopen_topic(&mut off, &data);
     manual
@@ -1113,8 +1060,6 @@ fn marks_are_there_after_a_restart_collapsed_and_the_mode_is_the_documents(
             assert!(is_open(window, "docs/moved.txt"), "and what is not is open");
         })
         .expect("the marks are restored");
-    // Off, written in the document, applies to a different review of the same
-    // repository.
     data.prefer("off");
     let mut third = restarted.new_app();
     let again = data.open(&mut third);
@@ -1170,8 +1115,6 @@ fn manual_is_the_default_when_nothing_was_chosen_and_the_review_has_no_mode_cont
         }
     })
     .expect("manual");
-    // Manual does not mark by reading: scrolling to the end of everything
-    // leaves every file as it was.
     press(cx, handle, "end");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1187,7 +1130,6 @@ fn r_and_u_are_letters_in_a_text_field_and_keys_everywhere_else(cx: &mut TestApp
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, LIB);
-    // In the name filter, `r` and `u` are the letters typed.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-file-name-filter", cx);
         window.input("ruru", cx);
@@ -1211,7 +1153,6 @@ fn r_and_u_are_letters_in_a_text_field_and_keys_everywhere_else(cx: &mut TestApp
         );
     })
     .expect("letters in the field");
-    // The same letters, from the diff, are the commands.
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..4 {
             window.press("backspace", cx);
@@ -1270,7 +1211,6 @@ fn the_old_toggle_key_does_nothing_and_no_command_switches_coverage(cx: &mut Tes
     .expect("the registry has no such command");
 }
 
-/// Commit on `topic`, on top of what it has, with `lib` as the library file.
 fn advance_topic(fixture: &Fixture, message: &str, lib: &str) {
     let repository = git2::Repository::open(fixture.path()).expect("the repository");
     let signature = git2::Signature::new(
@@ -1303,8 +1243,6 @@ fn advance_topic(fixture: &Fixture, message: &str, lib: &str) {
         .expect("a commit on topic");
 }
 
-/// A restart: a fresh application context on the same data, reading `main`
-/// against `topic` again.
 fn reopen_topic(cx: &mut TestAppContext, data: &Data) -> (TestAppContext, AnyWindowHandle) {
     let mut restarted = cx.new_app();
     let handle = data.open(&mut restarted);
@@ -1325,8 +1263,6 @@ fn a_new_commit_with_the_same_changes_keeps_every_mark(cx: &mut TestAppContext) 
     for row in [BINARY, RENAMED, LIB] {
         mark_row(cx, handle, row);
     }
-    // The same files with the same contents in a new commit: only the commit
-    // id differs.
     advance_topic(&fixture, "Reword only", LIB_AFTER);
 
     let (mut restarted, reopened) = reopen_topic(cx, &data);
@@ -1378,7 +1314,6 @@ fn a_mark_never_covers_a_change_that_differs_and_is_not_deleted(cx: &mut TestApp
         3,
         "the earlier mark is still stored"
     );
-    // The reviewer reads the new change and marks it: that is a fresh mark.
     open_file(&mut restarted, reopened, &earlier);
     press(&mut restarted, reopened, "r");
     restarted
@@ -1418,7 +1353,6 @@ fn the_same_branch_names_in_two_repositories_have_separate_marks(cx: &mut TestAp
 fn a_mark_that_cannot_be_saved_says_so_and_is_not_shown_as_kept(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();
-    // A file where the coverage directory must go: nothing can be written.
     std::fs::create_dir_all(data.dir.path().join("state")).expect("the state directory");
     std::fs::write(data.dir.path().join("state").join("coverage"), "in the way").expect("block");
     let handle = data.open(cx);
@@ -1464,8 +1398,6 @@ fn the_coverage_commands_are_reachable_at_the_smallest_window_and_by_tab(cx: &mu
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The list is not beside the diff at this width, so the total is not
-        // on screen; the notice at the next file's header says what was done.
         let notice = label_of(window, "proofread-coverage-notice").unwrap_or_default();
         assert!(
             notice.starts_with("Marked assets/logo.bin reviewed."),
@@ -1475,7 +1407,6 @@ fn the_coverage_commands_are_reachable_at_the_smallest_window_and_by_tab(cx: &mu
     .expect("the keyboard marked it");
 }
 
-/// Press Tab until the element `id` has the keyboard.
 fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
     for _ in 0..60 {
         window.render_frame(cx);
@@ -1582,12 +1513,6 @@ fn coverage_of_a_pull_request_is_private_and_comes_back_after_a_restart(cx: &mut
     );
 }
 
-// ---------------------------------------------------------------------------
-// Automatic coverage: marking by navigating away after seeing a diff's end.
-// ---------------------------------------------------------------------------
-
-/// A file of `lines` numbered lines, every `every`-th of them edited when
-/// `edited`, so one diff is as long as the file is.
 fn numbered(lines: usize, every: usize, edited: bool) -> String {
     (1..=lines)
         .map(|n| {
@@ -1667,7 +1592,6 @@ fn auto_fixture() -> Fixture {
             &[&root_commit],
         )
         .expect("the topic commit");
-    // Another review of the same target: it changes one file.
     let extra_tree = tree(
         &repository,
         &[
@@ -1712,16 +1636,12 @@ fn automatically(row: &str) -> String {
     format!("{row}, reviewed automatically")
 }
 
-/// Open the auto fixture's review in a window whose preferences say Automatic,
-/// reading one file at a time: there the rule is that a file whose end was on
-/// screen is marked on leaving it.
 fn review_automatically(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     review_topic(cx, handle, fixture);
     read_as(cx, handle, Scroll::Single);
     settle_frames(cx, handle);
 }
 
-/// Let what a frame paints and what it sets in motion land.
 fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..3 {
         cx.run_until_parked();
@@ -1770,7 +1690,6 @@ fn a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrol
 }
 in_both_scrolls!(a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrolling);
 
-/// Scroll the diff of the selected file to its end, as a reviewer reading does.
 fn read_to_the_end(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "escape");
     press(cx, handle, "enter");
@@ -1825,7 +1744,6 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
         assert_eq!(rule(window).as_deref(), Some("End not shown yet"));
     })
     .expect("the end is not in view yet");
-    // Reading part of it, then moving on, is not enough.
     press(cx, handle, "enter");
     press(cx, handle, "pagedown");
     press(cx, handle, "]");
@@ -1839,7 +1757,6 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
     })
     .expect("not marked");
 
-    // Read all of the next one, scroll back up, and move on: marked.
     read_to_the_end(cx, handle);
     press(cx, handle, "home");
     settle_frames(cx, handle);
@@ -1864,7 +1781,6 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
     .expect("marked on leaving");
 }
 
-/// Scroll on, a little at a time, until `done` holds, or fail.
 fn scroll_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -1906,8 +1822,6 @@ fn in_one_scroll_a_file_is_marked_once_its_end_was_on_screen_and_its_last_line_h
     })
     .expect("end seen, not marked");
 
-    // Scrolling on a little at a time: the file is marked at the moment the next
-    // file is the one at the top, and not a step before.
     let mut before: Option<String> = None;
     scroll_until(
         cx,
@@ -1948,8 +1862,6 @@ fn in_one_scroll_a_file_read_to_its_end_is_marked_once_the_next_is_at_the_top(
     let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_reading(cx, handle, &fixture, Scroll::Continuous);
-    // The two short files at the top were on screen with their ends; going to
-    // the long file leaves them behind, marked.
     open_file(cx, handle, LONG_B);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1964,8 +1876,6 @@ fn in_one_scroll_a_file_read_to_its_end_is_marked_once_the_next_is_at_the_top(
     })
     .expect("the short files");
 
-    // Read the long file to its end: with its last line still on screen or
-    // below the top, it is not marked.
     scroll_until(cx, handle, 400., "the end of the long file", |window| {
         visible_labels(window).contains(&"End of the diff of b-long.txt".to_owned())
     });
@@ -1974,7 +1884,6 @@ fn in_one_scroll_a_file_read_to_its_end_is_marked_once_the_next_is_at_the_top(
         assert!(!sees(window, &automatically(LONG_B)), "{:#?}", rows(window));
     })
     .expect("its end is on screen but it has not left");
-    // Scrolling back up does not take the end back, and on again past it marks.
     wheel(cx, handle, -200.);
     scroll_until(cx, handle, 200., "the next file at the top", |window| {
         selected_row(window).as_deref() == Some(LONG_C)
@@ -2001,7 +1910,6 @@ fn in_one_scroll_jumping_past_a_file_whose_end_was_never_on_screen_marks_nothing
     review_reading(cx, handle, &fixture, Scroll::Continuous);
     open_file(cx, handle, LONG_B);
     settle_frames(cx, handle);
-    // The long file is at the top and its end is far below: jump past it.
     open_file(cx, handle, SHORT_F);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -2094,7 +2002,6 @@ fn files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual(
         })
         .expect("told");
     }
-    // Moving on from both marks neither.
     press(cx, handle, "up");
     press(cx, handle, "down");
     press(cx, handle, "down");
@@ -2132,7 +2039,6 @@ fn files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual(
 }
 in_both_scrolls!(files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual);
 
-/// Every coverage file's text, for what was written to disk.
 fn coverage_text(data: &Data) -> String {
     data.coverage_files()
         .iter()
@@ -2140,10 +2046,8 @@ fn coverage_text(data: &Data) -> String {
         .collect()
 }
 
-/// A way of moving off the first short file, which is on screen with its end.
 struct Way {
     name: &'static str,
-    /// Whether the way ends the reading of this comparison altogether.
     leaves_the_review: bool,
     go: fn(&mut TestAppContext, AnyWindowHandle),
 }
@@ -2294,7 +2198,6 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
     let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_reading(cx, handle, &fixture, scroll);
-    // The window goes away with the first short file's end on screen.
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
@@ -2308,7 +2211,6 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
         })
         .expect("nothing was marked by quitting");
     assert!(!coverage_text(&data).contains("automatic"));
-    // Moving on in the new run is a navigation like any other.
     press(&mut restarted, reopened, "down");
     restarted
         .update_window(reopened, |_, window, _| {
@@ -2360,7 +2262,6 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
     // whose end was on screen, so that one is marked too. In the one scroll
     // the second has not scrolled out of the top, so it is not.
     let others = usize::from(scroll == Scroll::Single);
-    // With nothing marked there is no total at all.
     let counted = |marked: usize| {
         (marked > 0).then(|| format!("{marked} of 7 reviewed · {marked} automatically"))
     };
@@ -2371,8 +2272,6 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
         assert_eq!(rule(window).as_deref(), Some("Unmarked: not re-marked"));
     })
     .expect("unmarked");
-    // Its end is still on screen, but the reviewer just said it is not
-    // reviewed: leaving right away does not undo that.
     settle_frames(cx, handle);
     press(cx, handle, "down");
     cx.update_window(handle, |_, window, _| {
@@ -2390,7 +2289,6 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
         assert_eq!(total(window).as_deref(), counted(others).as_deref());
     })
     .expect("not marked again");
-    // A new visit that shows the end again is a new reading, and counts.
     press(cx, handle, "up");
     settle_frames(cx, handle);
     press(cx, handle, "down");
@@ -2411,15 +2309,12 @@ fn label_of_text(window: &Window, state: &str) -> bool {
         .any(|element| element.label() == Some(state))
 }
 
-/// How the diff is read in a test: the one scroll of every file, or one file at
-/// a time. The Automatic rule differs between the two; the other rules do not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scroll {
     Continuous,
     Single,
 }
 
-/// Choose how the diff is read, as the View menu does.
 fn read_as(cx: &mut TestAppContext, handle: AnyWindowHandle, scroll: Scroll) {
     let id = match scroll {
         Scroll::Continuous => "proofread-files-view-continuous",
@@ -2432,7 +2327,6 @@ fn read_as(cx: &mut TestAppContext, handle: AnyWindowHandle, scroll: Scroll) {
     settle_frames(cx, handle);
 }
 
-/// Open the auto fixture's review and read it as `scroll` says.
 fn review_reading(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -2443,7 +2337,6 @@ fn review_reading(
     read_as(cx, handle, scroll);
 }
 
-/// A restart of the auto fixture's review under the preferences as they now are.
 fn restart_auto(cx: &mut TestAppContext, data: &Data) -> (TestAppContext, AnyWindowHandle) {
     let (mut restarted, reopened) = reopen_topic(cx, data);
     settle_frames(&mut restarted, reopened);
@@ -2456,7 +2349,6 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
     let handle = data.open(cx);
     review_reading(cx, handle, &fixture, scroll);
 
-    // Manual never marks by moving on, however much of a file was in view.
     open_file(cx, handle, SHORT_A2);
     settle_frames(cx, handle);
     open_file(cx, handle, LONG_B);
@@ -2470,7 +2362,6 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
     })
     .expect("Manual marks nothing by moving on");
 
-    // Manual -> Automatic: the earlier visit is not counted after the fact.
     data.prefer("automatic");
     let (mut automatic, window) = restart_auto(cx, &data);
     open_file(&mut automatic, window, SHORT_A2);
@@ -2492,7 +2383,6 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
         })
         .expect("only the visit under Automatic counts");
 
-    // Automatic -> Manual: the automatic mark and its source stay; no new ones.
     data.prefer("manual");
     let (mut manual, window) = restart_auto(&mut automatic, &data);
     open_file(&mut manual, window, &automatically(SHORT_A2));
@@ -2514,8 +2404,6 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
         })
         .expect("Manual keeps what Automatic made");
 
-    // Automatic -> Off: nothing shown, nothing collected, and what was in view
-    // while Off is not held against the reviewer afterwards.
     data.prefer("off");
     let (mut off, window) = restart_auto(&mut manual, &data);
     open_file(&mut off, window, SHORT_A);
@@ -2531,7 +2419,6 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
     })
     .expect("Off hides");
 
-    // Off -> Automatic: earlier marks are back exactly, and nothing new.
     data.prefer("automatic");
     let (mut again, window) = restart_auto(&mut off, &data);
     open_file(&mut again, window, LONG_B);
@@ -2604,7 +2491,6 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about the short file.");
-    // Looking through the findings and back changes nothing.
     support::open_list_tab_in(cx, handle, 1);
     support::open_list_tab_in(cx, handle, 0);
     settle_frames(cx, handle);
@@ -2782,10 +2668,6 @@ fn automatic_coverage_of_a_pull_request_is_private_and_comes_back_after_a_restar
     );
 }
 
-// ---------------------------------------------------------------------------
-// Updating a review: which covered files need another look.
-// ---------------------------------------------------------------------------
-
 type Files<'a> = Vec<(&'a str, &'a [u8], u32)>;
 
 const PLAIN: u32 = 0o100_644;
@@ -2797,7 +2679,6 @@ const FINAL_CONTENT: &str = "its final content changed since it was marked";
 const BASELINE_ONLY: &str = "only its baseline changed since it was marked; the final file is \
                              identical, but the diff against it is not";
 
-/// What `main` holds, with `lib` as the library file.
 fn main_files(lib: &str) -> Files<'_> {
     vec![
         ("src/lib.rs", lib.as_bytes(), PLAIN),
@@ -2806,7 +2687,6 @@ fn main_files(lib: &str) -> Files<'_> {
     ]
 }
 
-/// What `topic` holds, with `lib` as the library file.
 fn topic_files(lib: &str) -> Files<'_> {
     vec![
         ("src/lib.rs", lib.as_bytes(), PLAIN),
@@ -2830,8 +2710,6 @@ fn tree_with_modes<'repo>(
     repository.find_tree(id).expect("the tree")
 }
 
-/// Commit `files` as the whole tree of `branch`, on top of the tips of the
-/// branches named in `parents`.
 fn commit_on(
     fixture: &Fixture,
     branch: &str,
@@ -2878,7 +2756,6 @@ fn rand_offset() -> u32 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Let the slow clock find the moved branch, apply the update, and wait for it.
 fn update_review(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(6));
@@ -2898,7 +2775,6 @@ fn summary(window: &Window) -> String {
     label_of(window, "proofread-update-summary").expect("the update summary")
 }
 
-/// The one visible row that starts with `row`, as the reviewer hears it.
 fn row_starting(window: &Window, row: &str) -> String {
     let rows: Vec<String> = rows(window)
         .into_iter()
@@ -2936,8 +2812,6 @@ fn a_content_identical_rebase_onto_a_moved_target_carries_every_mark_and_flags_n
     mark_all(cx, handle);
     let before = stored_coverage(&data);
 
-    // The target gains an unrelated file; the feature is rebuilt on top of it
-    // with exactly the same changes.
     let mut target = main_files(LIB_BEFORE);
     target.push(("docs/notes.md", b"notes\n", PLAIN));
     commit_on(&fixture, "main", &["main"], &target, "Add notes");
@@ -3022,7 +2896,6 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     })
     .expect("the touched covered file is flagged");
 
-    // Clearing the update's markers does not clear a fact about coverage.
     click_id(cx, handle, "proofread-update-clear");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-update-summary").is_none());
@@ -3041,7 +2914,6 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     })
     .expect("still flagged without the update's markers");
 
-    // The file's own state says who marked it before, when, and why it differs.
     open_file(cx, handle, &format!("{LIB}, {flagged}"));
     cx.update_window(handle, |_, window, _| {
         let state = file_state(window, "src/lib.rs").expect("the file's state");
@@ -3056,7 +2928,6 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     })
     .expect("attribution of the earlier mark");
 
-    // `r` from a reviewed file stops at the flagged one rather than skipping it.
     open_file(cx, handle, &reviewed(BINARY));
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
@@ -3066,11 +2937,9 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
         );
     })
     .expect("r stops at the file that needs another look");
-    // The new file is the last in the list: it is marked where it stands.
     mark_row(cx, handle, "Added: extra.txt");
     open_file(cx, handle, &format!("{LIB}, {flagged}"));
 
-    // `u` removes the earlier mark; marking again replaces it.
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(row_starting(window, "Modified: src/lib.rs"), LIB);
@@ -3140,8 +3009,6 @@ fn a_changed_baseline_with_an_identical_final_file_is_flagged_and_says_so(cx: &m
     let (data, handle) = open_data(cx, &fixture);
     mark_all(cx, handle);
 
-    // The target edits the library; the feature is rebuilt on it with the very
-    // same final library, so the visible diff changes only on its old side.
     let edited_main =
         "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\nfn zero() {}\n";
     commit_on(
@@ -3207,7 +3074,6 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
     })
     .expect("marked at the tips");
 
-    // Only the target moves, and only in the library.
     let edited_main =
         "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\nfn zero() {}\n";
     commit_on(
@@ -3238,7 +3104,6 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
 fn a_renamed_covered_file_is_flagged_on_its_new_row_and_the_old_mark_is_not_counted(
     cx: &mut TestAppContext,
 ) {
-    // A rename of a covered file.
     let fixture = fixture();
     let (_data, handle) = open_data(cx, &fixture);
     mark_all(cx, handle);
@@ -3306,8 +3171,6 @@ fn a_covered_file_that_left_the_review_is_named_not_flagged_and_its_mark_is_kept
     let (data, handle) = open_data(cx, &fixture);
     mark_all(cx, handle);
 
-    // The feature gives the binary file its original content back: it is no
-    // longer a change of the review.
     let mut files = topic_files(LIB_AFTER);
     files[2].1 = LOGO_BEFORE;
     commit_on(
@@ -3410,8 +3273,6 @@ fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_tr
     assert_eq!(stored_coverage(&data), before);
 }
 
-/// The automatic fixture's `topic`, with these long-file and short-file
-/// contents.
 fn auto_topic(b_long: &str, a_short: &'static [u8]) -> Files<'static> {
     let c_mid: &'static str = Box::leak(numbered(400, 10, true).into_boxed_str());
     let b_long: &'static str = Box::leak(b_long.to_owned().into_boxed_str());
@@ -3434,12 +3295,9 @@ fn an_end_seen_before_an_update_never_marks_what_the_update_changed(
     let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_reading(cx, handle, &fixture, scroll);
-    // Leaving the first short file marks it automatically; then the reviewer
-    // reads the long file to its end and stays on it.
     open_file(cx, handle, LONG_B);
     read_file_to_its_end(cx, handle, scroll);
 
-    // The update edits the long file and the short one the reviewer left.
     commit_on(
         &fixture,
         "topic",
@@ -3463,7 +3321,6 @@ fn an_end_seen_before_an_update_never_marks_what_the_update_changed(
     })
     .expect("the update landed at the top of the changed long file");
 
-    // Moving on from the new change, whose end was never on screen, marks nothing.
     open_file(cx, handle, SHORT_F);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -3492,7 +3349,6 @@ fn an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identica
     open_file(cx, handle, LONG_C);
     read_file_to_its_end(cx, handle, scroll);
 
-    // Only the other long file changes.
     commit_on(
         &fixture,
         "topic",
@@ -3530,7 +3386,6 @@ fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_fil
     let fixture = auto_fixture();
     let data = Data::new();
     let handle = data.open(cx);
-    // Every file in one scroll, which is what a review opens in.
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, LONG_C);
     settle_frames(cx, handle);
@@ -3553,7 +3408,6 @@ fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_fil
         "{before:?}"
     );
 
-    // Only the other long file changes.
     commit_on(
         &fixture,
         "topic",

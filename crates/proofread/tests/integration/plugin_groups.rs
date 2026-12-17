@@ -1,13 +1,3 @@
-//! UI integration tests: the fixture plugin contributes ordered review groups
-//! through the proven bridge, and the production review outline navigates the
-//! workspace to the comparisons and files those groups name.
-//!
-//! The plugin is separately supplied from the repository's fixture directory
-//! into a temporary plugin directory; nothing about the groups is embedded in
-//! the host. Expected groups are derived here by the test from the built-in
-//! sample review, independently of the bridge, and compared with what the
-//! production outline shows.
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -25,7 +15,6 @@ const PROVIDER: &str = "review-groups";
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with copies of the repository's fixture files.
 struct Fixtures {
     base: PathBuf,
 }
@@ -123,26 +112,19 @@ const TOPICS: &[Topic] = &[
     },
 ];
 
-/// One destination the fixture must select for a group.
 struct ExpectedMember {
     comparison: Comparison,
     file: FileId,
 }
 
-/// One expected group and the destinations its selection can reach.
 struct ExpectedGroup {
     id: &'static str,
     title: &'static str,
-    /// The destination selecting the group enters at.
     comparison: Comparison,
     file: Option<FileId>,
-    /// Every destination, in the provider's order.
     members: Vec<ExpectedMember>,
 }
 
-/// Derives the groups the fixture must return for the sample review: for each
-/// topic, every matching file of every comparison, in review order and in each
-/// comparison's own file order.
 fn expected_groups() -> Vec<ExpectedGroup> {
     let review = sample();
     TOPICS
@@ -181,13 +163,11 @@ fn render(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Open the sample review through its production command.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Open sample review");
     render(window, cx);
 }
 
-/// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
@@ -197,7 +177,6 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
-/// The comparison the detail currently shows, by its visible target label.
 fn shown_target(window: &gpui_kit::Window) -> String {
     window
         .find("proofread-comparison-target")
@@ -251,8 +230,6 @@ fn the_grouping_provider_supplies_ordered_groups_that_navigate_the_review(cx: &m
             previous = Some(top);
         }
 
-        // Selecting each group navigates to the comparison and file its first
-        // reference names, and shows the provider's explanation.
         let review = sample();
         for group in &expected {
             window.click(format!("proofread-group-row/{}", group.id), cx);
@@ -304,8 +281,6 @@ fn the_grouping_provider_supplies_ordered_groups_that_navigate_the_review(cx: &m
             );
         }
 
-        // The outline is review metadata, not a second history: the selectable
-        // rows are exactly the provider's groups and the review's own commits.
         let mut shown: Vec<String> = window
             .find_all_by_role(Role::ListItem)
             .iter()
@@ -353,8 +328,6 @@ fn the_grouping_provider_supplies_ordered_groups_that_navigate_the_review(cx: &m
     });
 }
 
-/// The sample commit whose comparison is `comparison`, so a test can resolve a
-/// reference against the same data the workspace holds.
 fn sample_commit_for(comparison: &Comparison) -> Comparison {
     sample()
         .commit(comparison.id())
@@ -391,9 +364,6 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
             "the grouping contribution is named: {status}"
         );
 
-        // The outline survives a comparison-context change triggered by its
-        // own navigation: selecting a group invalidates plugin comparison work
-        // and re-renders the plugin view.
         let expected = expected_groups();
         window.click(format!("proofread-group-row/{}", expected[3].id), cx);
         render(window, cx);
@@ -420,8 +390,6 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
     });
 }
 
-/// Unload the fixture, rewrite its separately supplied entry, and approve it
-/// again with the same host binary.
 fn reload_fixture(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
@@ -447,7 +415,6 @@ fn the_outline_is_keyboard_reachable_and_moves_the_review_outline(cx: &mut TestA
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        // A pointer click on a row both focuses the outline and shows it.
         window.click(format!("proofread-group-row/{}", expected[0].id), cx);
         render(window, cx);
         assert_eq!(window.find("proofread-groups").focused(), Some(true));
@@ -458,7 +425,6 @@ fn the_outline_is_keyboard_reachable_and_moves_the_review_outline(cx: &mut TestA
             Some(true)
         );
 
-        // Arrow, Home, and End move the outline from the keyboard and navigate.
         window.press("down", cx);
         render(window, cx);
         assert_eq!(
@@ -490,8 +456,6 @@ fn the_outline_is_keyboard_reachable_and_moves_the_review_outline(cx: &mut TestA
         );
         assert_eq!(shown_target(window), target_of(&expected[0].comparison));
 
-        // The outline's identity survives a re-render: the same group id is
-        // still the selected one after the plugin view rebuilt.
         assert_eq!(
             window.find("proofread-group-explanation").label(),
             window.find("proofread-group-explanation").label(),
@@ -534,8 +498,6 @@ fn a_group_that_names_content_outside_the_review_is_refused_and_recovers(cx: &mu
             "the built-in review stays usable while the outline is refused"
         );
 
-        // The same host binary recovers once the separately supplied plugin is
-        // fixed and approved again.
         reload_fixture(window, cx, &fixtures, |source| {
             source.replace("comparison: \"sample/commit/unknown\",", "comparison: id,")
         });
@@ -605,7 +567,6 @@ fn reordering_the_providers_groups_does_not_redirect_their_references(cx: &mut T
             )
         });
 
-        // The outline now shows the provider's new order…
         let tops: Vec<_> = expected
             .iter()
             .rev()
@@ -621,8 +582,6 @@ fn reordering_the_providers_groups_does_not_redirect_their_references(cx: &mut T
             "the reversed provider order is displayed as supplied"
         );
 
-        // …and each group still lands on the comparison and file its own
-        // identity names, not on whatever now sits at its old position.
         let review = sample();
         for group in &expected {
             window.click(format!("proofread-group-row/{}", group.id), cx);
@@ -670,7 +629,6 @@ fn the_first_reference_in_the_providers_order_is_the_groups_entry(cx: &mut TestA
         });
 
         let review = sample();
-        // "Application composition" now enters at its last matching comparison.
         let composition = review
             .commits()
             .iter()
@@ -793,8 +751,6 @@ fn the_same_review_regroups_when_the_separately_supplied_plugin_logic_changes(
             after.contains("revision 9"),
             "the changed plugin logic supplied the explanation: {after}"
         );
-        // Same supplied review, so the groups and their destinations did not
-        // move; only the plugin-computed metadata changed.
         assert_eq!(
             window.find("proofread-groups-count").label(),
             Some(format!("{} groups", expected.len()).as_str())
@@ -901,8 +857,6 @@ fn showing_another_comparison_clears_the_outlines_selection(cx: &mut TestAppCont
             Some(true)
         );
 
-        // A comparison that the selected group does not describe is not a
-        // group navigation: the outline stops claiming that group.
         let other = sample()
             .commits()
             .iter()
@@ -921,7 +875,6 @@ fn showing_another_comparison_clears_the_outlines_selection(cx: &mut TestAppCont
             "the outline selection follows the content it describes"
         );
 
-        // Choosing the group again restores both selection and destination.
         window.click(format!("proofread-group-row/{}", expected[0].id), cx);
         render(window, cx);
         assert_eq!(
@@ -946,7 +899,6 @@ fn tree_position(comparison: &Comparison, is: impl Fn(&FileId) -> bool) -> usize
         .expect("the file is part of the comparison")
 }
 
-/// The file indicator the detail shows for one selected file.
 fn file_indicator(comparison: &Comparison, file: &FileId) -> String {
     let index = tree_position(comparison, |held| held == file);
     format!("File {} of {}", index + 1, comparison.files().len())
@@ -962,9 +914,6 @@ fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppCo
         .find(|group| group.id == "layout")
         .expect("the fixture contributes the layout group");
 
-    // This group names several comparisons AND several files of one
-    // comparison: the fixture must exercise both, or the destinations below
-    // would be unreachable in production.
     let comparisons: std::collections::BTreeSet<&str> = layout
         .members
         .iter()
@@ -995,8 +944,6 @@ fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppCo
         window.click(format!("proofread-group-row/{}", layout.id), cx);
         render(window, cx);
 
-        // Selecting the group shows its first destination, keeps the group
-        // selected, and names the destination explicitly.
         let first = &layout.members[0];
         assert_eq!(shown_target(window), target_of(&first.comparison));
         assert_eq!(
@@ -1029,9 +976,6 @@ fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppCo
             "the first destination has no previous step"
         );
 
-        // Step through every remaining destination in provider order,
-        // verifying the comparison, the selected file, and that the group and
-        // its explanation stay selected while the destination changes.
         for (index, member) in layout.members.iter().enumerate().skip(1) {
             window.click("proofread-next-group-member", cx);
             render(window, cx);
@@ -1082,8 +1026,6 @@ fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppCo
             );
         }
 
-        // At the last destination there is no next step, and the keyboard
-        // path moves the destination without leaving the group.
         assert_eq!(
             window.find("proofread-next-group-member").disabled(),
             Some(true),

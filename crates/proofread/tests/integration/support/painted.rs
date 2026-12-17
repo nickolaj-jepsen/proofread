@@ -1,17 +1,9 @@
-//! A frame of the window as painted: the outlines and fills a reviewer's eye
-//! can find.
-//!
-//! GPUI paints a plain border as four solid strips that share the box's
-//! bounds and are each masked to their own side, so an outline is found as
-//! four such strips of one color around exactly the box asked about.
 use gpui_kit::{Bounds, Hsla, Pixels, Window};
 
-/// An outline drawn on all four sides of one box.
 pub struct Outline {
     /// The thinnest of its four sides, in window pixels.
     pub thickness: f32,
     pub color: Hsla,
-    /// The solid surface the outline is drawn over.
     pub backdrop: Hsla,
 }
 
@@ -27,7 +19,6 @@ fn luminance(color: Hsla) -> f32 {
     0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
 }
 
-/// `top` laid over the opaque `bottom`.
 fn over(top: Hsla, bottom: Hsla) -> Hsla {
     let (t, b) = (gpui_kit::Rgba::from(top), gpui_kit::Rgba::from(bottom));
     gpui_kit::Rgba {
@@ -39,14 +30,12 @@ fn over(top: Hsla, bottom: Hsla) -> Hsla {
     .into()
 }
 
-/// The WCAG contrast ratio of two opaque colors.
 pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     let (light, dark) = if a > b { (a, b) } else { (b, a) };
     (light + 0.05) / (dark + 0.05)
 }
 
-/// `[left, top, right, bottom]` in window pixels.
 fn edges(bounds: Bounds<Pixels>) -> [f32; 4] {
     [
         f32::from(bounds.left()),
@@ -56,7 +45,6 @@ fn edges(bounds: Bounds<Pixels>) -> [f32; 4] {
     ]
 }
 
-/// The nearest solid surface painted before quad `first` that covers `want`.
 fn backdrop_before(quads: &[gpui_kit::Quad], first: usize, want: [f32; 4], scale: f32) -> Hsla {
     quads[..first]
         .iter()
@@ -78,7 +66,8 @@ fn backdrop_before(quads: &[gpui_kit::Quad], first: usize, want: [f32; 4], scale
         .unwrap_or(gpui_kit::white())
 }
 
-/// The outlines of the last painted frame that surround exactly `target`.
+// GPUI paints a plain border as four solid strips that share the box's
+// bounds and are each masked to their own side.
 pub fn outlines_around(window: &Window, target: Bounds<Pixels>, slack: f32) -> Vec<Outline> {
     let scale = window.scale_factor();
     let want = edges(target);
@@ -194,11 +183,6 @@ pub fn outlines_around(window: &Window, target: Bounds<Pixels>, slack: f32) -> V
     outlines
 }
 
-/// The colour a person sees filling exactly `target` in the last painted
-/// frame: the last fill painted over its whole box, laid over the surface
-/// beneath it, or that surface when nothing fills the box itself. A row that
-/// paints no fill therefore reads as its surface; use [`own_fill_of`] where the
-/// box must paint one.
 pub fn fill_of(window: &Window, target: Bounds<Pixels>, slack: f32) -> Hsla {
     own_fill_of(window, target, slack).unwrap_or_else(|| {
         let quads = window.painted_quads();
@@ -206,7 +190,6 @@ pub fn fill_of(window: &Window, target: Bounds<Pixels>, slack: f32) -> Hsla {
     })
 }
 
-/// Like [`fill_of`], but `None` when no quad fills exactly `target`.
 pub fn own_fill_of(window: &Window, target: Bounds<Pixels>, slack: f32) -> Option<Hsla> {
     let scale = window.scale_factor();
     let want = edges(target);

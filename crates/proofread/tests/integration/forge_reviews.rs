@@ -1,14 +1,3 @@
-//! UI integration tests: select a forge source an independently loaded plugin
-//! contributes, browse the reviews and comparisons it supplies, and display
-//! them through Proofread's common review pipeline.
-//!
-//! The plugin is separately supplied from the repository's fixture directory
-//! into a temporary plugin directory; nothing is embedded in the host. The
-//! production window, plugin sheet, source selector, history list, detail
-//! region, comparison tool selector, and the plugin's native components are the
-//! ones the application ships. Changing the plugin's own data changes the
-//! visible review without rebuilding the host.
-
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
@@ -26,22 +15,17 @@ const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const PROVIDER: &str = "fixture-forge";
 const CONTRIBUTION: &str = "artifact-diff";
 
-/// The palette command that shows the fixture forge's reviews, and its row.
 const PROVIDER_COMMAND: &str = "Source: Fixture forge";
 const PROVIDER_ROW: &str = "source/fixture-forge";
 
-/// The translated identities of the fixture's supplied comparisons.
 const REVIEW_12: &str = "forge/fixture-forge/review/octo/proofread#12";
 const REVIEW_13: &str = "forge/fixture-forge/review/octo/proofread#13";
 const COMPARISON_V1: &str = "forge/fixture-forge/comparison/review-12/v1";
 const COMPARISON_V2: &str = "forge/fixture-forge/comparison/review-12/v2";
 const COMPARISON_EMPTY: &str = "forge/fixture-forge/comparison/review-13/empty";
 
-/// A line only the plugin's second supplied version of `docs/forge.md` has.
 const SUPPLIED_LINE: &str = "- The plugin computed this review data.";
 
-/// Whether any rendered element with this accessible label is visible.
-///
 /// Split mode renders an unchanged line once per side, so a source line can
 /// have more than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -50,14 +34,12 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
         .any(|element| element.visible())
 }
 
-/// The path and media the fixture's forge provider declares for its artifact.
 const FORGE_RECORD_PATH: &str = "fixtures/forge.record";
 
 const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with copies of the repository's fixture files.
 struct Fixtures {
     base: PathBuf,
 }
@@ -87,7 +69,6 @@ impl Fixtures {
         self.base.join("plugins/comparison-plugin/main.js")
     }
 
-    /// Rewrite the separately supplied plugin entry with one edit.
     fn rewrite(&self, change: impl FnOnce(&str) -> String) {
         let path = self.entry();
         let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -122,7 +103,6 @@ fn copy_directory(from: &Path, to: &Path) {
     }
 }
 
-/// Open the production window on a temporary plugin directory.
 fn open(
     cx: &mut TestAppContext,
     fixtures: &Fixtures,
@@ -141,7 +121,6 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
@@ -151,8 +130,6 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Select the fixture's forge source through the production source selector.
-///
 /// The first frame after the selection shows the source's loading state; the
 /// plugin answers later in that same frame, and the host asks for the frame
 /// that displays the reviews.
@@ -162,7 +139,6 @@ fn select_provider(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Open the sample, approve the fixture, and select its forge source.
 fn forge_source_on(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -238,17 +214,10 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
     cx.update_window(handle, |_, window, cx| {
         assert!(support::command_label(window, cx, "Fixture forge", PROVIDER_ROW).is_some());
 
-        // The fixture plugin answers within the frame of the selection, so the
-        // source's waiting message cannot be seen after a key press (which
-        // draws frames of its own); a pull request opened from an address,
-        // which the endpoint answers later, shows its message in
-        // `github_pull_request`.
         support::run_command(window, cx, PROVIDER_COMMAND);
         // The plugin answers during that frame; the next frame displays it.
         window.render_frame(cx);
         window.render_frame(cx);
-        // With a review on screen the outline returns and the provider's groups
-        // become available.
         assert!(
             window.find("proofread-groups").visible(),
             "the outline returns once there is a review to organize"
@@ -268,7 +237,6 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
         );
         assert!(window.try_find("proofread-sample-notice").is_none());
 
-        // Each review states its own identity, title, and context.
         let review = window.find(history_identity::review_group(REVIEW_12));
         assert_eq!(review.role(), Some(Role::Group));
         assert!(review.visible());
@@ -294,7 +262,6 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
                 .contains("octo/proofread#13")
         );
 
-        // Both reviews' comparisons are selectable, in the plugin's order.
         for id in [COMPARISON_V1, COMPARISON_V2, COMPARISON_EMPTY] {
             assert!(
                 window.find(row(id)).visible(),
@@ -310,7 +277,6 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
             Some("main@9a0b1c2 → backport/empty")
         );
 
-        // The built-in sample remains one selection away.
         assert_eq!(
             support::command_label(window, cx, "sample", "open-sample").as_deref(),
             Some("Open sample review"),
@@ -360,8 +326,6 @@ fn a_listed_forge_review_has_no_github_discussion_to_claim_or_deny(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        // The discussion belongs to a pull request opened from its address; a
-        // provider's list of reviews has none, and says nothing about one.
         for id in [
             "proofread-discussion-unsupported",
             "proofread-discussion-failed",
@@ -385,15 +349,10 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         window.render_frame(cx);
         window.render_frame(cx);
 
-        // The detail region states the review it belongs to and the explicit
-        // snapshot pair, then draws the same built-in text comparison as any
-        // other source.
         assert_eq!(
             window.find("proofread-review-title").label(),
             Some("Add the forge review fixture")
         );
-        // The row names the review as a person does; the provider's own id and
-        // context line are within reach under Context, whole.
         assert!(
             window
                 .find("proofread-review-detail")
@@ -421,7 +380,6 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
             "the history selection follows the clicked comparison"
         );
 
-        // The built-in text route draws the plugin-supplied text content.
         assert!(window.find("proofread-previous-file").visible());
         assert!(
             window.try_find("proofread-unsupported-artifacts").is_none(),
@@ -430,9 +388,6 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
     })
     .unwrap();
 
-    // Move to the artifact and select the plugin's comparison tool: it parses
-    // the bytes the forge provider supplied, through the same bridge the
-    // sample's artifact uses.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-next-file", cx);
         window.render_frame(cx);
@@ -491,7 +446,6 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
             "the compared bytes are exactly the ones the forge provider supplied"
         );
 
-        // The text route remains available beside it.
         assert!(window.find("proofread-comparison-tool-text").visible());
     })
     .unwrap();
@@ -515,10 +469,6 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        // The sidebar sits before the list column, and the title bar's Commands
-        // control before the sidebar, so Shift-Tab from the review reaches the
-        // sidebar, then the control that opens the palette, where the forge
-        // source is a command.
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.press("shift-tab", cx);
@@ -545,8 +495,6 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
             "selecting a source leaves the keyboard in its comparison list"
         );
 
-        // Down selects the first supplied comparison, exactly as it selects a
-        // commit in the built-in source, and shows it in the detail region.
         window.press("down", cx);
         assert_eq!(window.find(row(COMPARISON_V1)).selected(), Some(true));
         assert_eq!(
@@ -589,8 +537,6 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
             Some("Add the forge review fixture")
         );
 
-        // Unload, change only the separately supplied script's review data,
-        // and load it again with the same host binary.
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
@@ -629,8 +575,6 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
             "the history shows the plugin's new review title"
         );
 
-        // The same comparison identity now carries the changed content: the
-        // detail re-displays it rather than keeping the earlier copy.
         window.click(row(COMPARISON_V1), cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -681,7 +625,6 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
     let (handle, _view) = open(cx, &fixtures);
     forge_source_on(cx, handle);
 
-    // An empty review list is a real answer, not a failure or a stuck load.
     cx.update_window(handle, |_, window, cx| {
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
@@ -709,7 +652,6 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         assert!(window.try_find("proofread-forge-loading").is_none());
         assert!(window.try_find(row(COMPARISON_V1)).is_none());
 
-        // A malformed answer is refused by the host and named near the source.
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
@@ -740,7 +682,6 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         );
         assert!(window.try_find("proofread-forge-empty").is_none());
 
-        // The built-in sample is still the workspace's fallback.
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         window.render_frame(cx);
@@ -790,8 +731,6 @@ fn unloading_the_forge_plugin_leaves_a_clear_built_in_recovery(cx: &mut TestAppC
             "the palette offers the built-in source again"
         );
 
-        // The recovery control opens the built-in sample through the same
-        // production action.
         window.click("proofread-forge-recover", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -822,7 +761,6 @@ fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result
     let (handle, view) = open(cx, &fixtures);
     forge_source_on(cx, handle);
 
-    // Produce a plugin result for the forge-supplied artifact.
     cx.update_window(handle, |_, window, cx| {
         window.click(row(COMPARISON_V1), cx);
         window.render_frame(cx);
@@ -849,8 +787,6 @@ fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result
         );
     });
 
-    // Select the supplied comparison that has no changed files: the detail
-    // says so, and the previous comparison's plugin work is gone.
     cx.update_window(handle, |_, window, cx| {
         window.click(row(COMPARISON_EMPTY), cx);
         window.render_frame(cx);

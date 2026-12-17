@@ -1,13 +1,3 @@
-//! UI integration tests: select the fixture plugin's comparison tool through
-//! the production surface and observe the result its own logic computes over a
-//! genuinely structured artifact.
-//!
-//! The plugin is separately supplied from the repository's fixture directory
-//! into a temporary plugin directory; nothing is embedded in the host. The
-//! production window, plugin sheet, tool selector, sample review, artifact
-//! file navigation, and native comparison surface are the ones the application
-//! ships.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -36,7 +26,6 @@ const RECORD_COMMIT: usize = 6;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with copies of the repository's fixture files.
 struct Fixtures {
     base: PathBuf,
 }
@@ -91,7 +80,6 @@ fn copy_directory(from: &Path, to: &Path) {
     }
 }
 
-/// Open the production window on a temporary plugin directory.
 fn open(
     cx: &mut TestAppContext,
     fixtures: &Fixtures,
@@ -108,7 +96,6 @@ fn sample_commit(index: usize) -> SampleCommit {
     sample().commits()[index].clone()
 }
 
-/// Both sides' bytes of the sample's structured record in one comparison.
 fn record_bytes(comparison: &Comparison) -> (Vec<u8>, Vec<u8>) {
     let file = comparison
         .files()
@@ -136,15 +123,12 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{hash:08x}")
 }
 
-/// Open the sample review through its production command.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
     window.render_frame(cx);
 }
 
-/// Select one sample commit through its production history row, and move to
-/// the structured record when the comparison has a text file before it.
 fn open_commit(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
@@ -162,7 +146,6 @@ fn open_commit(
     }
 }
 
-/// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
@@ -172,8 +155,6 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Open the sample on a comparison, approve the fixture, select its tool, and
-/// leave the computed result on screen.
 fn plugin_result_on(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -196,8 +177,6 @@ fn plugin_result_on(
     .unwrap();
 }
 
-/// Unload the fixture, rewrite its separately supplied entry, approve it again
-/// with the same host, and select its tool.
 fn reload_fixture(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
@@ -339,7 +318,6 @@ fn selecting_the_plugin_tool_parses_the_selected_artifact_and_displays_its_compu
             "the built-in comparison route stays available"
         );
 
-        // A field the fixture's parser found: status moved review → approved.
         assert!(
             window
                 .find_all_by_label("status: review → approved")
@@ -381,10 +359,7 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
         open_sample(window, cx);
         open_commit(window, cx, MIXED_COMMIT, false);
 
-        // The comparison's text file is still a real text diff…
         assert!(window.find("proofread-file-indicator").visible());
-        // …and the structured artifact is named once, at its own file in the
-        // scroll, not in a band above the diff.
         assert!(
             window.try_find("proofread-unsupported-artifacts").is_none(),
             "no band above the diff repeats what the file's header says"
@@ -397,8 +372,6 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             .label()
             .expect("the artifact is named")
             .to_string();
-        // The reason is the file's own: it says the file has no text diff and
-        // that it did change, with each side's media type, schema and size.
         for expected in [
             "binary file",
             "no text diff",
@@ -423,7 +396,6 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             "there is no changed line to count"
         );
 
-        // An artifact-only comparison is not an empty or unchanged diff.
         open_commit(window, cx, RECORD_COMMIT, false);
         assert!(
             window
@@ -454,9 +426,6 @@ fn the_selected_file_is_the_one_compared_and_a_mismatch_is_named(cx: &mut TestAp
     cx.run_until_parked();
 
     cx.update_window(handle, |_, window, cx| {
-        // The first file of this comparison is text. Selecting the artifact
-        // tool must refuse it explicitly and must not quietly compare another
-        // file from the same comparison.
         window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -468,8 +437,6 @@ fn the_selected_file_is_the_one_compared_and_a_mismatch_is_named(cx: &mut TestAp
         );
         assert!(window.try_find("proofread-plugin-comparison").is_none());
 
-        // Selecting the structured artifact is an explicit user action, and it
-        // changes both the built-in presentation and the plugin request.
         window.click("proofread-next-file", cx);
         window.render_frame(cx);
     })
@@ -517,7 +484,6 @@ fn changing_the_selected_artifact_recomputes_and_never_shows_the_old_result(
         host.comparison_result().expect("the first result")
     });
 
-    // Select the mixed commit and immediately choose the artifact file.
     cx.update_window(handle, |_, window, cx| {
         let mixed = sample_commit(MIXED_COMMIT).comparison().id().clone();
         window.click(format!("proofread-commit-row/{mixed}"), cx);
@@ -951,13 +917,6 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
     });
 }
 
-/// A local repository has no review the grouping provider can organize, so the
-/// outline says so instead of claiming that groups are being computed.
-///
-/// The plugin's own region already says "No review to organize yet." here; the
-/// workspace outline must agree with it rather than showing a pending state
-/// that no task will ever resolve. Switching to the sample source — which does
-/// supply a review — still computes groups.
 #[gpui_kit::test]
 fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
@@ -986,9 +945,6 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        // A local repository's history region is the commit graph, which
-        // offers no review outline: nothing claims that groups are being
-        // computed for a source that has no review to organize.
         assert!(
             window.try_find("proofread-groups").is_none(),
             "the outline is not offered for a source with no review to organize"
@@ -1005,7 +961,6 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
             "the plugin's own region states the actual situation"
         );
 
-        // The sample source does supply a review, so its groups are computed.
         support::run_command(window, cx, "Open sample review");
     })
     .unwrap();
@@ -1040,16 +995,6 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
     .unwrap();
 }
 
-/// A contribution's additional source media types are a bounded allowlist:
-/// more than four, a duplicate, or a non-token value refuses the whole load.
-///
-/// The refusal happens at the real approval/load boundary, not in a helper: no
-/// tool is offered, the built-in route stays usable, the failure is visible and
-/// dismissable, and a corrected fixture loads with exactly the declared source
-/// media — no stale contribution survives a failed load.
-/// `sourceMediaTypes?` is optional, and JavaScript `undefined`/`null` arrive as
-/// the host's null value. All three mean "no additional source media"; only a
-/// real, wrong value is refused.
 #[gpui_kit::test]
 fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
     cx: &mut TestAppContext,
@@ -1100,7 +1045,6 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
             );
         });
 
-        // The comparison still works: its own artifact media is enough.
         cx.update_window(handle, |_, window, cx| {
             window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
             window.render_frame(cx);
@@ -1117,7 +1061,6 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
         })
         .unwrap();
 
-        // Restoring the array form still declares the accepted source media.
         // The restore is anchored to the tool's own fourth argument: a bare
         // token would also rewrite unrelated fixture code that happens to
         // contain `null` (for example `String.fromCharCode.apply(null, codes)`).
@@ -1239,7 +1182,6 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
             );
         });
 
-        // The same window recovers once the fixture declares a valid list.
         let source = fs::read_to_string(&path).expect("read the fixture entry");
         fs::write(&path, source.replace(argument, "[OPAQUE_MEDIA]"))
             .expect("restore the fixture entry");
@@ -1303,8 +1245,6 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
                 && selector.bounds().right() <= header.bounds().right() + gpui_kit::px(1.),
             "the tool choice stays inside the main area"
         );
-        // The plugin's result has a place in the band, which the comparison's
-        // half of the pane leaves short at the minimum window; its view scrolls.
         assert!(window.try_find("proofread-plugin-comparison").is_some());
         assert!(window.find("proofread-plugin-slot").visible());
         assert!(window.find("proofread-file-indicator").visible());
@@ -1326,9 +1266,6 @@ fn replacing_the_comparison_invalidates_previous_plugin_work(cx: &mut TestAppCon
         [],
     );
 
-    // This is the production host's public owner operation with no selected
-    // artifact: the same boundary the detail calls before its own fallible
-    // presentation work (and for a comparison with no files).
     cx.update(|cx| {
         extensions.update(cx, |host, cx| {
             host.observe_comparison(&empty, None, cx);
@@ -1366,15 +1303,6 @@ fn replacing_the_comparison_invalidates_previous_plugin_work(cx: &mut TestAppCon
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// A real repository artifact, through the same tool contract.
-//
-// The comparison above comes from the built-in sample. This one comes from a
-// temporary real repository: the Git adapter hands the selected tool the exact
-// original and modified bytes the repository holds, under the one generic
-// source media it declares, and the tool validates the format itself.
-// ---------------------------------------------------------------------------
 
 /// One side of the fixture's own record format, written here so the test has an
 /// independent encoder: `PRR1`, a version byte, a little-endian field count,
@@ -1477,7 +1405,6 @@ impl RecordRepository {
             .expect("a fixture commit")
     }
 
-    /// Every ref's name and target, as durable repository state.
     fn refs(&self) -> Vec<(String, git2::Oid)> {
         let mut refs: Vec<(String, git2::Oid)> = self
             .repository
@@ -1530,7 +1457,6 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8
     }
 }
 
-/// Open `path` through the production repository command and its picker.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
@@ -1539,8 +1465,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued work until `done` observes the expected state, with a wall-clock
-/// bound: repository reads and comparison preparation are background work.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -1609,8 +1533,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
     .unwrap();
     cx.run_until_parked();
 
-    // The selected text file is still the built-in route's ordinary work: the
-    // plugin tool refuses it by name instead of silently comparing the record.
     cx.update_window(handle, |_, window, cx| {
         window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
         window.render_frame(cx);
@@ -1625,8 +1547,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             "the selected file and its media are named: {message}"
         );
 
-        // Selecting the record is an explicit user action; its bytes come from
-        // the repository, not from a sample.
         window.click("proofread-next-file", cx);
     })
     .unwrap();
@@ -1650,7 +1570,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             result.contains(REPO_RECORD_PATH),
             "the result names the repository's artifact: {result}"
         );
-        // The fields the plugin read are the repository's fields.
         for (row, expected) in [
             ("status: draft → review", true),
             ("reviewers: 2 → 3", true),
@@ -1660,8 +1579,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
                 false,
             ),
         ] {
-            // The plugin's view scrolls inside its bounded band: a row below
-            // the band's edge is reached by the wheel.
             let shown = |window: &gpui_kit::Window| {
                 window
                     .find_all_by_label(row)
@@ -1705,8 +1622,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
     })
     .unwrap();
 
-    // The selected file is the repository's record, and the plugin's request
-    // carried exactly the two sides the repository holds.
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         let result = host.comparison_result().expect("the record's result");
@@ -1714,8 +1629,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
         assert!(host.comparison_error().is_none());
     });
 
-    // Unloading removes the plugin's result and leaves the built-in route: the
-    // record is still named as an artifact no text presentation covers.
     cx.update_window(handle, |_, window, cx| {
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
@@ -1741,8 +1654,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             ComparisonToolSelection::Text,
             "the built-in text tool remains selected"
         );
-        // The row is addressed by the identity the review model derives from
-        // the repository: the production read, not a re-stated string form.
         let review = proofread_git::read_commit(repository.path(), &repository.head.to_string())
             .expect("the commit's review");
         let record = review
@@ -1758,8 +1669,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
                 .visible(),
             "the built-in route still names the artifact accurately"
         );
-        // The commit's files are one scroll and the record is the file chosen,
-        // so the text file above it is reached as a reviewer reaches it: `[`.
         window.click("proofread-main-area", cx);
         window.press("[", cx);
         window.render_frame(cx);
@@ -1771,7 +1680,6 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
     })
     .unwrap();
 
-    // Reading and reviewing the repository changed nothing in it.
     assert_eq!(
         repository.refs(),
         refs_before,

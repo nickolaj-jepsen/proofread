@@ -1,18 +1,3 @@
-//! UI integration tests: a trusted analyzer contributes to a review in the
-//! background.
-//!
-//! Every test drives the production Proofread window as a reviewer does, with
-//! the real example analyzer package (`fixtures/analyzer-plugin`) loaded by the
-//! real host, a real temporary repository for local review, and a controlled
-//! local endpoint in place of GitHub. What is asserted is what the reviewer
-//! sees and presses, what is persisted after a restart, and what the endpoint
-//! received. Nothing here reaches github.com.
-//!
-//! The example analyzer answers at once unless its own "Hold answers" button
-//! was pressed: that is how a test makes a result late, with only what a real
-//! plugin could do (wait for its own work), and then moves the review before
-//! pressing "Answer now".
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -33,10 +18,6 @@ const GUIDE: &str = "# Guide\nFIXME: write this\n";
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const TOKEN: &str = "ghp_exampleAccessToken0123456789";
-
-// ---------------------------------------------------------------------------
-// The repository, the packages and the window
-// ---------------------------------------------------------------------------
 
 fn entry(path: &str, id: git2::Oid) -> git2::IndexEntry {
     git2::IndexEntry {
@@ -65,7 +46,6 @@ fn tree<'repo>(repository: &'repo git2::Repository, files: &[(&str, &[u8])]) -> 
     repository.find_tree(id).expect("the tree")
 }
 
-/// What `topic` holds; `lib` and `util` vary between commits.
 fn topic_files<'a>(lib: &'a str, util: &'a str) -> Vec<(&'a str, &'a [u8])> {
     vec![
         ("src/lib.rs", lib.as_bytes()),
@@ -153,7 +133,6 @@ impl Repository {
         self.dir.path()
     }
 
-    /// Commit on `topic`, on top of what it has, as an author pushing.
     fn advance(&self, message: &str, lib: &str, util: &str) {
         let repository = git2::Repository::open(self.path()).expect("the repository");
         let parent = repository
@@ -204,11 +183,8 @@ fn workspace_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// One copy of the example analyzer package, changed to be another plugin or to
-/// behave another way.
 #[derive(Clone)]
 struct Package {
-    /// The directory the package is installed in.
     directory: &'static str,
     plugin: &'static str,
     analyzer: &'static str,
@@ -217,7 +193,6 @@ struct Package {
 }
 
 impl Package {
-    /// The example as it is shipped.
     fn example() -> Self {
         Self {
             directory: "analyzer-plugin",
@@ -233,7 +208,6 @@ impl Package {
         self
     }
 
-    /// Another plugin with another analyzer, from the same source.
     fn second(mode: &'static str) -> Self {
         Self {
             directory: "second-analyzer",
@@ -244,7 +218,6 @@ impl Package {
         }
     }
 
-    /// A third plugin, from the same source.
     fn renamed(mut self) -> Self {
         self.directory = "third-analyzer";
         self.plugin = "dev.proofread.fixture.third-analyzer";
@@ -280,9 +253,6 @@ impl Package {
     }
 }
 
-/// The application's own directories, which outlive a window: its state, the
-/// bundled plugins (the real ones, and any analyzer packages shipped with it)
-/// and the directory a reviewer installs plugins into.
 struct World {
     dir: TempDir,
     api: Option<String>,
@@ -302,7 +272,6 @@ impl World {
         Self { dir, api: None }
     }
 
-    /// The example analyzer, shipped with the application.
     fn bundled() -> Self {
         Self::new(&[Package::example()], &[])
     }
@@ -326,8 +295,6 @@ impl World {
         self.open_view(cx).0
     }
 
-    /// Write the reviewer's preferences document, as they do by hand: the next
-    /// window opened on this world reads the coverage mode from it.
     fn prefer(&self, mode: &str) {
         let directory = self.dir.path().join("state");
         std::fs::create_dir_all(&directory).unwrap();
@@ -338,7 +305,6 @@ impl World {
         .unwrap();
     }
 
-    /// A restart on the same state, reviewing `topic` into `main` again.
     fn restart(&self, cx: &mut TestAppContext) -> (TestAppContext, AnyWindowHandle) {
         let mut restarted = cx.new_app();
         let reopened = self.open(&mut restarted);
@@ -422,7 +388,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s; it shows {seen:#?}");
 }
 
-/// Let queued work run and a few frames draw, with nothing expected to change.
 fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..6 {
         cx.run_until_parked();
@@ -511,7 +476,6 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
     settle_until(cx, handle, |window| support::can_compare(window));
 }
 
-/// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx)
@@ -530,7 +494,6 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     });
 }
 
-/// Open the repository and review `topic` against `main`.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &Repository) {
     open_repository(cx, handle, repository);
     compare(cx, handle, "main", "topic");
@@ -559,8 +522,6 @@ fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::P
     .expect("keep the account");
 }
 
-/// Open the analyzers as a reviewer does: the palette's Run an analyzer…, which
-/// opens the Plugin runs view of the list column.
 fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     support::run_command_via(cx, handle, "run an analyzer");
     settle_until(cx, handle, |window| {
@@ -578,7 +539,6 @@ fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     }
 }
 
-/// Run `analyzer` as a reviewer does: open the view and press its Run.
 fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, analyzer: &str) {
     open_analyzers(cx, handle);
     click(cx, handle, &format!("proofread-analyzer-run/{analyzer}"));
@@ -595,7 +555,6 @@ thread_local! {
     static FINDINGS_CHOSEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Return from the Plugin runs view to the tab the test last chose.
 fn back_to_chosen_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     if FINDINGS_CHOSEN.get() {
         show_draft(cx, handle);
@@ -604,8 +563,6 @@ fn back_to_chosen_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     }
 }
 
-/// What the view's line says, read as a reviewer does: open the Plugin runs
-/// view, look, and return to the tab that was chosen before.
 fn status_line(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
     support::run_command_via(cx, handle, "plugin runs");
     settle_frames(cx, handle);
@@ -616,8 +573,6 @@ fn status_line(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<Strin
     said
 }
 
-/// Wait until the view's line says `part`, looking at the view as a reviewer
-/// does, and then return to the tab that was chosen before.
 fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'static str) {
     let shown = cx
         .update_window(handle, |_, window, _| {
@@ -633,7 +588,6 @@ fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'sta
     back_to_chosen_tab(cx, handle);
 }
 
-/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     FINDINGS_CHOSEN.set(true);
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
@@ -643,22 +597,16 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the Files tab, where the coverage total and the file rows are, and
-/// forget which tab this file's reader last chose.
 fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     FINDINGS_CHOSEN.set(false);
     support::show_files(cx, handle);
 }
 
-/// Whether the list column shows the Findings tab or the Plugin runs view and
-/// not the Files tab.
 fn another_view_is_showing(window: &Window) -> bool {
     window.try_find("proofread-findings-tab").is_some()
         || window.try_find("proofread-plugin-runs-tab").is_some()
 }
 
-/// Tick or untick a finding in Finish review's GitHub list, opening the panel to
-/// do it and closing it again.
 fn leave_out_of_github(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
@@ -673,8 +621,6 @@ fn leave_out_of_github(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &st
     });
 }
 
-/// Tick or untick a finding in the handoff, opening Finish review on that side
-/// to do it and closing it again.
 fn leave_out_of_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -709,8 +655,6 @@ fn ticked(window: &Window, prefix: &str) -> (usize, usize) {
     )
 }
 
-/// Remove a finding as a reviewer does: bring its card into view from the
-/// Findings tab and choose Remove in the card's menu.
 fn remove_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     click(cx, handle, &format!("proofread-finding-row/{id}"));
     cx.update_window(handle, |_, window, cx| {
@@ -738,8 +682,6 @@ fn draft_rows(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// The visible list row of the changed file `path`, as a screen reader names
-/// it: "Modified: src/lib.rs", with its coverage after a comma.
 fn row_of(window: &Window, path: &str) -> Option<ElementSnapshot> {
     window
         .find_all_by_role(Role::ListItem)
@@ -762,7 +704,6 @@ fn file_row(window: &Window, path: &str) -> String {
         .to_owned()
 }
 
-/// The coverage lane of a file's row: its symbol's name in words.
 fn lane_of(window: &Window, path: &str) -> String {
     let row = row_of(window, path).unwrap_or_else(|| panic!("a row for {path}"));
     let lanes = window.find_all_by_role(Role::Label);
@@ -787,7 +728,6 @@ fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_k
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Select the file `path` as a reviewer clicks its row.
 fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str) {
     show_files(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -810,10 +750,6 @@ fn total(window: &Window) -> Option<String> {
     );
     label_of(window, "proofread-files-coverage")
 }
-
-// ---------------------------------------------------------------------------
-// A run on a local branch review
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
@@ -854,7 +790,6 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
         );
     })
     .unwrap();
-    // Like any other finding, they are in the handoff.
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
@@ -872,8 +807,6 @@ fn toggle_hold(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     toggle_hold_of(cx, handle, ANALYZER_PLUGIN);
 }
 
-/// The same, for the package installed as `plugin`: a click in the body of its
-/// view, below the host's header band.
 fn toggle_hold_of(cx: &mut TestAppContext, handle: AnyWindowHandle, plugin: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -890,7 +823,6 @@ fn toggle_hold_of(cx: &mut TestAppContext, handle: AnyWindowHandle, plugin: &str
         .expect("render");
 }
 
-/// Make the example analyzer wait for its own work, as a real one might.
 fn hold(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     toggle_hold(cx, handle);
 }
@@ -920,7 +852,6 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
     })
     .unwrap();
 
-    // Still reading and writing: leave the view, step to the next file and write a finding.
     show_files(cx, handle);
     press(cx, handle, "]");
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
@@ -962,10 +893,6 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// Manual, Automatic and Off
-// ---------------------------------------------------------------------------
 
 const BINARY: &str = "assets/logo.bin";
 const CLEAN: &str = "src/clean.rs";
@@ -1011,8 +938,6 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
         "nothing was recorded and nothing was erased: the store is byte for byte as it was"
     );
 
-    // Turning coverage back on shows the reviewer's mark and none of the
-    // analyzer's.
     world.prefer("manual");
     let (mut on, handle) = world.restart(&mut off);
     on.update_window(handle, |_, window, _| {
@@ -1025,8 +950,6 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
     })
     .unwrap();
 
-    // A later run, with coverage on, marks them; its findings are not added
-    // twice.
     run(&mut on, handle, ANALYZER);
     wait_for_status(&mut on, handle, "marked 2 files reviewed");
     let said = status_line(&mut on, handle);
@@ -1062,7 +985,6 @@ fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestApp
             label_of(window, "proofread-files-coverage").as_deref(),
             Some("2 of 5 reviewed · 2 by Example analyzer")
         );
-        // A plugin's mark says whose it is in words on the file's own row.
         let marked_by_plugin = window
             .find_all_by_role(Role::ListItem)
             .into_iter()
@@ -1085,7 +1007,6 @@ fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces
     let world = World::bundled();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    // The reviewer read this file first.
     open_file(cx, handle, UTIL);
     press(cx, handle, "r");
 
@@ -1117,7 +1038,6 @@ fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces
     })
     .unwrap();
 
-    // The file's header says who and when.
     open_file(cx, handle, CLEAN);
     cx.update_window(handle, |_, window, _| {
         let line = label_of(window, "proofread-file-mark/src/clean.rs").unwrap();
@@ -1125,7 +1045,6 @@ fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces
             line.starts_with("Reviewed by plugin Example analyzer (plugin, run 1) · 20"),
             "{line}"
         );
-        // In words, on the collapsed header, as for a mark of the reviewer's.
         assert!(
             window
                 .find_all_by_label("Expand src/clean.rs")
@@ -1146,7 +1065,6 @@ fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces
     })
     .unwrap();
 
-    // `u` reverses an analyzer's mark like any other.
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(total(window).as_deref(), Some("1 of 5 reviewed · 1 by you"));
@@ -1176,11 +1094,6 @@ fn the_reviewer_reading_a_file_the_analyzer_marked_makes_the_mark_theirs(cx: &mu
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Late results
-// ---------------------------------------------------------------------------
-
-/// The slow clock the window runs while it is open.
 fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(6));
@@ -1189,7 +1102,6 @@ fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("render");
 }
 
-/// The author pushes, the window notices, and the reviewer presses Update.
 fn update_review(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -1264,7 +1176,6 @@ fn a_result_that_arrives_after_update_review_writes_nothing_and_says_so(cx: &mut
         world.draft_text()
     );
 
-    // A run started on the comparison now on screen applies.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 3 findings");
     show_draft(cx, handle);
@@ -1379,13 +1290,10 @@ fn a_result_from_before_the_same_review_was_opened_again_writes_nothing(cx: &mut
         world.draft_text()
     );
 
-    // The review on screen now has its own run, which applies.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 3 findings");
 }
 
-/// Wait until the draft on disk records `part`, reading what a run wrote as a
-/// reviewer's restart would.
 fn wait_for_draft(cx: &mut TestAppContext, handle: AnyWindowHandle, world: &World, part: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
@@ -1410,8 +1318,6 @@ fn a_failure_from_before_another_review_was_opened_is_recorded_there_and_not_sai
     run(cx, handle, ANALYZER);
     settle_frames(cx, handle);
 
-    // Another review is opened before the first analyzer answers, and the
-    // answer then fails.
     compare(cx, handle, "main", "extra");
     toggle_hold(cx, handle);
     wait_for_status(cx, handle, "result discarded");
@@ -1432,8 +1338,6 @@ fn a_failure_from_before_another_review_was_opened_is_recorded_there_and_not_sai
         assert_nothing_written(&world, window);
     })
     .unwrap();
-    // The failure is still on record in the review it ran for: it is news of
-    // that review, not of the one now on screen.
     assert!(
         world.draft_text().contains("\"outcome\": \"failed\""),
         "the failed run is recorded in the review it ran for: {}",
@@ -1458,12 +1362,9 @@ fn a_dropped_result_from_before_the_same_review_was_opened_again_keeps_the_newer
     compare(cx, handle, "main", "extra");
     compare(cx, handle, "main", "topic");
 
-    // The re-entered review has its own run, which answers and sets its status.
     run(cx, handle, "second-analyzer");
     wait_for_status(cx, handle, "Second analyzer: added 3 findings");
 
-    // The first visit's plugin is unloaded: its run ends as dropped, after the
-    // newer status was already said.
     click(
         cx,
         handle,
@@ -1506,8 +1407,6 @@ fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_revie
         assert!(window.try_find("proofread-branch-title").is_none());
     })
     .unwrap();
-    // The same review opened again says nothing of the run that was on the
-    // closed one.
     compare(cx, handle, "main", "topic");
     open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1567,10 +1466,6 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// Failures, invalid results and several analyzers
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppContext) {
@@ -1677,7 +1572,6 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
         assert!(!text.contains("and 2 more"), "{text}");
     })
     .unwrap();
-    // Inspect says the same: seven refused, the first five reasons listed.
     inspect(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
         let refused = lines(window, "proofread-inspect-refused");
@@ -1701,8 +1595,6 @@ fn one_analyzer_failing_leaves_another_analyzers_work_and_the_draft(cx: &mut Tes
     run(cx, handle, ANALYZER);
     settle_frames(cx, handle);
 
-    // The second analyzer is listed beside the first and fails while the first
-    // is still working.
     open_analyzers(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1767,7 +1659,6 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_count(window), "Findings · 6");
-        // The rows on screen name their own plugin.
         let rows = draft_rows(window);
         for title in ["Example analyzer", "Second analyzer"] {
             assert!(
@@ -1789,14 +1680,8 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Who may run, reruns, edits and restarts
-// ---------------------------------------------------------------------------
-
-/// Approve the plugin `id` through the production plugin sheet.
 fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     support::run_command_via(cx, handle, "Plugins");
-    // The sheet's list scrolls: turn the wheel until the control is on screen.
     let button = format!("plugin-approve-{id}");
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..60 {
@@ -1932,7 +1817,6 @@ fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut Tes
     })
     .unwrap();
     show_draft(cx, handle);
-    // A finding the reviewer removed is not brought back by the next run.
     remove_finding(cx, handle, "finding-1");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "nothing to add");
@@ -1942,7 +1826,6 @@ fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut Tes
     .unwrap();
 }
 
-/// The id of the draft finding whose row in the Findings tab holds `words`.
 fn finding_with(window: &Window, words: &str) -> String {
     support::finding_rows(window)
         .into_iter()
@@ -2008,7 +1891,6 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         );
     })
     .unwrap();
-    // The card says whose it is, and that the reviewer has edited it since.
     cx.update_window(handle, |_, window, _| {
         let whose = window
             .try_find(format!("proofread-finding-whose/{id}"))
@@ -2029,7 +1911,6 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         );
     })
     .unwrap();
-    // An analyzer finding the reviewer did not touch says nothing of the kind.
     cx.update_window(handle, |_, window, _| {
         let untouched = draft_rows(window)
             .into_iter()
@@ -2038,7 +1919,6 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         assert!(!untouched.contains("Edited by you"), "{untouched}");
     })
     .unwrap();
-    // A rerun leaves the reviewer's version alone.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "nothing to add");
     cx.update_window(handle, |_, window, _| {
@@ -2106,7 +1986,6 @@ fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut Test
             assert!(file_row(window, CLEAN).ends_with(", reviewed by the plugin Example analyzer"));
         })
         .unwrap();
-    // The next run is the next number, and nothing is added twice.
     run(&mut restarted, reopened, ANALYZER);
     wait_for_status(&mut restarted, reopened, "nothing to add");
     assert!(world.draft_text().contains("\"number\": 2"));
@@ -2123,7 +2002,6 @@ fn marks_follow_the_update_rules_an_identical_change_stays_and_a_changed_one_nee
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 2 files reviewed");
 
-    // The author changes util.rs and leaves clean.rs as it was.
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -2142,7 +2020,6 @@ fn marks_follow_the_update_rules_an_identical_change_stays_and_a_changed_one_nee
         );
     })
     .unwrap();
-    // The analyzer, run again, covers the changed file for the change on screen.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 1 file reviewed");
     cx.update_window(handle, |_, window, _| {
@@ -2191,11 +2068,6 @@ fn the_keyboard_alone_runs_an_analyzer_and_reaches_its_findings(cx: &mut TestApp
     });
 }
 
-// ---------------------------------------------------------------------------
-// The plugin sheet lists every plugin and scrolls
-// ---------------------------------------------------------------------------
-
-/// Whether `id` is on screen: drawn, and inside the window.
 fn reachable(window: &Window, id: &str) -> bool {
     let viewport = window.viewport_size();
     window.try_find(id.to_owned()).is_some_and(|element| {
@@ -2220,8 +2092,6 @@ fn plugin_sheet_is_reachable_at(
     );
     let repository = Repository::new();
     let handle = world.open(cx);
-    // In a review, which is where a reviewer reaches for plugins, and then in
-    // the window the sheet must fit.
     review_topic(cx, handle, &repository);
     let size = size(cx);
     cx.simulate_window_resize(handle, size);
@@ -2238,7 +2108,6 @@ fn plugin_sheet_is_reachable_at(
         ANALYZER_PLUGIN,
     ];
 
-    // By keyboard: Tab reaches every control, and brings it on screen.
     for id in manual
         .iter()
         .map(|id| format!("plugin-approve-{id}"))
@@ -2260,8 +2129,6 @@ fn plugin_sheet_is_reachable_at(
         .unwrap();
     }
 
-    // By pointer: turn the wheel until the last plugin's control is on screen,
-    // and press it.
     let last = format!("plugin-approve-{}", manual[1]);
     cx.update_window(handle, |_, window, cx| {
         // On screen is not enough: the pointer reaches the control only where
@@ -2311,13 +2178,8 @@ fn every_plugins_controls_are_reachable_in_the_sheet_at_1366_by_768(cx: &mut Tes
 fn every_plugins_controls_are_reachable_in_the_sheet_at_the_minimum_window(
     cx: &mut TestAppContext,
 ) {
-    // 40rem wide, at the application's rem and in the shortest window.
     plugin_sheet_is_reachable_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
 }
-
-// ---------------------------------------------------------------------------
-// A pull request: no verdict, no selection, nothing sent
-// ---------------------------------------------------------------------------
 
 fn pull_request() -> PullRequest {
     PullRequest {
@@ -2382,7 +2244,6 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         );
     })
     .unwrap();
-    // A contributed finding is in both selections like any other.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -2404,8 +2265,6 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         window.try_find("proofread-finish").is_none()
     });
 
-    // Finish review has no verdict chosen, though the findings are in and
-    // ticked.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -2434,7 +2293,6 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     .unwrap();
     press(cx, handle, "escape");
 
-    // The handoff has them too, and exporting is the reviewer's to do.
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window
@@ -2528,7 +2386,6 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
         );
     })
     .unwrap();
-    // The analyzer finally answers: the run is over, so nothing is written.
     toggle_hold(cx, handle);
     settle_frames(cx, handle);
     let said = status_line(cx, handle);
@@ -2539,15 +2396,10 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Updating and withdrawing, explicit unreviewing, inspecting and undoing a run
-// ---------------------------------------------------------------------------
-
 fn evolving() -> World {
     World::new(&[Package::example().mode("evolve")], &[])
 }
 
-/// Open the list of runs: the palette's Plugin runs…
 fn open_runs(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     support::run_command_via(cx, handle, "plugin runs");
     settle_until(cx, handle, |window| {
@@ -2555,7 +2407,6 @@ fn open_runs(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the list of runs and Inspect run `number`, as a reviewer does.
 fn inspect(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     open_runs(cx, handle);
     click(cx, handle, &format!("proofread-runs-inspect/{number}"));
@@ -2566,7 +2417,6 @@ fn inspect(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     });
 }
 
-/// Every effect Inspect shows, as a screen reader names it.
 fn effects(window: &Window) -> Vec<String> {
     (0..)
         .map_while(|index| label_of(window, &format!("proofread-inspect-effect/{index}")))
@@ -2586,7 +2436,6 @@ fn effect_with(window: &Window, words: &str) -> String {
         .unwrap_or_else(|| panic!("an effect holding {words:?}: {:#?}", effects(window)))
 }
 
-/// From Inspect: open the undo preview.
 fn preview_undo(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     click(cx, handle, "proofread-runs-undo");
     settle_until(cx, handle, |window| {
@@ -2594,8 +2443,6 @@ fn preview_undo(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Inspect run `number`, preview its undo and confirm it, then go back to the
-/// tab that was chosen before.
 fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     inspect(cx, handle, number);
     preview_undo(cx, handle);
@@ -2607,7 +2454,6 @@ fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
 }
 
 fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
-    // The tab brings the card into view; the card's Edit control opens it.
     click(cx, handle, &format!("proofread-finding-row/{id}"));
     click(cx, handle, &format!("proofread-finding-edit/{id}"));
     // The composer is drawn once the diff has scrolled to its place.
@@ -2684,7 +2530,6 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     })
     .unwrap();
 
-    // A withdrawn key may be contributed again later.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 1 finding, updated 1 finding");
     cx.update_window(handle, |_, window, _| {
@@ -2709,8 +2554,6 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
     let note = id_of(cx, handle, "Round 1");
     let temp = id_of(cx, handle, "Temporary note");
     edit_finding(cx, handle, &note, "My own words about this.");
-    // Leaving a finding out of a destination is not touching it: the run may
-    // still withdraw it.
     leave_out_of_handoff(cx, handle, &temp);
 
     run(cx, handle, ANALYZER);
@@ -2751,8 +2594,6 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
         );
     })
     .unwrap();
-    // The reviewer removes it: it stays removed, and a withdrawal of it is
-    // already done.
     show_draft(cx, handle);
     remove_finding(cx, handle, &note);
     run(cx, handle, ANALYZER);
@@ -2784,7 +2625,6 @@ fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     wait_for_status(cx, handle, "added 2 findings");
     show_draft(cx, handle);
     let temp = id_of(cx, handle, "Temporary note");
-    // Only the first goes to GitHub; the run may still withdraw the other.
     leave_out_of_github(cx, handle, &temp);
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
@@ -2915,7 +2755,6 @@ fn a_file_the_reviewer_unreviewed_stays_unreviewed_until_allowed_and_the_hold_su
             .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\""))
     );
 
-    // The hold survives a restart.
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
@@ -2929,7 +2768,6 @@ fn a_file_the_reviewer_unreviewed_stays_unreviewed_until_allowed_and_the_hold_su
         "1 file you unreviewed was left unreviewed",
     );
 
-    // Allow lets the next run mark it.
     open_file(&mut restarted, reopened, CLEAN);
     click(&mut restarted, reopened, "proofread-allow-analyzers");
     run(&mut restarted, reopened, ANALYZER);
@@ -2959,7 +2797,6 @@ fn the_reviewers_own_mark_ends_the_hold_and_unreviewing_their_own_mark_holds_too
             .iter()
             .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\""))
     );
-    // The reviewer marks it themselves: the hold ends.
     press(cx, handle, "r");
     assert!(
         !world
@@ -2968,7 +2805,6 @@ fn the_reviewers_own_mark_ends_the_hold_and_unreviewing_their_own_mark_holds_too
             .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\"")),
         "the reviewer's own mark ends the hold"
     );
-    // Unreviewing their own mark holds as well, whatever the source was.
     open_file(cx, handle, CLEAN);
     press(cx, handle, "u");
     run(cx, handle, ANALYZER);
@@ -2993,7 +2829,6 @@ fn after_an_update_the_hold_ends_for_a_changed_file_and_stays_for_an_identical_o
         open_file(cx, handle, path);
         press(cx, handle, "u");
     }
-    // The author changes util.rs and leaves clean.rs as it was.
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 1 file reviewed");
@@ -3010,7 +2845,6 @@ fn after_an_update_the_hold_ends_for_a_changed_file_and_stays_for_an_identical_o
     .unwrap();
 }
 
-/// Run the example once and give the reviewer's hands something to do to it.
 fn mixed_run(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
@@ -3028,7 +2862,6 @@ fn inspect_says_where_each_effect_of_a_run_stands_now(cx: &mut TestAppContext) {
     let todo = id_of(cx, handle, "A TODO was added");
     let summary = id_of(cx, handle, "Read ");
     edit_finding(cx, handle, &fixme, "I will write this guide myself.");
-    // Leaving it out of the handoff is not touching it.
     leave_out_of_handoff(cx, handle, &todo);
     remove_finding(cx, handle, &summary);
     open_file(cx, handle, CLEAN);
@@ -3239,7 +3072,6 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
         );
     })
     .unwrap();
-    // Once only: the run is listed as undone and Undo is not offered again.
     open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -3275,7 +3107,6 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
     wait_for_status(cx, handle, "updated 1 finding, withdrew 1 finding");
     show_draft(cx, handle);
 
-    // Undoing run 1 first keeps what run 2 changed: it is run 2's now.
     inspect(cx, handle, 1);
     preview_undo(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -3286,7 +3117,6 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
         assert!(label_of(window, "proofread-undo-nothing").is_some());
     })
     .unwrap();
-    // Leave the preview without undoing run 1.
     back_to_chosen_tab(cx, handle);
 
     undo_run(cx, handle, 2);
@@ -3303,7 +3133,6 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
         );
     })
     .unwrap();
-    // The restored findings are run 1's again, so run 1 can now take them.
     undo_run(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_count(window), "Findings · 0");
@@ -3351,7 +3180,6 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     review_topic(cx, handle, &repository);
     mixed_run(cx, handle);
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
-    // Disabled: the record carries the title.
     click(
         cx,
         handle,
@@ -3464,7 +3292,6 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 2 findings, marked 1 file reviewed");
     show_draft(cx, handle);
-    // Only the TODO goes to GitHub; the other finding stays private.
     let read = id_of(cx, handle, "Read ");
     leave_out_of_github(cx, handle, &read);
     press(cx, handle, "s");
@@ -3566,7 +3393,6 @@ fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestApp
             .try_find("proofread-inspect-effects-heading")
             .is_some()
     });
-    // Enter opens the preview, which asks; Tab reaches Cancel, which backs out.
     press(cx, handle, "enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-undo-will-heading").is_some()
@@ -3649,11 +3475,6 @@ fn the_runs_view_fits_at_1366_by_768(cx: &mut TestAppContext) {
     });
 }
 
-// ---------------------------------------------------------------------------
-// Plugin views leave the diff its room
-// ---------------------------------------------------------------------------
-
-/// The analyzer and the text viewer, each drawing a view, loaded together.
 fn world_with_two_plugin_views() -> World {
     let world = World::new(&[Package::example()], &[]);
     copy_directory(
@@ -3699,10 +3520,6 @@ fn plugin_views_leave_the_diff_its_room_at(
             slot.bottom() <= pane.bottom() + gpui_kit::px(1.),
             "{slot:?} {pane:?}"
         );
-        // The views together keep to the slot's bound whatever the window, and
-        // the diff keeps half the pane's body (above). The bound used to be
-        // checked as a third of the pane, which held only while the pane had the
-        // height the review header now takes.
         assert!(
             slot.size.height
                 <= proofread_extensions::PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
@@ -3739,10 +3556,6 @@ fn two_plugin_views_leave_the_diff_half_the_pane_at_the_minimum_window(cx: &mut 
         cx.update(|cx| proofread::min_window_size(cx))
     });
 }
-
-// ---------------------------------------------------------------------------
-// The Plugin runs view in the list column
-// ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
 fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut TestAppContext) {
@@ -3790,7 +3603,6 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
             label_of(window, "proofread-list-more-mark").as_deref(),
             Some("1 · 1 plugin run result not seen")
         );
-        // The menu's own entry carries the same count.
         window.click("proofread-list-more", cx);
         window.render_frame(cx);
         assert!(
@@ -3805,7 +3617,6 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
     })
     .unwrap();
 
-    // Looking at the view is seeing the result.
     open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -3894,10 +3705,6 @@ fn the_view_lists_the_runs_newest_first_under_the_analyzers(cx: &mut TestAppCont
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// The Plugin runs view in a narrow window
-// ---------------------------------------------------------------------------
-
 /// Let the Kit's sheet finish sliding in: its controls are on screen only then.
 fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..4 {
@@ -3927,7 +3734,6 @@ fn plugin_runs_view_fits_at(cx: &mut TestAppContext, base_font: f32) {
         );
     })
     .unwrap();
-    // The way in is the bar's overflow menu.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-narrow-overflow", cx);
         window.render_frame(cx);
@@ -3971,7 +3777,6 @@ fn plugin_runs_view_fits_at(cx: &mut TestAppContext, base_font: f32) {
         );
     })
     .unwrap();
-    // Esc gives the diff the window and the keyboard back.
     press(cx, handle, "escape");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {

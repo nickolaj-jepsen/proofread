@@ -1,12 +1,3 @@
-//! UI integration tests: review a local branch without checking it out.
-//!
-//! Every test drives the production Proofread window: the chrome's compare
-//! command, the searchable branch pickers it opens, the comparison band, the
-//! mode choice, and the same keyboard bindings a reviewer has. Repositories are
-//! temporary ones built with libgit2 around a diverged history, and their
-//! durable state — checkout, refs, index, and every working file — is compared
-//! byte for byte before and after the workflow.
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -15,8 +6,6 @@ use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
 use tempfile::TempDir;
 
-/// A temporary real repository with a checked-out `main` and a diverged
-/// `topic` that exists only as a branch.
 struct Diverged {
     dir: TempDir,
     repository: git2::Repository,
@@ -29,10 +18,6 @@ struct Diverged {
 /// root --- main-tip (checked out; adds target-only.txt)
 ///      \-- topic-tip (adds feature.txt, edits shared.txt)
 /// ```
-///
-/// The checkout also carries a staged change, an unstaged edit, and an
-/// untracked file, so "nothing was touched" is a claim about real work in
-/// progress rather than a clean tree.
 fn diverged() -> Diverged {
     let dir = TempDir::new().expect("a temporary directory");
     let mut options = git2::RepositoryInitOptions::new();
@@ -101,7 +86,6 @@ fn diverged() -> Diverged {
             )
             .expect("the topic commit");
 
-        // A history that shares no commit with `main`.
         let orphan_tree = {
             let mut builder = repository.treebuilder(None).expect("a tree builder");
             let blob = repository.blob(b"unrelated\n").expect("a blob");
@@ -126,7 +110,6 @@ fn diverged() -> Diverged {
         write("target-only.txt", "landed on main\n");
         let main_tip = commit_index("Land unrelated work", &[&root_commit]);
 
-        // Work in progress the review must not disturb.
         write("base.txt", "staged edit\n");
         let mut index = repository.index().expect("an index");
         index
@@ -188,7 +171,6 @@ impl Diverged {
         files
     }
 
-    /// Everything a review must leave alone, in one comparable value.
     fn durable_state(&self) -> DurableState {
         DurableState {
             head: self.head(),
@@ -199,7 +181,6 @@ impl Diverged {
     }
 }
 
-/// The checkout, refs, index, and working files of a repository.
 #[derive(Debug, PartialEq, Eq)]
 struct DurableState {
     head: git2::Oid,
@@ -246,7 +227,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued work until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -275,7 +255,6 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Whether a row of the changed-file list names this path.
 fn list_names(window: &gpui_kit::Window, path: &str) -> bool {
     window.find_all_by_role(Role::ListItem).iter().any(|row| {
         // A row's name may go on to say more: ", changed since your last read".
@@ -290,7 +269,6 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
         .any(|element| element.visible())
 }
 
-/// Open the repository and wait for its history.
 fn open_and_settle(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -303,7 +281,6 @@ fn open_and_settle(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHand
     handle
 }
 
-/// Choose the target, then the feature, through the two pickers by pointer.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -354,12 +331,10 @@ fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext)
         ] {
             assert!(window.try_find(id).is_none(), "{id}");
         }
-        // `t` has no thread to go to, says nothing and opens nothing.
         window.press("t", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-thread-notice").is_none());
         assert!(window.try_find("proofread-reply-editor").is_none());
-        // No tab leads to threads the review cannot have.
         assert!(
             !window
                 .find_all_by_role(gpui_kit::Role::Tab)
@@ -369,7 +344,6 @@ fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext)
                     .is_some_and(|label| label.starts_with("Threads"))),
             "a local review has no Threads tab"
         );
-        // The palette says why the thread commands cannot run here.
         window.press("ctrl-k", cx);
         window.render_frame(cx);
         window.input("thread", cx);
@@ -443,8 +417,6 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
             window.find("proofread-branch-mode/tip-to-tip").checked(),
             Some(false)
         );
-        // Read one file at a time, the diff shows the selected file alone: the
-        // second file is one step away, not under the first.
         support::read_single_file(window, cx);
         assert!(visible_label(window, "Collapse feature.txt"));
         assert!(visible_label(window, "the proposal"));
@@ -692,10 +664,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     let root = state_root();
     let handle = open_branched_with_state(cx, &fixture, root.path());
 
-    // The reviewer was on a commit of the branch's own before the review, so
-    // that commit is where the repository returns, and the branch review holds a
-    // file of it too: returning must show the commit as it is, not as the
-    // review's marks left it.
     click_commit(cx, handle, &fixture.t1, "Topic one");
     compare(cx, handle, "main", "topic");
     settle_until(cx, handle, |window, _| {
@@ -705,7 +673,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
                 .is_some()
     });
 
-    // Mark that file reviewed, as the reviewer does in its header.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-file-reviewed/base.txt", cx);
         window.render_frame(cx);
@@ -721,7 +688,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("the mark");
 
-    // A finding on the whole change, and a composer with words not yet kept.
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("choose the whole change from the Finding menu");
     cx.run_until_parked();
@@ -734,7 +700,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     settle_until(cx, handle, |window, _| {
         visible_label(window, "Findings · 1")
     });
-    // A reading position in the review, to be found again on returning.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let row = window
@@ -779,8 +744,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
                 || visible_label(window, "Expand base.txt"))
     });
 
-    // The commit shows its own change: no mark of the review is left on it, and
-    // its file is open, whatever the review had marked.
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
@@ -811,8 +774,6 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("the commit returned to");
 
-    // Back in the review, its mark, its finding and where it was read are all
-    // as they were: the commit's departure did not take them.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-titlebar-review", cx);
     })
@@ -856,8 +817,6 @@ fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
 
-    // The commits are a tab of the list column: the history pane has given its
-    // place to the changed files.
     let commit = format!("proofread-branch-commit/{}", fixture.topic_tip);
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
@@ -905,11 +864,6 @@ fn unrelated_histories_explain_why_there_is_no_merge_base_and_tip_to_tip_still_w
     });
 }
 
-// ---------------------------------------------------------------------------
-// A branch that moves while the review is open
-// ---------------------------------------------------------------------------
-
-/// Commit `files` on `reference` with `parents`, as another process does.
 fn commit_to(
     fixture: &Diverged,
     reference: &str,
@@ -969,7 +923,6 @@ fn a_branch_made_after_the_repository_was_opened_is_offered_by_the_chooser(
     assert_eq!(fixture.durable_state(), before, "a lookup changes nothing");
 }
 
-/// The slow clock the window runs while it is open.
 fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(6));
@@ -1117,7 +1070,6 @@ fn a_newer_revision_stays_announced_in_the_header_until_the_review_is_updated(
             window.try_find("proofread-revision-behind").is_none(),
             "there is no quiet indication standing in for it"
         );
-        // Nothing the reviewer does but updating takes it away.
         window.press("ctrl-b", cx);
         window.render_frame(cx);
         window.press("ctrl-b", cx);
@@ -1177,7 +1129,6 @@ fn an_update_that_cannot_be_read_leaves_the_old_review_untouched_and_can_be_trie
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice(window).is_some());
 
-    // The new commit is not readable when the update asks for it.
     let hex = pushed.to_string();
     let object = fixture
         .path()
@@ -1226,7 +1177,6 @@ fn an_update_that_cannot_be_read_leaves_the_old_review_untouched_and_can_be_trie
     })
     .expect("failed");
 
-    // Once the commit is readable again, trying again updates.
     std::fs::write(&object, bytes).expect("restore the object");
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-revision-update", cx)
@@ -1305,8 +1255,6 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
     );
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice(window).is_some());
-    // Ask for the update, and in the same moment switch the review's mode: the
-    // read the update started is no longer wanted.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-revision-update", cx);
         ensure_comparison(window, cx);
@@ -1402,7 +1350,6 @@ fn a_check_asked_for_says_when_nothing_moved_and_a_further_move_replaces_the_ann
     settle_until(cx, handle, |window, _| {
         notice(window).as_deref() == Some(one.as_str())
     });
-    // Still announced, never put aside: the newest revision replaces the text.
     let second = commit_to(
         &fixture,
         "refs/heads/topic",
@@ -1495,10 +1442,6 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
     .expect("updated");
 }
 
-// ---------------------------------------------------------------------------
-// The review view and the repository view
-// ---------------------------------------------------------------------------
-
 fn sidebar_shown(window: &mut gpui_kit::Window) -> bool {
     window
         .try_find("proofread-sidebar")
@@ -1535,7 +1478,6 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
     })
     .expect("the review view");
 
-    // Ctrl+B still toggles it in the review view.
     press_key(cx, handle, "ctrl-b");
     cx.update_window(handle, |_, window, _| assert!(sidebar_shown(window)))
         .expect("shown by Ctrl+B");
@@ -1543,8 +1485,6 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
     cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
         .expect("hidden by Ctrl+B");
 
-    // Back on the repository the sidebar is shown again, and Ctrl+B still
-    // toggles it there.
     cx.update_window(handle, |_, window, cx| {
         support::run_command(window, cx, "back to the repository");
     })
@@ -1560,11 +1500,6 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
         .expect("shown in the repository view");
 }
 
-// ---------------------------------------------------------------------------
-// The review's header
-// ---------------------------------------------------------------------------
-
-/// Open Comparison… from inside a window update, when it is not open.
 fn ensure_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     if window.try_find("proofread-branch-merge-base").is_none() {
         window.render_frame(cx);
@@ -1574,8 +1509,6 @@ fn ensure_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     }
 }
 
-/// Close Comparison…, as a reviewer does with Escape, so the keys that follow
-/// reach the diff.
 fn close_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     if window.try_find("proofread-branch-merge-base").is_some() {
         window.press("escape", cx);
@@ -1583,7 +1516,6 @@ fn close_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     }
 }
 
-/// Open the header's Comparison… popover, when it is not open.
 fn open_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
@@ -1625,7 +1557,6 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             label_of(window, "proofread-finish-review").as_deref(),
             Some("Finish review…")
         );
-        // One row: each part sits inside the header, on one line.
         let line = header_center_y(window, "proofread-branch-title");
         for id in [
             "proofread-branch-target",
@@ -1639,7 +1570,6 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
                 "{id} is in the header"
             );
         }
-        // Line 1 is the title and its actions; line 2 is the muted detail.
         assert!(
             (header_center_y(window, "proofread-finish-review") - line).abs() < 2.,
             "Finish review… is on the title's line"
@@ -1648,7 +1578,6 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             header_center_y(window, "proofread-branch-feature") > line + 4.,
             "the detail is the second line"
         );
-        // The regions start under the header, and the diff directly under its bar.
         assert!(
             window.find("proofread-main-area").bounds().origin.y >= header.bottom(),
             "the header is above the regions"
@@ -1721,12 +1650,6 @@ fn a_newer_revision_is_a_chip_in_the_header_and_nothing_else_on_screen_moves(
     .expect("announced");
 }
 
-// ---------------------------------------------------------------------------
-// Reviews started from a commit
-// ---------------------------------------------------------------------------
-
-/// A state directory of the test's own, so the workspace and its drafts outlive
-/// the window and the next run reads them back.
 fn state_root() -> TempDir {
     TempDir::new().expect("a temporary state directory")
 }
@@ -1750,7 +1673,6 @@ fn commit_row(oid: &git2::Oid) -> String {
     )
 }
 
-/// Show one commit of the history by clicking its row, as a reviewer browses.
 fn click_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, oid: &git2::Oid, subject: &str) {
     let row = commit_row(oid);
     settle_until(cx, handle, |window, _| {
@@ -1763,7 +1685,6 @@ fn click_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, oid: &git2::Oi
     });
 }
 
-/// Open the commit header's Review menu.
 fn open_review_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-menu", cx);
@@ -1773,7 +1694,6 @@ fn open_review_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .expect("open the Review menu");
 }
 
-/// Whether the review picker lists any review that was started.
 fn picker_lists_a_started_review(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
     let listed = cx
         .update_window(handle, |_, window, cx| {
@@ -1791,7 +1711,6 @@ fn picker_lists_a_started_review(cx: &mut TestAppContext, handle: AnyWindowHandl
     listed
 }
 
-/// What the review picker's started rows say, with the picker closed again.
 fn picker_started_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<String> {
     let rows = cx
         .update_window(handle, |_, window, cx| {
@@ -1813,9 +1732,6 @@ fn picker_started_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<
     rows
 }
 
-/// A commit's subject is its review's name and is not bounded: the title bar
-/// shortens it with an ellipsis, so its control stays inside the window and the
-/// bar keeps one row.
 #[gpui_kit::test]
 fn a_commit_review_with_a_very_long_subject_keeps_the_title_bar_in_one_row(
     cx: &mut TestAppContext,
@@ -1931,8 +1847,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         window.find_all_by_role(Role::ListItem).len() >= 2
     });
 
-    // The first commit has no parent: the menu says why it cannot review it
-    // alone, and choosing the item starts nothing.
     click_commit(cx, handle, &fixture.root, "Open the workspace");
     open_review_menu(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -1955,14 +1869,12 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     .expect("the root commit's menu");
     press_key(cx, handle, "escape");
 
-    // Browsing is only looking: a plain click starts no review (D1).
     click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
     assert!(
         !picker_lists_a_started_review(cx, handle),
         "clicking commits leaves no review in the picker"
     );
 
-    // Review ▾ → This commit only: its first parent to it, both pinned by id.
     open_menu_listing(
         cx,
         handle,
@@ -1994,7 +1906,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
                 .is_some_and(|line| line.contains(&short(&fixture.root))),
             "the base is its first parent"
         );
-        // Only `topic` holds the commit, so it was chosen on that branch.
         assert_eq!(
             label_of(window, "proofread-branch-title"),
             Some("Propose the feature".to_owned()),
@@ -2011,7 +1922,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     })
     .expect("the commit's review");
 
-    // A finding on the whole change.
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("choose the whole change from the Finding menu");
     cx.run_until_parked();
@@ -2029,8 +1939,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         picker_lists_a_started_review(cx, handle),
         "the review is listed with the reviews that were started"
     );
-    // The row's hint is the review's detail line, from the facts its record
-    // holds, not only when it was last touched.
     let rows = picker_started_rows(cx, handle);
     assert!(
         rows.iter().any(|row| row.contains(&format!(
@@ -2045,8 +1953,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         "the row counts the findings not sent, right after its state: {rows:?}"
     );
 
-    // Choosing the same commit again returns to the same review: the draft
-    // and its finding are still there.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-titlebar-repository", cx);
     })
@@ -2069,7 +1975,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         window.try_find("proofread-branch-title").is_some() && visible_label(window, "Findings · 1")
     });
 
-    // The next run reopens the same review with its finding.
     let mut restarted = cx.new_app();
     let handle = open_with_state(&mut restarted, root.path());
     settle_until(&mut restarted, handle, |window, _| {
@@ -2079,8 +1984,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
             && visible_label(window, "Findings · 1")
     });
 
-    // A commit on the checked-out branch is named on it, and the name is
-    // kept across a restart.
     restarted
         .update_window(handle, |_, window, cx| {
             window.click("proofread-titlebar-repository", cx);
@@ -2117,12 +2020,6 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     });
 }
 
-// ---------------------------------------------------------------------------
-// The Review menu's branch items
-// ---------------------------------------------------------------------------
-
-/// A repository whose commits sit on different branches.
-///
 /// ```text
 /// root --- main-tip              (main, checked out)
 ///      \-- t1 --- t2             (topic)
@@ -2213,8 +2110,6 @@ fn open_branched(cx: &mut TestAppContext, fixture: &Branched) -> AnyWindowHandle
     handle
 }
 
-/// Show `oid` and open its Review menu once the menu lists `expected`, which
-/// the branches that hold the commit add when they are known.
 fn open_menu_listing(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -2239,9 +2134,6 @@ fn open_menu_listing(
     panic!("the Review menu never listed {expected}");
 }
 
-/// Show `oid` and open its Review menu once the branches that hold the commit
-/// are read, whatever the menu then lists: for a commit that has no branch
-/// item to wait for.
 fn open_menu_settled(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -2351,7 +2243,6 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
     );
     let handle = open_branched(cx, &fixture);
 
-    // `t2` is held by `topic` alone, which the checkout is not on.
     open_menu_listing(
         cx,
         handle,
@@ -2369,7 +2260,6 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
         ],
         "one branch, so no section names a branch"
     );
-    // A branch tip is pinned by the branch's name, a commit by its id.
     choose_and_expect(
         cx,
         handle,
@@ -2387,7 +2277,6 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
         "Topic two",
         "proofread-review-preset/up-to-here",
     );
-    // From where `topic` forked from `main`, up to the commit.
     choose_and_expect(
         cx,
         handle,
@@ -2405,7 +2294,6 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
         "Topic two",
         "proofread-review-preset/up-to-here",
     );
-    // The whole branch is the review the picker's "Other branches" row opens.
     choose_and_expect(
         cx,
         handle,
@@ -2468,7 +2356,6 @@ fn a_commit_on_two_branches_gets_a_section_for_each(cx: &mut TestAppContext) {
         }
     }
     assert!(ids.contains(&"proofread-review-preset/commit".to_owned()));
-    // Each section's items start with its own branch.
     choose_and_expect(
         cx,
         handle,
@@ -2483,7 +2370,6 @@ fn a_commit_on_two_branches_gets_a_section_for_each(cx: &mut TestAppContext) {
 fn the_branch_last_revealed_names_the_menu_of_a_commit_clicked_after(cx: &mut TestAppContext) {
     let fixture = branched_with(true);
     let handle = open_branched(cx, &fixture);
-    // Reveal `other`, then click an older commit that `topic` holds too.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("proofread-sidebar-ref/refs/heads/other", cx);
@@ -2560,8 +2446,6 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
             Some(format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)).as_str()),
             "the base is a commit and stays"
         );
-        // The review is still the one started: its title and the branch it
-        // was chosen on did not follow the head.
         assert_eq!(
             label_of(window, "proofread-branch-title").as_deref(),
             Some(format!("topic from {}", short(&fixture.t1)).as_str()),
@@ -2571,7 +2455,6 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     .expect("the base stayed");
     cx.run_until_parked();
 
-    // What was saved is the updated review, under the same name.
     let mut restarted = cx.new_app();
     let handle = open_with_state(&mut restarted, root.path());
     settle_until(&mut restarted, handle, |window, _| {
@@ -2617,7 +2500,6 @@ fn open_until_listing(
 fn a_right_click_on_a_commit_row_offers_that_commits_reviews(cx: &mut TestAppContext) {
     let fixture = diverged();
     let handle = open_branched_diverged(cx, &fixture);
-    // The commit on screen is another one: the menu is the row's.
     click_commit(cx, handle, &fixture.main_tip, "Land unrelated work");
     let row = commit_row(&fixture.topic_tip);
     open_until_listing(
@@ -2647,7 +2529,6 @@ fn the_keyboard_opens_the_selected_commits_menu(cx: &mut TestAppContext) {
     let fixture = diverged();
     let handle = open_branched_diverged(cx, &fixture);
     click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
-    // Enter, Shift-F10 and the menu key are the same command.
     for key in ["enter", "shift-f10", "menu"] {
         open_until_listing(
             cx,
@@ -2665,7 +2546,6 @@ fn the_keyboard_opens_the_selected_commits_menu(cx: &mut TestAppContext) {
         })
         .expect("the menu is closed");
     }
-    // The menu left the keyboard with the list: the arrows still move.
     cx.update_window(handle, |_, window, cx| window.press("down", cx))
         .expect("move the selection");
     settle_until(cx, handle, |window, _| {
@@ -2697,8 +2577,6 @@ fn the_palette_opens_the_selected_commits_menu_and_says_when_none_is(cx: &mut Te
     .expect("run the command");
     open_until_listing(cx, handle, "proofread-review-preset/branch", |_, _| {});
 
-    // In the review the commit started, the history is not on screen: the
-    // command says so rather than doing nothing.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-preset/commit", cx)
     })
@@ -2718,7 +2596,6 @@ fn the_palette_opens_the_selected_commits_menu_and_says_when_none_is(cx: &mut Te
     .expect("the command in a review");
 }
 
-/// Open the diverged repository and wait for its rows.
 fn open_branched_diverged(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -2731,11 +2608,6 @@ fn open_branched_diverged(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWin
     handle
 }
 
-// ---------------------------------------------------------------------------
-// Review ▾ → New since your last review
-// ---------------------------------------------------------------------------
-
-/// Add a commit to `reference` on top of `parent`, with a file of its own.
 fn push_commit(
     fixture: &Branched,
     reference: &str,
@@ -2768,8 +2640,6 @@ fn push_commit(
     id
 }
 
-/// Add a commit to `reference` on top of `parent` whose tree is the parent's
-/// without `file`: the file's change leaves the branch.
 fn push_without(
     fixture: &Branched,
     reference: &str,
@@ -2824,8 +2694,6 @@ fn open_branched_with_state(
     handle
 }
 
-/// Review `topic` as a whole, from the menu on its tip, and leave it with a
-/// finding when `with_finding`; then go back to the repository.
 fn review_topic_from_menu(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -2878,9 +2746,6 @@ fn review_topic_writing(
     back_to_repository(cx, handle);
 }
 
-/// Start the application again on the saved state, which reopens the
-/// repository: the history is read afresh, with whatever was committed
-/// meanwhile.
 fn restart_on_repository(
     cx: &mut TestAppContext,
     root: &Path,
@@ -2895,16 +2760,11 @@ fn restart_on_repository(
     (again, handle)
 }
 
-/// The scope control of the review on screen: whether *New since your last
-/// read* is on, and what it says.
 fn scope_on(window: &gpui_kit::Window) -> Option<(bool, String)> {
     let new = window.try_find("proofread-review-scope/new")?;
     Some((new.checked() == Some(true), new.label()?.to_owned()))
 }
 
-/// *New since your last review* keeps telling the truth about the marks of the
-/// review it narrows: a marked file that no longer is a change of the branch is
-/// counted, even though only the new commits are shown.
 #[gpui_kit::test]
 fn a_scoped_update_names_a_marked_file_that_left_the_review(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -2925,7 +2785,6 @@ fn a_scoped_update_names_a_marked_file_that_left_the_review(cx: &mut TestAppCont
         label_of(window, "proofread-branch-title").as_deref() == Some("topic into main")
             && window.try_find("proofread-file-reviewed/t2.txt").is_some()
     });
-    // Mark the tip's own file reviewed.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-file-reviewed/t2.txt", cx);
         window.render_frame(cx);
@@ -2934,8 +2793,6 @@ fn a_scoped_update_names_a_marked_file_that_left_the_review(cx: &mut TestAppCont
     cx.run_until_parked();
     back_to_repository(cx, handle);
 
-    // A later commit gives the branch back the tree it had before that file:
-    // the review no longer changes it at all.
     let t3 = push_without(
         &fixture,
         "refs/heads/topic",
@@ -2969,15 +2826,11 @@ fn a_scoped_update_names_a_marked_file_that_left_the_review(cx: &mut TestAppCont
     .expect("the departed mark is counted");
 }
 
-/// *New since your last review* updates the branch's own review to the tip and
-/// narrows it to what is new: one draft, one picker row, the finding kept, and
-/// only the new commits' files while the scope is on.
 #[gpui_kit::test]
 fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppContext) {
     let fixture = branched();
     let root = state_root();
     let handle = open_branched_with_state(cx, &fixture, root.path());
-    // A line finding on the review's first file, which the scope leaves out.
     review_topic_writing(cx, handle, &fixture, Some(0));
     let drafts = draft_files(root.path());
     assert_eq!(drafts.len(), 1, "the branch review's draft: {drafts:?}");
@@ -3040,7 +2893,6 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
         );
     })
     .expect("the scoped review");
-    // Comparison… describes the review's own comparison, not the scope's.
     open_comparison(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
@@ -3058,8 +2910,6 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
         "one review of the branch: {rows:?}"
     );
 
-    // It ran as Update review: the same draft, the update's record and its
-    // markers, and the review itself is the whole branch.
     assert_eq!(
         draft_files(root.path()),
         drafts,
@@ -3081,8 +2931,6 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
     let saved = saved_review(root.path());
     assert!(!saved["update"].is_null(), "the update is saved: {saved}");
 
-    // D7: the finding on a file outside the scope stays listed, and choosing
-    // it shows all changes, where its file is.
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .expect("open the Findings tab");
     render_settled(cx, handle);
@@ -3111,8 +2959,6 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
     .expect("the finding's place");
 }
 
-/// A handoff made while *New since* is on states the review's own base and
-/// head, never the scope's, and names the range it was narrowed to.
 #[gpui_kit::test]
 fn a_handoff_made_while_the_scope_is_on_states_the_reviews_own_revisions_and_its_range(
     cx: &mut TestAppContext,
@@ -3129,7 +2975,6 @@ fn a_handoff_made_while_the_scope_is_on_states_the_reviews_own_revisions_and_its
         "Topic three",
     );
     let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
-    // The restart carries the bundled handoff format.
     let mut restarted = cx.new_app();
     restarted.update(proofread::init);
     let (handle, _view) = support::open_app(
@@ -3191,15 +3036,12 @@ fn a_handoff_made_while_the_scope_is_on_states_the_reviews_own_revisions_and_its
     }
 }
 
-/// What the menu's item `kind` says it covers, in its trailing slot.
 fn count_of(window: &gpui_kit::Window, kind: &str) -> Option<String> {
     window
         .try_find(format!("proofread-review-count/{kind}"))
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// On a branch's tip, each diff is offered once, and every item says how many
-/// commits it covers.
 #[gpui_kit::test]
 fn a_tip_menu_offers_each_diff_once_and_every_item_has_a_count(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -3234,12 +3076,9 @@ fn a_tip_menu_offers_each_diff_once_and_every_item_has_a_count(cx: &mut TestAppC
     .expect("the menu's items");
 }
 
-/// A commit in the middle of a branch offers the partial ranges, each with its
-/// own count.
 #[gpui_kit::test]
 fn a_middle_commit_counts_the_commits_to_the_tip_and_up_to_here(cx: &mut TestAppContext) {
     let fixture = branched();
-    // A third commit makes `Topic two` the middle of the branch.
     push_commit(
         &fixture,
         "refs/heads/topic",
@@ -3263,9 +3102,6 @@ fn a_middle_commit_counts_the_commits_to_the_tip_and_up_to_here(cx: &mut TestApp
     .expect("the menu's counts");
 }
 
-/// A branch's first commit starts where the branch does: *to the tip* is the
-/// whole branch and *up to this commit* is the commit alone, so neither is
-/// offered a second time.
 #[gpui_kit::test]
 fn the_first_commit_of_a_branch_does_not_repeat_the_diffs_it_offers(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -3295,8 +3131,6 @@ fn the_first_commit_of_a_branch_does_not_repeat_the_diffs_it_offers(cx: &mut Tes
     .expect("the menu's headings");
 }
 
-/// The first item that can be chosen is highlighted when the menu is opened
-/// with the mouse, as it is from the button.
 #[gpui_kit::test]
 fn a_menu_opened_by_a_right_click_highlights_its_first_item(cx: &mut TestAppContext) {
     let fixture = diverged();
@@ -3322,8 +3156,6 @@ fn a_menu_opened_by_a_right_click_highlights_its_first_item(cx: &mut TestAppCont
     .expect("the open menu");
 }
 
-/// After new commits, *New since* leads the menu, is what Enter chooses, and
-/// the branch's own review is marked as the one that exists.
 #[gpui_kit::test]
 fn after_new_commits_new_since_is_first_and_enter_chooses_it(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -3370,7 +3202,6 @@ fn after_new_commits_new_since_is_first_and_enter_chooses_it(cx: &mut TestAppCon
         );
     })
     .expect("the menu's items");
-    // The picker's row of the moved-on review says how far it moved.
     press_key(cx, handle, "escape");
     let rows = picker_started_rows(cx, handle);
     assert!(
@@ -3385,14 +3216,12 @@ fn after_new_commits_new_since_is_first_and_enter_chooses_it(cx: &mut TestAppCon
         "Topic four",
         "proofread-review-preset/since",
     );
-    // Enter, with nothing pointed at, starts the highlighted default.
     press_key(cx, handle, "enter");
     settle_until(cx, handle, |window, _| {
         scope_on(window).is_some_and(|(on, _)| on)
     });
 }
 
-/// The files of the drafts kept under the state directory `root`.
 fn draft_files(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -3413,7 +3242,6 @@ fn draft_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The review the workspace file under `root` records.
 fn saved_review(root: &Path) -> serde_json::Value {
     let bytes = std::fs::read(root.join("state/workspace.json")).expect("the workspace file");
     let mut document: serde_json::Value =
@@ -3421,7 +3249,6 @@ fn saved_review(root: &Path) -> serde_json::Value {
     document["review"].take()
 }
 
-/// Highlighting *New since* tints the commits it would review, and only those.
 #[gpui_kit::test]
 fn highlighting_new_since_tints_the_new_commits(cx: &mut TestAppContext) {
     let fixture = branched();
@@ -3468,15 +3295,12 @@ fn highlighting_new_since_tints_the_new_commits(cx: &mut TestAppContext) {
     assert_eq!(filled, [t3], "only the commits after the last review");
 }
 
-/// A branch that was rewritten since the last review has no "on top of": the
-/// scope compares the old head with the tip as they stand, and says why.
 #[gpui_kit::test]
 fn an_amended_branch_reads_as_rewritten_and_is_compared_tip_to_tip(cx: &mut TestAppContext) {
     let fixture = branched();
     let root = state_root();
     let handle = open_branched_with_state(cx, &fixture, root.path());
     review_topic_from_menu(cx, handle, &fixture, true);
-    // The tip is replaced by another commit on `t1`.
     let amended = push_commit(
         &fixture,
         "refs/heads/topic",
@@ -3526,7 +3350,6 @@ fn an_amended_branch_reads_as_rewritten_and_is_compared_tip_to_tip(cx: &mut Test
                 "New since your last read (branch was rewritten)".to_owned()
             ))
         );
-        // Tip to tip: the old head's file is gone and the new one is there.
         assert!(list_names(window, "t2.txt") && list_names(window, "t2b.txt"));
     })
     .expect("compared tip to tip");
@@ -3573,7 +3396,6 @@ fn a_review_without_work_does_not_count_as_your_last_review(cx: &mut TestAppCont
     let root = state_root();
     let handle = open_branched_with_state(cx, &fixture, root.path());
     review_topic_from_menu(cx, handle, &fixture, true);
-    // A newer review on `topic` that holds no finding and no mark.
     let t3 = push_commit(
         &fixture,
         "refs/heads/topic",
@@ -3618,10 +3440,6 @@ fn a_review_without_work_does_not_count_as_your_last_review(cx: &mut TestAppCont
     })
     .expect("the item");
 }
-
-// ---------------------------------------------------------------------------
-// The sidebar's branch rows
-// ---------------------------------------------------------------------------
 
 const TOPIC_ROW: &str = "proofread-sidebar-ref/refs/heads/topic";
 
@@ -3760,8 +3578,6 @@ fn what_is_new_on_a_branch_stays_with_its_repository(cx: &mut TestAppContext) {
         label_of(window, TOPIC_ROW).as_deref() == Some("topic · 1 new")
     });
 
-    // Another repository with a `topic` of its own, never reviewed; a commit
-    // of its own tells its list from the first one's.
     let other = branched();
     let own = push_commit(
         &other,
@@ -3842,7 +3658,6 @@ fn a_branch_row_says_nothing_new_for_a_review_without_work(cx: &mut TestAppConte
         .expect("the row");
 }
 
-/// Whether `text` holds a run of 40 hex characters: a whole commit id.
 fn holds_a_whole_id(text: &str) -> bool {
     let mut run = 0;
     for character in text.chars() {
@@ -3965,16 +3780,10 @@ fn a_branch_reviews_comparison_holds_the_merge_base_the_ids_and_the_base_switch(
     .expect("the branch's comparison");
 }
 
-// ---------------------------------------------------------------------------
-// "N new": the badge, the folder's sum and Review what's new
-// ---------------------------------------------------------------------------
-
 const AGENT_ROW: &str = "proofread-sidebar-ref/refs/heads/agent/topic";
 const AGENT_BADGE: &str = "proofread-sidebar-new/refs/heads/agent/topic";
 const AGENT_FOLDER: &str = "proofread-sidebar-folder/refs/heads/agent/";
 
-/// A review of `agent/topic` with a finding, then two commits of an agent on
-/// it, with the application started again on what was saved.
 fn two_agent_commits(
     cx: &mut TestAppContext,
 ) -> (Branched, TempDir, TestAppContext, AnyWindowHandle) {
@@ -4002,7 +3811,6 @@ fn two_agent_commits(
         label_of(window, "proofread-branch-title").as_deref() == Some("agent/topic into main")
             && label_of(window, "proofread-file-indicator").is_some()
     });
-    // A finding makes the review one that holds work.
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("choose where to write from the Finding menu");
     cx.run_until_parked();
@@ -4050,9 +3858,6 @@ fn scoped_review_opened(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// After two agent commits the branch's row carries a "2 new" badge that is a
-/// control, its folder and the Branches heading carry the sum, the title bar
-/// says "2 updated", and a click on the badge opens the scoped review.
 #[gpui_kit::test]
 fn a_new_badge_sums_onto_its_folder_and_a_click_opens_the_scoped_review(cx: &mut TestAppContext) {
     let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);
@@ -4081,7 +3886,6 @@ fn a_new_badge_sums_onto_its_folder_and_a_click_opens_the_scoped_review(cx: &mut
     scoped_review_opened(&mut cx, handle);
 }
 
-/// Enter on the branch's row does what its badge does.
 #[gpui_kit::test]
 fn enter_on_a_branch_with_new_commits_opens_the_scoped_review(cx: &mut TestAppContext) {
     let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);
@@ -4099,7 +3903,6 @@ fn enter_on_a_branch_with_new_commits_opens_the_scoped_review(cx: &mut TestAppCo
     scoped_review_opened(&mut cx, handle);
 }
 
-/// Ctrl-Shift-N does the same from anywhere, and the palette lists it.
 #[gpui_kit::test]
 fn ctrl_shift_n_reviews_whats_new_and_the_palette_lists_it(cx: &mut TestAppContext) {
     let (_fixture, _root, mut cx, handle) = two_agent_commits(cx);

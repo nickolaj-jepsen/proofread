@@ -1,11 +1,3 @@
-//! UI integration tests: the production Proofread window discovers a separately
-//! supplied fixture plugin, shows what it asks for before running anything,
-//! and mounts its script view only after an explicit approval.
-//!
-//! These exercise the production approval and mounting surfaces. The plugin's
-//! own pixels are proved separately by the packaged real-window smoke; the
-//! script surface does not opt into headless observation.
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -22,10 +14,6 @@ const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with copies of the repository's fixture files.
-///
-/// The host reads these files at runtime; nothing here is embedded in the
-/// binary, and the test never points the host at the repository's own copy.
 struct Fixtures {
     base: PathBuf,
 }
@@ -76,7 +64,6 @@ fn copy_directory(from: &Path, to: &Path) {
     }
 }
 
-/// Open the production window on a temporary plugin directory.
 fn open(
     cx: &mut TestAppContext,
     fixtures: &Fixtures,
@@ -85,12 +72,10 @@ fn open(
     support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
-/// Find one plugin-sheet element by its prefix and plugin id.
 fn find_id(window: &gpui_kit::Window, prefix: &str, id: &str) -> gpui_kit::test::ElementSnapshot {
     window.find(format!("{prefix}-{id}"))
 }
 
-/// The accessible label of one plugin-sheet element.
 fn label_of(window: &gpui_kit::Window, prefix: &str, id: &str) -> String {
     find_id(window, prefix, id)
         .label()
@@ -98,8 +83,6 @@ fn label_of(window: &gpui_kit::Window, prefix: &str, id: &str) -> String {
         .to_string()
 }
 
-/// Click a sheet button the way a reviewer does when its row is below the fold:
-/// scroll the list until the button clears the sheet's footer.
 fn click_in_sheet(
     window: &mut gpui_kit::Window,
     button: String,
@@ -124,7 +107,6 @@ fn click_in_sheet(
     window.click(button, cx);
 }
 
-/// Open the plugin sheet through its production chrome command.
 fn open_plugins(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
@@ -137,7 +119,6 @@ fn discovery_presents_identity_and_requests_before_anything_runs(cx: &mut TestAp
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Discovery is inert: no plugin view exists before approval.
         assert!(
             window.try_find("proofread-plugin-slot").is_none(),
             "a discovered plugin must not be mounted before approval"
@@ -187,8 +168,6 @@ fn denying_approval_leaves_the_plugin_unexecuted(cx: &mut TestAppContext) {
             "denying approval must not mount anything"
         );
 
-        // The host stays usable: the sheet closes and reopens with the
-        // decision still visible and still nothing running.
         window.click("plugins-close", cx);
         window.render_frame(cx);
         assert!(window.try_find("dialog").is_none(), "the sheet closes");
@@ -231,7 +210,6 @@ fn approving_mounts_the_script_view_in_the_bounded_slot(cx: &mut TestAppContext)
         assert!(slot.bounds().top() >= detail.bounds().top());
         assert!(slot.bounds().bottom() <= detail.bounds().bottom());
 
-        // The built-in workspace is still there; the plugin is a detail region.
         assert!(window.find("proofread-detail-empty").visible());
         assert!(window.find("proofread-list-column").visible());
     })
@@ -263,8 +241,6 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
         window.click("plugins-close", cx);
         window.render_frame(cx);
 
-        // The failure is reported where the view would have been, with the
-        // runtime's own diagnostic, and the host is still usable.
         let error = window.find("proofread-plugin-error");
         assert_eq!(error.role(), Some(Role::Alert));
         assert!(error.visible());
@@ -285,7 +261,6 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
         assert!(window.try_find("proofread-plugin-error").is_none());
         assert!(window.try_find("proofread-plugin-slot").is_none());
 
-        // A later valid approval still works in the same host.
         open_plugins(window, cx);
         click_in_sheet(
             window,
@@ -324,8 +299,6 @@ fn an_incompatible_manifest_is_reported_without_taking_the_host_down(cx: &mut Te
             "unexpected discovery diagnostic: {label}"
         );
 
-        // The other fixture is unaffected and still loads through the same
-        // production surface.
         window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
@@ -348,15 +321,11 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
         window.render_frame(cx);
         assert!(window.find("proofread-plugin-slot").visible());
 
-        // Unload from the sheet's own row: the approval surface also owns the
-        // decision to withdraw the plugin.
         window.click(format!("plugin-unload-{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert!(window.find("proofread-detail-empty").visible());
 
-        // Change the separately supplied fixture, then load it again with the
-        // same host: no rebuild, and no hot reload involved.
         let entry = fixtures.base.join("plugins/comparison-plugin/main.js");
         let source = fs::read_to_string(&entry).expect("read the fixture entry");
         fs::write(&entry, source.replace("revision 1", "revision 2"))
@@ -390,9 +359,6 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
         window.render_frame(cx);
         open_plugins(window, cx);
 
-        // Every class the manifest asks for is named before the plugin runs:
-        // network hosts, filesystem roots, command execution, environment,
-        // clipboard and process exit.
         let requests = label_of(window, "plugin-requests", NETWORK);
         for expected in [
             "network: api.example.com",
@@ -410,8 +376,6 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
         assert_eq!(label_of(window, "plugin-status", NETWORK), "Not loaded");
         assert!(window.try_find("proofread-plugin-slot").is_none());
 
-        // Refusing it executes nothing, and no broader grant is hidden behind
-        // the summary.
         click_in_sheet(
             window,
             format!("plugin-deny-{NETWORK}"),
@@ -427,8 +391,6 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
     .unwrap();
 }
 
-/// Whether any rendered element with this accessible label is visible.
-///
 /// Split mode renders a line once per side, so a source line can have more
 /// than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -437,8 +399,6 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
         .any(|element| element.visible())
 }
 
-/// Click one observed element without knowing its id: its own identity is the
-/// last element of the registered path.
 fn click_observed(
     window: &mut gpui_kit::Window,
     element: &ElementSnapshot,
@@ -454,8 +414,7 @@ fn click_observed(
 
 #[gpui_kit::test]
 fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppContext) {
-    /// A source line added by the sample's second commit, from the ticket-03
-    /// review tests: unique in the sample.
+    /// A source line added by the sample's second commit: unique in the sample.
     const CHANGED_LINE: &str =
         "use gpui_kit::{App, Application, QuitMode, TitlebarOptions, WindowOptions};";
 
@@ -465,8 +424,6 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // Open the sample through its production command and select its second
-        // commit, so the detail is a real metadata + split-source comparison.
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         window.render_frame(cx);
@@ -507,16 +464,12 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             "the selected comparison's split source is rendered"
         );
 
-        // Approve the plugin through the production sheet, then close it.
         open_plugins(window, cx);
         window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         window.click("plugins-close", cx);
         window.render_frame(cx);
 
-        // The sample comparison is untouched: metadata, source, file position
-        // and the persistent selection all stay, and the plugin adds a bounded
-        // region below the comparison rather than replacing it.
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
@@ -551,8 +504,6 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             "the sheet is closed; its rows are gone"
         );
 
-        // The sheet is dismissed and the sample is still open: its own command
-        // stays retired in the palette while the plugin command remains.
         assert!(window.try_find("dialog").is_none());
         assert_eq!(
             support::command_label(window, cx, "sample", "open-sample").as_deref(),
@@ -563,8 +514,6 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             Some("Plugins…")
         );
 
-        // Unloading the plugin restores the full sample detail; the comparison,
-        // its selection and its navigation still work.
         window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-plugin-slot").is_none());
@@ -584,8 +533,6 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             "the persistent selection survives the plugin lifecycle"
         );
 
-        // Sample keyboard navigation still works after the plugin lifecycle:
-        // the history context moves the persistent selection with `up`.
         click_observed(window, &rows[0], cx);
         window.render_frame(cx);
         window.click("proofread-list-column", cx);
@@ -631,13 +578,8 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
     })
     .unwrap();
 
-    // The declared production minimum, with a plugin loaded: metadata, file
-    // navigation and real source stay visible, and the slot gives up height
-    // before the comparison does.
     assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
 
-    // The same contract at a representative zoom, where the minimum window and
-    // every minimum height scale with the 20 px base font.
     let zoomed_minimum = cx.update(|cx| {
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
@@ -647,8 +589,6 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
     assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
 }
 
-/// Open the sample and select its second commit, whose first file has changed
-/// source lines to keep on screen.
 fn open_sample_and_second_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
@@ -663,7 +603,6 @@ fn open_sample_and_second_commit(window: &mut gpui_kit::Window, cx: &mut gpui_ki
     window.render_frame(cx);
 }
 
-/// Approve the fixture plugin through the sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     open_plugins(window, cx);
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
@@ -675,8 +614,6 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-/// Assert the sample comparison and the plugin coexist at the current minimum
-/// window, with every rem-based minimum resolved at `scale`.
 fn assert_minimum_coexistence(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -733,8 +670,6 @@ fn assert_minimum_coexistence(
             slot.bounds().size.height <= gpui_kit::rems(18.).to_pixels(rem) + gpui_kit::px(1.),
             "the plugin region stays bounded"
         );
-        // The comparison is the primary surface: it keeps at least half the
-        // pane, and the plugin region takes what is left.
         assert!(
             comparison.bounds().size.height * 2. >= detail.bounds().size.height - gpui_kit::px(5.),
             "the comparison keeps half the pane's body: {:?} of {:?}",

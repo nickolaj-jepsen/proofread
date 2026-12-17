@@ -1,6 +1,3 @@
-//! What a checkout has not committed: its row in the graph, the one in the
-//! sidebar, and reading it, through the production workspace.
-
 use std::path::Path;
 
 use crate::support;
@@ -18,7 +15,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// `main` with two commits and nothing uncommitted.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let mut options = git2::RepositoryInitOptions::new();
@@ -75,7 +71,6 @@ impl Fixture {
             .expect("a commit")
     }
 
-    /// A staged line, then another one that is not, in one file.
     fn change_both(&self) {
         self.write("notes.txt", "alpha\nbeta\nstaged line\n");
         self.stage("notes.txt");
@@ -135,7 +130,6 @@ fn open(cx: &mut TestAppContext, path: &Path) -> AnyWindowHandle {
     handle
 }
 
-/// Press the row whose label starts with `label`.
 fn click_row(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
     cx.update_window(handle, |_, window, cx| {
         let center = rows(window)
@@ -271,7 +265,6 @@ fn what_is_read_stays_until_it_is_updated(cx: &mut TestAppContext) {
         shows(window, "second, longer edit") && window.try_find(UPDATE).is_none()
     });
 
-    // Committing all of it leaves the diff to be read, and takes the row away.
     fixture.commit("Keep the edit");
     tick(cx);
     settle_until(cx, handle, "nothing left", |window| {
@@ -335,7 +328,6 @@ fn another_worktrees_changes_stand_on_its_own_commit(cx: &mut TestAppContext) {
     })
     .expect("the history");
 
-    // From one checkout's changes straight to the other's.
     click_row(cx, handle, "Uncommitted changes ·");
     settle_until(cx, handle, "this checkout's", |window| {
         shows(window, "in the main tree")
@@ -386,7 +378,6 @@ fn the_arrow_keys_go_through_the_row(cx: &mut TestAppContext) {
     .expect("back at the changes");
 }
 
-/// Reviewing what is not committed: findings, marks, updates and a handoff.
 mod review {
     use super::*;
 
@@ -419,7 +410,6 @@ mod review {
         .expect("open the repository");
     }
 
-    /// Write a finding on the selected line.
     fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
         cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 0))
             .expect("choose the line from the Finding menu");
@@ -469,7 +459,6 @@ mod review {
             "a review stages nothing"
         );
 
-        // The files change under it: said, and read only when asked.
         fixture.write(
             "notes.txt",
             "and one more\nalpha\nbeta\nstaged line\nunstaged line\n",
@@ -490,7 +479,6 @@ mod review {
                 && shows(window, "Written on an earlier version of the files")
         });
 
-        // The next run reads it back.
         let mut again = cx.new_app();
         let handle = open_with_state(&mut again, root.path());
         settle_until(&mut again, handle, "the review again", |window| {
@@ -499,7 +487,6 @@ mod review {
                 && shows(window, "Findings · 1")
         });
 
-        // Handed to an agent, it names files and not a commit no one has.
         support::run_command_via(&mut again, handle, "Agent handoff…");
         let mut text = String::new();
         settle_until(&mut again, handle, "the handoff", |window| {
@@ -519,7 +506,6 @@ mod review {
             .expect("HEAD");
         assert!(text.contains("files on disk"), "{text}");
         assert!(text.contains(&format!("git diff {head}\n")), "{text}");
-        // The only id in it is one the agent's Git has.
         let ids: Vec<_> = text
             .split(|c: char| !c.is_ascii_hexdigit())
             .filter(|word| word.len() == 40 && *word != head.to_string())
@@ -527,7 +513,6 @@ mod review {
         assert!(ids.is_empty(), "{ids:?} in {text}");
         support::run_command_via(&mut again, handle, "Close");
 
-        // Once all of it is committed the review stays, with nothing to read.
         fixture.stage("new.txt");
         fixture.commit("Keep all of it");
         tick(&mut again);
@@ -550,7 +535,6 @@ mod review {
         let handle = open_with_state(cx, root.path());
         open_repository(cx, handle, fixture.path());
         settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
-        // From a commit, by the palette: this checkout's files.
         support::run_command_via(cx, handle, "Review uncommitted changes");
         settle_until(cx, handle, "the review", |window| {
             label_of(window, TITLE).as_deref() == Some("Uncommitted changes")

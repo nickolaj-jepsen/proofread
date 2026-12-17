@@ -1,12 +1,3 @@
-//! UI integration tests: write a private finding about a line, a file, or the
-//! whole comparison of a branch review.
-//!
-//! Every test drives the production Proofread window as a reviewer does, against
-//! a real temporary repository and an application state directory of its own.
-//! A restart is a second, freshly constructed window on the same state
-//! directory. Assertions are about what the reviewer can see and reach, and
-//! about what a fresh workspace shows afterwards - never widget nesting.
-
 use crate::support;
 
 use proofread_github_standin::{GitHub, PrFile, PullRequest};
@@ -146,7 +137,6 @@ impl Fixture {
     }
 }
 
-/// The application's own state directory, which outlives a window.
 struct Data {
     dir: TempDir,
 }
@@ -166,7 +156,6 @@ impl Data {
         )
     }
 
-    /// Open a window on this state directory with these extension sources.
     fn open_with(&self, sources: ExtensionSources, cx: &mut TestAppContext) -> AnyWindowHandle {
         cx.update(proofread::init);
         let root = self.dir.path();
@@ -175,8 +164,6 @@ impl Data {
         handle
     }
 
-    /// Every draft file on this device. What the reviewer chose lives in a file
-    /// beside each, named `<draft>.choices.json`, and is not a draft.
     fn drafts(&self) -> Vec<PathBuf> {
         let directory = self.dir.path().join("state").join("drafts");
         std::fs::read_dir(directory)
@@ -189,7 +176,6 @@ impl Data {
             .unwrap_or_default()
     }
 
-    /// What a draft file and the file of choices beside it say, together.
     fn kept_beside(&self, draft: &Path) -> String {
         let choices = draft.with_extension("choices.json");
         std::fs::read_to_string(draft).expect("the draft")
@@ -232,14 +218,12 @@ fn label_of(window: &Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// Whether some visible element is named exactly `label`.
 fn sees(window: &Window, label: &str) -> bool {
     support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
 
-/// Whether some visible element is named with `part` in it.
 fn sees_part(window: &Window, part: &str) -> bool {
     visible_labels(window)
         .iter()
@@ -266,7 +250,6 @@ fn visible_labels(window: &Window) -> Vec<String> {
     labels
 }
 
-/// The finding editor's text field, when the editor is open.
 fn finding_input(window: &Window) -> Option<ElementSnapshot> {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -280,7 +263,6 @@ fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_k
     window.pointer_up(center, MouseButton::Left, cx);
 }
 
-/// Open the repository, compare `main` with `topic`, and wait for the files.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     open_repository(cx, handle, fixture);
     compare(cx, handle, "main", "topic");
@@ -299,7 +281,6 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &F
     settle_until(cx, handle, |window, _| support::can_compare(window));
 }
 
-/// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx);
@@ -331,7 +312,6 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     });
 }
 
-/// Select the file whose row is named `row`, as a reviewer clicks it.
 fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     cx.update_window(handle, |_, window, cx| {
         let element = window
@@ -403,7 +383,6 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     open_file(cx, handle, "Modified: src/lib.rs");
 
     press(cx, handle, "enter");
-    // The first press selects the first changed line and writes on it.
     press(cx, handle, "c");
     cx.update_window(handle, |_, window, cx| {
         assert!(finding_input(window).is_some(), "the finding editor opens");
@@ -411,8 +390,6 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     })
     .expect("type in the editor");
 
-    // From inside the text field, which the workspace's single keys leave to
-    // the words.
     press(cx, handle, "ctrl-k");
     cx.update_window(handle, |_, window, cx| {
         assert!(
@@ -437,7 +414,6 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
             finding_input(window).is_some_and(|input| input.focused() == Some(true)),
             "Esc returns the keyboard to the editor"
         );
-        // What was typed is still there: the next characters continue it.
         window.input(" and more", cx);
         window.press("ctrl-enter", cx);
     })
@@ -450,9 +426,8 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     });
 }
 
-/// Write a finding from the keyboard: the command's key, the words, then
-/// Ctrl+Enter. Each step is its own turn of the application, as a reviewer's
-/// keystrokes are: a key's effects land once its handler has returned.
+/// Each step is its own turn of the application, as a reviewer's keystrokes
+/// are: a key's effects land once its handler has returned.
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
         // The whole change has no key: the Finding menu offers it.
@@ -474,7 +449,6 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
         .expect("the composer closes");
 }
 
-/// Press one key and let its effects land.
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     cx.update_window(handle, |_, window, cx| window.press(key, cx))
         .expect("press");
@@ -483,8 +457,6 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
         .expect("render");
 }
 
-/// Press Tab until the element `id` has the keyboard, as a reviewer reaches a
-/// control with no pointer. Fails if it is not reachable within a screenful.
 fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
     for _ in 0..150 {
         window.render_frame(cx);
@@ -506,7 +478,6 @@ fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
     );
 }
 
-/// Open the Findings tab as a reviewer does: click its tab.
 fn show_findings(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .expect("open the Findings tab");
@@ -536,7 +507,6 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
         "the draft is kept apart from the workspace's own state"
     );
 
-    // A restart: a second application context on the same data directory.
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
@@ -563,7 +533,6 @@ fn a_finding_can_be_written_on_a_file_with_no_text_diff(cx: &mut TestAppContext)
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
 
-    // A rename with no edits: its diff is empty, and so is a binary file's.
     for (row, path, words) in [
         (
             "Renamed from moved-from.txt, no content change: moved.txt",
@@ -705,8 +674,6 @@ fn a_local_branch_review_has_no_forge_to_submit_to_and_the_tab_offers_no_selecti
         );
     })
     .expect("the draft");
-    // Finish review opens on the handoff side, with the GitHub side shown
-    // disabled and why.
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -791,7 +758,6 @@ fn each_kind_of_finding_is_edited_and_removed_from_its_card_with_the_keyboard(
     for id in ["finding-3", "finding-2", "finding-1"] {
         show_findings(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            // The Findings tab leads to the card, whatever the diff shows now.
             tab_to(window, cx, &format!("proofread-finding-row/{id}"));
             window.press("enter", cx);
         })
@@ -829,7 +795,6 @@ fn each_kind_of_finding_is_edited_and_removed_from_its_card_with_the_keyboard(
     .expect("empty");
 }
 
-/// Click the element `id` and let the click's effects land.
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| window.click(id.to_owned(), cx))
         .expect("click");
@@ -838,7 +803,6 @@ fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
         .expect("render");
 }
 
-/// The lines a card says under its words, in order.
 fn card_notes(window: &Window, id: &str) -> Vec<String> {
     (0..8)
         .filter_map(|index| {
@@ -849,7 +813,6 @@ fn card_notes(window: &Window, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Click the first visible element named `label`, at its centre.
 fn click_label(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
     cx.update_window(handle, |_, window, cx| {
         let element = support::find_all_by_name(window, label)
@@ -864,7 +827,6 @@ fn click_label(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
         .expect("render");
 }
 
-/// Type into the open finding editor, then click Save.
 fn type_and_save(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str, replace: bool) {
     cx.update_window(handle, |_, window, cx| {
         assert!(finding_input(window).is_some(), "the editor is open");
@@ -1018,8 +980,6 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
     press(cx, handle, "enter");
     write_with_keys(cx, handle, "c", "Nice use of a default here.");
 
-    // What it was written against is kept with it: the pinned revisions in
-    // full, and the line as it then read.
     let saved = std::fs::read_to_string(&data.drafts()[0]).expect("the draft");
     assert!(saved.contains(&fixture.main_tip), "{saved}");
     assert!(saved.contains(&fixture.topic_tip), "{saved}");
@@ -1034,7 +994,6 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
                 .any(|(_, row)| row.contains("Nice use of a default here.")),
             "the observation is in the Findings tab"
         );
-        // Its words never call it a defect.
         for label in &labels {
             let lower = label.to_lowercase();
             assert!(
@@ -1047,7 +1006,6 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
     support::show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let labels = visible_labels(window);
-        // Writing it marked nothing: the file's row only says it has a finding.
         assert!(sees(window, "Modified: src/lib.rs, 1 finding"));
         assert!(
             sees(window, "1 finding"),
@@ -1076,7 +1034,6 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
 
     compare(cx, handle, "main", "topic");
     write_with_keys(cx, handle, "whole change", "About topic into main");
-    // Another feature of the same target is another review.
     compare(cx, handle, "main", "extra");
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -1088,7 +1045,6 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
     write_with_keys(cx, handle, "whole change", "About main into extra");
     assert_eq!(data.drafts().len(), 2, "one saved draft for each review");
 
-    // Back in the first review its own finding is there, and only that one.
     compare(cx, handle, "main", "topic");
     show_findings(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1100,8 +1056,6 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
     })
     .expect("the first review's draft");
 
-    // One draft file is spoiled. A fresh workspace still opens, and the other
-    // review keeps its finding.
     let spoiled = data
         .drafts()
         .into_iter()
@@ -1163,7 +1117,6 @@ fn pull_request() -> PullRequest {
     }
 }
 
-/// Open the pull request in `handle` and wait for its files.
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("the first frame");
@@ -1229,7 +1182,6 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
         "writing, editing and removing findings made no request to the forge"
     );
 
-    // The draft is this pull request's: a fresh window finds it again.
     assert_eq!(data.drafts().len(), 1);
     let mut restarted = cx.new_app();
     let reopened = data.open_with(pull_request_sources(&data, &github.url()), &mut restarted);
@@ -1270,7 +1222,6 @@ fn the_findings_tab_leads_to_each_finding_where_it_was_written(cx: &mut TestAppC
         "Modified, binary file, no text diff: assets/logo.bin",
     );
 
-    // From the keyboard: the tab, then the finding's own row.
     show_findings(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         tab_to(window, cx, "proofread-finding-row/finding-1");
@@ -1285,7 +1236,6 @@ fn the_findings_tab_leads_to_each_finding_where_it_was_written(cx: &mut TestAppC
             )
     });
 
-    // And with the pointer, for a finding about a file with no diff.
     click(cx, handle, "proofread-finding-row/finding-2");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 3 of 3")
@@ -1294,19 +1244,12 @@ fn the_findings_tab_leads_to_each_finding_where_it_was_written(cx: &mut TestAppC
     });
 }
 
-// ---------------------------------------------------------------------------
-// Updating a review that moved
-// ---------------------------------------------------------------------------
-
-/// The files `topic` has in the fixture, as the update tests change them.
 const TOPIC_FILES: [(&str, &[u8]); 3] = [
     ("src/lib.rs", LIB_AFTER.as_bytes()),
     ("moved.txt", b"same words\n"),
     ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
 ];
 
-/// Someone else's work while the review is open: a commit on top of `topic`,
-/// made in the repository with the app's window still showing the old tip.
 fn push_to_topic(fixture: &Fixture, files: &[(&str, &[u8])], message: &str) -> git2::Oid {
     let repository = git2::Repository::open(fixture.path()).expect("the repository");
     let signature = git2::Signature::new(
@@ -1336,7 +1279,6 @@ fn short_id(id: impl std::fmt::Display) -> String {
     id.to_string().chars().take(7).collect()
 }
 
-/// Let the window's slow clock look again, as it does while the app runs.
 fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(6));
@@ -1355,8 +1297,6 @@ fn notice_of(window: &Window) -> Option<String> {
     label_of(window, "proofread-revision-notice")
 }
 
-/// What the workspace shows that is not the notice itself, so two moments can
-/// be compared.
 fn on_screen(window: &Window) -> Vec<String> {
     let mut labels = visible_labels(window);
     labels.retain(|label| {
@@ -1497,7 +1437,6 @@ fn checkout_state(fixture: &Fixture) -> CheckoutState {
 /// The library as someone else pushes it: two lines above, and `three` edited.
 const LIB_PUSHED: &str = "// header\n// more header\nfn one() {}\nfn two() {}\nfn three() -> u16 { 3 }\nfn four() {}\nfn five() {}\nfn six() {}\n";
 
-/// Press a key as the reviewer does, without waiting for anything.
 fn press_key(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     press(cx, handle, key);
 }
@@ -1542,7 +1481,6 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     );
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice_of(window).is_some());
-    // Update from the keyboard, with the file list holding the keyboard.
     press_key(cx, handle, "ctrl-shift-u");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
@@ -1583,8 +1521,6 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
             sees_part(window, "fn three() -> u16 { 3 }"),
             "the diff shows the pushed text"
         );
-        // The finding whose line was not found is at its file's header,
-        // labelled, with what it was written on.
         assert_eq!(
             window
                 .try_find("proofread-finding-whose/finding-3")
@@ -1610,15 +1546,11 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
                 && window.try_find("proofread-finding-keep/finding-3").is_some(),
             "the card offers to place or keep it"
         );
-        // The whole-change finding is pinned above the first file, and the
-        // finding of the file that left the review has no header to sit under.
         assert!(window.try_find("proofread-finding/finding-1").is_some());
         assert!(window.try_find("proofread-finding/finding-2").is_none());
     })
     .expect("after the update");
 
-    // Every finding is still in the draft, each saying where it went. The one
-    // whose file left the review has no card in the diff, and is here.
     show_findings(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, "Findings · 4"));
@@ -1669,8 +1601,6 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     })
     .expect("the draft");
 
-    // The moved line's finding is under its new line; the edited one is not
-    // under any line. Choosing the row leads to the moved line.
     click(cx, handle, "proofread-finding-row/finding-4");
     settle_until(cx, handle, |window, _| sees_part(window, "Is six needed?"));
     cx.update_window(handle, |_, window, _| {
@@ -1692,8 +1622,6 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     })
     .expect("cards");
 
-    // Nothing was written to the checkout, and the draft file holds the
-    // original context beside where each finding went.
     assert_eq!(checkout_state(&fixture), state_before);
     let drafts = data.drafts();
     assert_eq!(drafts.len(), 1, "the review kept its one draft");
@@ -1779,11 +1707,8 @@ fn the_reviewer_decides_what_becomes_of_a_finding_whose_line_was_not_found(
     })
     .expect("all three are unmatched");
 
-    // Nothing is chosen for the reviewer: the line is selected and Place is
-    // asked for by them.
     click_label(cx, handle, "Select Modified line 3");
     click(cx, handle, "proofread-findings-place/finding-1");
-    // Keep one as it is, and remove another.
     click(cx, handle, "proofread-findings-keep/finding-2");
     click(cx, handle, "proofread-findings-remove/finding-3");
     cx.update_window(handle, |_, window, _| {
@@ -1811,8 +1736,6 @@ fn the_reviewer_decides_what_becomes_of_a_finding_whose_line_was_not_found(
     })
     .expect("the three choices");
 
-    // The choices are saved: the draft names the placed line and keeps the
-    // original anchor.
     let saved = std::fs::read_to_string(&data.drafts()[0]).expect("the draft");
     assert!(saved.contains("\"placed\": true"), "{saved}");
     assert!(saved.contains("fn three() -> u8 { 3 }"), "{saved}");
@@ -1894,7 +1817,6 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
     // from their own tab.
     support::show_files(cx, handle);
 
-    // The app is killed right after the update: a new window on the same data.
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
@@ -1950,7 +1872,6 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
     let data = Data::new();
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
-    // The reviewer marks the library and the rename reviewed.
     open_file(
         cx,
         handle,
@@ -1970,7 +1891,6 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
         .collect();
     assert_eq!(marks_before.len(), 1);
 
-    // The push edits the library only; the rename stays exactly as it was.
     push_to_topic(
         &fixture,
         &[
@@ -2027,7 +1947,6 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
     );
 }
 
-/// Type `words` into whatever has the keyboard.
 fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| window.input(words, cx))
         .expect("type");
@@ -2036,7 +1955,6 @@ fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
         .expect("render");
 }
 
-/// Choose entry `index` of the diff bar's Finding menu.
 fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2051,14 +1969,11 @@ fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) 
         .expect("render");
 }
 
-/// The composer under the line, the keys that move the selected line and the
-/// words kept when it closes.
 mod composer {
     use super::*;
 
     pub(super) const MORE: &str = "fn alpha() {}\nfn beta() {}\n";
 
-    /// What the diff says is selected, in words, or `None` when nothing is.
     fn selected(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
         cx.update_window(handle, |_, window, _| {
             label_of(window, "proofread-selected-line")
@@ -2066,8 +1981,6 @@ mod composer {
         .expect("read the selection")
     }
 
-    /// Open the review of `main` and `topic` with a second text file in it, and
-    /// put the keyboard in the diff on the first file.
     pub(super) fn reading(cx: &mut TestAppContext, data: &Data) -> (AnyWindowHandle, Fixture) {
         let (handle, fixture) = reading_with(cx, data, ("src/more.rs", MORE.as_bytes()));
         open_file(cx, handle, "Modified: src/lib.rs");
@@ -2075,7 +1988,6 @@ mod composer {
         (handle, fixture)
     }
 
-    /// Open the review of `main` and `topic` with one more added file in it.
     pub(super) fn reading_with(
         cx: &mut TestAppContext,
         data: &Data,
@@ -2110,7 +2022,6 @@ mod composer {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
         assert_eq!(selected(cx, handle), None, "nothing is selected yet");
-        // The first press selects the first line of the change the reviewer is on.
         press(cx, handle, "down");
         assert_eq!(
             selected(cx, handle).as_deref(),
@@ -2134,7 +2045,6 @@ mod composer {
             Some("Selected: line 2 of src/lib.rs (modified side)")
         );
 
-        // Shift extends the run from where it began.
         press(cx, handle, "shift-down");
         assert_eq!(
             selected(cx, handle).as_deref(),
@@ -2151,15 +2061,12 @@ mod composer {
             selected(cx, handle).as_deref(),
             Some("Selected: from line 2 (modified side) to line 3 (modified side) of src/lib.rs")
         );
-        // A plain step starts a new selection at the line after the run's end.
         press(cx, handle, "down");
         assert_eq!(
             selected(cx, handle).as_deref(),
             Some("Selected: line 4 of src/lib.rs (modified side)")
         );
 
-        // Past the last line of the file the selection enters the next one;
-        // Shift would stop at the end of this one.
         for _ in 0..2 {
             press(cx, handle, "down");
         }
@@ -2192,8 +2099,6 @@ mod composer {
     ) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
-        // With no line selected, `c` selects the first line of the change and
-        // writes on it in the same press.
         press(cx, handle, "c");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-composer").is_some());
@@ -2236,7 +2141,6 @@ mod composer {
     ) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
-        // The original side of line 3 is the removed line.
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let number = window
@@ -2268,7 +2172,6 @@ mod composer {
             Some("Selected: line 3 of src/lib.rs (modified side)")
         );
 
-        // A run is written on its last line.
         press(cx, handle, "shift-down");
         press(cx, handle, "shift-down");
         press(cx, handle, "c");
@@ -2404,7 +2307,6 @@ mod composer {
             sees(window, "Your finding on file src/lib.rs: About the file")
         });
 
-        // The whole change has no key: the Finding menu offers all three.
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("proofread-finding-menu", cx);
@@ -2469,7 +2371,6 @@ mod composer {
             })
             .expect("switch the scope");
         }
-        // Back on the line it names, the finding is saved there, once.
         press(cx, handle, "ctrl-enter");
         settle_until(cx, handle, |window, _| {
             sees(
@@ -2509,7 +2410,6 @@ mod composer {
             data.drafts().len() == 1,
             "the words reached this device, though no finding was saved"
         );
-        // Moving off the line shows the marker on its own.
         press(cx, handle, "down");
         cx.update_window(handle, |_, window, _| {
             assert!(
@@ -2522,7 +2422,6 @@ mod composer {
             );
         })
         .expect("the marker");
-        // Writing on that line again offers the words.
         press(cx, handle, "up");
         press(cx, handle, "c");
         cx.update_window(handle, |_, window, _| {
@@ -2615,7 +2514,6 @@ mod composer {
             );
         })
         .expect("offered after a restart");
-        // Discard is the one way to remove it.
         // A window tall enough to show the whole composer.
         cx.simulate_window_resize(
             reopened,
@@ -2694,7 +2592,6 @@ mod composer {
             assert!(finding_input(window).is_some_and(|input| input.focused() == Some(true)));
         })
         .expect("the composer holds the words");
-        // And once the keyboard is out of the words, `c` is a command again.
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-composer").is_none());
@@ -2785,7 +2682,6 @@ mod composer {
             at_first,
             "a line still on screen does not scroll the diff"
         );
-        // Many more steps take the selection past the bottom of the window.
         for _ in 0..80 {
             press(cx, handle, "down");
         }
@@ -2837,7 +2733,6 @@ mod composer {
         })
         .expect("the update waited");
 
-        // Closed, the words are kept and the update goes ahead.
         press(cx, handle, "escape");
         press(cx, handle, "ctrl-shift-u");
         settle_until(cx, handle, |window, _| {
@@ -2854,7 +2749,6 @@ mod composer {
         );
     }
 
-    /// Whether the branch review on screen is still the one the window shows.
     fn still_reading_the_branch(window: &Window) -> bool {
         window.try_find("proofread-branch-title").is_some()
     }
@@ -2865,7 +2759,6 @@ mod composer {
     ) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
-        // A draft on disk, with an older value paused at the line.
         press(cx, handle, "c");
         write(cx, handle, "An earlier thought");
         press(cx, handle, "escape");
@@ -2909,8 +2802,6 @@ mod composer {
         })
         .expect("the original review, editor and focus");
 
-        // The disk recovers; the same navigation, without typing again, carries
-        // the words and leaves.
         std::fs::remove_dir(&main).unwrap();
         std::fs::rename(&backup, &main).unwrap();
         click(cx, handle, "proofread-titlebar-repository");
@@ -2921,7 +2812,6 @@ mod composer {
             "the retried navigation carried the newest words: {kept}"
         );
 
-        // Back in the review, the editor offers them again.
         click(cx, handle, "proofread-titlebar-review");
         settle_until(cx, handle, |window, _| still_reading_the_branch(window));
         press(cx, handle, "c");
@@ -2984,8 +2874,6 @@ mod composer {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
         press(cx, handle, "c");
-        // Too long to become a finding, but a paused draft can hold the words:
-        // Esc pauses, it does not navigate, so it must keep them.
         let long = "x".repeat(proofread_review::MAX_FINDING_CHARS + 1);
         write(cx, handle, &long);
         press(cx, handle, "escape");
@@ -3028,7 +2916,6 @@ mod composer {
         })
         .expect("the failed pause");
 
-        // The disk recovers, and a successful save no longer says it failed.
         std::fs::remove_dir(&main).unwrap();
         std::fs::rename(&backup, &main).unwrap();
         press(cx, handle, "escape");
@@ -3099,8 +2986,6 @@ mod composer {
         );
         press(cx, handle, "c");
         write(cx, handle, "Words to throw away");
-        // Tab does not type a tab: it reaches the composer's controls, and
-        // Shift+Tab goes back to the text.
         press(cx, handle, "tab");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(input_of(window).as_deref(), Some("Words to throw away"));
@@ -3120,7 +3005,6 @@ mod composer {
             );
         })
         .expect("after shift-tab");
-        // Discard is reached on purpose, and pressed on purpose.
         cx.update_window(handle, |_, window, cx| {
             tab_to(window, cx, "proofread-composer-discard")
         })
@@ -3142,12 +3026,10 @@ mod composer {
     }
 }
 
-/// Finding cards: where each one hangs, what it says and how it is reached.
 mod cards {
     use super::composer::{MORE, reading, reading_with};
     use super::*;
 
-    /// The accessible name of the element `id`, when it is on screen.
     fn name_of(window: &Window, id: &str) -> Option<String> {
         window
             .try_find(id.to_owned())
@@ -3155,8 +3037,6 @@ mod cards {
             .and_then(|element| element.label().map(str::to_owned))
     }
 
-    /// The id of the element that has the keyboard, among the controls a
-    /// reviewer tabs through.
     fn focused_id(window: &Window) -> Option<String> {
         [
             Role::Button,
@@ -3172,7 +3052,6 @@ mod cards {
         .and_then(|element| element.path().last().map(ToString::to_string))
     }
 
-    /// Write a finding with the composer's own keys on whatever is selected.
     fn write_on(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
         press(cx, handle, key);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
@@ -3180,8 +3059,6 @@ mod cards {
         press(cx, handle, "ctrl-enter");
     }
 
-    /// A review of `topic` with the library selected and the keyboard in the
-    /// diff, in a window tall enough for cards between the lines.
     fn tall(cx: &mut TestAppContext, data: &Data) -> AnyWindowHandle {
         let (handle, _fixture) = reading(cx, data);
         cx.simulate_window_resize(
@@ -3228,8 +3105,6 @@ mod cards {
                 name_of(window, "proofread-finding-words/finding-1").as_deref(),
                 Some("Why does this return a number?")
             );
-            // Nothing on the card but its two controls: no destination, no
-            // privacy notice.
             let mut controls: Vec<String> = window
                 .find_all_by_role(Role::Button)
                 .into_iter()
@@ -3351,7 +3226,6 @@ mod cards {
         }
     }
 
-    /// Several paragraphs, each long enough to wrap more than once.
     fn long_words() -> String {
         let paragraph = |n: usize| {
             format!(
@@ -3377,8 +3251,6 @@ mod cards {
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, &long_words());
         press(cx, handle, "ctrl-enter");
-        // Look at the next file, then come back to the library and reach the
-        // card with the keyboard, which scrolls to it.
         press(cx, handle, "]");
         press(cx, handle, "[");
         cx.update_window(handle, |_, window, cx| {
@@ -3440,7 +3312,6 @@ mod cards {
             );
         })
         .expect("e edits");
-        // A single key is a letter in the text field.
         write(cx, handle, "e");
         cx.update_window(handle, |_, window, _| {
             assert!(
@@ -3451,7 +3322,6 @@ mod cards {
         })
         .expect("typed");
         press(cx, handle, "escape");
-        // The card's own control does the same.
         click(cx, handle, "proofread-finding-edit/finding-1");
         cx.update_window(handle, |_, window, _| {
             assert!(finding_input(window).is_some(), "Edit opens the composer");
@@ -3578,7 +3448,6 @@ mod cards {
                     .map(str::to_owned),
                 Some("More about this finding".to_owned())
             );
-            // Out of the card: each press moves on, and none lands back in it.
             let mut seen = Vec::new();
             for _ in 0..4 {
                 window.press("tab", cx);
@@ -3596,7 +3465,6 @@ mod cards {
                 seen.windows(2).any(|pair| pair[0] != pair[1]),
                 "focus keeps moving: {seen:?}"
             );
-            // And back with Shift+Tab.
             for _ in 0..8 {
                 if focused_id(window).as_deref() == Some("proofread-finding-more/finding-1") {
                     break;
@@ -3614,14 +3482,10 @@ mod cards {
     }
 }
 
-/// The Findings tab of the list column: every finding of the draft, and the way
-/// to each.
 mod findings_tab {
     use super::composer::{MORE, long_file, reading, reading_with};
     use super::*;
 
-    /// A review of `topic` with the library selected and the keyboard in the
-    /// diff, in a window tall enough for cards between the lines.
     fn tall(cx: &mut TestAppContext, data: &Data) -> AnyWindowHandle {
         let (handle, _fixture) = reading(cx, data);
         cx.simulate_window_resize(
@@ -3632,7 +3496,6 @@ mod findings_tab {
         handle
     }
 
-    /// Write a finding with the composer's own keys on whatever is selected.
     fn write_on(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
         press(cx, handle, key);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
@@ -3645,7 +3508,6 @@ mod findings_tab {
             .expect("the rows")
     }
 
-    /// The ids of the rows, top to bottom.
     fn order(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<String> {
         rows(cx, handle).into_iter().map(|(id, _)| id).collect()
     }
@@ -3687,7 +3549,6 @@ mod findings_tab {
     ) {
         let data = Data::new();
         let handle = tall(cx, &data);
-        // Written in an order that is not the reading order.
         press(cx, handle, "down");
         write_on(cx, handle, "c", "line words");
         support::show_files(cx, handle);
@@ -3791,7 +3652,6 @@ mod findings_tab {
                 );
             })
             .expect("the composer");
-            // Discard what this round opened.
             click(cx, handle, "proofread-composer-discard");
         }
     }
@@ -3812,7 +3672,6 @@ mod findings_tab {
             press(cx, handle, "down");
         }
         write_on(cx, handle, "c", "Deep in the file");
-        // Back to the top of the review.
         support::show_files(cx, handle);
         open_file(cx, handle, "Modified: src/lib.rs");
         settle_until(cx, handle, |window, _| {
@@ -3885,7 +3744,6 @@ mod findings_tab {
         });
         show_findings(cx, handle);
         for id in ["finding-1", "finding-2"] {
-            // Fold the file again before each choice.
             if window_has(cx, handle, "proofread-finding/finding-1") {
                 press(cx, handle, "u");
                 press(cx, handle, "r");
@@ -3983,13 +3841,11 @@ mod findings_tab {
             })
             .expect("the chosen row")
         };
-        // From the diff: a line selected there has the keyboard.
         click_label(cx, handle, "Select Modified line 3");
         press(cx, handle, "f");
         assert_eq!(chosen(cx), ["finding-3"], "the first one, with none chosen");
         press(cx, handle, "f");
         assert_eq!(chosen(cx), ["finding-1"]);
-        // From the tab: the keyboard is on a row.
         click_row(cx, handle, "finding-1");
         press(cx, handle, "f");
         assert_eq!(chosen(cx), ["finding-2"]);
@@ -4046,7 +3902,6 @@ mod findings_tab {
             assert!(sees(window, "Findings · 0"), "it is not a finding yet");
         })
         .expect("writing now");
-        // Esc keeps the text: the row stays, with the composer closed.
         cx.update_window(handle, |_, window, cx| {
             let input = finding_input(window).expect("the composer's text");
             click_element(window, &input, cx);
@@ -4067,7 +3922,6 @@ mod findings_tab {
             );
             assert!(writing[0].contains("Half a thought"));
             assert!(window.try_find("proofread-findings-empty").is_none());
-            // Choosing it goes on writing, with the kept words.
             let id = window
                 .find_all_by_role(Role::ListItem)
                 .into_iter()
@@ -4127,8 +3981,6 @@ mod findings_tab {
     ) {
         let data = Data::new();
         let handle = tall(cx, &data);
-        // A paused draft on another file, then the review read with its words in
-        // the composer.
         open_file(cx, handle, "Added: src/more.rs");
         press(cx, handle, "shift-c");
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
@@ -4152,8 +4004,6 @@ mod findings_tab {
         std::fs::rename(&main, &backup).unwrap();
         std::fs::create_dir(&main).unwrap();
 
-        // Choosing the other paused place cannot keep these words, so it must
-        // not take the reviewer there either.
         click(cx, handle, "proofread-finding-writing/file:src/more.rs");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
@@ -4175,7 +4025,6 @@ mod findings_tab {
         })
         .expect("the unchanged editor");
 
-        // The disk recovers; the same choice now carries them and moves on.
         std::fs::remove_dir(&main).unwrap();
         std::fs::rename(&backup, &main).unwrap();
         click(cx, handle, "proofread-finding-writing/file:src/more.rs");
@@ -4259,7 +4108,6 @@ mod findings_tab {
         })
         .expect("the ways out");
 
-        // Place: on the line selected in the diff.
         support::show_files(cx, handle);
         open_file(cx, handle, "Modified: src/lib.rs");
         click_label(cx, handle, "Select Modified line 4");
@@ -4276,7 +4124,6 @@ mod findings_tab {
                 && !placed.contains("not found in the updated review"),
             "{placed}"
         );
-        // Keep: it stays a line finding of the old file, labelled as kept.
         click(cx, handle, "proofread-findings-keep/finding-2");
         settle_until(cx, handle, |window, _| {
             window
@@ -4284,7 +4131,6 @@ mod findings_tab {
                 .is_none()
         });
         assert!(row_of(cx, handle, "finding-2").contains("You kept it as it is."));
-        // Remove.
         click(cx, handle, "proofread-findings-remove/finding-2");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-finding-row/finding-2").is_none()

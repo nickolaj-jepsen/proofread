@@ -1,13 +1,3 @@
-//! UI integration tests: one approved fixture supplies all three contribution
-//! families at once — a forge provider, a comparison tool, and a grouping
-//! provider — and the production workspace uses each of them on the same
-//! review.
-//!
-//! The plugin is separately supplied from the repository's fixture directory;
-//! nothing about its reviews, artifact computation, or groups is embedded in
-//! the host. Expected review, comparison, record, and group data is derived
-//! here from the fixture's documented data, independently of the bridge.
-
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
@@ -21,7 +11,6 @@ use proofread_extensions::ExtensionSources;
 use proofread_review::GroupId;
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
-/// The palette command that shows the fixture forge's reviews, and its row.
 const FORGE_COMMAND: &str = "Source: Fixture forge";
 const FORGE_ROW: &str = "source/fixture-forge";
 const CONTRIBUTION: &str = "artifact-diff";
@@ -30,14 +19,11 @@ const COMPARISON_12_V1: &str = "forge/fixture-forge/comparison/review-12/v1";
 const COMPARISON_12_V2: &str = "forge/fixture-forge/comparison/review-12/v2";
 const COMPARISON_13_EMPTY: &str = "forge/fixture-forge/comparison/review-13/empty";
 
-/// The explicit snapshot pair the fixture supplies for `review-12/v1`.
 const V1_TARGET: &str = "main@1a2b3c4 → review-12@5d6e7f8";
-/// The explicit snapshot pair the fixture supplies for `review-12/v2`.
 const V2_TARGET: &str = "review-12@5d6e7f8 → review-12@9a0b1c2";
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with a copy of the repository's fixture.
 struct Fixtures {
     base: PathBuf,
 }
@@ -97,16 +83,12 @@ fn open(
     support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
-/// Draw one frame inside its own application update.
-///
 /// The platform draws every frame inside its own `App::update` and applies the
 /// effects that update queued when it ends. A single test closure that draws,
 /// clicks, reads and asserts keeps those effects queued until it returns, so a
 /// completion the application only reaches between frames — an answer stored
 /// during a draw, the notification it defers, the observers that notification
 /// wakes, the frame that shows what they produced — cannot be observed at all.
-/// Drawing each frame in its own update keeps the same number of frames as
-/// before and mirrors the boundary a real window has.
 fn frame(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -114,14 +96,12 @@ fn frame(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .expect("render the Proofread window");
 }
 
-/// Draw `count` frames, each one in its own application update.
 fn frames(cx: &mut TestAppContext, handle: AnyWindowHandle, count: usize) {
     for _ in 0..count {
         frame(cx, handle);
     }
 }
 
-/// Run one user command inside its own application update.
 fn act(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -131,7 +111,6 @@ fn act(
         .expect("act on the Proofread window");
 }
 
-/// Observe the last completed frame without drawing another one.
 fn observe<R>(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -141,7 +120,6 @@ fn observe<R>(
         .expect("observe the Proofread window")
 }
 
-/// Open the built-in sample through the production command.
 fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
         support::run_command(window, cx, "Open sample review");
@@ -149,7 +127,6 @@ fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     frames(cx, handle, 2);
 }
 
-/// Approve the fixture once through the production plugin sheet.
 fn approve_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
         support::run_command(window, cx, "Plugins");
@@ -255,8 +232,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
     open_sample(cx, handle);
     approve_fixture(cx, handle);
 
-    // ONE approval: the source selector, the comparison tool, and the review
-    // outline are all offered, and the sample is organized too.
     act(cx, handle, |window, cx| {
         assert!(
             support::command_label(window, cx, "Fixture forge", FORGE_ROW).is_some(),
@@ -280,15 +255,11 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             window.find("proofread-context").label(),
             Some("Fixture forge")
         );
-        // The forge reviews for this source are listed, including the empty
-        // backport review (whose header row the history draws).
         assert!(window.find(comparison_row(COMPARISON_12_V1)).visible());
         assert!(window.find(comparison_row(COMPARISON_12_V2)).visible());
         assert!(window.find(comparison_row(COMPARISON_13_EMPTY)).visible());
     });
 
-    // The outline is generated by the plugin over THIS source: provider
-    // order, titles, and the explanation naming the supplied source.
     observe(cx, handle, |window| {
         let expected_groups = ["notes", "records", "everything"];
         let tops: Vec<_> = expected_groups
@@ -322,8 +293,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         );
     });
 
-    // Member navigation reaches the comparison's second file and the other
-    // comparison's own snapshot pair.
     observe(cx, handle, |window| {
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(file_indicator(window), "File 1 of 2");
@@ -363,8 +332,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         assert_eq!(file_indicator(window), "File 1 of 1");
     });
 
-    // Overlap inside ONE comparison: two groups select different files of
-    // review-12/v1.
     act(cx, handle, |window, cx| {
         window.click(group_row("notes"), cx);
     });
@@ -405,8 +372,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
     });
     frames(cx, handle, 4);
 
-    // The plugin computes the artifact with its own parser: the result is
-    // the record fields, and the digests match an outside oracle.
     observe(cx, handle, |window| {
         let digests = window
             .find("proofread-plugin-comparison-digests")
@@ -422,10 +387,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             ),
             "the artifact was computed from the supplied sides"
         );
-        // The plugin's rows live in the bounded, scrollable result list of the
-        // plugin slot, so a row can sit below its fold; assert the row the
-        // plugin computed is present in the production surface, with the
-        // digests above proving it came from the supplied record bytes.
         assert!(
             window
                 .find_all_by_label("status: draft → review")
@@ -435,8 +396,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         );
     });
 
-    // Switching the comparison tool does not redirect the group: the
-    // selected group and destination still name the same comparison/file.
     let before = observe(cx, handle, strip_label);
     act(cx, handle, |window, cx| {
         window.click("proofread-comparison-tool-text", cx);
@@ -453,8 +412,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         assert_eq!(file_indicator(window), "File 2 of 2");
     });
 
-    // Returning to the sample re-offers groups over the sample, and the
-    // reused group identity now resolves only against sample content.
     act(cx, handle, |window, cx| {
         support::run_command(window, cx, "Open sample review");
     });
@@ -528,8 +485,6 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     });
     frames(cx, handle, 2);
 
-    // Every family the plugin contributed is gone: its source, its tool,
-    // and its outline. The built-in text comparison remains selected.
     act(cx, handle, |window, cx| {
         assert!(
             support::command_label(window, cx, "Fixture forge", FORGE_ROW).is_none(),
@@ -553,8 +508,6 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
         );
     });
 
-    // Opening the sample through its production command recovers a usable
-    // workspace.
     act(cx, handle, |window, cx| {
         support::run_command(window, cx, "Open sample review");
     });

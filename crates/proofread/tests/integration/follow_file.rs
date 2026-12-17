@@ -1,23 +1,3 @@
-//! UI integration tests: follow one file across the open repository's commits.
-//!
-//! Every test drives the production Proofread window — its breadcrumb, the
-//! commit rows it read, the detail region, the file-scope command, and the
-//! scope's own rows — through the pointer and keyboard surfaces a reviewer has.
-//! Repositories are temporary and created per test with libgit2, including a
-//! real rename, commits that do not touch the followed file, and one commit
-//! that changes several files so that "return to the original review position"
-//! has a file and a change to return to.
-//!
-//! Two facts are deliberately observed rather than inferred: the rows of a
-//! file's history are the repository's own matches (an unrelated commit is
-//! absent, a rename states both of its names), and leaving the scope restores
-//! the comparison *and* the file and change the reviewer was reading.
-//!
-//! A file's history can also be an empty answer. No comparison can produce that
-//! answer from a file it shows — the commit that changed the file is itself a
-//! match — so the empty case is proven at the adapter boundary below, which is
-//! the answer the scope renders as "No commit in this history touched …".
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +6,6 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use tempfile::TempDir;
 
-/// A temporary real repository, created with libgit2.
 struct Fixture {
     dir: TempDir,
     repository: git2::Repository,
@@ -52,11 +31,6 @@ impl Fixture {
         self.dir.path()
     }
 
-    /// Point `main` at a new root commit that never had the fixture's files.
-    ///
-    /// The commits a rendered comparison described are then reachable from no
-    /// tip: reading the file's history again asks today's refs, not the ones the
-    /// comparison was read under.
     fn branch_to_unrelated_root(&self) -> git2::Oid {
         let mut builder = self.repository.treebuilder(None).expect("a tree builder");
         let blob = self
@@ -84,11 +58,6 @@ impl Fixture {
         root
     }
 
-    /// Commit the working directory as it stands now.
-    ///
-    /// Files removed from the directory are removed from the index too, so a
-    /// rename is a real deletion plus a real creation of identical content —
-    /// which is what the adapter's bounded rename detection recognises.
     fn commit(&mut self, message: &str) -> git2::Oid {
         let mut index = self.repository.index().expect("a fixture index");
         index
@@ -137,7 +106,6 @@ impl Fixture {
     }
 }
 
-/// Write one file into the working directory of `fixture`.
 fn write(fixture: &Fixture, path: &str, content: &str) {
     let full = fixture.path().join(path);
     if let Some(parent) = full.parent() {
@@ -146,7 +114,6 @@ fn write(fixture: &Fixture, path: &str, content: &str) {
     std::fs::write(full, content).expect("a fixture file");
 }
 
-/// Remove one file from the working directory of `fixture`.
 fn remove(fixture: &Fixture, path: &str) {
     std::fs::remove_file(fixture.path().join(path)).expect("a removed fixture file");
 }
@@ -160,7 +127,6 @@ struct History {
     head: git2::Oid,
 }
 
-/// A repository whose one file exercises every fact the scope has to state.
 fn history_fixture() -> (Fixture, History) {
     let mut fixture = Fixture::empty();
     let view = numbered_source("pub const WIDTH: f32 = 15.0;");
@@ -182,8 +148,6 @@ fn history_fixture() -> (Fixture, History) {
     write(&fixture, "src/view.rs", &view);
     let renamed = fixture.commit("Name the view module");
 
-    // A commit that leaves the followed file alone. It must never appear in the
-    // scope: a file's history is the commits that changed *that file*.
     write(
         &fixture,
         "src/detail.rs",
@@ -216,7 +180,6 @@ fn history_fixture() -> (Fixture, History) {
     )
 }
 
-/// A thirty-line source file whose first and last lines can change separately.
 fn numbered_source(first: &str) -> String {
     let mut source = String::from(first);
     source.push('\n');
@@ -233,7 +196,6 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     handle
 }
 
-/// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
     support::run_command(window, cx, "switch repository");
@@ -243,7 +205,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued foreground work until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -306,7 +267,6 @@ fn row_count(window: &gpui_kit::Window) -> usize {
     window.find_all_by_role(Role::ListItem).len()
 }
 
-/// Start the app on `fixture` and wait until its history has been read.
 fn opened_at(cx: &mut TestAppContext, fixture: &Fixture, rows: usize) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -317,7 +277,6 @@ fn opened_at(cx: &mut TestAppContext, fixture: &Fixture, rows: usize) -> AnyWind
     handle
 }
 
-/// The labels of the scope's band, as a reviewer reads them.
 struct Band {
     path: Option<String>,
     summary: Option<String>,
@@ -337,7 +296,6 @@ fn band(window: &gpui_kit::Window) -> Band {
     }
 }
 
-/// Which row the history list shows as selected.
 fn selected_row(window: &gpui_kit::Window) -> Option<String> {
     window
         .find_all_by_role(Role::ListItem)
@@ -353,8 +311,6 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
     let (fixture, history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
-    // The head commit changes three files; the followed one is the second
-    // in the file tree's order.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -368,7 +324,6 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
             Some("Follow this file"),
             "the file scope is offered beside the comparison it acts on"
         );
-        // Pointer: the command where the file is shown.
         window.click("proofread-follow-file", cx);
     })
     .expect("follow the displayed file");
@@ -388,8 +343,6 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
             band.bound.is_none(),
             "three commits are the whole answer, so no bound is claimed"
         );
-        // The followed file's own commits, newest first, and nothing else: the
-        // commit that only touched src/detail.rs is not part of this history.
         let rows = row_labels(window);
         assert_eq!(
             rows.len(),
@@ -438,7 +391,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
     let (fixture, history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
-    // Read position: the second file of the head commit, at its second change.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
@@ -466,7 +418,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
         "the followed file has two changed groups to return to"
     );
 
-    // Keyboard: the workspace command, from where the reviewer is reading.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-f", cx);
     })
@@ -475,10 +426,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
         band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
     });
 
-    // The scope's rows are the pane's list, and the command handed the keyboard
-    // to that pane: its own keys step them without another click. Down twice
-    // selects the oldest change to the file, the commit that added it under its
-    // first name.
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("proofread-list-column").focused(),
@@ -502,8 +449,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             selected_row(window).is_some_and(|row| row.contains(&short(&history.added))),
             "the oldest row is selected: {rows:?}"
         );
-        // The row is a destination inside this commit's comparison: the file it
-        // names is selected there, not the first file of that comparison.
         assert_eq!(
             window.find("proofread-file-indicator").label(),
             Some("File 2 of 4"),
@@ -516,7 +461,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
     })
     .expect("the older commit's comparison");
 
-    // Return, by the scope's own control, to the comparison and position left.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-return-to-review", cx);
     })
@@ -547,9 +491,6 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             change_before.as_deref(),
             "the change inside that file is restored, not reset to the first"
         );
-        // The commit is one scroll: the place includes where the scroll is,
-        // so the change the reviewer was on is at the top again, not merely
-        // counted as the current one.
         let body = window.find("diff-body").bounds();
         let line = support::find_all_by_name(window, "    scroll();")
             .iter()
@@ -600,8 +541,6 @@ fn the_review_menu_keys_leave_a_followed_files_list_with_the_keyboard(cx: &mut T
         );
     })
     .expect("the list has the keyboard");
-    // The file's rows have no menu of their own: the keys open nothing and
-    // the keyboard stays with the list.
     for key in ["enter", "shift-f10", "menu"] {
         cx.update_window(handle, |_, window, cx| {
             window.press(key, cx);
@@ -673,9 +612,6 @@ fn a_file_with_more_history_than_the_bound_states_the_limit_and_shows_the_newest
         &numbered_source("pub const WIDTH: f32 = 0.0;"),
     );
     fixture.commit("Add the view");
-    // One more change to the file than the adapter's page holds: 100 are shown,
-    // and the scope must say that the answer is bounded rather than pretend the
-    // list is the whole history.
     for step in 1..=proofread_git::FILE_HISTORY_LIMIT {
         write(
             &fixture,
@@ -728,8 +664,6 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Nothing is shown yet, so there is no file to follow and no command
-        // pretending otherwise.
         assert!(
             window.try_find("proofread-follow-file").is_none(),
             "no command without a comparison"
@@ -740,9 +674,6 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
             window.find("proofread-context").label(),
             Some("Sample review")
         );
-        // The sample's commits are a review a plugin supplied, not a repository:
-        // their files have no Git history to follow, and the command says so by
-        // being disabled rather than by failing after a click.
         assert!(
             window.try_find("proofread-follow-file").is_none(),
             "a sample comparison offers no repository file to follow"
@@ -753,7 +684,6 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
             row.contains("Choose a commit of an open repository first."),
             "and the palette says why: {row}"
         );
-        // The keyboard command cannot open a scope either.
         window.press("ctrl-shift-f", cx);
         assert!(
             window.try_find("proofread-follow-band").is_none(),
@@ -768,9 +698,6 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
     let (fixture, _history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
-    // The theme's base font is the application's zoom, and the window minimum
-    // follows it: the scope has to stay whole in the smallest window an author
-    // or reviewer can have on screen.
     cx.update(|cx| {
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
     });
@@ -779,8 +706,6 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        // The command follows the file the pane shows, so reach the followed
-        // one first; file navigation itself must still work at this size.
         window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(
@@ -846,8 +771,6 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
         band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
     });
 
-    // The branch moves to an unrelated root: the commits this comparison was
-    // read under are reachable from no tip any more.
     fixture.branch_to_unrelated_root();
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-return-to-review", cx);
@@ -857,8 +780,6 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
         window.try_find("proofread-follow-band").is_none()
     });
 
-    // Following the same file asks today's refs. The answer is empty, and the
-    // scope says exactly that: no matches, no error, and no look-alike row.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-f", cx);
     })
@@ -903,13 +824,6 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
     .expect("the empty answer");
 }
 
-/// A path no reachable commit ever touched.
-///
-/// This is the answer the scope renders as "No commit in this history touched
-/// …": the adapter reports no matches instead of guessing a similar name. A
-/// comparison cannot present such a file — the commit it belongs to changed it,
-/// and is therefore a match — so the empty answer is proven here, at the same
-/// boundary the window calls.
 #[test]
 fn a_path_no_commit_touched_has_no_history_and_no_guessed_substitute() {
     let (fixture, _history) = history_fixture();
@@ -927,7 +841,6 @@ fn a_path_no_commit_touched_has_no_history_and_no_guessed_substitute() {
         "an empty answer is complete, not a bounded page"
     );
 
-    // The nearest similar name with a real history is not returned in its place.
     let sibling = proofread_git::FileHistoryPath::from_display("src/view.rs")
         .expect("a path the adapter printed");
     let page = proofread_git::read_file_history(
@@ -957,7 +870,6 @@ fn a_path_no_commit_touched_has_no_history_and_no_guessed_substitute() {
     );
 }
 
-/// The first seven characters of a commit identity, as a row shows it.
 fn short(oid: &git2::Oid) -> String {
     oid.to_string().chars().take(7).collect()
 }

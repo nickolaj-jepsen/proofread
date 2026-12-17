@@ -1,13 +1,3 @@
-//! UI integration tests: two independently installed trusted plugins in one
-//! review.
-//!
-//! A viewer package (a comparison tool only) and a grouping package (review
-//! groups only) are supplied from the repository's fixture directory into one
-//! plugin directory and operated through the production plugin sheet, tool
-//! selector and review outline. These tests cover the trusted plugin contract:
-//! packages compose and unload independently. They are not adversarial
-//! isolation tests.
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -28,7 +18,6 @@ const RECORD_COMMIT: usize = 6;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// A temporary plugin directory with copies of the repository's fixtures.
 struct Fixtures {
     base: PathBuf,
 }
@@ -49,8 +38,6 @@ impl Fixtures {
         Self { base }
     }
 
-    /// A plugin directory of manually installed fixtures beside a directory of
-    /// bundled ones, as a packaged installation lays them out.
     fn with_bundled(bundled: &[&str], manual: &[&str]) -> Self {
         let fixtures = Self::new(manual);
         for name in bundled {
@@ -114,8 +101,6 @@ fn record_comparison_id() -> String {
         .to_string()
 }
 
-/// Open the sample on the record commit and approve the named plugins through
-/// the production plugin sheet.
 fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &[&str]) {
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
@@ -138,8 +123,6 @@ fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &
     cx.run_until_parked();
 }
 
-/// Approve one plugin in the open sheet, scrolling the list the way a reviewer
-/// does when the row is below the fold.
 fn approve_in_sheet(window: &mut gpui_kit::Window, id: &str, cx: &mut gpui_kit::App) {
     let button = format!("plugin-approve-{id}");
     for _ in 0..8 {
@@ -380,8 +363,6 @@ fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &m
     let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["viewer-plugin"]);
     let (handle, view) = open(cx, &fixtures);
 
-    // Nothing was approved: the bundled grouping package is already working in
-    // the review the reviewer opens.
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
         support::run_command(window, cx, "Open sample review");
@@ -449,7 +430,6 @@ fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &m
     })
     .unwrap();
 
-    // The manual viewer then composes with the bundled grouping package.
     cx.update_window(handle, |_, window, cx| {
         approve_in_sheet(window, VIEWER_ID, cx);
         window.click("plugins-close", cx);

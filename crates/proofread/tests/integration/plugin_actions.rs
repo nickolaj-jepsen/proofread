@@ -1,17 +1,3 @@
-//! UI integration tests: plugin-provided file filters and finding actions, used
-//! through the workspace's own controls.
-//!
-//! Every test drives the production Proofread window as a reviewer does, with
-//! the real example package (`fixtures/review-tools-plugin`) loaded by the real
-//! host, a real temporary repository for local review, and a controlled local
-//! endpoint in place of GitHub. What is asserted is what the reviewer sees and
-//! presses, what is persisted, and what the endpoint received. Nothing here
-//! reaches github.com or the system clipboard.
-//!
-//! The example answers at once unless it is installed with `HOLD`, which makes
-//! its answers late the way a plugin waiting for its own work would be: a click
-//! on its view then releases them.
-
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -48,10 +34,6 @@ const LONG_TITLE: &str = "Docs only, with a title of forty chars";
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const TOKEN: &str = "ghp_exampleAccessToken0123456789";
 
-// ---------------------------------------------------------------------------
-// The repository, the package and the window
-// ---------------------------------------------------------------------------
-
 fn entry(path: &str, id: git2::Oid) -> git2::IndexEntry {
     git2::IndexEntry {
         ctime: git2::IndexTime::new(0, 0),
@@ -79,7 +61,6 @@ fn tree<'repo>(repository: &'repo git2::Repository, files: &[(&str, &[u8])]) -> 
     repository.find_tree(id).expect("the tree")
 }
 
-/// What `topic` holds; `lib`, `util` and `api` vary between commits.
 fn topic_files<'a>(lib: &'a str, util: &'a str, api: &'a str) -> Vec<(&'a str, &'a [u8])> {
     vec![
         (LIB, lib.as_bytes()),
@@ -147,7 +128,6 @@ impl Repository {
         self.dir.path()
     }
 
-    /// Commit on `topic`, on top of what it has, as an author pushing.
     fn advance(&self, message: &str, lib: &str, util: &str, api: &str) {
         let repository = git2::Repository::open(self.path()).expect("the repository");
         let parent = repository
@@ -198,11 +178,8 @@ fn workspace_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// One copy of the example package, changed to be another plugin or to behave
-/// another way.
 #[derive(Clone)]
 struct Package {
-    /// The directory the package is installed in.
     directory: &'static str,
     plugin: &'static str,
     name: &'static str,
@@ -213,7 +190,6 @@ struct Package {
 }
 
 impl Package {
-    /// The example as it is shipped.
     fn example() -> Self {
         Self {
             directory: "review-tools-plugin",
@@ -226,7 +202,6 @@ impl Package {
         }
     }
 
-    /// The docs filter with the longest title a filter may have.
     fn long_title(mut self) -> Self {
         self.long_title = true;
         self
@@ -293,9 +268,6 @@ impl Package {
     }
 }
 
-/// The application's own directories, which outlive a window: its state, the
-/// bundled plugins (the real ones, and any example packages shipped with it)
-/// and the directory a reviewer installs plugins into.
 struct World {
     dir: TempDir,
     api: Option<String>,
@@ -306,7 +278,6 @@ impl World {
         Self::with_analyzer(bundled, installed, false)
     }
 
-    /// The same, with the example analyzer shipped as well.
     fn with_analyzer(bundled: &[Package], installed: &[Package], analyzer: bool) -> Self {
         let dir = TempDir::new().expect("a temporary directory");
         copy_directory(&workspace_dir("plugins"), &dir.path().join("bundled"));
@@ -326,7 +297,6 @@ impl World {
         Self { dir, api: None }
     }
 
-    /// The example package, shipped with the application.
     fn bundled() -> Self {
         Self::new(&[Package::example()], &[])
     }
@@ -417,7 +387,6 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s; it shows {seen:#?}");
 }
 
-/// Let queued work run and a few frames draw, with nothing expected to change.
 fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..6 {
         cx.run_until_parked();
@@ -506,7 +475,6 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
     settle_until(cx, handle, |window| support::can_compare(window));
 }
 
-/// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         support::start_comparison(window, cx)
@@ -526,7 +494,6 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     });
 }
 
-/// Open the repository and review `topic` against `main`.
 fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &Repository) {
     open_repository(cx, handle, repository);
     compare(cx, handle, "main", "topic");
@@ -558,7 +525,6 @@ fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::P
     .expect("keep the account");
 }
 
-/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
@@ -574,8 +540,6 @@ fn draft_rows(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// The visible list row of the changed file `path`, as a screen reader names
-/// it: "Modified: src/lib.rs", with its coverage after a comma.
 fn row_of(window: &Window, path: &str) -> Option<ElementSnapshot> {
     // File rows are read off the screen: with another tab showing there are
     // none, and a "no such row" would pass on nothing.
@@ -614,7 +578,6 @@ fn total(window: &Window) -> Option<String> {
     label_of(window, "proofread-files-coverage")
 }
 
-/// The slow clock the window runs while it is open.
 fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(6));
@@ -623,7 +586,6 @@ fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("render");
 }
 
-/// The author pushes, the window notices, and the reviewer presses Update.
 fn update_review(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -658,10 +620,8 @@ fn reachable(window: &Window, id: &str) -> bool {
     })
 }
 
-/// Press `button` in the production plugin sheet, then close the sheet.
 fn sheet_click(cx: &mut TestAppContext, handle: AnyWindowHandle, button: &str) {
     support::run_command_via(cx, handle, "Plugins");
-    // The sheet's list scrolls: turn the wheel until the control is on screen.
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..60 {
             window.render_frame(cx);
@@ -690,21 +650,14 @@ fn sheet_click(cx: &mut TestAppContext, handle: AnyWindowHandle, button: &str) {
     settle_frames(cx, handle);
 }
 
-/// Approve (or load again) the plugin `id` through the plugin sheet.
 fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     sheet_click(cx, handle, &format!("plugin-approve-{id}"));
 }
 
-/// Disable the plugin `id` through the plugin sheet.
 fn disable(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     sheet_click(cx, handle, &format!("plugin-unload-{id}"));
 }
 
-// ---------------------------------------------------------------------------
-// Helpers for the filter control
-// ---------------------------------------------------------------------------
-
-/// The changed files the list shows, in order, from the rows a reader can see.
 fn listed_paths(window: &Window) -> Vec<&'static str> {
     [DOCS, LIB, UTIL, API, EXTRA]
         .into_iter()
@@ -720,7 +673,6 @@ fn filter_note(window: &Window) -> Option<String> {
     label_of(window, "proofread-file-filter-note")
 }
 
-/// Open the filter chooser from the palette and choose by typing its name.
 fn choose_filter_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     support::show_files(cx, handle);
     support::run_command_via(cx, handle, "Filter the changed files");
@@ -899,13 +851,8 @@ fn on_a_pull_request_the_filter_is_chosen_with_the_pointer_and_its_provider_is_n
     );
 }
 
-/// A filter chosen on a pull request belongs to that review: the branch chosen
-/// from the review picker afterwards lists every one of its files.
-///
-/// The filter is per review, not per window or per repository, so leaving a pull
-/// request for a branch row must start the branch with no filter at all. The
-/// negative assertion alone would also pass if no filter had ever been on, so
-/// the pull request's filter is applied and seen first.
+/// The negative assertion alone would also pass if no filter had ever been on,
+/// so the pull request's filter is applied and seen first.
 #[gpui_kit::test]
 fn a_pull_request_filter_does_not_follow_the_other_branch_chosen_after_it(cx: &mut TestAppContext) {
     let repository = Repository::new();
@@ -934,8 +881,6 @@ fn a_pull_request_filter_does_not_follow_the_other_branch_chosen_after_it(cx: &m
     })
     .unwrap();
 
-    // The repository's other branches are listed wherever the reviewer is: the
-    // one chosen here has no review of its own yet.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
@@ -989,8 +934,6 @@ fn next_unreviewed_stays_inside_the_listed_files_and_says_when_unreviewed_files_
     review_topic(cx, handle, &repository);
     choose_filter_by_keyboard(cx, handle, "Tests only");
 
-    // The selection moved to the first listed file; `r` marks it and goes on to
-    // the next listed one, never to a hidden file.
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(file_row(window, API), "Modified: tests/api.rs, reviewed");
@@ -1103,7 +1046,6 @@ fn disabling_the_plugin_with_its_filter_active_restores_every_file_and_keeps_the
         "coverage is byte-identical"
     );
 
-    // Navigation is usable again: the next file is the next file of the review.
     press(cx, handle, "[");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(selected_path(window), Some(API));
@@ -1119,7 +1061,6 @@ fn disabling_the_plugin_with_its_filter_active_restores_every_file_and_keeps_the
     })
     .unwrap();
 
-    // Loading it again restores the option, not the old choice.
     approve(cx, handle, TOOLS_PLUGIN);
     cx.update_window(handle, |_, window, _| {
         assert!(filter_is_offered(window));
@@ -1198,8 +1139,6 @@ fn a_filter_keeping_a_file_it_was_never_sent_is_refused_and_says_why(cx: &mut Te
 fn a_filter_answering_with_an_action_shape_is_refused_and_every_file_stays(
     cx: &mut TestAppContext,
 ) {
-    // The filter's own decoder refuses a finding action's answer: the list is
-    // not narrowed and nothing an action could ask for is applied.
     a_bad_filter_leaves_every_file_and_the_draft_alone(cx, "action", "unknown field `effect`");
 }
 
@@ -1215,8 +1154,6 @@ fn updating_the_review_with_a_filter_active_recomputes_it_and_the_notice_still_a
     choose_filter_by_keyboard(cx, handle, "Tests only");
     let draft = world.draft_text();
 
-    // The author pushes: a test and a source file change. The notice is the
-    // core's own, whatever filter is on; Update applies it.
     update_review(
         cx,
         handle,
@@ -1280,7 +1217,6 @@ fn a_late_answer_for_the_comparison_before_an_update_is_dropped(cx: &mut TestApp
     })
     .unwrap();
 
-    // The review moves on while the plugin is still working on the old one.
     update_review(
         cx,
         handle,
@@ -1289,14 +1225,12 @@ fn a_late_answer_for_the_comparison_before_an_update_is_dropped(cx: &mut TestApp
         "fn util() { 5 }\n",
         API_AFTER,
     );
-    // The plugin now delivers what it computed for the earlier comparison.
     toggle_view(cx, handle, TOOLS_PLUGIN);
     let dropped = |cx: &mut TestAppContext| {
         cx.update(|cx| view.read(cx).extensions().read(cx).file_filter_dropped())
     };
     assert_eq!(dropped(cx), 1, "the late answer was dropped, not applied");
 
-    // The plugin's answer to the current comparison is the one that applies.
     toggle_view(cx, handle, TOOLS_PLUGIN);
     settle_until(cx, handle, |window| {
         filter_summary(window).is_some_and(|text| text.starts_with("Showing 2 of 5 files"))
@@ -1364,8 +1298,6 @@ fn two_plugins_each_offer_a_filter_in_one_review_and_each_names_its_own(cx: &mut
     })
     .unwrap();
 
-    // The other plugin going away does not touch the filter in use; this one
-    // going away does.
     disable(cx, handle, TOOLS_PLUGIN);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1400,8 +1332,6 @@ fn an_unapproved_manual_plugin_offers_no_filter_until_it_is_approved(cx: &mut Te
         );
     })
     .unwrap();
-    // The palette lists the command and says why it cannot run, and there is
-    // nothing to choose from.
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "Filter the changed files", "filter-files")
@@ -1487,12 +1417,6 @@ fn the_narrow_width_file_picker_offers_the_same_filters_and_counts(cx: &mut Test
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// The title bar at the minimum window width
-// ---------------------------------------------------------------------------
-
-/// What the title bar draws that a reader can click or read: its buttons and
-/// its words, each with its bounds.
 fn titlebar_parts(window: &mut Window) -> Vec<(String, gpui_kit::Bounds<gpui_kit::Pixels>)> {
     let mut parts = Vec::new();
     for role in [Role::Button, Role::Status, Role::Label, Role::Heading] {
@@ -1508,7 +1432,6 @@ fn titlebar_parts(window: &mut Window) -> Vec<(String, gpui_kit::Bounds<gpui_kit
     parts
 }
 
-/// Nothing in the title bar is clipped by the window or drawn over another part.
 fn assert_titlebar_clean(window: &mut Window, state: &str) {
     let width = window.viewport_size().width;
     let parts = titlebar_parts(window);
@@ -1573,7 +1496,6 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
         })
         .unwrap();
 
-        // By keyboard: the palette lists each task by name and key.
         open_commands_by_keyboard(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.input("pull request", cx);
@@ -1592,7 +1514,6 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
         });
         press(cx, handle, "escape");
 
-        // By pointer: the palette's own rows answer a click.
         click(cx, handle, "proofread-commands");
         cx.update_window(handle, |_, window, cx| {
             window.input("sample", cx);
@@ -1714,8 +1635,6 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
     review_topic(cx, handle, &repository);
     cx.update_window(handle, |_, window, _| {
         assert_titlebar_clean(window, "1366 local review");
-        // Wide or narrow, the bar holds the palette control and nothing that
-        // starts a command by itself.
         assert!(window.find("proofread-commands").visible());
         for id in [
             "proofread-open-pull-request",
@@ -1729,7 +1648,6 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
         }
     })
     .unwrap();
-    // The two starting actions are the review picker's, in the title bar.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
@@ -1739,14 +1657,8 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
     .unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Finding actions
-// ---------------------------------------------------------------------------
-
 const ANALYZER: &str = "example-analyzer";
 
-/// The identity of the finding whose row in the Findings tab holds `words`, or
-/// whose card on screen does where the tab is not.
 fn finding_with(window: &Window, words: &str) -> String {
     support::finding_rows(window)
         .into_iter()
@@ -1772,20 +1684,16 @@ fn finding_with(window: &Window, words: &str) -> String {
         })
 }
 
-/// What a finding action is called in the menu of a card: its name and where it
-/// comes from.
 fn menu_entry(title: &str) -> String {
     format!("{title} \u{b7} from {TOOLS_NAME} (plugin)")
 }
 
-/// Open the menu on a finding's card, as a reviewer does with the pointer.
 fn open_card_menu(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
     window.render_frame(cx);
     window.click(format!("proofread-finding-more/{id}"), cx);
     window.render_frame(cx);
 }
 
-/// Whether the open card menu offers an entry named `label`.
 fn menu_offers(window: &Window, label: &str) -> bool {
     window
         .find_all_by_label(label)
@@ -1793,7 +1701,6 @@ fn menu_offers(window: &Window, label: &str) -> bool {
         .any(|entry| entry.visible())
 }
 
-/// Choose the entry `label` of the open card menu with the pointer.
 fn choose_menu_entry(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
     let entry = window
         .find_all_by_label(label)
@@ -1806,9 +1713,6 @@ fn choose_menu_entry(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
     window.render_frame(cx);
 }
 
-/// Run an action on a finding the way a reviewer does: the Findings tab brings
-/// the finding's card into view, and the menu on the card names the action with
-/// its provider.
 fn run_card_action(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, title: &str) {
     show_draft(cx, handle);
     click(cx, handle, &format!("proofread-finding-row/{id}"));
@@ -1819,8 +1723,6 @@ fn run_card_action(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, t
     .expect("run the action from the card's menu");
 }
 
-/// Tick or untick a finding in the handoff, with Finish review opened on that
-/// side and closed again.
 fn toggle_handoff_tick(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -1851,8 +1753,6 @@ fn selection_of(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> (
     (github, handoff)
 }
 
-/// Whether the handoff has the finding ticked, with Finish review opened to look
-/// and closed again.
 fn handoff_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Option<bool> {
     support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
@@ -1872,7 +1772,6 @@ fn handoff_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) ->
     ticked
 }
 
-/// Write a private finding on the file on show, and show the draft.
 fn write_file_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) -> String {
     press(cx, handle, "shift-c");
     type_text(cx, handle, words);
@@ -1911,7 +1810,6 @@ fn a_finding_action_is_listed_by_name_and_provider_on_the_card_and_the_chooser(
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
     cx.update_window(handle, |_, window, cx| {
-        // On the card, the actions are in its menu, each named with its provider.
         open_card_menu(window, cx, &id);
         assert!(
             menu_offers(window, "Remove"),
@@ -1930,7 +1828,6 @@ fn a_finding_action_is_listed_by_name_and_provider_on_the_card_and_the_chooser(
     })
     .unwrap();
 
-    // Where the other review commands are: a chooser opened from the palette.
     cx.update_window(handle, |_, window, cx| {
         support::run_command(window, cx, "Run a plugin's action on a finding");
     })
@@ -2003,8 +1900,6 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
 
-    // Tab reaches the card's menu button, Enter opens it, and its entry runs
-    // the action.
     let button = format!("proofread-finding-more/{id}");
     cx.update_window(handle, |_, window, cx| {
         tab_to(window, cx, &button);
@@ -2038,7 +1933,6 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
         "the suggestion changed nothing yet"
     );
 
-    // Discard: still nothing.
     click(cx, handle, "proofread-composer-discard");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-composer").is_none());
@@ -2054,7 +1948,6 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     .unwrap();
     assert_eq!(world.draft_text(), before, "discarding changed nothing");
 
-    // From the draft row, and saved: an ordinary edit of the reviewer's own words.
     run_card_action(cx, handle, &id, "Mark as nit");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
@@ -2201,8 +2094,6 @@ fn a_failing_action_says_so_and_changes_nothing(cx: &mut TestAppContext) {
 fn an_action_answering_with_a_filter_shape_is_refused_and_the_draft_is_unchanged(
     cx: &mut TestAppContext,
 ) {
-    // The action's own decoder refuses a file filter's answer: no effect is
-    // applied and the finding keeps its words.
     let repository = Repository::new();
     let world = World::new(&[Package::example().action_mode("schema")], &[]);
     let handle = world.open(cx);
@@ -2271,7 +2162,6 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
     run_card_action(cx, handle, &id, "Mark as nit");
     settle_frames(cx, handle);
 
-    // The reviewer edits the finding while the plugin is still working.
     click(cx, handle, &format!("proofread-finding-edit/{id}"));
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
@@ -2290,7 +2180,6 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
     });
     let after_edit = world.draft_text();
 
-    // The plugin answers now, for the words it was asked about.
     toggle_view(cx, handle, TOOLS_PLUGIN);
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.contains("its answer was dropped"))
@@ -2330,10 +2219,6 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
     .unwrap();
     assert_eq!(world.draft_text(), before, "the draft is byte-identical");
 }
-
-// ---------------------------------------------------------------------------
-// Plugins do not replace the core's controls
-// ---------------------------------------------------------------------------
 
 const NEWER_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const REVIEWS_PATH: &str = "/repos/octo/proofread/pulls/12/reviews";
@@ -2385,7 +2270,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         "in both selections"
     );
 
-    // Using the plugin's actions changes no selection and sends nothing.
     run_card_action(cx, handle, &id, "Copy as TODO");
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.starts_with("Copied the text from"))
@@ -2402,8 +2286,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     .unwrap();
     assert!(github.writes().is_empty());
 
-    // The reviewer's own controls still decide what is shared: leaving the
-    // finding out of the handoff is theirs to do, and leaves GitHub's alone.
     toggle_handoff_tick(cx, handle, &id);
     assert_eq!(selection_of(cx, handle, &id), (true, false));
     begin_submission(cx, handle);
@@ -2445,7 +2327,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         window.try_find("proofread-finish").is_none()
     });
 
-    // A suggestion saved on a finding that was sent edits the working copy only.
     let published = publication_text(&world);
     assert!(published.contains("Rename this module."), "{published}");
     run_card_action(cx, handle, &id, "Mark as nit");
@@ -2465,7 +2346,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     );
     assert_eq!(github.review_posts().len(), 1, "nothing was sent again");
 
-    // The handoff is still copied or saved only when the reviewer says so.
     cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into())));
     toggle_handoff_tick(cx, handle, &id);
     assert_eq!(
@@ -2497,8 +2377,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     );
     press(cx, handle, "escape");
 
-    // A new revision is announced by the core with the filter on, and Update
-    // review applies it.
     let mut pushed = pull_request();
     pushed.head_sha = NEWER_HEAD_SHA;
     pushed.files[1].new = Some("fn zero() {}\nfn one() {}\n// TODO: handle errors\n");
@@ -2535,10 +2413,6 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     })
     .unwrap();
 }
-
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
 
 fn assert_inside(window: &mut Window, id: &str, container: &str, why: &str) {
     let inner = window.find(id.to_owned()).bounds();
@@ -2580,8 +2454,6 @@ fn assert_that_plugin_controls_fit(
     let wide = size.width >= gpui_kit::px(864.);
     let id = write_file_finding(cx, handle, "Rename this module.");
     if wide {
-        // A long name: the control shortens what it says, the full name stays in
-        // its accessible name, and the summary wraps rather than overflowing.
         support::show_files(cx, handle);
         support::run_command_via(cx, handle, "Filter the changed files");
         settle_until(cx, handle, |window| {
@@ -2622,7 +2494,6 @@ fn assert_that_plugin_controls_fit(
             let summary = filter_summary(window).unwrap();
             assert!(summary.contains(LONG_TITLE), "{summary}");
         }
-        // The finding's menu button sits inside the card and stays on screen.
         let button = format!("proofread-finding-more/{id}");
         let bounds = window.find(button.clone()).bounds();
         assert!(

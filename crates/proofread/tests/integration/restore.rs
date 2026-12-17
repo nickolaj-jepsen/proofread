@@ -1,13 +1,3 @@
-//! UI integration tests: what a restart may bring back.
-//!
-//! Every test drives the production Proofread window — the repository picker,
-//! the worktree picker, the divider, the breadcrumb, the history rows — against
-//! temporary repositories created with libgit2 and an application state store in
-//! its own temporary directory. Nothing here reads or writes the reviewer's own
-//! state: the store is handed to the same composition the desktop bootstrap
-//! uses, and a restart is a second real application context reopened against
-//! that same store.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,7 +10,6 @@ use tempfile::TempDir;
 
 use crate::support;
 
-/// A temporary real repository, created with libgit2.
 struct Fixture {
     dir: TempDir,
     repository: git2::Repository,
@@ -40,7 +29,6 @@ impl Fixture {
         self.dir.path()
     }
 
-    /// The directory name the chrome shows for this repository.
     fn display_name(&self) -> String {
         self.path()
             .file_name()
@@ -88,7 +76,6 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
-    /// Create an existing linked worktree on its own branch at `at`.
     fn link_worktree(&self, name: &str, at: git2::Oid) -> (TempDir, PathBuf) {
         let checkout = TempDir::new().expect("a temporary checkout directory");
         let linked = checkout.path().join(name);
@@ -111,9 +98,6 @@ impl Fixture {
         (checkout, linked)
     }
 
-    /// Everything a restart must leave untouched, in both checkouts.
-    /// The full name of the branch `HEAD` points at, when it names one.
-    ///
     /// Read from the checkout's own `HEAD`, which is the durable fact; the
     /// library's `head()` resolves it to a commit, losing the symbolic name.
     fn head_name(&self, at: &Path) -> Option<String> {
@@ -122,7 +106,6 @@ impl Fixture {
         head.trim().strip_prefix("ref: ").map(str::to_owned)
     }
 
-    /// Every reference and the commit it names, sorted, for comparisons.
     fn refs(&self) -> Vec<(String, String)> {
         let mut refs: Vec<(String, String)> = self
             .repository
@@ -248,7 +231,6 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
     }
 }
 
-/// A repository with three commits on `main`.
 fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     let fixture = Fixture::empty();
     let root = fixture.commit(
@@ -278,8 +260,6 @@ fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     (fixture, [root, second, head])
 }
 
-/// `target` written relative to this test process's working directory.
-///
 /// The path is computed from the two absolute paths, so the working directory
 /// itself is never changed: a test that moved it would be mutating process
 /// state every other test shares.
@@ -306,8 +286,6 @@ fn relative_from_cwd(target: &Path) -> PathBuf {
     relative
 }
 
-/// The application-owned state every run of a test keeps to itself.
-///
 /// It stands in for `${XDG_STATE_HOME}`: a temporary directory outside every
 /// repository, with the plugin and data directories beside it so a test never
 /// discovers or writes the reviewer's own.
@@ -338,7 +316,6 @@ impl Root {
     }
 }
 
-/// Open the production window with this root's isolated state.
 fn open_app(cx: &mut TestAppContext, root: &Root) -> AnyWindowHandle {
     cx.update(proofread::init);
     let (handle, _view) = support::open_app(
@@ -348,7 +325,6 @@ fn open_app(cx: &mut TestAppContext, root: &Root) -> AnyWindowHandle {
     handle
 }
 
-/// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
     support::run_command(window, cx, "switch repository");
@@ -358,7 +334,6 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.click("proofread-repository-open", cx);
 }
 
-/// Run queued work until `done` observes the expected state.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -410,7 +385,6 @@ fn row_count(window: &gpui_kit::Window) -> usize {
     window.find_all_by_role(Role::ListItem).len()
 }
 
-/// The resolved width of a pane, by its production element id.
 fn pane_width(window: &gpui_kit::Window, pane_id: &'static str) -> Pixels {
     window.find(pane_id).bounds().size.width
 }
@@ -423,7 +397,6 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     let before = fixture.watch_checkout(&linked);
     let before_main = fixture.snapshot();
 
-    // The first run visits an existing worktree of a real repository.
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());
@@ -448,8 +421,6 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // The visit was committed to the application's own state directory, which
-    // is outside both checkouts.
     let state = root.state_file();
     let text = std::fs::read_to_string(&state).expect("the workspace state was written");
     assert!(
@@ -474,7 +445,6 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
         "the main checkout and its linked worktree are one recent repository: {text}"
     );
 
-    // A restart is a second real application context against the same store.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
@@ -496,8 +466,6 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
         })
         .expect("render the restored window");
 
-    // The recent repository is offered by the picker without reopening a dialog
-    // path by hand.
     restarted
         .update_window(handle, |_, window, cx| {
             window.click("proofread-repository-switch", cx);
@@ -511,8 +479,6 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
         })
         .expect("open the repository picker after a restart");
 
-    // Neither run moved anything: refs, HEAD, index, and working files are
-    // byte-identical in both checkouts.
     assert_eq!(fixture.watch_checkout(&linked), before);
     assert_eq!(fixture.snapshot(), before_main);
 }
@@ -639,7 +605,6 @@ fn a_restart_restores_the_sidebar_width_and_whether_it_was_hidden(cx: &mut TestA
         (pane_width(window, "proofread-sidebar").as_f32() - dragged.as_f32()).abs() <= 1.
     });
 
-    // Hiding it is remembered too, and showing it again brings the width back.
     restarted
         .update_window(handle, |_, window, cx| {
             window.press("ctrl-b", cx);
@@ -754,8 +719,6 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
     let root = Root::new();
     let before = fixture.snapshot();
 
-    // The first run visits the repository and gives the history pane a width
-    // that only a comfortable window has room for.
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());
@@ -773,8 +736,6 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
         .expect("drag the divider wide in the first run");
     cx.run_until_parked();
 
-    // The same saved width in the smallest window the workspace supports: both
-    // panes stay reachable instead of one being pushed out of the window.
     let mut small = cx.new_app();
     let handle = open_app(&mut small, &root);
     let minimum = small.update(|cx| proofread::min_window_size(cx));
@@ -808,9 +769,7 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
                  {:?} vs {dragged:?}",
                 history.size.width
             );
-            // The small window still navigates normally: choosing the other
-            // checkout commits a new context, and with it the layout. The
-            // narrow window collapses the sidebar; the reviewer brings it back.
+            // The narrow window collapses the sidebar; the reviewer brings it back.
             support::show_sidebar(window, cx);
             window.press("ctrl-shift-w", cx);
             window.render_frame(cx);
@@ -828,9 +787,6 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
         support::worktree_is_current(window, "review")
     });
     small.run_until_parked();
-    // The fit was this window's limit, not the reviewer's choice: the next run
-    // in a comfortable window brings the dragged width back, even though the
-    // small window committed a context while the width was fitted.
     let mut comfortable = cx.new_app();
     let handle = open_app(&mut comfortable, &root);
     settle_until(&mut comfortable, handle, |window| {
@@ -866,8 +822,6 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let width_rem = dragged.as_f32() / rem.as_f32();
 
-    // A restart at a larger interface scale reads the same proportion in the
-    // new scale rather than a frozen pixel width.
     let mut zoomed = cx.new_app();
     zoomed.update(proofread::init);
     zoomed.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
@@ -880,7 +834,6 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
     });
 }
 
-/// Every byte of a saved document that this build cannot trust.
 fn unusable_documents() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("malformed", b"{ this is not a document".to_vec()),
@@ -932,7 +885,6 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
         })
         .expect("render the recovered window");
 
-        // The ordinary controls replace the unusable state.
         cx.update_window(handle, |_, window, cx| {
             open_repository(window, cx, fixture.path());
         })
@@ -974,7 +926,6 @@ fn an_unreadable_state_file_still_starts_and_still_saves(cx: &mut TestAppContext
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // The write path replaces the unreadable file rather than failing with it.
     std::fs::set_permissions(root.state_file(), std::fs::Permissions::from_mode(0o600))
         .expect("restore the state file's permissions");
     let text = std::fs::read_to_string(root.state_file()).expect("a readable state file");
@@ -999,8 +950,6 @@ fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // The saved checkout is gone — moved, deleted, or on a volume that is not
-    // mounted — before the next start.
     drop(fixture);
     assert!(!missing.exists(), "the saved checkout no longer exists");
 
@@ -1021,8 +970,6 @@ fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut
                 "the missing checkout is stated: {:?}",
                 message.label()
             );
-            // A stale saved location is replaced through the ordinary command,
-            // not a special recovery path.
             open_repository(window, cx, other.path());
         })
         .expect("open another repository after a failed restore");
@@ -1062,8 +1009,6 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // The next start begins reading the saved repository, and the reviewer
-    // chooses another one before that read can be applied.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     restarted
@@ -1100,7 +1045,6 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
     );
 }
 
-/// The plugin the workspace tests approve: a separately loaded fixture.
 const FIXTURE_PLUGIN: &str = "dev.proofread.fixture.comparison";
 
 fn plugin_fixture(name: &str) -> PathBuf {
@@ -1131,7 +1075,6 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
         &root.dir.path().join("plugins/comparison-plugin"),
     );
 
-    // The first run approves the plugin it found, and visits a repository.
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1156,8 +1099,6 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // Discovery is inert in the next run: the plugin is offered for approval
-    // again, and nothing of the previous session's execution is revived.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
@@ -1214,8 +1155,6 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
     .expect("render the first run");
     cx.run_until_parked();
 
-    // Between runs the checkout moved outside Proofread: another branch is
-    // checked out by the reviewer's own Git, not by this application.
     let commit = fixture
         .repository
         .find_commit(second)
@@ -1277,9 +1216,6 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     });
     cx.run_until_parked();
 
-    // What is written is the actual checkout, not the relative text that was
-    // typed: a path relative to this process's working directory would mean
-    // nothing to the next run.
     let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
     let checkout = fixture
         .path()
@@ -1328,8 +1264,6 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     );
 }
 
-/// Wait, in bounded steps, until the window this test opened is gone.
-///
 /// A deferred close removes the window from the application's own update, so
 /// the test only observes it here; nothing in the test removes it.
 fn wait_until_closed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -1383,12 +1317,8 @@ fn a_normal_close_waits_for_the_queued_layout_then_the_window_goes(cx: &mut Test
         "the window is still there while the queued state is written"
     );
 
-    // The writer finishes and the close the reviewer asked for completes by
-    // itself: no second click, and no wait for anything else.
     wait_until_closed(&mut visual, handle);
 
-    // The layout and the repository that were being written are what the next
-    // run restores.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
@@ -1475,14 +1405,12 @@ fn a_normal_close_is_not_held_forever_when_the_state_cannot_be_written(cx: &mut 
     );
 }
 
-/// A repository with one commit on `main`.
 fn one_commit_fixture() -> Fixture {
     let fixture = Fixture::empty();
     fixture.commit("Only commit", &[("README.md", "hello\n")]);
     fixture
 }
 
-/// Assert that the repository picker draws these rows in this order.
 fn picker_repository_order(window: &mut gpui_kit::Window, paths: &[&Path]) {
     let mut drawn: Vec<(f32, String)> = Vec::new();
     for path in paths {
@@ -1582,7 +1510,6 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
                 "the ninth repository is past what the navigator keeps"
             );
             picker_repository_order(window, &paths);
-            // Choosing a restored recent opens it through the ordinary path.
             window.click(
                 format!("proofread-repository/{}", fixtures[4].path().display()),
                 cx,
@@ -1596,8 +1523,6 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     settle_until(&mut restarted, handle, |window| row_count(window) == 1);
     restarted.run_until_parked();
 
-    // Revisiting a repository that is already recent moves it up instead of
-    // listing it twice, and the list stays bounded.
     let mut third = cx.new_app();
     let handle = open_app(&mut third, &root);
     settle_until(&mut third, handle, |window| {
@@ -1631,14 +1556,10 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         .expect("open the restored recents");
 }
 
-/// Two real repositories where the filesystem's `..` and a lexical one differ.
-///
 /// `root/alias` is a symbolic link to `root/physical/child`, so the path
 /// `root/alias/../project` names `root/physical/project` on a real filesystem —
 /// the link is followed and `..` then steps out of the link's target — while
-/// reading the same text without following links names `root/project`. Both are
-/// real repositories with their own branch and history, so landing on the wrong
-/// one is visible in the commit count, the branch, and the checkout's files.
+/// reading the same text without following links names `root/project`.
 struct LinkedProjects {
     root: TempDir,
     physical: PathBuf,
@@ -1675,7 +1596,6 @@ impl LinkedProjects {
         }
     }
 
-    /// Both checkouts as they are, for the no-mutation comparison.
     fn snapshot(&self) -> (CheckoutSnapshot, CheckoutSnapshot) {
         (
             CheckoutSnapshot::read(&self.physical),
@@ -1684,7 +1604,6 @@ impl LinkedProjects {
     }
 }
 
-/// One repository at an explicit directory and branch, one file per commit.
 fn repository_at(path: &Path, branch: &str, commits: &[(&str, &str)]) -> git2::Repository {
     std::fs::create_dir_all(path).expect("a repository directory");
     let mut options = git2::RepositoryInitOptions::new();
@@ -1724,7 +1643,6 @@ fn repository_at(path: &Path, branch: &str, commits: &[(&str, &str)]) -> git2::R
     repository
 }
 
-/// The repository the symlinked path really names, and nothing of the other one.
 fn assert_the_physical_project(window: &mut gpui_kit::Window) {
     assert_eq!(
         row_count(window),
@@ -1753,9 +1671,6 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
         .expect("render the opened repository");
     cx.run_until_parked();
 
-    // What is persisted is the location the reviewer opened, which the file
-    // system resolves to the physical checkout. It is not a lexical rewrite of
-    // that text, which would name the other repository.
     let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
     assert!(
         text.contains(&projects.input.to_string_lossy().to_string()),
@@ -1775,8 +1690,6 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
     restarted
         .update_window(handle, |_, window, cx| {
             assert_the_physical_project(window);
-            // The restored recent is the checkout that was opened; the
-            // repository the lexical path would have named is not offered.
             window.click("proofread-repository-switch", cx);
             window.render_frame(cx);
             assert!(
@@ -1826,8 +1739,6 @@ fn a_relative_dot_dot_path_through_a_symlink_restores_the_opened_repository(
         .expect("render the opened repository");
     cx.run_until_parked();
 
-    // The stored location is absolute and keeps the `..` that the file system
-    // reads through the link; only turning it into an absolute path was needed.
     let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
     assert!(
         text.contains("alias/../project"),
@@ -1856,8 +1767,6 @@ fn a_relative_dot_dot_path_through_a_symlink_restores_the_opened_repository(
     );
 }
 
-/// An existing local branch at an earlier commit, so it can be checked out in
-/// place (it is checked out nowhere else yet).
 fn branch_at(fixture: &Fixture, name: &str, at: git2::Oid) {
     let commit = fixture
         .repository
@@ -1869,13 +1778,10 @@ fn branch_at(fixture: &Fixture, name: &str, at: git2::Oid) {
         .expect("an existing local branch");
 }
 
-/// The production row id for one local branch in the checkout picker.
 fn checkout_row(branch: &str) -> String {
     format!("proofread-checkout/refs/heads/{branch}")
 }
 
-/// Read the checkout picker's rows once, then dismiss it.
-///
 /// Preparing before the temporal critical sequence keeps the catalog read out of
 /// it: the rows are then drawn from the same catalog by a plain frame, which
 /// runs no background work.
@@ -1894,9 +1800,6 @@ fn warm_checkout_picker(cx: &mut TestAppContext, handle: AnyWindowHandle, branch
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
 }
 
-/// Choose a prepared branch through the production command: open it, type the
-/// branch to narrow the rows, and confirm with Enter.
-///
 /// This is the picker's own keyboard path, whose query is focused when the
 /// picker opens. Every step draws frames only — no background queue runs — so a
 /// save queued just before still has not reached disk when the picker confirms.
@@ -1920,7 +1823,6 @@ fn choose_prepared_checkout(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Ap
     window.press("enter", cx);
 }
 
-/// Wait, in bounded steps, until the window is gone, rendering while it exists.
 fn close_window(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
@@ -1949,8 +1851,6 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // Everything that needs background work happens here, before the sequence
-    // whose ordering is the subject: the checkout catalog and its rows.
     warm_checkout_picker(cx, handle, "review");
     let state_before =
         std::fs::read_to_string(root.state_file()).expect("the opened repository was saved");
@@ -1983,9 +1883,6 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
         "the checkout write is running when the close is asked for"
     );
 
-    // Both owners are outstanding at the close: the native write is busy above,
-    // and the layout the pointer just set is not on disk yet — the real state
-    // file still has no width, while the workspace shows the dragged one.
     let state_at_close =
         std::fs::read_to_string(root.state_file()).expect("the earlier state is still there");
     assert_eq!(
@@ -2002,11 +1899,8 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
         "the window is still there until both participants finish"
     );
 
-    // Neither participant is abandoned: the window goes by itself once both are
-    // done, and no second close is asked for.
     close_window(&mut visual.cx, handle);
 
-    // The intended checkout landed, and nothing else in the repository moved.
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),
         Some("refs/heads/review"),
@@ -2024,8 +1918,6 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
         "the queued layout reached disk once the writers ran: {saved}"
     );
 
-    // A fresh root from the same isolated store restores the committed checkout,
-    // its actual branch, and the geometry the drag queued before the close.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
@@ -2059,9 +1951,6 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
     cx.run_until_parked();
     warm_checkout_picker(cx, handle, "review");
 
-    // The state on file names the main checkout. The branch is occupied by
-    // another worktree, so choosing it is the read-only route that opens that
-    // worktree: the actual committed context changes to the linked checkout.
     let state_a = std::fs::read_to_string(root.state_file()).expect("the first context was saved");
     assert!(
         state_a.contains(&fixture.path().to_string_lossy().to_string())
@@ -2071,8 +1960,6 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
 
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.update(|window, cx| choose_prepared_checkout(window, cx, "review"));
-    // The read-only navigation the completion starts is what commits the new
-    // context; it is read here as the committed fact, before any close.
     settle_until(&mut visual.cx, handle, |window| {
         support::worktree_is_current(window, "review")
     });
@@ -2087,8 +1974,6 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
          before any close: {state_b}"
     );
 
-    // A close now is the platform's, and the next run restores that committed
-    // context: the completion's own context was not lost to a close.
     if visual.simulate_close() {
         let _ = visual
             .cx
@@ -2104,8 +1989,6 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
     });
-    // Neither checkout was moved: opening an occupied branch's worktree is a
-    // read, and restoring it is another.
     assert_eq!(fixture.watch_checkout(fixture.path()), before_main);
     assert_eq!(fixture.watch_checkout(&linked), before_linked);
 }
@@ -2149,9 +2032,6 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
         "the window is still there while the command settles"
     );
 
-    // The write finishes, the occupancy is resolved by opening that worktree, its
-    // actual context is committed and saved, and only then does the window go —
-    // by itself.
     close_window(&mut visual.cx, handle);
     let state_b =
         std::fs::read_to_string(root.state_file()).expect("the settled context was saved");
@@ -2160,7 +2040,6 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
         "the settled actual context — the linked worktree — is on file: {state_b}"
     );
 
-    // A fresh root from the same store restores it, and neither checkout moved.
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
@@ -2177,8 +2056,6 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
 fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppContext) {
     let (fixture, [_, second, _]) = history_fixture();
     branch_at(&fixture, "review", second);
-    // The reviewer has unstaged work: the checkout will be refused, and the
-    // refusal must clear the busy state so a deferred close can complete.
     std::fs::write(fixture.path().join("notes.txt"), "local work\n").expect("unstaged work");
     let root = Root::new();
     let handle = open_app(cx, &root);
@@ -2205,8 +2082,6 @@ fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppConte
     );
     close_window(&mut visual.cx, handle);
 
-    // The refused write changed nothing, and the committed context is what the
-    // next run restores.
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),
         Some("refs/heads/main"),
@@ -2236,8 +2111,6 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
     cx.run_until_parked();
     let good = std::fs::read_to_string(root.state_file()).expect("the first state was written");
 
-    // The state directory stops accepting writes, and the reviewer then changes
-    // the layout and closes.
     let directory = root
         .state_file()
         .parent()
@@ -2257,13 +2130,10 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
         !visual.simulate_close(),
         "the close waits for the save that was queued"
     );
-    // A save that cannot be written releases the close instead of holding the
-    // window for ever.
     close_window(&mut visual.cx, handle);
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
         .expect("restore the state directory's permissions");
 
-    // The state that was already good is still there, and a restart uses it.
     let after = std::fs::read_to_string(root.state_file()).expect("the earlier state survives");
     assert_eq!(
         after, good,
@@ -2287,9 +2157,7 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
     let refs_before = fixture.refs();
     let head_before = fixture.head_name(fixture.path());
     // Another process holds the checkout's own `HEAD` lock, so the write can
-    // update the index and the working files but cannot publish the branch. The
-    // failure is a real one produced by the production command, not an injected
-    // outcome.
+    // update the index and the working files but cannot publish the branch.
     let lock = fixture.repository.path().join("HEAD.lock");
     std::fs::write(&lock, b"").expect("a HEAD lock");
 
@@ -2323,13 +2191,9 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
         !visual.simulate_close(),
         "the close waits while the write and the queued save are outstanding"
     );
-    // The failure clears the busy state, so the deferred close completes instead
-    // of holding the window for ever.
     close_window(&mut visual.cx, handle);
     std::fs::remove_file(&lock).ok();
 
-    // The truth of the partial failure: the checkout did not move, and the
-    // workspace says the branch it actually holds.
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),
         head_before.as_deref(),
@@ -2360,15 +2224,6 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
     );
 }
 
-// ---------------------------------------------------------------------------
-// Resuming a review after a restart.
-//
-// The reviewer compares a feature with its target, reads, writes a private
-// finding, and the application goes away: cleanly, or without any close path at
-// all. The next run is a second real application context on the same state
-// directory, and everything is asserted from what the window shows.
-// ---------------------------------------------------------------------------
-
 const LIB_BEFORE: &str = "fn l1() {}\nfn l2() {}\nfn l3() {}\nfn l4() {}\nfn l5() {}\n\
                           fn l6() {}\nfn l7() {}\nfn l8() {}\nfn l9() {}\nfn l10() {}\n";
 /// Three separate edits of [`LIB_BEFORE`]: lines 2, 6 and 10.
@@ -2390,7 +2245,6 @@ impl Reading {
         self.fixture.path()
     }
 
-    /// Commit on `branch` without leaving the checkout of `main`.
     fn commit_on(&self, branch: &str, message: &str, files: &[(&str, &str)]) -> git2::Oid {
         let repository = &self.fixture.repository;
         repository
@@ -2442,8 +2296,6 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
-/// The workspace document as it stands on disk.
-///
 /// A test that compares this document must read it: a file that is missing or
 /// unreadable is a failed write, so comparing two absent documents would prove
 /// nothing about what the workspace recorded.
@@ -2451,10 +2303,6 @@ fn saved_state(root: &Root) -> String {
     std::fs::read_to_string(root.state_file()).expect("the workspace state is on disk")
 }
 
-/// Whether the workspace document on disk records a review as open.
-///
-/// The document is read through the same store the window reads: a file that
-/// cannot be trusted is not a record of a review.
 fn records_a_review(root: &Root) -> bool {
     proofread_workspace_store::WorkspaceStore::at(root.state_file())
         .load()
@@ -2466,7 +2314,6 @@ fn short(oid: &git2::Oid) -> String {
     oid.to_string().chars().take(7).collect()
 }
 
-/// Whether some visible element is named exactly `label`.
 fn sees(window: &gpui_kit::Window, label: &str) -> bool {
     support::find_all_by_name(window, label)
         .iter()
@@ -2489,8 +2336,6 @@ fn sees_part(window: &gpui_kit::Window, part: &str) -> bool {
     })
 }
 
-/// Put a file where the drafts directory belongs, so the next write of paused
-/// words fails as a full or vanished disk does. Returns what was there before.
 fn obstruct_drafts(root: &Root) -> Option<PathBuf> {
     let drafts = root.dir.path().join("state/drafts");
     let aside = root.dir.path().join("drafts-aside");
@@ -2504,7 +2349,6 @@ fn obstruct_drafts(root: &Root) -> Option<PathBuf> {
     kept
 }
 
-/// Put the drafts directory back, as the disk recovering would.
 fn restore_drafts(root: &Root, aside: Option<PathBuf>) {
     let drafts = root.dir.path().join("state/drafts");
     let _ = std::fs::remove_file(&drafts);
@@ -2513,7 +2357,6 @@ fn restore_drafts(root: &Root, aside: Option<PathBuf>) {
     }
 }
 
-/// Everything the drafts directory holds, as one text.
 fn drafts_text(root: &Root) -> String {
     let mut parts = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.dir.path().join("state/drafts")) {
@@ -2527,7 +2370,6 @@ fn drafts_text(root: &Root) -> String {
     parts.concat()
 }
 
-/// The words in the open finding editor.
 fn composer_words(window: &gpui_kit::Window) -> Option<String> {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -2536,8 +2378,6 @@ fn composer_words(window: &gpui_kit::Window) -> Option<String> {
         .and_then(|input| input.value().map(str::to_owned))
 }
 
-/// Whether the keyboard is in the open finding editor, where the reviewer can
-/// change the words they just tried to keep.
 fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -2547,7 +2387,6 @@ fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
         .unwrap_or(false)
 }
 
-/// Type `words` into the open composer without saving them.
 fn write_words(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| window.input(words, cx))
         .expect("type");
@@ -2564,7 +2403,6 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
         .expect("render");
 }
 
-/// Choose `target` and `feature` in the two pickers and wait for the files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2595,7 +2433,6 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     });
 }
 
-/// Open the repository by hand and wait until the branch picker can be used.
 fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
     // The keyboard command: a branch review's own layout keeps the history
     // pane, and its Open button, out of the window.
@@ -2611,7 +2448,6 @@ fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, pat
     settle_until(cx, handle, |window| support::can_compare(window));
 }
 
-/// Select the file whose row is named `row`, as a reviewer clicks it.
 fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     cx.update_window(handle, |_, window, cx| {
         let element = window
@@ -2632,7 +2468,6 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
     });
 }
 
-/// Write a private finding with `key` and save it.
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
         cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
@@ -2653,7 +2488,6 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
         .expect("the editor closes");
 }
 
-/// Show the Findings tab, as a reviewer does: click it.
 fn open_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .expect("open the Findings tab");
@@ -2663,7 +2497,6 @@ fn change_position(window: &gpui_kit::Window) -> String {
     support::change_indicator(window).unwrap_or_default()
 }
 
-/// Start the application on `root`, as the next run does.
 fn restart(cx: &mut TestAppContext, root: &Root) -> (TestAppContext, AnyWindowHandle) {
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, root);
@@ -2701,7 +2534,6 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
     // never closed, and the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
 
-    // Nothing is chosen again: the same comparison, mode, file and change.
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 3 of 3")
@@ -2733,8 +2565,6 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
         .expect("the resumed review");
 }
 
-/// The reviewer's choices of how to read, and the place in the review, after a
-/// restart: in one scroll and in one file at a time, unified and split.
 #[gpui_kit::test]
 fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mut TestAppContext) {
     let reading = reading();
@@ -2760,14 +2590,12 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
     .expect("the third change, in one scroll");
     cx.run_until_parked();
 
-    // One scroll: the place is restored.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
             && change_position(window).starts_with("Change 3 of 3")
     });
 
-    // The reviewer chooses one file at a time and a split diff.
     restarted
         .update_window(handle, |_, window, cx| {
             support::read_single_file(window, cx);
@@ -2777,7 +2605,6 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
         .expect("choose");
     restarted.run_until_parked();
 
-    // One file at a time: the place and both choices are restored.
     let (mut again, handle) = restart(&mut restarted, &root);
     settle_until(&mut again, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
@@ -2793,7 +2620,6 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
         })
         .expect("the choices after a restart");
 
-    // And they are the reviewer's, not the review's: another review has them.
     compare(&mut again, handle, "main", "extra");
     again
         .update_window(handle, |_, window, _| {
@@ -2806,8 +2632,6 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
         .expect("another review");
 }
 
-/// A narrow window draws the diff unified, and neither that nor anything else the
-/// narrow window does writes Unified over the reviewer's choice.
 #[gpui_kit::test]
 fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut TestAppContext) {
     let reading = reading();
@@ -2825,7 +2649,6 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
     })
     .expect("choose split");
     cx.run_until_parked();
-    // The window narrows: the diff is unified, and the choice is as it was.
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     cx.simulate_window_resize(handle, minimum);
     cx.run_until_parked();
@@ -2855,7 +2678,6 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
     })
     .expect("choose Single file in the narrow window");
     cx.run_until_parked();
-    // A restart in a wide window finds Split, and Single file with it.
     let (mut restarted, handle) = restart(cx, &root);
     restarted.simulate_window_resize(
         handle,
@@ -2873,7 +2695,6 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
             );
         })
         .expect("the choices after a restart");
-    // And widening the same window brings the split diff back.
     let (mut again, handle) = restart(&mut restarted, &root);
     again.simulate_window_resize(handle, minimum);
     settle_until(&mut again, handle, |window| {
@@ -2916,7 +2737,6 @@ fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     .expect("one file is marked");
     cx.run_until_parked();
 
-    // No close path at all: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
@@ -2934,8 +2754,6 @@ fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
         .expect("the resumed review keeps its marks");
 }
 
-/// A review of `main` and `topic` with a finding on its first file and the
-/// reader on the second change, left without a close path.
 fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWindowHandle {
     let handle = open_app(cx, root);
     open_reading_repository(cx, handle, reading.path());
@@ -2952,7 +2770,6 @@ fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWin
     handle
 }
 
-/// Wait for the resumed review to be on screen at the second change.
 fn settle_on_second_change(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
@@ -2968,8 +2785,6 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
     let root = Root::new();
     read_topic(cx, &root, &reading);
 
-    // While the application is not running the feature gains a commit, and the
-    // target moves too.
     let moved = reading.commit_on(
         "topic",
         "Rewrite the library",
@@ -2982,8 +2797,6 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
 
     let (mut restarted, handle) = restart(cx, &root);
     settle_on_second_change(&mut restarted, handle);
-    // Resumed at the pinned revisions, the review still tells the reviewer what
-    // moved while it was closed, and changes nothing on screen to say so.
     let expected = format!(
         "The feature branch moved: {} → {} (1 new commit) · The target branch moved: {} → {} (1 new commit)",
         short(&reading.topic_tip),
@@ -3022,8 +2835,6 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
         .expect("the resumed review");
 }
 
-/// Rewrite the saved review of the workspace file with `edit`, as a run of
-/// another build would have left it.
 fn edit_saved_review(root: &Root, edit: impl FnOnce(&mut serde_json::Value)) {
     let path = root.state_file();
     let mut document: serde_json::Value =
@@ -3034,8 +2845,6 @@ fn edit_saved_review(root: &Root, edit: impl FnOnce(&mut serde_json::Value)) {
         .expect("write the state file");
 }
 
-/// A branch review narrowed to what is new since the last read reopens narrowed
-/// after a restart: the scope is part of the review's window state.
 #[gpui_kit::test]
 fn a_scoped_branch_review_reopens_scoped_after_a_restart(cx: &mut TestAppContext) {
     let reading = reading();
@@ -3044,7 +2853,6 @@ fn a_scoped_branch_review_reopens_scoped_after_a_restart(cx: &mut TestAppContext
     open_reading_repository(cx, handle, reading.path());
     compare(cx, handle, "main", "topic");
     cx.run_until_parked();
-    // What *New since your last review* does: Update review, then the scope.
     let later = reading.commit_on("topic", "Add a later file", &[("later.md", "later\n")]);
     support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window| {
@@ -3089,8 +2897,6 @@ fn a_scoped_branch_review_reopens_scoped_after_a_restart(cx: &mut TestAppContext
         .expect("the scoped review");
 }
 
-/// A separate since-review saved by the earlier build, pinned from the old
-/// head's id, still opens: no new ones are made, and old ones are not lost.
 #[gpui_kit::test]
 fn a_since_review_saved_by_the_earlier_build_still_opens(cx: &mut TestAppContext) {
     let reading = reading();
@@ -3144,7 +2950,6 @@ fn a_clean_close_resumes_the_same_place_in_a_smaller_window(cx: &mut TestAppCont
     wait_until_closed(&mut visual, handle);
 
     let (mut restarted, handle) = restart(cx, &root);
-    // A different window size from the one the review was left in.
     restarted.simulate_window_resize(handle, gpui_kit::size(px(820.), px(640.)));
     settle_on_second_change(&mut restarted, handle);
     restarted
@@ -3164,7 +2969,6 @@ fn a_clean_close_resumes_the_same_place_in_a_smaller_window(cx: &mut TestAppCont
         .expect("the resumed review");
 }
 
-/// Every draft file the application kept, with its bytes.
 fn drafts_of(root: &Root) -> Vec<(PathBuf, Vec<u8>)> {
     let mut drafts: Vec<(PathBuf, Vec<u8>)> =
         std::fs::read_dir(root.dir.path().join("state").join("drafts"))
@@ -3182,8 +2986,6 @@ fn drafts_of(root: &Root) -> Vec<(PathBuf, Vec<u8>)> {
     drafts
 }
 
-/// What a reviewer sees of a review that cannot be reopened: the alert, the
-/// words in it, and the saved finding in the draft, which stays reachable.
 fn assert_cannot_reopen(window: &gpui_kit::Window, reason: &str) {
     let alert = label_of(window, "proofread-resume-problem")
         .expect("the review that cannot be reopened is named");
@@ -3239,8 +3041,6 @@ fn a_repository_that_is_gone_is_said_and_the_draft_stays_readable_and_untouched(
         })
         .expect("the notice");
 
-    // The workspace is usable: another repository opens, and the old review is
-    // no longer being brought back.
     restarted
         .update_window(handle, |_, window, cx| {
             open_repository(window, cx, other.path());
@@ -3292,7 +3092,6 @@ fn a_revision_that_no_longer_exists_is_said_and_trying_again_reads_it_once_it_is
         .expect("the notice");
     assert_eq!(drafts_of(&root), draft, "the draft is intact");
 
-    // The revision is back; trying again reads the same review at the same place.
     std::fs::rename(&aside, &object).expect("restore the commit");
     restarted
         .update_window(handle, |_, window, cx| {
@@ -3341,8 +3140,6 @@ fn a_damaged_state_file_starts_empty_and_the_draft_is_still_found_again(cx: &mut
     read_topic(cx, &root, &reading);
     std::fs::write(root.state_file(), b"{ not the state").expect("damage the state");
 
-    // Nothing is resumed, and the reviewer opens the review by hand: the draft
-    // that was saved beside the state is still there.
     let (mut restarted, handle) = restart(cx, &root);
     open_reading_repository(&mut restarted, handle, reading.path());
     compare(&mut restarted, handle, "main", "topic");
@@ -3381,7 +3178,6 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(drafts_of(&root).len(), 3, "one draft file per review");
 
-    // The next run resumes C, and shows only C's finding.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-title").is_some() && sees(window, "Findings · 1")
@@ -3394,7 +3190,6 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
         })
         .expect("review C");
 
-    // Opening B shows B's, and A's is A's again after the next restart.
     open_reading_repository(&mut restarted, handle, first.path());
     compare(&mut restarted, handle, "main", "extra");
     open_draft(&mut restarted, handle);
@@ -3425,7 +3220,6 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
     let reading = reading();
     let root = Root::new();
     let handle = read_topic(cx, &root, &reading);
-    // A second finding is being typed and has not been saved.
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("open the composer on the whole change");
     cx.run_until_parked();
@@ -3477,11 +3271,6 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
         .expect("offered again");
 }
 
-// ---------------------------------------------------------------------------
-// A pull request opened by address is resumed through the provider, at the
-// revisions that were read.
-// ---------------------------------------------------------------------------
-
 use proofread_github_standin::{Discussion, GitHub, PrFile, PullRequest, ReviewComment};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
@@ -3516,8 +3305,6 @@ fn pull_request() -> PullRequest {
     pull_request_at(HEAD_SHA, LIB_AFTER)
 }
 
-/// What people have already said on the fixture pull request: one thread on
-/// its first change.
 fn pull_request_discussion() -> Discussion {
     Discussion {
         review_comments: vec![ReviewComment {
@@ -3540,7 +3327,6 @@ fn pull_request_discussion() -> Discussion {
 }
 
 impl Root {
-    /// Sources with the bundled GitHub provider pointed at `api`.
     fn github_sources(&self, api: &str) -> ExtensionSources {
         self.sources()
             .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
@@ -3558,7 +3344,6 @@ fn open_app_with(
     handle
 }
 
-/// Open the pull request by its address and wait for its files.
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("the first frame");
@@ -3576,7 +3361,6 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Read the pull request to its second change and write a finding.
 fn read_pull_request(cx: &mut TestAppContext, root: &Root, github: &GitHub) -> AnyWindowHandle {
     let handle = open_app_with(cx, root, root.github_sources(&github.url()));
     open_pull_request(cx, handle);
@@ -3649,7 +3433,6 @@ fn a_pull_request_that_moved_while_closed_is_still_read_at_the_pinned_revisions(
     let root = Root::new();
     read_pull_request(cx, &root, &github);
 
-    // The head moves on and its files change while the application is closed.
     github.advance(pull_request_at(MOVED_HEAD_SHA, "fn rewritten() {}\n"));
     github.clear_received();
 
@@ -3680,7 +3463,6 @@ fn a_pull_request_that_moved_while_closed_is_still_read_at_the_pinned_revisions(
     assert!(received.iter().all(|request| request.method == "GET"));
 }
 
-/// Whether some visible element shows `text` somewhere in its label.
 fn visible_text(window: &gpui_kit::Window, text: &str) -> bool {
     sees_part(window, text)
 }
@@ -3695,7 +3477,6 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
     let draft = drafts_of(&root);
     drop(github);
 
-    // Offline: nothing answers at the address the provider is pointed at.
     let offline = format!("http://{}", proofread_github_standin::refused_address());
     let (mut restarted, handle) = restart_pull_request(cx, &root, &offline);
     settle_until(&mut restarted, handle, |window| {
@@ -3726,8 +3507,6 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
         .expect("the notice");
     assert_eq!(drafts_of(&root), draft, "the draft is untouched");
 
-    // The service is back at the same address: trying again reads the pinned
-    // revisions and returns to the same place.
     let address = offline.trim_start_matches("http://").to_owned();
     let back = GitHub::serving_at(&address, [pull_request()]);
     restarted
@@ -3754,7 +3533,6 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     let github = GitHub::serving([pull_request()])
         .require_token(token, proofread_github_standin::Hidden::AsUnauthorized);
     let root = Root::new();
-    // The first run had the account connected, as the reviewer's own does.
     let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("the first frame");
@@ -3785,7 +3563,6 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     write_with_keys(cx, handle, "shift-c", "Check the second edit");
     cx.run_until_parked();
 
-    // The account is rejected later (the token was revoked): resuming says so.
     // The service answers at the same address, since an account is kept for
     // the origin it was connected for and is sent nowhere else.
     let address = github.url().trim_start_matches("http://").to_owned();
@@ -3833,7 +3610,6 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
     write_with_keys(cx, handle, "whole change", "About thirteen");
     cx.run_until_parked();
 
-    // The next run is in the second one, and only its finding is there.
     let (mut restarted, handle) = restart_pull_request(cx, &root, &github.url());
     settle_until(&mut restarted, handle, |window| {
         sees(window, "Findings · 1")
@@ -3889,9 +3665,6 @@ const SEEDED_REPLIES: &str = r#"{
   }
 }"#;
 
-/// A `drafts/` tree written before the draft store moved crates, seeded at the
-/// literal location beside `workspace.json`, is read for its review, and a
-/// later save goes to the same file and leaves its replies sidecar alone.
 #[gpui_kit::test]
 fn a_draft_saved_before_the_store_moved_is_restored_and_updated_in_place(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -3948,7 +3721,6 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
     open_file(cx, handle, "Added: src/extra.rs");
     press(cx, handle, "r");
 
-    // The feature is edited in the library only.
     reading.commit_on(
         "topic",
         "Rewrite the library",
@@ -3984,7 +3756,6 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
     );
     cx.run_until_parked();
 
-    // No close path at all: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
@@ -4008,30 +3779,17 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
         .expect("the restarted review");
 }
 
-// ---------------------------------------------------------------------------
-// Reviews in progress: the title bar's review picker lists every review this
-// device holds work for, and choosing one replaces the window's review at the
-// revisions it was pinned to.
-// ---------------------------------------------------------------------------
-
 const NOW: i64 = 1_800_000_000;
 
-/// Hold the clock the window measures ages from at `seconds`.
 fn set_clock(cx: &mut TestAppContext, seconds: i64) {
     cx.update(|cx| cx.set_global(proofread_clock::Clock::fixed(seconds)));
 }
 
-/// The identity of the review picker's row for `main..feature`, as the picker
-/// itself names it. A review's row names the repository it was read in as well
-/// as its branches, so a test reads the identity off the screen.
 fn in_progress_row(window: &gpui_kit::Window, feature: &str) -> String {
     support::review_row(window, &format!("{feature} into main · "))
         .unwrap_or_else(|| panic!("the review picker lists {feature} into main"))
 }
 
-/// The identity of the review picker's row that says `words` of itself, when
-/// the picker lists it once: the rows of the same branch names read in two
-/// repositories are told apart by what each holds.
 fn row_saying(window: &gpui_kit::Window, words: &str) -> String {
     let mut found = support::review_rows(window)
         .into_iter()
@@ -4044,7 +3802,6 @@ fn row_saying(window: &gpui_kit::Window, words: &str) -> String {
     row
 }
 
-/// Open the title bar's review picker, where the reviews in progress are listed.
 fn open_review_picker(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
@@ -4053,8 +3810,6 @@ fn open_review_picker(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .expect("open the review picker");
 }
 
-/// Review `main..feature` in a window that is already on the repository, and
-/// mark its first file reviewed, at `seconds` on the held clock.
 fn review_and_mark(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str, seconds: i64) {
     set_clock(cx, seconds);
     compare(cx, handle, "main", feature);
@@ -4095,10 +3850,6 @@ fn the_review_picker_lists_the_reviews_in_progress_with_where_each_stands_most_r
     .expect("the reviews in progress");
 }
 
-/// The review picker chooses between identical branch names in two
-/// repositories by the whole review: the source half of its identity decides
-/// which review a row opens, so the `main..topic` of one repository never stands
-/// in for the `main..topic` of another, however the list is ordered.
 #[gpui_kit::test]
 fn the_review_picker_chooses_between_the_same_branch_names_in_two_repositories(
     cx: &mut TestAppContext,
@@ -4132,9 +3883,6 @@ fn the_review_picker_chooses_between_the_same_branch_names_in_two_repositories(
     set_clock(cx, NOW);
     cx.run_until_parked();
 
-    // Two rows, named the same way but for what each holds, and each its own
-    // row: the one with two findings is listed first, being the one touched
-    // last.
     open_review_picker(cx, handle);
     let (two, one, top) = cx
         .update_window(handle, |_, window, _| {
@@ -4151,8 +3899,6 @@ fn the_review_picker_chooses_between_the_same_branch_names_in_two_repositories(
         .expect("the review picker");
     assert_eq!(two, top, "the review touched last is listed first");
 
-    // Choosing the second repository's row opens its review, and not the same
-    // branch names of the first.
     cx.update_window(handle, |_, window, cx| window.click(two.clone(), cx))
         .expect("choose the review of the second repository");
     cx.run_until_parked();
@@ -4175,9 +3921,6 @@ fn the_review_picker_chooses_between_the_same_branch_names_in_two_repositories(
     })
     .expect("the second repository's review");
 
-    // Choosing the other row puts that review first in the list, and the rows
-    // keep their identities: the one with two findings is the same row, and
-    // still opens the second repository's review.
     set_clock(cx, NOW + 60);
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| window.click(one.clone(), cx))
@@ -4225,14 +3968,12 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    // The feature moves on after the review was read.
     let moved = reading.commit_on(
         "topic",
         "Rewrite the library",
         &[("src/lib.rs", "fn rewritten() {}\n")],
     );
 
-    // Another review, with things open and said in it that belong to it alone.
     review_and_mark(cx, handle, "extra", NOW - 600);
     cx.update_window(handle, |_, window, _| {
         assert!(list_has(window, "Modified: notes.md, reviewed"));
@@ -4283,7 +4024,6 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
         );
     })
     .expect("the first review replaced the second");
-    // It was read at the pinned revisions, and still says the feature moved.
     let expected = format!(
         "The feature branch moved: {} → {} (1 new commit)",
         short(&reading.topic_tip),
@@ -4294,7 +4034,6 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     });
 }
 
-/// Whether the changed-file list has a visible row named exactly `label`.
 fn list_has(window: &gpui_kit::Window, label: &str) -> bool {
     // With another tab showing the list has no rows at all, and a `!list_has`
     // would pass on nothing.
@@ -4332,7 +4071,6 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     });
     cx.run_until_parked();
 
-    // No close path: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
@@ -4340,7 +4078,6 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
-    // The review picker still lists both, the one on screen marked.
     restarted
         .update_window(handle, |_, window, cx| {
             window.click("proofread-review-switch", cx);
@@ -4388,8 +4125,6 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
         })
         .expect("the review view");
 
-    // Back on the repository: the sidebar is shown again and the title bar
-    // still names the review.
     support::run_command_via(cx, handle, "back to the repository");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_none()
@@ -4409,7 +4144,6 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
     })
     .expect("the repository view");
 
-    // Choosing it returns to that review, read at the revisions it was pinned to.
     cx.update_window(handle, |_, window, cx| window.click(TITLE_BAR_REVIEW, cx))
         .expect("choose the review in the title bar");
     settle_until(cx, handle, |window| {
@@ -4520,8 +4254,6 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
             && label_of(window, "proofread-commit-subject").is_some()
     });
 
-    // A commit that is not on the reviewed branch, or is on one with no review
-    // in progress, offers nothing.
     for subject in ["Open the workspace", "Propose something else"] {
         select_commit(cx, handle, subject);
         cx.update_window(handle, |_, window, _| {
@@ -4533,9 +4265,6 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
         .expect("no continuation");
     }
 
-    // The branch's own commit leads back into its review: on its tip the
-    // Review menu's default is that review, so the header has no second
-    // button for it; the palette's command and Enter, Enter still do.
     select_commit(cx, handle, "Propose changes");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-continue-review").is_none()
@@ -4556,9 +4285,6 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
     .expect("the review continues");
 }
 
-/// When the branch has moved on since the review, the Review menu's default is
-/// *New since your last review*, not the review itself: the header keeps its
-/// button back to that review.
 #[gpui_kit::test]
 fn a_commit_whose_menu_leads_with_new_since_still_offers_to_continue_the_review(
     cx: &mut TestAppContext,
@@ -4574,8 +4300,6 @@ fn a_commit_whose_menu_leads_with_new_since_still_offers_to_continue_the_review(
             .try_find("proofread-sidebar-ref/refs/heads/main")
             .is_some()
     });
-    // The branch gains a commit, as an agent pushing again does, and the
-    // window is opened anew on it.
     reading.topic_tip = reading.commit_on("topic", "Propose more", &[("more.md", "more\n")]);
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
@@ -4592,7 +4316,6 @@ fn a_commit_whose_menu_leads_with_new_since_still_offers_to_continue_the_review(
     });
 }
 
-/// Select the commit whose row names `subject`, as a reviewer clicks it.
 fn select_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, subject: &str) {
     cx.update_window(handle, |_, window, cx| {
         let row = window
@@ -4674,9 +4397,6 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     })
     .expect("the failure is listed");
 
-    // The review cannot be shown, so it has no comparison of its own: asking
-    // for a finding while it is unavailable opens no editor against whatever
-    // comparison the source offers, and nothing reaches the review's draft.
     press(cx, handle, "escape");
     let kept = drafts_text(&root);
     cx.update_window(handle, |_, window, cx| {
@@ -4701,7 +4421,6 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
         "nothing was written against the comparison the review does not own"
     );
 
-    // The revision is back: choosing it again from the picker opens the review.
     std::fs::rename(&aside, &object).expect("restore the commit");
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -4725,8 +4444,6 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     .expect("the review is back");
 }
 
-/// A review picker row and a commit row are navigations: words that cannot be
-/// kept stop both, and neither destination is recorded until they can.
 #[gpui_kit::test]
 fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut TestAppContext) {
     let reading = reading();
@@ -4749,7 +4466,6 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     let aside = obstruct_drafts(&root);
     let before = saved_state(&root);
 
-    // The other saved review cannot be opened: the words would be lost.
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         support::click_review_row(window, cx, "extra into main · ")
@@ -4781,7 +4497,6 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
         "an aborted navigation recorded no destination"
     );
 
-    // Nor does a commit of the feature, which would leave the review behind.
     let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
@@ -4811,8 +4526,6 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
         "the refused commit did not become the recorded destination"
     );
 
-    // The disk recovers: the same commit, without typing again, carries the
-    // words to the draft and leaves.
     restore_drafts(&root, aside);
     cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
         .expect("choose the commit again");
@@ -4833,9 +4546,6 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     })
     .expect("no stale editor on the commit");
 
-    // The review that was left does not outlive it: choosing the other saved
-    // review opens it as any saved row does, with nothing of the last visit
-    // (an editor holding its words) to refuse the switch.
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         support::click_review_row(window, cx, "extra into main · ")
@@ -4849,8 +4559,6 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     });
 }
 
-/// Comparing another two branches is a visit too: words that cannot be kept
-/// stop it, and the comparison that opens next has none of them.
 #[gpui_kit::test]
 fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut TestAppContext) {
     let reading = reading();
@@ -4863,8 +4571,6 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
     let aside = obstruct_drafts(&root);
     let before = saved_state(&root);
 
-    // Another comparison cannot be started: its pins and its draft would take
-    // the place of the review the words belong to.
     start_comparison(cx, handle, "main", "extra");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -4889,8 +4595,6 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
         "an aborted comparison recorded no destination"
     );
 
-    // The disk recovers: the same comparison, without typing again, carries the
-    // words to the review they belong to and opens its own draft empty.
     restore_drafts(&root, aside);
     start_comparison(cx, handle, "main", "extra");
     settle_until(cx, handle, |window| {
@@ -4915,8 +4619,6 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
     );
 }
 
-/// A source command is a visit too: words that cannot be kept stop it, and the
-/// sample opens with none of the last review's editor or draft.
 #[gpui_kit::test]
 fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
     let reading = reading();
@@ -4929,8 +4631,6 @@ fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
     let aside = obstruct_drafts(&root);
     let before = saved_state(&root);
 
-    // The sample is another source: its own draft would take the place of the
-    // review the words belong to.
     support::run_command_via(cx, handle, "Open sample review");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -4954,8 +4654,6 @@ fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
         "an aborted source change recorded no destination"
     );
 
-    // The disk recovers: the same command, without typing again, carries the
-    // words to the review they belong to and opens the sample empty.
     restore_drafts(&root, aside);
     support::run_command_via(cx, handle, "Open sample review");
     settle_until(cx, handle, |window| {
@@ -4978,8 +4676,6 @@ fn a_dirty_editor_stops_the_sample_source_and_retries(cx: &mut TestAppContext) {
     .expect("no stale editor in the sample");
 }
 
-/// Another two branches are another review: the comparison that opens keeps
-/// nothing of the last visit's own state, including the view its last list had.
 #[gpui_kit::test]
 fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppContext) {
     let reading = reading();
@@ -4987,7 +4683,6 @@ fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppCont
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    // The Commits view belongs to the review on screen, not to the window.
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
     })
@@ -5020,9 +4715,6 @@ fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppCont
     .expect("the new comparison has its own views");
 }
 
-/// A review left behind is not the workspace's review, even when the sidebar
-/// was already the reviewer's: Ctrl+B is a choice inside the review, not a
-/// departure, so it must not be what makes the state file keep it.
 #[gpui_kit::test]
 fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut TestAppContext) {
     let reading = reading();
@@ -5034,11 +4726,8 @@ fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut
         records_a_review(&root),
         "the review being read is what the workspace records"
     );
-    // The sidebar is shown again while the review stays on screen.
     press(cx, handle, "ctrl-b");
 
-    // Another source is another visit: the sample opens, and the review is no
-    // longer what the workspace records.
     support::run_command_via(cx, handle, "Open sample review");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-sample-notice").is_some()
@@ -5050,8 +4739,6 @@ fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut
     );
 }
 
-/// Nor does leaving for one of the review's own commits: the history is the
-/// workspace's, and the review is not what an restart reopens.
 #[gpui_kit::test]
 fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     cx: &mut TestAppContext,
@@ -5081,9 +4768,6 @@ fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     );
 }
 
-/// A save from a picker that cannot happen returns the reviewer to the editor
-/// itself: the picker that asked for the destination must not stay over the
-/// words, holding the keyboard away from them.
 #[gpui_kit::test]
 fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut TestAppContext) {
     let reading = reading();
@@ -5096,9 +4780,6 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
     let aside = obstruct_drafts(&root);
     let before = saved_state(&root);
 
-    // A pull request asked for by its address is a navigation: the address is
-    // not sent when the words cannot be kept, and the editor is put back in
-    // front of the reviewer.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-p", cx);
         window.render_frame(cx);
@@ -5129,7 +4810,6 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
     .expect("the editor and its reason");
     assert_eq!(saved_state(&root), before, "nothing was recorded on disk");
 
-    // The same for a repository named in the repository picker.
     let path = reading.path().to_string_lossy().into_owned();
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-o", cx);
@@ -5155,8 +4835,6 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
     .expect("the editor after the repository was refused");
     assert_eq!(saved_state(&root), before, "nothing was recorded on disk");
 
-    // The disk recovers: the same repository, without typing again, carries the
-    // words to the review they were typed in and opens it.
     restore_drafts(&root, aside);
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-o", cx);
@@ -5177,9 +4855,6 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
     );
 }
 
-/// Compare branches is a command without a button: both choices are typed and
-/// confirmed, and the comparison it opens takes the keyboard so the review can
-/// be read the way any other is.
 #[gpui_kit::test]
 fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) {
     let reading = reading();
@@ -5187,8 +4862,6 @@ fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) 
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    // The words are in an editor when the command is pressed: they reach the
-    // review they belong to, and the keyboard does not stay where they were.
     press(cx, handle, "c");
     write_words(cx, handle, "Half a thought");
     cx.update_window(handle, |_, window, cx| {
@@ -5227,8 +4900,6 @@ fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) 
         "the words are with the review they were typed in: {}",
         drafts_text(&root)
     );
-    // The comparison that opened has the keyboard: the first file is marked
-    // the way it is marked from any other review.
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -5281,7 +4952,6 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
     open_reading_repository(cx, handle, reading.path());
 
-    // A branch review with a mark, then a pull request with a finding and a mark.
     set_clock(cx, NOW - 3_600);
     compare(cx, handle, "main", "topic");
     press(cx, handle, "r");
@@ -5291,8 +4961,6 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     press(cx, handle, "r");
     set_clock(cx, NOW);
 
-    // Leave the pull request for the branch review, and GitHub goes away.
-    // Choosing the pull request then says why it is not shown.
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         support::click_review_row(window, cx, "topic into main · ");
@@ -5328,7 +4996,6 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     })
     .expect("the failure is listed");
 
-    // GitHub is back at the same address: choosing it again opens the review.
     let back = GitHub::serving_at(&address, [pull_request()]);
     cx.update_window(handle, |_, window, cx| window.click(row.clone(), cx))
         .expect("try again");
@@ -5351,7 +5018,6 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     );
 }
 
-/// The review picker's row of the pull request, with the picker left open.
 fn pull_request_row_id(cx: &mut TestAppContext, handle: AnyWindowHandle) -> String {
     open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -5422,7 +5088,6 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     .expect("back in the pull request");
 }
 
-/// Whether the list column's tab with this name is the open one.
 fn open_tab(window: &gpui_kit::Window, name: &str) -> bool {
     window.find_all_by_role(Role::Tab).iter().any(|tab| {
         tab.label().is_some_and(|label| label.starts_with(name)) && tab.selected() == Some(true)
@@ -5446,7 +5111,6 @@ fn the_open_tab_of_the_list_column_is_restored_after_a_restart(cx: &mut TestAppC
     })
     .expect("the Findings tab");
 
-    // No close path: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
@@ -5472,7 +5136,6 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     })
     .expect("the second review's tab");
 
-    // Back to the first: its own tab, not the one that was just open.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
@@ -5517,7 +5180,6 @@ fn the_plugin_runs_view_is_restored_as_the_open_tab_after_a_restart(cx: &mut Tes
     })
     .expect("the view");
 
-    // No close path: the next run starts from what reached the disk.
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
@@ -5538,7 +5200,6 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
     review_and_mark(cx, handle, "topic", NOW - 3_600);
     review_and_mark(cx, handle, "extra", NOW - 600);
 
-    // The reviewer turns coverage Off in the preferences and starts again.
     std::fs::write(
         root.dir.path().join("state/preferences.json"),
         "{\"version\": 1, \"coverage\": \"off\"}",
@@ -5561,7 +5222,6 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
         })
         .expect("the title bar");
 
-    // The reviews in progress, in the review picker, say no count either.
     open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
@@ -5579,11 +5239,6 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
         .expect("the review picker");
 }
 
-// ---------------------------------------------------------------------------
-// Reviews in progress include the reviews that have a draft or coverage in the
-// store and no record: what an earlier build left behind.
-// ---------------------------------------------------------------------------
-
 /// Leave the state as the build before review records left it: the draft and
 /// the coverage stay, and no record and no workspace file says what was open.
 fn forget_the_records(root: &Root) {
@@ -5592,7 +5247,6 @@ fn forget_the_records(root: &Root) {
     let _ = std::fs::remove_file(state.join("workspace.json"));
 }
 
-/// What the review picker says of `main..feature`, with the picker closed again.
 fn listed_row(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str) -> String {
     open_review_picker(cx, handle);
     cx.run_until_parked();
@@ -5717,8 +5371,6 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
                 .is_some()
     });
 
-    // Before any review exists, the chevron still lists the branches to review,
-    // each with how far it is ahead of main, and the ways to start a review.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
@@ -5752,8 +5404,6 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
                 .is_some_and(|label| label.starts_with("Target main"))
     });
 
-    // Once opened it is a review that was started, said in one word, and no
-    // longer one of the other branches.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-switch", cx);
         window.render_frame(cx);
@@ -5777,16 +5427,8 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
     .expect("the review picker again");
 }
 
-/// A branch chosen under **Other branches** while a pull request is the review
-/// on screen opens that branch's review.
-///
-/// The review picker is the one way to switch reviews, and it lists the
-/// repository's other branches wherever the reviewer is: choosing one from a
-/// pull request's review must show the branch comparison the row promises, not
-/// close the picker on the pull request that was already there.
 #[gpui_kit::test]
 fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut TestAppContext) {
-    /// The words in the open composer, which is where a failure leaves them.
     fn composer_text(window: &gpui_kit::Window) -> Option<String> {
         window
             .find_all_by_role(Role::MultilineTextInput)
@@ -5794,7 +5436,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             .find(|input| input.label() == Some("Finding text"))
             .and_then(|input| input.value().map(str::to_owned))
     }
-    /// The list column's tabs that count threads.
     fn thread_tabs(window: &gpui_kit::Window) -> Vec<String> {
         window
             .find_all_by_role(Role::Tab)
@@ -5819,9 +5460,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
         window.try_find("proofread-thread/github/1001").is_some()
     });
 
-    // What belongs to the pull request: its thread, a reviewed file, a saved
-    // finding and the place the reviewer was reading. Its row names the thread
-    // it carries, so the row is read off the screen.
     let row = cx
         .update_window(handle, |_, window, _| {
             window
@@ -5863,9 +5501,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     .expect("what the pull request holds");
     assert_eq!(drafts_of(&root).len(), 1, "one draft for the pull request");
 
-    // New words are being typed when the disk refuses them: choosing the
-    // branch must leave the pull request, its editor, its error and its focus
-    // exactly as they are.
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("open the composer on the whole change");
     cx.run_until_parked();
@@ -5937,8 +5572,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     })
     .expect("the failed leave");
 
-    // The disk is back. The same choice, without typing again, keeps the words
-    // with the pull request's draft and opens the branch.
     std::fs::remove_dir(&draft).unwrap();
     std::fs::rename(&backup, &draft).unwrap();
     open_review_picker(cx, handle);
@@ -5968,8 +5601,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
         "with the finding it joined: {kept}"
     );
 
-    // The branch is read with none of the pull request's own state: no mark, no
-    // thread, no finding and nothing of its place.
     cx.update_window(handle, |_, window, _| {
         assert!(
             label_of(window, "proofread-branch-target")
@@ -6001,8 +5632,6 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     })
     .expect("the branch review");
 
-    // The pull request is left, not lost: the review picker still lists it and
-    // returning shows exactly what belonged to it.
     let row = pull_request_row_id(cx, handle);
     cx.update_window(handle, |_, window, cx| window.click(row, cx))
         .expect("return to the pull request");
