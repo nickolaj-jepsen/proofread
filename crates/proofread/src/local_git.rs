@@ -52,6 +52,10 @@ use proofread_ui_reader::presentation::ComparisonPresentation;
 use crate::host::{RepositoryHost, RepositoryLocation};
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
 
+pub(crate) mod uncommitted;
+
+use uncommitted::{HistoryRow, Uncommitted, UncommittedRequest};
+
 /// The session's decisions over the Git adapter's own identity and summary.
 type Session = RepositorySession<RepositoryId, RepositorySummary>;
 type CheckoutKey = proofread_repository_session::CheckoutKey<RepositoryId>;
@@ -92,8 +96,9 @@ pub(crate) enum LocalRepositoryState {
         summary: Box<RepositorySummary>,
         /// The bounded history read so far, newest first.
         history: Vec<HistoryEntry>,
-        /// The graph rows read so far, one per history entry, in the same order.
-        graph: Vec<GraphRow>,
+        /// The graph's rows read so far: one per history entry, in the same
+        /// order, and above some of them what a checkout has not committed.
+        graph: Vec<HistoryRow>,
         /// The lanes the graph is currently drawing, carried to the next page
         /// so a page boundary is invisible in the topology.
         lanes: GraphLanes,
@@ -230,6 +235,22 @@ pub(crate) enum LocalGitEvent {
         /// Why it could not be prepared.
         message: String,
     },
+    /// What the checkouts have not committed changed, or was read for the first
+    /// time.
+    UncommittedCounted,
+    /// A comparison of uncommitted changes is prepared, or could not be.
+    UncommittedPrepared {
+        /// The request this result answers.
+        request: UncommittedRequest,
+        /// The comparison and its presentation, or why there is none.
+        prepared: Result<
+            (
+                Box<proofread_git::UncommittedReview>,
+                Box<ComparisonPresentation>,
+            ),
+            String,
+        >,
+    },
     /// A checkout was requested, finished, or gained a status line.
     ///
     /// The workspace redraws; nothing it displays is re-read on this event, so
@@ -323,6 +344,8 @@ pub(crate) struct LocalGit {
     /// The lookup of where a branch review's names point now.
     tips_task: Option<Task<()>>,
     catalog_task: Option<Task<()>>,
+    /// What the repository's checkouts have not committed.
+    uncommitted: Uncommitted,
     /// Where the open repository's reads run: this machine, or another host.
     host: RepositoryHost,
     /// The location last asked to open, kept while it opens or after it
@@ -388,6 +411,7 @@ impl LocalGit {
             branch_task: None,
             tips_task: None,
             catalog_task: None,
+            uncommitted: Uncommitted::default(),
             setting_up: false,
             host: RepositoryHost::Local,
             location: None,
@@ -1204,6 +1228,7 @@ impl LocalGit {
         if let Some(Ok(page)) = &page {
             self.forget_missing_hidden_refs(page.ref_tips());
         }
+        let standing = self.standing();
         let (history, graph, lanes, ref_tips, has_more, total, problem) = match page {
             Some(Ok(page)) => {
                 let mut history = Vec::new();
@@ -1214,10 +1239,13 @@ impl LocalGit {
                     self.target.as_deref(),
                     self.hidden_in(summary.id().as_str()),
                 );
-                for entry in page.entries() {
-                    graph.push(push_entry(&mut lanes, entry));
-                    history.push(entry.clone());
-                }
+                uncommitted::append(
+                    &mut history,
+                    &mut graph,
+                    &mut lanes,
+                    page.entries(),
+                    &standing,
+                );
                 (
                     history,
                     graph,
@@ -1300,6 +1328,7 @@ impl LocalGit {
         self.session.begin_request();
         self.preparing = None;
         self.commit_task = None;
+        self.uncommitted.cancel();
         self.preparing_branch = None;
         self.branch_task = None;
         self.history_task = None;
@@ -1393,12 +1422,14 @@ impl LocalGit {
     pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
         self.preparing = None;
         self.commit_task = None;
+        self.uncommitted.cancel();
         self.preparing_branch = None;
         self.branch_task = None;
         cx.notify();
     }
 
-    /// Abandon the commit comparison being prepared, if one is.
+    /// Abandon the comparison of a commit, or of uncommitted changes, being
+    /// prepared, if one is.
     ///
     /// A reviewer who moves to a branch comparison no longer wants the commit
     /// they left; its late answer would be dropped by the workspace anyway, and
@@ -1406,6 +1437,7 @@ impl LocalGit {
     pub(crate) fn cancel_commit(&mut self) {
         self.preparing = None;
         self.commit_task = None;
+        self.uncommitted.cancel();
     }
 
     /// Abandon the branch comparison being prepared, if one is.
@@ -1758,6 +1790,7 @@ impl LocalGit {
             Ok(catalog) => {
                 self.catalog_problem = catalog.problem().map(str::to_owned);
                 self.catalog = Some(catalog);
+                self.count_uncommitted(cx);
             }
             Err(problem) => {
                 self.catalog = None;
@@ -1842,6 +1875,7 @@ impl LocalGit {
             self.forget_missing_hidden_refs(page.ref_tips());
         }
         self.page_in_flight = false;
+        let standing = self.standing();
         let LocalRepositoryState::Open {
             summary,
             history,
@@ -1868,10 +1902,7 @@ impl LocalGit {
                 // The lane model is carried across pages: each commit's row is
                 // decided by the rows above it, so the edge that enters this
                 // page was already decided when the previous page was read.
-                for entry in page.entries() {
-                    graph.push(push_entry(lanes, entry));
-                    history.push(entry.clone());
-                }
+                uncommitted::append(history, graph, lanes, page.entries(), &standing);
                 *ref_tips = page.ref_tips().to_vec();
                 *has_more = page.has_more();
                 *total = page.total();
@@ -1902,6 +1933,7 @@ impl LocalGit {
             return;
         }
         self.page_in_flight = false;
+        let standing = self.standing();
         match page {
             Ok(page) => {
                 let LocalRepositoryState::Open {
@@ -1921,10 +1953,7 @@ impl LocalGit {
                 graph.clear();
                 *lanes = proofread_ui_repositories::graph::GraphLanes::new();
                 ref_tips.clear();
-                for entry in page.entries() {
-                    graph.push(push_entry(lanes, entry));
-                    history.push(entry.clone());
-                }
+                uncommitted::append(history, graph, lanes, page.entries(), &standing);
                 *ref_tips = page.ref_tips().to_vec();
                 *has_more = page.has_more();
                 *total = page.total();
@@ -1976,6 +2005,7 @@ impl LocalGit {
                 "That commit is not part of the history read from this repository.".to_owned(),
             );
         };
+        self.uncommitted.cancel();
         let generation = self.session.generation();
         let read = self.next_read(generation, visit);
         let requested = PreparingCommit {
@@ -2069,14 +2099,6 @@ impl LocalGit {
         }
     }
 
-    /// The graph rows read so far, one per history entry, in the same order.
-    pub(crate) fn graph_rows(&self) -> &[GraphRow] {
-        match &self.state {
-            LocalRepositoryState::Open { graph, .. } => graph,
-            _ => &[],
-        }
-    }
-
     /// Every reference the repository holds, as of the last page read.
     ///
     /// The full name is the reference's identity; the short name is what a row
@@ -2097,9 +2119,11 @@ impl LocalGit {
     }
 
     /// How many rows the history list holds: every commit the history has,
-    /// whether or not it has been read yet.
+    /// whether or not it has been read yet, and the uncommitted changes that
+    /// stand among those read.
     pub(crate) fn history_rows(&self) -> usize {
-        match &self.state {
+        let standing = self.graph_rows().len() - self.history_entries().len();
+        let commits = match &self.state {
             // A failed read ends the history at what was read.
             LocalRepositoryState::Open {
                 history,
@@ -2109,7 +2133,8 @@ impl LocalGit {
             } => (*total).max(history.len()),
             LocalRepositoryState::Open { history, .. } => history.len(),
             _ => 0,
-        }
+        };
+        commits + standing
     }
 
     /// Whether a further page exists and none is being read, so asking for
@@ -2166,7 +2191,12 @@ fn read_page(
 /// The next row of the graph for `entry`: a line that starts at it is coloured
 /// by the branches it carries, so a branch keeps its colour across reads.
 fn push_entry(lanes: &mut GraphLanes, entry: &HistoryEntry) -> GraphRow {
-    let branches: Vec<&str> = entry
+    lanes.push_refs(entry.oid(), entry.parents(), &branches_of(entry))
+}
+
+/// The full names of the branches whose tip `entry` is.
+fn branches_of(entry: &HistoryEntry) -> Vec<&str> {
+    entry
         .refs()
         .iter()
         .filter(|reference| {
@@ -2176,8 +2206,7 @@ fn push_entry(lanes: &mut GraphLanes, entry: &HistoryEntry) -> GraphRow {
             )
         })
         .map(|reference| reference.name())
-        .collect();
-    lanes.push_refs(entry.oid(), entry.parents(), &branches)
+        .collect()
 }
 
 /// The lane model for a history's first page: the default history holds its

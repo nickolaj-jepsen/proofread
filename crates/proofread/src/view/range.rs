@@ -337,7 +337,11 @@ impl Proofread {
         if self.active != Some(ActiveSource::Local) || self.follow.is_some() {
             return;
         }
-        self.range_anchor = anchor.filter(|anchor| self.selected.as_ref() != Some(anchor));
+        // A range is of commits: uncommitted changes start none.
+        self.range_anchor = anchor.filter(|anchor| {
+            self.selected.as_ref() != Some(anchor)
+                && self.local.read(cx).dirty_checkout(anchor).is_none()
+        });
         if let Some(choice) = self.range_choice(cx) {
             self.prepare_review_menu(&choice.newest, cx);
         }

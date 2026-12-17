@@ -57,6 +57,11 @@ impl Proofread {
     /// The workspace's slow clock: called every [`LOCAL_CHECK_INTERVAL`].
     pub(super) fn on_revision_tick(&mut self, cx: &mut Context<Self>) {
         self.revision_ticks = self.revision_ticks.wrapping_add(1);
+        // The repository view is where uncommitted changes are shown.
+        if self.reading_a_commit() {
+            self.local
+                .update(cx, |local, cx| local.tick_uncommitted(cx));
+        }
         if self.review.branch.is_some() || self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY) {
             self.check_for_revisions(false, cx);
         }
@@ -239,6 +244,10 @@ impl Proofread {
 
     /// The Update review command.
     pub(super) fn update_review(&mut self, cx: &mut Context<Self>) {
+        if self.shown_uncommitted().is_some() {
+            self.update_uncommitted(cx);
+            return;
+        }
         let Some(behind) = self.review.revisions.behind().cloned() else {
             self.review.revisions.refused =
                 Some("This review is up to date: there is nothing to update to.".to_owned());

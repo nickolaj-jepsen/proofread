@@ -577,6 +577,7 @@ fn merge_fixture() -> (Fixture, Merged) {
         &[main_side, side_side, docs_side],
         Some("HEAD"),
     );
+    support::match_files_to_head(&fixture.repository);
     (
         fixture,
         Merged {
@@ -627,6 +628,7 @@ fn wide_merge_fixture() -> (Fixture, WideMerge) {
         ("notes.txt", "resolved by the merge\n"),
     ]);
     let merge = fixture.commit_tree("Merge every side", merge_tree, &parents, Some("HEAD"));
+    support::match_files_to_head(&fixture.repository);
     (fixture, WideMerge { merge, parents })
 }
 
@@ -2673,6 +2675,7 @@ fn graph_fixture() -> GraphFixture {
         "Merge the lane",
         1_709_543_760,
     );
+    support::match_files_to_head(&fixture.repository);
     GraphFixture {
         fixture,
         root,

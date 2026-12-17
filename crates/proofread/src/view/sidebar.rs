@@ -218,6 +218,8 @@ pub(super) enum RowAction {
     Branch(RefTip),
     /// One of the repository's existing checkouts.
     Worktree { path: PathBuf, name: String },
+    /// What one of those checkouts has not committed.
+    Uncommitted(proofread_review::ComparisonId),
     /// Open or close a remote's list of branches, or a folder's.
     Group(Group),
 }
@@ -646,7 +648,11 @@ impl Proofread {
                 None,
             ));
         }
+        let checkouts = local.checkouts();
         for entry in catalog.worktrees() {
+            let uncommitted = checkouts
+                .iter()
+                .find(|checkout| checkout.path() == entry.path());
             let current = entry.path() == summary.path();
             let detail = if let Some(problem) = entry.problem() {
                 problem.to_owned()
@@ -673,6 +679,28 @@ impl Proofread {
                     path: entry.path().to_path_buf(),
                     name: entry.name().to_owned(),
                 },
+            }));
+            let Some(checkout) = uncommitted else {
+                continue;
+            };
+            let said = match checkout.changes() {
+                Ok(changes) if changes.is_empty() => continue,
+                Ok(changes) => local_git::uncommitted::counts(changes),
+                Err(problem) => format!("could not be read: {problem}"),
+            };
+            entries.push(Entry::Row(Row {
+                id: format!("proofread-sidebar-uncommitted/{}", entry.name()),
+                label: "Uncommitted changes".to_owned(),
+                detail: None,
+                selected: self.selected.as_ref() == Some(checkout.id()),
+                indent: true,
+                parent: None,
+                expanded: None,
+                second_line: Some(said),
+                new: None,
+                heading: false,
+                eye: None,
+                action: RowAction::Uncommitted(checkout.id().clone()),
             }));
         }
         for entry in &mut entries {
@@ -955,10 +983,21 @@ impl Proofread {
         let eye = row.eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
         let theme = cx.theme();
         let selected = row.selected;
+        // Drawn under its worktree, the row need not name it; heard, it does.
+        let name = match &row.action {
+            RowAction::Uncommitted(id) => self
+                .local
+                .read(cx)
+                .checkouts()
+                .iter()
+                .find(|checkout| checkout.id() == id)
+                .map_or_else(|| row.label.clone(), |checkout| checkout.title()),
+            _ => row.label.clone(),
+        };
         let label = match (&row.detail, &row.second_line) {
-            (Some(detail), _) => format!("{} · {detail}", row.label),
-            (None, Some(second)) => format!("{} · {second}", row.label),
-            (None, None) => row.label.clone(),
+            (Some(detail), _) => format!("{name} · {detail}"),
+            (None, Some(second)) => format!("{name} · {second}"),
+            (None, None) => name,
         };
         let label = match &row.new {
             Some(new) => format!("{label} · {new}"),
@@ -1619,6 +1658,14 @@ impl Proofread {
                 } else {
                     // The refs are being read again: reveal when they are back.
                     self.pending_head_reveal = true;
+                }
+            }
+            RowAction::Uncommitted(id) => {
+                // A checkout whose changes could not be read has none to show.
+                if self.local.read(cx).dirty_checkout(id).is_some() {
+                    self.leave_follow_scope();
+                    self.select_comparison(id.clone(), cx);
+                    self.reveal_selected_row(cx);
                 }
             }
             RowAction::Group(group) => {

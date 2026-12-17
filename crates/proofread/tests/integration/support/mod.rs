@@ -714,3 +714,18 @@ pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
         window.render_frame(cx);
     }
 }
+
+/// Make a fixture's index and files what its `HEAD` holds.
+///
+/// A fixture that commits trees directly, or moves `HEAD` itself, leaves the
+/// files of another commit behind, which the window rightly shows as
+/// uncommitted changes.
+pub fn match_files_to_head(repository: &git2::Repository) {
+    let head = repository
+        .head()
+        .and_then(|head| head.peel(git2::ObjectType::Commit))
+        .expect("the fixture's HEAD commit");
+    repository
+        .reset(&head, git2::ResetType::Hard, None)
+        .expect("check the fixture's HEAD out");
+}

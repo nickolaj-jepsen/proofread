@@ -1356,6 +1356,7 @@ fn a_detached_head_is_stated_beside_the_ref_being_inspected(cx: &mut TestAppCont
         .repository
         .set_head_detached(second)
         .expect("detach the fixture HEAD");
+    support::match_files_to_head(&fixture.repository);
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());

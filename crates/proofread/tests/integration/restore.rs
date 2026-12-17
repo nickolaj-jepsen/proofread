@@ -1228,6 +1228,7 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
         .repository
         .set_head("refs/heads/review")
         .expect("the checkout moved outside the application");
+    support::match_files_to_head(&fixture.repository);
 
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
@@ -2185,7 +2186,8 @@ fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppConte
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository");
-    settle_until(cx, handle, |window| row_count(window) == 3);
+    // Three commits, and the unstaged work above them.
+    settle_until(cx, handle, |window| row_count(window) == 4);
     cx.run_until_parked();
     warm_checkout_picker(cx, handle, "review");
 

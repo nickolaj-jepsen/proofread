@@ -34,3 +34,4 @@ mod submission;
 mod workspace_layout;
 
 mod support;
+mod uncommitted;

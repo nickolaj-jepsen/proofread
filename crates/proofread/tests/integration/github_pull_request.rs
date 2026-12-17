@@ -4615,6 +4615,7 @@ fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
             &[],
         )
         .expect("a commit");
+    support::match_files_to_head(&repository);
     if let Some(remote) = remote {
         repository.remote("origin", remote).expect("a remote");
     }

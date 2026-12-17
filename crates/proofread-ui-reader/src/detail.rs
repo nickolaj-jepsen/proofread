@@ -586,6 +586,9 @@ pub struct ReviewDetail {
     /// Whether the files on screen are a commit's: stacked like a review's,
     /// with no list beside them.
     history: bool,
+    /// What the room under the last file says, for a comparison that is neither
+    /// a review nor a commit. It goes with the comparison it was said of.
+    end_words: Option<&'static str>,
     /// The paths whose change differs from before the last update.
     updated_paths: std::collections::BTreeSet<String>,
     /// The files a file filter keeps listed, with the comparison it was
@@ -704,6 +707,7 @@ impl ReviewDetail {
             ends_carried: Default::default(),
             files_listed: false,
             history: false,
+            end_words: None,
             updated_paths: Default::default(),
             listed: None,
             actions: Default::default(),
@@ -1491,6 +1495,13 @@ impl ReviewDetail {
         cx.notify();
     }
 
+    /// Say `words` in the room under the last file of the comparison on screen,
+    /// which is neither a review nor a commit.
+    pub fn end_with(&mut self, words: &'static str, cx: &mut Context<Self>) {
+        self.end_words = Some(words);
+        cx.notify();
+    }
+
     /// Show a comparison already prepared off the UI thread.
     ///
     /// The caller has already checked that this result belongs to the
@@ -1544,6 +1555,7 @@ impl ReviewDetail {
         self.crossed = None;
         self.shown = None;
         self.comparison = None;
+        self.end_words = None;
         self.observed_file = None;
         self.error = None;
         self.scroll.clear(cx);
@@ -3066,11 +3078,11 @@ impl ReviewDetail {
         }
         let composer_handlers = self.composer_handlers(&cx.entity());
         let composer_sentinels = self.scroll.sentinels();
-        let end_words = if self.history {
+        let end_words = self.end_words.unwrap_or(if self.history {
             END_OF_THE_COMMIT
         } else {
             END_OF_THE_REVIEW
-        };
+        });
         let end_sentinels = self.scroll.sentinels();
         let detail = cx.entity();
         let adding = detail.clone();

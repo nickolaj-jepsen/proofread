@@ -745,7 +745,8 @@ fn a_branch_another_worktree_owns_opens_that_checkout_and_mutates_neither(cx: &m
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| row_count(window) == 2);
+    // Two commits, and the local work above them.
+    settle_until(cx, handle, |window| row_count(window) == 3);
 
     choose_checkout(cx, handle, "owner");
     settle_until(cx, handle, |window| {

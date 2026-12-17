@@ -229,6 +229,9 @@ pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     if this.review.branch.is_some() {
         return Some("A branch review has no commit to follow a file through.".to_owned());
     }
+    if this.shown_uncommitted().is_some() {
+        return Some("Uncommitted changes have no commit to follow a file from.".to_owned());
+    }
     this.detail
         .read(cx)
         .selected_file_path()
@@ -269,7 +272,10 @@ fn publications(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "The publication history belongs to a pull request.".to_owned())
 }
 
-fn update_review(this: &Proofread, _: &App) -> Option<String> {
+fn update_review(this: &Proofread, cx: &App) -> Option<String> {
+    if this.shown_uncommitted().is_some() {
+        return this.uncommitted_update_unavailable(cx);
+    }
     match this.review.revisions.behind() {
         None => Some("This review is up to date.".to_owned()),
         Some(behind) if !behind.is_updatable() => Some(

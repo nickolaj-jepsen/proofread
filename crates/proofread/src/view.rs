@@ -56,6 +56,7 @@ use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::host::RepositoryLocation;
 use crate::identity;
+use crate::local_git::uncommitted::HistoryRow;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource};
 use crate::state::StateStore;
@@ -104,6 +105,7 @@ mod revisions;
 mod runs;
 mod sidebar;
 mod switcher;
+mod uncommitted;
 mod visits;
 mod waiting;
 use crate::{
@@ -549,6 +551,8 @@ pub struct Proofread {
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
+    /// The uncommitted changes last selected, shown while they still are.
+    uncommitted: Option<uncommitted::UncommittedView>,
     /// The file whose history is in scope, with the answer read so far.
     ///
     /// `None` is the ordinary history: the repository's own commits. `Some`
@@ -830,6 +834,8 @@ impl Proofread {
             if window.is_window_active() {
                 this.check_for_revisions(false, cx);
                 this.refresh_waiting(cx);
+                this.local
+                    .update(cx, |local, cx| local.count_uncommitted(cx));
             }
         });
         // A confirmed review is written down before its request leaves, so an
@@ -898,6 +904,7 @@ impl Proofread {
             history_notice: None,
             eye_note: None,
             local_description: None,
+            uncommitted: None,
             local_outcome: None,
             remote_sides: remote_sides::RemoteSides::default(),
             observed_repository: None,
@@ -1755,6 +1762,12 @@ impl Proofread {
             LocalGitEvent::TipsChecked { base, head, result } => {
                 self.on_tips_checked(&base, &head, result, cx);
             }
+            // The sidebar, the graph and the header read the counts where they
+            // are drawn.
+            LocalGitEvent::UncommittedCounted => cx.notify(),
+            LocalGitEvent::UncommittedPrepared { request, prepared } => {
+                self.on_uncommitted_prepared(&request, prepared, cx);
+            }
             LocalGitEvent::RepositoryChanged => {
                 if self.local.update(cx, |local, _| local.take_eyes_pruned()) {
                     self.persist_workspace(cx);
@@ -1994,6 +2007,10 @@ impl Proofread {
                     // cannot change what it shows; its read was dropped with the
                     // old context and is simply asked for again.
                     self.start_branch(request, since, cx);
+                } else if self.shown_uncommitted().is_some() {
+                    // A checkout changes the files these were read from, and
+                    // dropped any read of them.
+                    self.read_uncommitted(cx);
                 } else if let Some(selected) = self.selected.clone() {
                     if still_listed
                         && self.range_diff.take().is_some()
@@ -2217,6 +2234,9 @@ impl Proofread {
         // is left. Extending a range keeps its anchor across this call.
         self.range_anchor = None;
         if self.active == Some(ActiveSource::Local) {
+            if self.select_uncommitted(&id, cx) {
+                return;
+            }
             // Choosing the comparison already on screen is not a navigation
             // step: it must not restart the read, drop the reviewer's file and
             // change, or discard plugin work that still describes what is
@@ -2555,7 +2575,7 @@ impl Proofread {
     fn show_before_branch(&mut self, before: Option<ComparisonId>, cx: &mut Context<Self>) {
         let order = self.comparison_order(cx);
         let target = before
-            .filter(|id| order.contains(id))
+            .filter(|id| order.contains(id) || self.local.read(cx).dirty_checkout(id).is_some())
             .or_else(|| order.into_iter().next());
         if let Some(id) = target {
             self.select_comparison(id, cx);
@@ -2619,6 +2639,7 @@ impl Proofread {
         if self.active != Some(ActiveSource::Local)
             || self.follow.is_some()
             || self.review.branch.is_some()
+            || self.shown_uncommitted().is_some()
         {
             return;
         }
@@ -2895,8 +2916,13 @@ impl Proofread {
     /// It is the list the pane currently shows: the followed file's commits
     /// while a scope is open, the repository's own commits otherwise.
     fn navigation_order(&self, cx: &App) -> Vec<ComparisonId> {
-        self.follow_order()
-            .unwrap_or_else(|| self.comparison_order(cx))
+        self.follow_order().unwrap_or_else(|| {
+            if self.active == Some(ActiveSource::Local) {
+                self.local.read(cx).row_order()
+            } else {
+                self.comparison_order(cx)
+            }
+        })
     }
 
     /// Select one row of the list the history pane is showing.
@@ -3430,9 +3456,9 @@ impl Proofread {
         let index = self
             .local
             .read(cx)
-            .history_entries()
+            .row_order()
             .iter()
-            .position(|entry| &entry.comparison_id() == selected);
+            .position(|row| row == selected);
         if let Some(index) = index {
             self.history_scroll
                 .scroll_to_item(index, ScrollStrategy::Center);
@@ -3638,6 +3664,9 @@ impl Proofread {
         match &self.active {
             Some(ActiveSource::Local) if self.review.branch.is_some() => {
                 Some(SelectedEntry::Branch)
+            }
+            Some(ActiveSource::Local) if self.shown_uncommitted().is_some() => {
+                Some(SelectedEntry::Uncommitted)
             }
             Some(ActiveSource::Local) => {
                 let description = self
@@ -5185,7 +5214,7 @@ impl Proofread {
             .read(cx)
             .graph_rows()
             .iter()
-            .map(proofread_ui_repositories::graph::GraphRow::lanes)
+            .map(|row| row.graph().lanes())
             .max()
             .unwrap_or(1);
         // The list is as long as the whole history, read or not, so its
@@ -5214,7 +5243,7 @@ impl Proofread {
                 // after this frame because a frame only lays rows out.
                 let through = range.end + HISTORY_PAGE_SIZE / 2;
                 let read = this.local.read(cx);
-                if through >= read.history_entries().len() && read.ready_for_next_page() {
+                if through >= read.graph_rows().len() && read.ready_for_next_page() {
                     cx.defer_in(window, move |this, _, cx| {
                         this.local
                             .update(cx, |local, cx| local.read_through(through, cx))
@@ -5258,10 +5287,38 @@ impl Proofread {
                 let now = proofread_clock::Clock::now(cx);
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
-                    let (Some(entry), Some(graph_row)) = (entries.get(index), graph.get(index))
-                    else {
-                        built.push(history::unread_row(index, window));
-                        continue;
+                    let (entry, graph_row) = match graph.get(index) {
+                        Some(HistoryRow::Uncommitted { id, graph }) => {
+                            let Some((checkout, changes)) = local
+                                .dirty_checkout(id)
+                                .and_then(|checkout| Some((checkout, checkout.dirty()?)))
+                            else {
+                                built.push(history::unread_row(index, window));
+                                continue;
+                            };
+                            built.push(history::uncommitted_row(
+                                id,
+                                &checkout.title(),
+                                &crate::local_git::uncommitted::counts(changes),
+                                graph,
+                                gutter_lanes,
+                                history::UncommittedSelection {
+                                    selected: selected.as_ref() == Some(id),
+                                    list_has_keyboard,
+                                    on_select: on_select.clone(),
+                                },
+                                window,
+                                cx,
+                            ));
+                            continue;
+                        }
+                        Some(HistoryRow::Commit { index: at, graph }) if entries.len() > *at => {
+                            (&entries[*at], graph)
+                        }
+                        _ => {
+                            built.push(history::unread_row(index, window));
+                            continue;
+                        }
                     };
                     built.push(history::commit_row(
                         entry,
@@ -5546,6 +5603,7 @@ impl Proofread {
         let following = self.follow.is_some();
         let can_follow = !following
             && self.review.branch.is_none()
+            && self.shown_uncommitted().is_none()
             && self.active == Some(ActiveSource::Local)
             && self.detail.read(cx).has_comparison()
             && self.detail.read(cx).selected_file_path().is_some();
@@ -5804,6 +5862,7 @@ impl Proofread {
                     cx,
                 )
             }
+            SelectedEntry::Uncommitted => self.render_uncommitted_header(cx),
             SelectedEntry::Branch => match &self.review.branch {
                 Some(branch) => branch::render_branch_band(branch, cx),
                 None => div().into_any_element(),
@@ -6207,6 +6266,8 @@ enum SelectedEntry {
     Local(CommitDescription),
     /// The branch comparison the workspace is reading instead of a commit.
     Branch,
+    /// What a checkout has not committed.
+    Uncommitted,
 }
 
 /// What the review header says when the source declared no file mode, so that
