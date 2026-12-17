@@ -13,15 +13,11 @@ gpui-kit.workspace = true
 gpui-shell.workspace = true
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
-# The account store and the host-made requests, outside this crate so the code
-# that holds a token cannot run a script.
 proofread-forge-transport = { path = "../proofread-forge-transport" }
 proofread-review = { path = "../proofread-review" }
 proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }
 serde_json = "1"
-# A forge address is parsed with `url::Url`. The requests themselves, and the
-# account token, are `proofread-forge-transport`'s.
 url = "2.5"
 
 [dev-dependencies]

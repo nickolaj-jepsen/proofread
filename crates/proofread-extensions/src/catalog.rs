@@ -1,6 +1,3 @@
-//! The approval sheet: every discovered plugin, what it asks for, and the two
-//! decisions the user can make before any of its code runs.
-
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -15,28 +12,16 @@ use gpui_kit::{
 
 use crate::host::{ExtensionHost, PluginEntry, PluginOrigin, PluginStatus};
 
-/// What the sheet says about a plugin the user installed themselves.
-///
-/// It states the trust decision plainly: manually installed code runs inside
-/// Proofread with broad access to review data, and there is no sandbox. The
-/// requests listed beside it are what the runtime is asked to grant, not a
-/// limit on what the code can do with the data it is given.
 pub const MANUAL_TRUST_WARNING: &str = "Installed by you, not shipped with Proofread. Approving it \
 trusts its code with broad access: it runs inside Proofread and can read the review data it is \
 given. Proofread does not sandbox plugins.";
 
-/// What the sheet says about a plugin that shipped with Proofread.
 pub const BUNDLED_NOTE: &str = "Shipped with Proofread. It runs without asking.";
 
-/// The plugin sheet's content: inert discovery plus approval and denial.
 pub(crate) struct PluginCatalog {
     host: Entity<ExtensionHost>,
-    /// The list scrolls: with several plugins it is taller than the window.
     scroll: ScrollHandle,
-    /// Which plugin's row the keyboard is in, one handle per row, so Tab to a
-    /// control below the fold scrolls its row into view.
     rows: Vec<(String, FocusHandle)>,
-    /// The row the list was last scrolled to for the keyboard.
     followed: Option<String>,
     _host_subscription: Subscription,
 }
@@ -53,7 +38,6 @@ impl PluginCatalog {
         }
     }
 
-    /// The focus handle of the row of the plugin `id`, made on first use.
     fn row_focus(&mut self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
         if let Some((_, handle)) = self.rows.iter().find(|(held, _)| held == id) {
             return handle.clone();
@@ -264,8 +248,7 @@ impl Render for PluginCatalog {
         let has_runtime_problem = runtime_problem.is_some();
 
         // The list is as tall as the window allows less the dialog's own title,
-        // footer and margins, and scrolls beyond that: every plugin's controls
-        // stay reachable with the wheel, the scrollbar, and Tab.
+        // footer and margins.
         let room = window.viewport_size().height - rems(14.).to_pixels(window.rem_size());
         let mut content = v_flex()
             .id("plugins-list")

@@ -1,14 +1,3 @@
-//! The native file-filter surface a plugin's filtering function is answered in.
-//!
-//! A file filter contributes a computation, not pixels: it constructs the
-//! host-registered [`FILTER_COMPONENT`] element with its function, and the host
-//! owns what that element becomes. When the workspace asks a filter about the
-//! comparison on screen the host stores the request; the next time this element
-//! materializes it calls the function with the request, validates the answer
-//! against the contract (see the `filter` module) and stores only an answer to
-//! the current request. The element draws one status line; the list and the
-//! control that chooses a filter are the application's own.
-
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -29,8 +18,6 @@ use crate::filter::{
 };
 use crate::request::{Answer, Authorized, Rejected, Verdict};
 
-/// One materialized file filter surface: the filter that asked for it, the load
-/// token that issued its access, and the plugin's filtering function.
 #[derive(Clone)]
 struct FilterPayload {
     filter: String,
@@ -38,8 +25,6 @@ struct FilterPayload {
     compute: u64,
 }
 
-/// Registers the host's file-filter component in the one catalog a plugin can
-/// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry
         .register(
@@ -124,8 +109,6 @@ impl RenderOnce for FilterHost {
     }
 }
 
-/// What this materialization must do, decided from one coherent bridge
-/// snapshot before the plugin runs.
 enum Step {
     Compute {
         ask: Box<FilterAsk>,
@@ -189,9 +172,6 @@ fn render_surface(
     match step {
         Step::Message { id, text, alert } => message(id, &text, alert, cx),
         Step::Compute { ask, filter } => {
-            // The snapshot above released the bridge; the plugin now runs with
-            // only this request, and what it does meanwhile is seen again when
-            // the answer is settled.
             let request = Authorized::new(payload.token, *ask);
             let title = filter.title();
             let (text, verdict) = match request.invoke(
@@ -227,15 +207,12 @@ fn render_surface(
                 let mut state = bridge.borrow_mut();
                 request.settle(state.filters_mut(), verdict)
             };
-            // The borrow is released before the owner is told, and only a
-            // settlement that changed the list tells it.
             wake.wake_owner(cx);
             message("proofread-plugin-filter-answered", &text, false, cx)
         }
     }
 }
 
-/// A native one-message region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()

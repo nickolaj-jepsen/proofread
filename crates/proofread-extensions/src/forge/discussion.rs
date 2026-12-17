@@ -1,54 +1,16 @@
-//! Reading a review's existing discussion, and replying to a thread in it.
-//!
-//! Two more provider operations ride on the same contract as opening a review,
-//! and the same rules hold: the provider cannot reach the network and never
-//! sees an account token.
-//!
-//! - **`threads`** is read-only. The provider answers with fetches (the host
-//!   makes them, with the account when there is one) and finally with a
-//!   `proofread.forge-threads/1` discussion: threads at their locations, and
-//!   the conversation around them.
-//! - **`reply`** is the first operation that writes, and a provider can never
-//!   cause a send by itself. It *prepares* a reply: it answers with
-//!   `proofread.forge-write/1`, a description of exactly one request. The host
-//!   validates it, shows the reviewer where it goes and what it says, and only
-//!   the reviewer's confirmation makes the host send it, once. What the forge
-//!   answered is then handed back to the provider as a `written` operation so it
-//!   can say what was created (`proofread.forge-comment/1`).
-//!
-//! # Wire shapes
-//!
-//! `proofread.forge-threads/1`, `proofread.forge-write/1` and
-//! `proofread.forge-comment/1` are read by `proofread_forge_protocol`'s
-//! `translate_threads`, `translate_write` and `translate_comment`, which
-//! document their shapes.
-//!
-//! A third write, **`submit`**, sends a review: selected findings, a summary and
-//! a verdict. It uses the same `proofread.forge-write/1` answer with a stricter
-//! reading of `body`, answers the created review with
-//! `proofread.forge-submitted/1`, and declares the verdicts it supports beside
-//! the operation. See the `submission` module for its wire shapes, validation
-//! and bounds.
-
 use proofread_review_discussion::{ThreadComment, ThreadId, ThreadSet};
 
 use super::commits::ForgeCommits;
 use super::*;
 
-/// The discussion of the opened review, as far as it is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeThreads {
-    /// The provider does not read discussions, so nothing is known.
     Unsupported,
-    /// The discussion is being fetched.
     Loading,
-    /// The discussion as fetched.
     Loaded(ThreadSet),
-    /// The discussion could not be fetched, and why.
     Failed(ForgeFailure),
 }
 
-/// A reply the provider prepared, for the reviewer to confirm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedReply {
     thread: ThreadId,
@@ -63,75 +25,67 @@ pub struct PreparedReply {
 }
 
 impl PreparedReply {
-    /// The thread it answers.
     pub fn thread(&self) -> &ThreadId {
         &self.thread
     }
 
-    /// The reply's text, exactly as the reviewer wrote it.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Where the provider says it goes, in its own words.
     pub fn destination(&self) -> &str {
         &self.destination
     }
 
-    /// The account the forge says the reply will be posted as.
     pub fn account(&self) -> Option<&str> {
         self.account.as_deref()
     }
 
-    /// The method of the one request that will be made.
     pub fn method(&self) -> &str {
         &self.method
     }
 
-    /// The API address the request goes to, as the host resolved it.
     pub fn api(&self) -> &str {
         &self.api
     }
 
-    /// The path of the one request that will be made.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The JSON body of the one request that will be made.
     pub fn body(&self) -> &str {
         &self.body
     }
 }
 
-/// Where a reply stands, from preparing it to knowing what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeWrite {
-    /// The provider is preparing the request.
-    Preparing { thread: ThreadId },
-    /// The provider could not prepare it, so nothing was or will be sent.
+    Preparing {
+        thread: ThreadId,
+    },
     PrepareFailed {
         thread: ThreadId,
         failure: ForgeFailure,
     },
-    /// Prepared and waiting for the reviewer: nothing has been sent.
     Confirm(PreparedReply),
-    /// Confirmed; the request is on its way.
-    Sending { thread: ThreadId },
-    /// The forge accepted it. `comment` is what it created, when it could be
-    /// read back.
+    Sending {
+        thread: ThreadId,
+    },
     Accepted {
         thread: ThreadId,
         comment: Option<ThreadComment>,
     },
-    /// The forge answered and did not accept it.
-    NotPosted { thread: ThreadId, why: String },
-    /// There was no answer: whether the forge received it is not known.
-    Unknown { thread: ThreadId, why: String },
+    NotPosted {
+        thread: ThreadId,
+        why: String,
+    },
+    Unknown {
+        thread: ThreadId,
+        why: String,
+    },
 }
 
 impl ForgeWrite {
-    /// The thread this write is about.
     pub fn thread(&self) -> &ThreadId {
         match self {
             Self::Preparing { thread }
@@ -145,19 +99,14 @@ impl ForgeWrite {
     }
 }
 
-/// A write the provider described, validated; a submission's carries the
-/// review request read back from it.
 pub(crate) type PreparedWrite = proofread_forge_protocol::PreparedWrite;
 
-/// One secondary request in flight: its request, what the host fetched for it,
-/// and where it is.
 #[derive(Clone, Debug)]
 pub(crate) struct Job {
     pub(crate) request: ForgeRequest,
     pub(crate) responses: Vec<ProviderResponse>,
     pub(crate) round: u32,
     pub(crate) fetching: bool,
-    /// The provider has answered; nothing is left to ask.
     pub(crate) answered: bool,
 }
 
@@ -173,63 +122,38 @@ impl Job {
     }
 }
 
-/// The request the host makes once the reviewer confirmed a reply.
 pub(crate) struct SendJob {
     pub(crate) generation: u64,
     pub(crate) base: String,
-    /// Where the host reads the token of `provider`'s account from, when it
-    /// sends the write.
     pub(crate) accounts: Option<AccountStore>,
     pub(crate) provider: String,
     pub(crate) request: exchange::WriteRequest,
 }
 
-/// Which slot a generation belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slot {
     Threads,
     Write,
-    /// Where the opened review is now.
     Revisions,
-    /// A newer revision of the opened review, read to replace it.
     Update,
-    /// The review being submitted.
     Submit,
-    /// The commits of the opened review.
     Commits,
-    /// The reviews waiting for the reviewer in the open repository.
     Waiting,
-    /// The open pull request of one branch.
     BranchPull,
 }
 
-// ---------------------------------------------------------------------------
-// Translation
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
-
-/// Why the host refuses to start a reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyRefusal {
-    /// A reply is posted as an account, and none is connected.
     AccountRequired,
-    /// The provider does not reply, or there is nothing to reply in.
     Unavailable(String),
 }
 
 impl ForgeState {
-    /// Drops the discussion, and any reply, of the review that was on screen.
-    /// A review already posted keeps its own way to the forge.
     pub(super) fn forget_discussion(&mut self) {
         self.forget_reads();
         self.cancel_submission();
     }
 
-    /// Drops what belonged to reading the review that was on screen, while a
-    /// review the reviewer confirmed and sent keeps its own way to the forge.
     pub(super) fn forget_reads(&mut self) {
         self.touch();
         self.threads = None;
@@ -251,12 +175,10 @@ impl ForgeState {
         self.discussion_revision = self.discussion_revision.wrapping_add(1);
     }
 
-    /// The discussion of the opened review, when it is one a provider reads.
     pub(crate) fn threads(&self) -> Option<&ForgeThreads> {
         self.threads.as_ref()
     }
 
-    /// Where the current reply stands.
     pub(crate) fn write(&self) -> Option<&ForgeWrite> {
         self.write.as_ref()
     }
@@ -268,7 +190,6 @@ impl ForgeState {
         }
     }
 
-    /// Starts reading the discussion of the review that was just opened.
     pub(super) fn begin_threads_after_open(&mut self) {
         let Some((provider, _)) = self.opened_url() else {
             return;
@@ -291,10 +212,6 @@ impl ForgeState {
         self.request_threads();
     }
 
-    /// Reads the discussion of the opened review again.
-    ///
-    /// Whatever an earlier read is still doing is abandoned: its answer would
-    /// belong to a generation nothing is waiting for.
     pub(crate) fn request_threads(&mut self) -> bool {
         self.touch();
         let Some((provider, url)) = self.opened_url() else {
@@ -331,8 +248,6 @@ impl ForgeState {
         true
     }
 
-    /// Starts preparing a reply with `text` to the thread `thread`, whose first
-    /// comment is `root`.
     pub(crate) fn prepare_reply(
         &mut self,
         thread: &ThreadId,
@@ -389,7 +304,6 @@ impl ForgeState {
         Ok(())
     }
 
-    /// Lets go of the reply: nothing was sent, and nothing will be.
     pub(crate) fn cancel_write(&mut self) {
         self.touch();
         if !matches!(self.write, Some(ForgeWrite::Sending { .. })) {
@@ -483,7 +397,6 @@ impl ForgeState {
         self.slot_of(generation).is_some()
     }
 
-    /// What the host fetched for the request of `generation` so far.
     pub(crate) fn responses_of(&self, generation: u64) -> &[ProviderResponse] {
         match self.slot_of(generation) {
             Some(slot) => self.job(slot).map_or(&[], |job| job.responses.as_slice()),
@@ -491,7 +404,6 @@ impl ForgeState {
         }
     }
 
-    /// The secondary requests this provider's surface must answer now.
     pub(crate) fn side_requests(&self, provider: &str, token: u64) -> Vec<ForgeRequest> {
         if self
             .provider(provider)
@@ -516,8 +428,6 @@ impl ForgeState {
         .collect()
     }
 
-    /// Accepts a provider's request for host-made requests on a secondary
-    /// request.
     pub(crate) fn begin_side_fetch(
         &mut self,
         token: u64,
@@ -570,7 +480,6 @@ impl ForgeState {
         })
     }
 
-    /// Takes the outcome of a secondary request's fetch.
     pub(super) fn finish_side_fetch(
         &mut self,
         generation: u64,
@@ -607,7 +516,6 @@ impl ForgeState {
         true
     }
 
-    /// Ends a secondary request with a failure.
     pub(crate) fn fail_side(&mut self, generation: u64, failure: ForgeFailure) -> bool {
         self.touch();
         match self.slot_of(generation) {
@@ -617,8 +525,6 @@ impl ForgeState {
                 true
             }
             Some(Slot::Write) => {
-                // Only a request that was still being prepared fails this way;
-                // a reply already sent is reported by what the forge answered.
                 if let Some(ForgeWrite::Preparing { thread }) = &self.write {
                     self.write = Some(ForgeWrite::PrepareFailed {
                         thread: thread.clone(),
@@ -687,8 +593,6 @@ impl ForgeState {
         (session_ok && provider_ok).then_some(slot)
     }
 
-    /// Stores the discussion a provider answered, if it still answers the
-    /// current read.
     pub(crate) fn store_threads(
         &mut self,
         token: u64,
@@ -707,7 +611,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores the request a provider prepared, ready for the reviewer.
     pub(crate) fn store_prepared(
         &mut self,
         token: u64,
@@ -747,10 +650,6 @@ impl ForgeState {
         true
     }
 
-    /// The reviewer confirmed: take the prepared request, once, to be sent.
-    ///
-    /// Only a reply that is waiting for confirmation can be taken, and taking
-    /// it moves it on, so a second confirmation finds nothing to send.
     pub(crate) fn confirm_write(&mut self) -> Option<SendJob> {
         self.touch();
         let Some(ForgeWrite::Confirm(prepared)) = self.write.clone() else {
@@ -783,7 +682,6 @@ impl ForgeState {
         })
     }
 
-    /// Takes what the forge answered to the confirmed write.
     pub(crate) fn finish_send(
         &mut self,
         generation: u64,
@@ -818,9 +716,6 @@ impl ForgeState {
                 let ForgeOperation::Reply { url, root, .. } = job.request.operation.clone() else {
                     return false;
                 };
-                // Hand the answer back to the provider so it can say what was
-                // created. The reply is already sent: whatever comes of this,
-                // it is reported as accepted.
                 self.generation = self.generation.wrapping_add(1).max(1);
                 self.write_job = Some(Job::new(
                     ForgeRequest {
@@ -849,7 +744,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores the comment the forge created, joining it to its thread.
     pub(crate) fn store_comment(
         &mut self,
         token: u64,
@@ -880,14 +774,12 @@ impl ForgeState {
     }
 }
 
-/// What a write was, for the words that say why the forge did not take it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Write {
     Reply,
     Review,
 }
 
-/// Why the forge did not take a write, in words the reviewer acts on.
 pub(super) fn explain_rejection(
     title: &str,
     response: &exchange::WriteResponse,
@@ -930,8 +822,6 @@ pub(super) fn explain_rejection(
     };
     match said {
         Some(said) => {
-            // What the forge said is its own words: end them with a stop so the
-            // sentence that follows does not run on from them.
             let said = said.trim_end();
             let stop = if said.ends_with(['.', '!', '?']) {
                 ""
@@ -961,7 +851,6 @@ mod tests {
         )
     }
 
-    /// A state with a provider that replies, an account, and an opened review.
     fn replying_state() -> (ForgeState, u64) {
         let mut state = ForgeState::default();
         let directory = std::env::temp_dir().join(format!(
@@ -997,8 +886,6 @@ mod tests {
         (state, token)
     }
 
-    /// What a faithful provider prepares for the reply `request` asks for,
-    /// read as the host reads every answer.
     fn prepared_for(
         request: &ForgeRequest,
         destination: &str,
@@ -1033,12 +920,10 @@ mod tests {
     #[test]
     fn a_provider_cannot_make_the_host_send_anything_by_itself() {
         let (mut state, token) = replying_state();
-        // Nothing prepared: nothing to send.
         assert!(state.confirm_write().is_none());
 
         let thread = ThreadId::new("github", "1001");
         state.prepare_reply(&thread, "1001", "Thanks!").unwrap_err();
-        // Posting needs an account.
         state.connect_account("github", "ghp_token").unwrap();
         state.prepare_reply(&thread, "1001", "Thanks!").unwrap();
         assert!(
@@ -1053,7 +938,6 @@ mod tests {
             prepared_for(&request, "Reply in thread 1001", Some("grace"))
         ));
         assert!(matches!(state.write(), Some(ForgeWrite::Confirm(_))));
-        // Only a confirmation moves it on, and only once.
         let job = state.confirm_write().expect("the confirmed reply");
         assert_eq!(job.request.path, REPLY_PATH);
         assert_eq!(job.base, "https://api.github.com");
@@ -1061,7 +945,6 @@ mod tests {
             state.confirm_write().is_none(),
             "a second confirmation sends nothing"
         );
-        // A stale session cannot answer for it.
         assert!(state.side_requests("github", token + 1).is_empty());
     }
 
@@ -1108,8 +991,6 @@ mod tests {
         assert!(why.contains("not known whether"), "{why}");
         state.cancel_write();
 
-        // A late answer for a confirmation made in a review that is no longer
-        // the one on screen is ignored.
         let old = confirm(&mut state);
         state
             .request_open("https://github.com/octo/proofread/pull/13")

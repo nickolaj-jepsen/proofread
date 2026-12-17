@@ -1,34 +1,14 @@
-//! Where each platform keeps the per-user files Proofread owns.
-//!
-//! One decision, made as a pure function of the platform and an environment
-//! lookup, so every platform's rule is tested on any host. The state directory
-//! holds the private work (drafts, coverage, replies, publication records) and
-//! the data directory holds the connected account and plugin storage. Neither
-//! ever falls back to a temporary or working directory: when no per-user
-//! location can be named, the answer is `None` and the host says so.
-//!
-//! | Platform | State | Data |
-//! | --- | --- | --- |
-//! | Linux, other Unix | `$XDG_STATE_HOME/proofread`, else `$HOME/.local/state/proofread` | `$XDG_DATA_HOME/proofread`, else `$HOME/.local/share/proofread` |
-//! | macOS | the XDG variable when set, else `$HOME/Library/Application Support/proofread/state` | likewise, `.../proofread/data` |
-//! | Windows | `%LOCALAPPDATA%\proofread\state` (else `%APPDATA%`, else `%USERPROFILE%\AppData\Local`) | `...\proofread\data` |
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The platform whose conventions pick the directories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
-    /// Linux and every other Unix without its own convention.
     Unix,
-    /// macOS.
     MacOs,
-    /// Windows.
     Windows,
 }
 
 impl Platform {
-    /// The platform this build runs on.
     pub fn current() -> Self {
         if cfg!(target_os = "windows") {
             Self::Windows
@@ -40,17 +20,12 @@ impl Platform {
     }
 }
 
-/// What the per-user directory holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Private review work.
     State,
-    /// The account and plugin storage.
     Data,
 }
 
-/// The directory Proofread owns for `kind`, from `lookup` (an environment
-/// variable reader), or nothing when the host names no absolute per-user home.
 pub fn app_directory(
     platform: Platform,
     kind: Kind,
@@ -88,8 +63,6 @@ pub fn app_directory(
     })
 }
 
-/// A Windows path as text, only when it is absolute: a drive path or a UNC
-/// path, without a trailing separator.
 fn windows_absolute(value: OsString) -> Option<String> {
     let text = value.into_string().ok()?;
     let bytes = text.as_bytes();
@@ -100,7 +73,6 @@ fn windows_absolute(value: OsString) -> Option<String> {
     (drive || text.starts_with("\\\\")).then(|| text.trim_end_matches(['\\', '/']).to_owned())
 }
 
-/// The directory for this host from the real environment.
 pub fn current_app_directory(kind: Kind) -> Option<PathBuf> {
     app_directory(Platform::current(), kind, &|name| std::env::var_os(name))
 }

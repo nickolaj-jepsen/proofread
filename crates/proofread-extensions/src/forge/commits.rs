@@ -1,37 +1,15 @@
-//! Listing the commits of an opened review: the host's side of `commits`.
-//!
-//! **`commits`** is one more read-only provider operation on the same contract
-//! as `threads`: the provider cannot reach the network and never sees an
-//! account token. It answers with fetches (the host makes them, with the account
-//! when there is one) and finally with `proofread.forge-commits/1`.
-//!
-//! The operation names the revisions the review is pinned to
-//! (`pinned: {base, head}`), so the list describes the commits of *those*
-//! revisions: a review whose head moved on is still listed as it was read, and
-//! the list is read again only when the review is updated to newer ones.
-//!
-//! The answer, `proofread.forge-commits/1`, is read by
-//! `proofread_forge_protocol::translate_commits`, which documents its wire
-//! shape and limits.
-
 use super::discussion::{Job, Slot};
 use super::*;
 
-/// The commits of the opened review, as far as they are known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeCommits {
-    /// The provider does not list commits, so nothing is known.
     Unsupported,
-    /// The commits are being fetched.
     Loading,
-    /// The commits as listed, at the revisions the review is pinned to.
     Loaded(CommitList),
-    /// The commits could not be listed, and why.
     Failed(ForgeFailure),
 }
 
 impl ForgeState {
-    /// The commits of the opened review, when it is one a provider lists.
     pub(crate) fn commits(&self) -> Option<&ForgeCommits> {
         self.commits.as_ref()
     }
@@ -42,8 +20,6 @@ impl ForgeState {
         self.commits_job = None;
     }
 
-    /// Starts reading the commits the first time the reviewer asks for them; a
-    /// list already read, being read or refused is left as it is.
     pub(crate) fn ensure_commits(&mut self) -> bool {
         if self.commits.is_some() {
             return false;
@@ -51,7 +27,6 @@ impl ForgeState {
         self.request_commits()
     }
 
-    /// The revisions the opened review is read at, when it names both.
     fn pinned_revisions(&self) -> Option<PinnedRevisions> {
         let review = self.reviews.as_ref()?.reviews().first()?;
         let id = |role: &str| {
@@ -65,8 +40,6 @@ impl ForgeState {
         PinnedRevisions::new(&id("Base")?, &id("Head")?)
     }
 
-    /// Reads the commits of the opened review again, at the revisions it is
-    /// pinned to. Whatever an earlier read is still doing is abandoned.
     pub(crate) fn request_commits(&mut self) -> bool {
         self.touch();
         let Some((provider, url)) = self.opened_url() else {
@@ -96,8 +69,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores the commits a provider answered, if they still answer the
-    /// current read.
     pub(crate) fn store_commits(
         &mut self,
         token: u64,
@@ -167,7 +138,6 @@ mod tests {
             state.side_requests("github", token).is_empty(),
             "the provider has nothing to answer"
         );
-        // Asking again, even to retry, still asks nothing.
         assert!(!state.request_commits());
         assert!(state.side_requests("github", token).is_empty());
     }

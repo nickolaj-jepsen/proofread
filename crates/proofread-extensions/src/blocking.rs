@@ -1,25 +1,9 @@
-//! A blocking forge request, run on a thread of its own.
-//!
-//! The forge transport waits for the service: the write and the fetch calls do
-//! not return until the service answers, or fails to. That wait must never
-//! happen on the thread that draws the window. The application runs it on a
-//! background executor, but a test's executor runs background work on the
-//! thread driving the window, so an answer that is held would hold the whole
-//! test. Running the wait on a real thread and waking the awaiting task from
-//! there is the same step in both places: the window keeps drawing, and a test
-//! can hold an answer while it opens another review.
-//!
-//! The waker is woken from outside the thread that owns it, as
-//! `proofread`'s repository-open mailbox already does. Waking an executor's
-//! waker from another thread is its contract.
-
 use std::any::Any;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
-/// What the thread left for the task waiting on it.
 enum Finished<T> {
     Done(T),
     Panicked(Box<dyn Any + Send + 'static>),
@@ -36,14 +20,9 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Waits for `work` on a thread of its own, and completes with its result.
-///
-/// Dropping the waiting task stops waiting, not the work: a request that has
-/// left cannot be recalled, and its outcome is dropped with the task that
-/// would have read it. A panic in `work` is raised again in the waiting task
-/// rather than swallowed, so the thread cannot leave it waiting for a result
-/// that will never come. A thread that could not be started is returned as an
-/// error instead: the work never ran.
+/// A real thread, not the background executor: a test's executor runs
+/// background work on the thread driving the window, so an answer that is held
+/// would hold the whole test.
 pub(crate) async fn on_a_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, std::io::Error> {
@@ -96,9 +75,6 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Wake};
 
-    /// Waits for `future` on this thread, sleeping until the other thread wakes
-    /// it: the smallest executor that works with a wait that is completed
-    /// elsewhere, without taking a dependency to test one.
     fn block_on<T>(future: impl Future<Output = T>) -> T {
         struct ThreadWaker(std::thread::Thread);
         impl Wake for ThreadWaker {

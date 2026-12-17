@@ -1,169 +1,3 @@
-//! The host/plugin background-analyzer boundary: the request one run gives an
-//! analyzer, the result it answers with, and who owns either.
-//!
-//! An analyzer is its own contribution family. A plugin declares one or more
-//! analyzers through [`ANALYZER_HOST_FUNCTION`] and answers runs through a
-//! native [`ANALYZER_COMPONENT`] host element, exactly as a handoff format
-//! answers through its own element. The example package is
-//! `fixtures/analyzer-plugin`; read its header beside this page.
-//!
-//! This is a trusted contract, not a sandbox: an analyzer is plugin code the
-//! reviewer approved (or that ships with Proofread), and it runs with the
-//! plugin's other access. What the contract does is keep its *vocabulary*
-//! small, so a cooperating analyzer cannot reach beyond it by accident.
-//!
-//! # What an analyzer can and cannot do
-//!
-//! It can read one comparison and answer with **findings**, **withdrawals** of
-//! findings it contributed before, and **coverage marks**. It has no operation
-//! to select a finding for a destination (GitHub or an agent handoff), to
-//! choose a verdict, to submit, reply or export, or to touch a finding or mark
-//! that is not its own. Its findings arrive private,
-//! attributed to it and in the selection like any other finding (the reviewer
-//! may leave one out of a destination); its marks go through the same rule
-//! as every other mark, so a mark by the reviewer or by Proofread's automatic
-//! rule is never replaced and coverage that is Off records nothing.
-//!
-//! # Starting a run
-//!
-//! Only the reviewer starts a run, with the *Run `<title>`* button of the Plugin
-//! runs view in the list column. A run is one request to one
-//! analyzer about one comparison of one review; it proceeds in the background
-//! and the reviewer keeps working. A plugin is offered only while it is loaded:
-//! bundled plugins always, manually installed ones once approved, none after
-//! they are disabled.
-//!
-//! # The request: `proofread.analyzer-request/1`
-//!
-//! The host calls the analyzer's function with `(request, contract, document)`:
-//! the request's generation, the contract version, and one JSON text.
-//!
-//! ```text
-//! { "schema": "proofread.analyzer-request/1",
-//!   "request": <generation>,            // echo it in the answer
-//!   "run": 3,                           // the run's number within the review
-//!   "analyzer": "<the id you declared>",
-//!   "review": { "source": "...", "id": "..." },
-//!   "repository": { ... },              // as in proofread.handoff-request/1
-//!   "revisions": { ... },               // as in proofread.handoff-request/1
-//!   "comparison": { "id": "...",
-//!                   "original": { "id": "...", "label": "main" },
-//!                   "modified": { "id": "...", "label": "topic" } },
-//!   "limits": { "files": 500, "side_bytes": 262144, "request_bytes": 4194304,
-//!               "findings": 100, "withdrawals": 100, "revisions": 25,
-//!               "marks": 1000,
-//!               "finding_chars": 8000, "key_chars": 128 },
-//!   "files_total": 7, "files_omitted": 0,
-//!   "files": [ { "file": "<file id>", "path": "src/a.rs",
-//!                "old_path": null | "src/old.rs",
-//!                "status": "added" | "deleted" | "modified" | "renamed" | "mode-changed",
-//!                "original": <side> | null, "modified": <side> | null } ] }
-//!
-//! <side> = { "path": "...", "content": "text", "text": "...", "lines": 12 }
-//!        | { "path": "...", "content": "binary", "media_type": "...", "bytes": 80 }
-//!        | { "path": "...", "content": "not-loaded", "media_type": "...",
-//!            "size": 1234 | null }
-//!        | { "path": "...", "content": "omitted", "reason": "...", "bytes": 300000 }
-//! ```
-//!
-//! A side is `null` when the file does not exist there (an added file has no
-//! original). `text` is the content the workspace has loaded, exactly. A side
-//! the workspace has *not* loaded is `not-loaded` and carries no text: the
-//! analyzer must not guess at it. A side larger than `side_bytes` or beyond the
-//! `request_bytes` budget is `omitted`, and a comparison of more than `files`
-//! files lists the first `files` of them and says how many it left out. Nothing
-//! in the request is a token, an account, a local path or another review's
-//! data, and it holds no finding, selection or coverage of the reviewer's.
-//!
-//! # The answer: `proofread.analyzer-result/1`
-//!
-//! The analyzer returns `null` while it is not ready (the host asks again each
-//! time the plugin view renders, so call `cx.notify()` when the answer is
-//! ready), or one object, and only these fields:
-//!
-//! ```text
-//! { "schema": "proofread.analyzer-result/1", "request": <generation>,
-//!   "findings": [ { "key": "unused-import:src/a.rs",
-//!                   "text": "What you noticed.",
-//!                   "scope": "comparison" | "file" | "line",
-//!                   "file": "<file id>",                  // file and line scopes
-//!                   "side": "original" | "modified",      // line scope
-//!                   "line": 42 } ],                       // line scope, one-based
-//!   "withdraw": [ "unused-import:src/b.rs" ],             // keys you no longer stand by
-//!   "coverage": [ { "file": "<file id>" } ] }
-//! ```
-//!
-//! `findings`, `withdraw` and `coverage` may each be absent, so every result
-//! written before `withdraw` existed is still valid under the same schema.
-//!
-//! # Updating and withdrawing your own findings
-//!
-//! The `key` is yours to choose and must be stable: it names one observation
-//! across runs. A finding is yours only if *your plugin* contributed it under
-//! that key; the host looks keys up per plugin, so another plugin's key, or a
-//! finding the reviewer wrote, can never be named by you.
-//!
-//! * **Update.** Offer a key you contributed before with different words or a
-//!   different place and the host *replaces* that finding's words and place,
-//!   and attributes it to this run, **only if the reviewer has not touched it**.
-//!   Touched means the reviewer edited it, removed it, or it was sent (or an
-//!   attempt to send it is not confirmed). Leaving it out of a destination's
-//!   selection, or putting it back, does not touch it.
-//!   A touched finding stays exactly as the reviewer has it, and the run's
-//!   record says that you now say something else, which the reviewer can read in
-//!   Inspect. Offering the same words and place again changes nothing and is
-//!   not an effect.
-//! * **Withdraw.** List the keys of findings you no longer stand by in
-//!   `withdraw`. Withdrawing is explicit: a finding missing from `findings` is
-//!   *never* withdrawn by absence, so a partial result, a failed run or a run
-//!   that simply found nothing deletes nothing. An untouched finding is removed;
-//!   a touched one is kept, and the run's record says so. A key you never
-//!   contributed (including one only another plugin contributed) is refused as
-//!   an item. A key the reviewer removed is already gone and changes nothing.
-//!   A withdrawn key may be contributed again by a later run; a key the
-//!   *reviewer* removed is not brought back by a rerun.
-//! * At most [`MAX_REVISIONS_PER_RUN`] findings may be updated or withdrawn by
-//!   one run: each keeps the finding as it was, in full, so the reviewer can
-//!   undo the run, and the rest are refused as items.
-//!
-//! The reviewer can inspect each run and undo it as one action. Undoing a run
-//! reverses only what is still attributable to it and never changes anything
-//! already sent to GitHub.
-//!
-//! The host refuses the **whole** result, writing nothing and saying so, when
-//! it is not an object; has an unknown or missing top-level field; its `schema`
-//! is not the one above; `request` is not the current run's; `findings`,
-//! `withdraw` or `coverage` is not an array; there are more than
-//! [`MAX_RESULT_FINDINGS`] findings, [`MAX_RESULT_WITHDRAWALS`] withdrawals or
-//! [`MAX_RESULT_MARKS`] coverage entries.
-//!
-//! Otherwise each item stands alone, and one that breaks the contract is
-//! refused **item by item**, with its position and the reason shown to the
-//! reviewer, while the rest are applied. A finding is refused when it has an
-//! unknown or missing field; its `key` is empty, longer than [`MAX_KEY_CHARS`]
-//! characters, has a control character or leading or trailing space, or repeats
-//! an earlier key of the same result; its `text` is empty, longer than
-//! [`MAX_TEXT_CHARS`] characters or holds a control character other than
-//! newline and tab; its `scope` is unknown or does not fit its fields; its
-//! `file` is not in the comparison; or its line target is not a real line of
-//! that side of that file (a side that is missing, binary or not loaded has no
-//! lines to name). A withdrawal is refused when it is not a string, is not a
-//! valid key (as for a finding), repeats an earlier withdrawal, or is also the
-//! `key` of a finding the same result offers (it cannot both stand and be
-//! withdrawn). A coverage entry is refused when its `file` is not in the
-//! comparison.
-//!
-//! # Ownership and staleness
-//!
-//! An analyzer belongs to one plugin load (the session token the host issued).
-//! Two analyzers with the same id are refused, naming both. A run belongs to
-//! the analyzer it was started on: unloading or disabling the plugin drops its
-//! pending runs, and an answer is accepted only from the load that owns the
-//! analyzer and only for the generation it was asked. Whether an accepted answer
-//! is still wanted is not this module's decision: the application writes it only
-//! if the review on screen is still at the comparison the run was started on,
-//! and otherwise discards it and says so.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -178,53 +12,39 @@ use serde_json::{Value, json};
 use crate::bridge::BridgeState;
 use crate::handoff::{repository_json, revisions_json};
 
-/// The `HostModule` function a plugin calls to declare an analyzer.
 pub const ANALYZER_HOST_FUNCTION: &str = "register_analyzer";
 
-/// The native component a plugin constructs with its analysis function.
 pub const ANALYZER_COMPONENT: &str = "AnalyzerRunner";
 
-/// The schema string an analyzer request carries.
 pub const ANALYZER_REQUEST_SCHEMA: &str = "proofread.analyzer-request/1";
 
-/// The schema string an analyzer result must carry.
 pub const ANALYZER_RESULT_SCHEMA: &str = "proofread.analyzer-result/1";
 
-/// The contract version passed to the analysis function.
 pub const ANALYZER_CONTRACT_VERSION: u32 = 1;
 
-/// The most files a request lists.
 pub const MAX_REQUEST_FILES: usize = 500;
 
-/// The most bytes of one side's text a request carries.
 pub const MAX_SIDE_BYTES: usize = 256 * 1024;
 
-/// The most bytes of text a request carries over all its sides.
 pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
-/// The most findings one result may offer.
 pub const MAX_RESULT_FINDINGS: usize = 100;
 
-/// The most withdrawals one result may offer.
 pub const MAX_RESULT_WITHDRAWALS: usize = 100;
 
 /// The most findings one run may update or withdraw. Each keeps the finding as
 /// it was so the run can be undone; the application refuses the rest as items.
 pub const MAX_REVISIONS_PER_RUN: usize = 25;
 
-/// The most coverage entries one result may offer.
 pub const MAX_RESULT_MARKS: usize = 1_000;
 
-/// The most characters one finding's text may hold.
 pub const MAX_TEXT_CHARS: usize = MAX_FINDING_CHARS;
 
-/// How many refusal messages a result keeps to show; the count is kept whole.
 pub const MAX_REFUSAL_NOTES: usize = 5;
 
 const MAX_ANALYZER_ID: usize = 64;
 const MAX_ANALYZER_TITLE: usize = 64;
 
-/// One analyzer a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Analyzer {
     id: String,
@@ -233,88 +53,57 @@ pub struct Analyzer {
 }
 
 impl Analyzer {
-    /// The analyzer's stable identity.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The name the reviewer reads, such as `Style checks`.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The plugin that provides it, so the analyzer's source can be inspected.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 }
 
-/// What one run is about: the review, the revisions and the comparison, as they
-/// were when the reviewer started it.
 #[derive(Clone, Debug)]
 pub struct AnalysisSubject {
-    /// The run's number within its review.
     pub run: u64,
-    /// The review's source identity.
     pub source: String,
-    /// The review's identity.
     pub review: String,
-    /// The repository, as the handoff contract states it.
     pub repository: HandoffRepository,
-    /// The pinned revisions.
     pub revisions: HandoffRevisions,
-    /// The comparison on screen. A result is validated against exactly this.
     pub comparison: Comparison,
 }
 
-/// One finding an analyzer offered, already checked against the comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContributedFinding {
-    /// The plugin's stable key for the observation.
     pub key: String,
-    /// The words, as the plugin wrote them.
     pub text: String,
-    /// Where it is, built from the comparison the run was started on.
     pub target: FindingTarget,
 }
 
-/// What an analyzer answered, once every item was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnalyzerResult {
-    /// The findings that kept the contract, in the order offered.
     pub findings: Vec<ContributedFinding>,
-    /// The keys it withdraws, each once, that are not also offered as findings.
     pub withdrawals: Vec<String>,
-    /// The files it asks to cover, each once.
     pub marks: Vec<FileId>,
-    /// Why items were refused, at most [`MAX_REFUSAL_NOTES`] of them.
     pub refused: Vec<String>,
-    /// How many items were refused, shown or not.
     pub refused_total: usize,
 }
 
-/// How a run ended, as far as the host can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnalysisOutcome {
-    /// The analyzer answered and the answer kept the contract.
     Answered(AnalyzerResult),
-    /// The analyzer failed, did not answer in time, or its answer was refused
-    /// as a whole.
     Failed(String),
-    /// The run was dropped before an answer: its plugin was unloaded.
     Dropped(String),
 }
 
-/// A run that ended, for the application to apply or discard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnalysisEnd {
-    /// The generation the host asked it under.
     pub generation: u64,
-    /// The run's number within its review.
     pub run: u64,
-    /// The analyzer that was asked, as it was declared.
     pub analyzer: Analyzer,
-    /// How it ended.
     pub outcome: AnalysisOutcome,
 }
 
@@ -331,14 +120,12 @@ struct ActiveRun {
     comparison: Comparison,
 }
 
-/// What a surface needs to ask an analyzer about its pending run.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingAsk {
     pub(crate) generation: u64,
     pub(crate) json: String,
 }
 
-/// Everything the analyzer family owns.
 #[derive(Default)]
 pub(crate) struct AnalyzerFamily {
     analyzers: Vec<OwnedAnalyzer>,
@@ -348,7 +135,6 @@ pub(crate) struct AnalyzerFamily {
 }
 
 impl AnalyzerFamily {
-    /// Declares an analyzer for the plugin currently loading.
     pub(crate) fn register(
         &mut self,
         plugin: &str,
@@ -403,7 +189,6 @@ impl AnalyzerFamily {
         Ok(session)
     }
 
-    /// Removes every analyzer `plugin` provided, dropping its pending runs.
     pub(crate) fn unload(&mut self, plugin: &str) {
         let gone: Vec<Analyzer> = self
             .analyzers
@@ -447,7 +232,6 @@ impl AnalyzerFamily {
             .find(|analyzer| analyzer.id == id)
     }
 
-    /// The load session that owns the analyzer, or zero.
     pub(crate) fn session_of(&self, id: &str) -> u64 {
         self.analyzers
             .iter()
@@ -455,7 +239,6 @@ impl AnalyzerFamily {
             .map_or(0, |held| held.session)
     }
 
-    /// Starts a run of `analyzer` about `subject`; returns its generation.
     pub(crate) fn start(
         &mut self,
         analyzer: &str,
@@ -479,7 +262,6 @@ impl AnalyzerFamily {
         Ok(self.generation)
     }
 
-    /// The pending run of `analyzer`, when the load `token` owns it.
     pub(crate) fn pending_for(&self, analyzer: &str, token: u64) -> Option<PendingAsk> {
         if token == 0 || self.session_of(analyzer) != token {
             return None;
@@ -493,7 +275,6 @@ impl AnalyzerFamily {
             })
     }
 
-    /// The generations and analyzers of the runs still waiting for an answer.
     pub(crate) fn pending(&self) -> Vec<(u64, String)> {
         self.runs
             .iter()
@@ -501,8 +282,6 @@ impl AnalyzerFamily {
             .collect()
     }
 
-    /// Takes what an analyzer answered to the run `generation`. A late answer
-    /// for a run that is gone, or from another load, changes nothing.
     pub(crate) fn answer(
         &mut self,
         token: u64,
@@ -545,7 +324,6 @@ impl AnalyzerFamily {
         true
     }
 
-    /// Ends a run that was not answered in time.
     pub(crate) fn expire(&mut self, generation: u64, message: &str) -> bool {
         let Some(index) = self
             .runs
@@ -567,12 +345,10 @@ impl AnalyzerFamily {
         true
     }
 
-    /// Takes the runs that ended since this was last asked.
     pub(crate) fn take_ends(&mut self) -> Vec<AnalysisEnd> {
         std::mem::take(&mut self.ends)
     }
 
-    /// Whether any run ended and is waiting to be taken.
     pub(crate) fn has_ends(&self) -> bool {
         !self.ends.is_empty()
     }
@@ -589,8 +365,6 @@ fn status_token(status: FileStatus) -> &'static str {
     }
 }
 
-/// One side of a file as the request states it, within what is left of the
-/// request's byte budget.
 fn side_json(side: &FileSide, budget: &mut usize) -> Value {
     let Some(version) = side.version() else {
         return Value::Null;
@@ -645,7 +419,6 @@ fn file_json(file: &ChangedFile, budget: &mut usize) -> Value {
     })
 }
 
-/// The request one run gives an analyzer, as the one JSON value it receives.
 pub(crate) fn request_json(generation: u64, analyzer: &str, subject: &AnalysisSubject) -> Value {
     let comparison = &subject.comparison;
     let mut budget = MAX_REQUEST_BYTES;
@@ -713,7 +486,6 @@ fn whole_number(value: &ComponentDataValue) -> Option<u64> {
     }
 }
 
-/// Why `text` is not printable text, when it is not.
 fn unprintable(text: &str) -> Option<String> {
     text.chars()
         .find(|ch| {
@@ -722,7 +494,6 @@ fn unprintable(text: &str) -> Option<String> {
         .map(|ch| format!("the unprintable character U+{:04X}", ch as u32))
 }
 
-/// Checks the form of a key, offered or withdrawn.
 fn check_key(key: &str) -> Result<(), String> {
     if key.is_empty()
         || key.chars().count() > MAX_KEY_CHARS
@@ -737,7 +508,6 @@ fn check_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks one finding of a result. The error is the reason, without position.
 fn check_finding(
     item: &ComponentDataValue,
     comparison: &Comparison,
@@ -855,9 +625,6 @@ fn check_finding(
     Ok(ContributedFinding { key, text, target })
 }
 
-/// Validates one analyzer answer against the run it should answer.
-///
-/// An `Err` refuses the whole result; refused items are listed in the `Ok`.
 pub(crate) fn validate_result(
     value: &ComponentDataValue,
     generation: u64,
@@ -1001,7 +768,6 @@ pub(crate) fn validate_result(
     Ok(result)
 }
 
-/// The host function a plugin calls to declare an analyzer.
 pub(crate) fn register_analyzer(
     bridge: &Rc<RefCell<BridgeState>>,
     arguments: &HostArguments,

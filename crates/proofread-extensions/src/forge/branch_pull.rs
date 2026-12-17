@@ -1,26 +1,13 @@
-//! The open pull request of one branch: the host's side of `pull`.
-//!
-//! The answer, `proofread.forge-branch-pull/1`, is read by
-//! `proofread_forge_protocol::translate_branch_pull`, which documents its wire
-//! shape. Here the host keeps the look's state, as it does for the waiting
-//! list. The branch name is untrusted: it is carried to the provider as a value
-//! and never becomes part of a path here.
-
 use super::discussion::{Job, Slot};
 use super::*;
 
-/// Where the look for one branch's pull request stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeBranchPull {
-    /// The provider is being asked.
     Loading,
-    /// What the provider found: the pull request, or none.
     Loaded(BranchPull),
-    /// It could not be found out, and why.
     Failed(ForgeFailure),
 }
 
-/// The look for a branch's pull request, and what it was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchPullRead {
     pub(super) provider: String,
@@ -30,45 +17,35 @@ pub struct BranchPullRead {
 }
 
 impl BranchPullRead {
-    /// The provider that was asked.
     pub fn provider(&self) -> &str {
         &self.provider
     }
 
-    /// The repository it was asked about, as it was sent.
     pub fn repository(&self) -> &str {
         &self.repository
     }
 
-    /// The branch it was asked about, as it was sent.
     pub fn branch(&self) -> &str {
         &self.branch
     }
 
-    /// Where the look stands.
     pub fn state(&self) -> &ForgeBranchPull {
         &self.state
     }
 }
 
 impl ForgeState {
-    /// The look for a branch's pull request, when one was started.
     pub(crate) fn branch_pull(&self) -> Option<&BranchPullRead> {
         self.branch_pull.as_ref()
     }
 
-    /// Lets go of a look, and of an answer that has not arrived.
     pub(crate) fn forget_branch_pull(&mut self) {
         self.branch_pull = None;
         self.branch_pull_job = None;
     }
 
-    /// Starts looking for the open pull request whose head is `branch` of
-    /// `repository` (a web address with no credential in it) with `provider`.
-    /// A look in progress, for this or another branch, is abandoned: only an
-    /// answer to this one is accepted.
-    ///
-    /// A provider that did not declare `pull` is never asked.
+    /// The branch name is untrusted: it is carried to the provider as a value and
+    /// never becomes part of a path here.
     pub(crate) fn request_branch_pull(
         &mut self,
         provider: &str,
@@ -106,7 +83,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores what a provider found, if it still answers the current look.
     pub(crate) fn store_branch_pull(
         &mut self,
         token: u64,

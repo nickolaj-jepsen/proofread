@@ -1,12 +1,6 @@
-//! The host's edge for every forge answer: the script runtime's value, copied
-//! to `proofread-forge-protocol`'s plain data, which is all any answer family
-//! reads, whether in the protocol crate or still in the host.
-
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{MAX_TEXT_BYTES, MAX_VALUES, Value};
 
-/// `value` as plain data.
-///
 /// Every value and every byte of text, field names included, counts against
 /// the protocol's bounds as it is copied, and nothing is allocated ahead of
 /// what was counted. An answer past them is refused before more of it is

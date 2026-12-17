@@ -1,18 +1,3 @@
-//! The native forge surface a plugin's review request is answered in.
-//!
-//! A forge provider contributes review data, not a view tree: the plugin
-//! constructs the host-registered [`COMPONENT`] element with its callback, and
-//! the host owns what that element becomes. The callback carries only the
-//! host's request (a generation and the provider identity); the plugin answers
-//! with versioned plain data, which the host validates and translates into
-//! common reviews. The host's own workspace displays those reviews, so the
-//! application has no forge-specific view hierarchy.
-//!
-//! This component's status region is deliberately small: it reports which
-//! forge source is selected, that reviews are being requested, or why the
-//! request failed. The reviews themselves belong to the history and detail
-//! regions the application already owns.
-
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -29,8 +14,6 @@ use gpui_shell::{
 
 use crate::forge::{Answer, COMPONENT, ForgeBridge, ForgeRequest, ForgeStep, translate_answer};
 
-/// One materialized forge surface: the provider it answers for and the load
-/// session that issued its token.
 #[derive(Clone)]
 struct ForgePayload {
     provider: String,
@@ -38,11 +21,6 @@ struct ForgePayload {
     compute: u64,
 }
 
-/// Adds the forge family's native component to the host's catalog.
-///
-/// The catalog is shared with the comparison family because the runtime mounts
-/// one component module; the families keep separate names, contracts, tokens,
-/// and state.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry.register(
         ComponentDescriptor::new(COMPONENT, Arc::new(ForgeReviewsMaterializer))
@@ -121,15 +99,12 @@ struct ForgeReviewsHost {
 impl RenderOnce for ForgeReviewsHost {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let body = render_forge(&self.payload, &self.compute, window, cx);
-        // A compact status line beside the rest of the plugin's view, not a
-        // full-height region: the plugin's own content keeps its room.
         let mut host = div().flex_shrink_0().min_h_0().child(body);
         host.style().refine(&self.style);
         host
     }
 }
 
-/// What this materialization must do, read from one coherent forge snapshot.
 fn render_forge(
     payload: &ForgePayload,
     compute: &ComponentDataCallback,
@@ -145,8 +120,6 @@ fn render_forge(
         );
     };
 
-    // Discussions and replies are answered beside the review itself, whatever
-    // the review's own request is doing.
     answer_side_requests(&bridge, payload, compute, window, cx);
 
     let (step, title) = {
@@ -167,11 +140,6 @@ fn render_forge(
             true,
             cx,
         ),
-        // Nothing to say when the source is not selected or the reviews are
-        // already displayed: this element is a bridge trigger, and the host's
-        // own source region presents the outcome. Occupying height here would
-        // take room from the plugin's content, including at the minimum
-        // window, where the plugin slot is already subordinate.
         ForgeStep::Idle | ForgeStep::Ready => empty(),
         ForgeStep::Pending => message(
             "proofread-forge-surface-pending",
@@ -181,10 +149,6 @@ fn render_forge(
         ),
         ForgeStep::Error(error) => message("proofread-forge-surface-error", &error, true, cx),
         ForgeStep::Compute(request) => {
-            // The one host→plugin call for reviews. Its input is the host's
-            // own request and whatever the host fetched for it so far; its
-            // output is plain data the host validates before anything is
-            // displayed or any request is made.
             let (operation, responses) = bridge.borrow().request_payload(&request);
             let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
                 .map_err(|error| {
@@ -219,15 +183,7 @@ fn render_forge(
                             cx,
                         );
                     }
-                    // The reviews are drawn by the host's own workspace
-                    // regions, not inside this slot. Those regions were
-                    // already rendered earlier in this frame, and the
-                    // plugin only answered while this slot was being
-                    // materialized, so the data is newer than the frame:
-                    // notify the host's observers (for entity state) and
-                    // ask the window for the frame that displays the
-                    // reviews. Only a stored answer does this, never a
-                    // cached render.
+                    // Only a stored answer does this, never a cached render.
                     crate::bridge::ComparisonBridge::notify_owner(cx);
                     cx.refresh_windows();
                     empty()
@@ -239,9 +195,6 @@ fn render_forge(
                         request.provider(),
                         requests,
                     );
-                    // The host, not the plugin, makes these requests. Starting
-                    // them re-enters the host entity, so it happens after this
-                    // draw; the answer re-materializes this surface.
                     if let Some(job) = job {
                         crate::bridge::ComparisonBridge::start_fetch(cx, job);
                     }
@@ -277,9 +230,6 @@ fn render_forge(
                 }
                 Err(failure) => {
                     bridge.borrow_mut().fail(failure.clone());
-                    // A failure is also host state the workspace regions
-                    // display, so both paths are told, exactly as on a
-                    // successful store.
                     crate::bridge::ComparisonBridge::notify_owner(cx);
                     cx.refresh_windows();
                     message("proofread-forge-surface-error", &failure, true, cx)
@@ -289,8 +239,6 @@ fn render_forge(
     }
 }
 
-/// Answers the discussion and reply requests that are waiting for this
-/// provider, each in the same one callback the review request uses.
 fn answer_side_requests(
     bridge: &std::rc::Rc<std::cell::RefCell<crate::forge::ForgeState>>,
     payload: &ForgePayload,
@@ -313,8 +261,6 @@ fn answer_side_requests(
                 )
             })
             .and_then(|value| {
-                // An update's answer is a review set, whose files refer to what
-                // the host fetched for that update alone.
                 let responses = bridge.borrow().responses_of(generation).to_vec();
                 translate_answer(&value, &request, &responses)
                     .map_err(|error| format!("The forge answer was refused: {error}"))
@@ -355,8 +301,6 @@ fn answer_side_requests(
                     state.fail_side(generation, failure);
                 }
                 Ok(Answer::Reviews(reviews)) => {
-                    // Only an update asks for reviews beside the one on screen;
-                    // for any other request the answer is refused.
                     if !state.store_staged(payload.token, generation, &provider, reviews) {
                         state.fail_side(
                             generation,
@@ -370,8 +314,6 @@ fn answer_side_requests(
                     state.fail_side(generation, crate::forge::ForgeFailure::other(problem));
                 }
             }
-            // A confirmed review whose head was found unchanged is sent now,
-            // once, by the host.
             send = state.take_pending_send();
         }
         if let Some(job) = job {
@@ -385,12 +327,8 @@ fn answer_side_requests(
     }
 }
 
-/// Calls the plugin's review function with the host's request.
-///
-/// Arguments are positional plain data: the generation the answer must echo,
-/// the provider identity it must name, the operation as JSON text, and the
-/// responses the host fetched so far as JSON text. The runtime's callback
-/// arguments carry no objects, so structure crosses as JSON the script parses.
+/// The runtime's callback arguments carry no objects, so structure crosses as
+/// JSON the script parses.
 fn invoke_reviews(
     compute: &ComponentDataCallback,
     request: &ForgeRequest,
@@ -411,12 +349,10 @@ fn invoke_reviews(
     )
 }
 
-/// A materialized bridge element with no visible content.
 fn empty() -> AnyElement {
     div().into_any_element()
 }
 
-/// A native one-message status region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()

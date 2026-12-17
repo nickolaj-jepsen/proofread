@@ -1,43 +1,3 @@
-//! Submitting a review: the reviewer's selected findings, a summary and a
-//! verdict, sent to the forge as one review.
-//!
-//! This is the third operation that writes, and it rides on the same contract
-//! as a reply: the provider never reaches the network and never sees an account
-//! token, it only *describes* one write, and nothing leaves the host until the
-//! reviewer confirms. What differs is what the host knows about the content.
-//!
-//! - The host gives the provider only the findings the reviewer selected for
-//!   this destination (never the rest of the draft), the summary, the verdict
-//!   and the revisions the review is pinned to (`submit`, JSON text).
-//! - The provider answers with `proofread.forge-write/1`, whose `write.body`
-//!   is a **review request**: `{commit_id, event, body?, comments?}`, with
-//!   `event` one of `COMMENT`, `APPROVE`, `REQUEST_CHANGES` and each comment
-//!   `{path, line, side, body}` with `side` `LEFT` (the original side) or
-//!   `RIGHT` (the modified side). The shape is the contract's own, so the host
-//!   can read back exactly what would be sent.
-//! - The host validates that prepared review against the submission it asked
-//!   for (in `proofread-forge-protocol`, as the write is read), and refuses it
-//!   unless: the commit is the pinned head; the event is the
-//!   verdict; every selected line finding is one comment, at its path, line and
-//!   side, with its words unchanged, and no other comment exists; the review
-//!   body carries the summary, every comparison finding and every file finding
-//!   (naming its path) unchanged; and nothing else is in the request.
-//! - The preview the reviewer reads is built from that validated review request
-//!   itself, not from a second description, so what is read is what is sent.
-//! - Before the confirmation is offered, and again when the reviewer confirms,
-//!   the host has the provider say where the review is now (`revisions`). If
-//!   the base or head is not the one the review is pinned to, the submission is
-//!   paused: nothing is sent.
-//! - After the forge accepts the review, the provider is handed its answer
-//!   (`submitted`) and says which review was created
-//!   (`proofread.forge-submitted/1`: `{submitted: {id, url?}}`).
-//!
-//! A write body is bounded at
-//! [`MAX_SUBMISSION_WRITE_BYTES`](proofread_forge_protocol::MAX_SUBMISSION_WRITE_BYTES)
-//! encoded bytes: the
-//! reviewer's own words are bounded at 256 KiB across at most 100 findings, and
-//! the rest is paths and JSON escaping.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use proofread_forge_protocol::{CreatedReview, ReviewWrite, WrittenComment};
@@ -46,7 +6,6 @@ use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
 use super::discussion::{Job, PreparedWrite, SendJob, Slot, Write, explain_rejection};
 use super::*;
 
-/// The operation the provider receives, as the JSON the plugin parses.
 pub(super) fn operation_json(url: &str, submission: &Submission) -> serde_json::Value {
     use serde_json::json;
     let findings: Vec<serde_json::Value> = submission
@@ -85,10 +44,6 @@ pub(super) fn operation_json(url: &str, submission: &Submission) -> serde_json::
     })
 }
 
-/// A review the provider prepared, validated, and waiting for the reviewer.
-///
-/// Every part of it is read from the request that would be sent, so the
-/// preview and the request cannot disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedSubmission {
     submission: Submission,
@@ -103,74 +58,55 @@ pub struct PreparedSubmission {
 }
 
 impl PreparedSubmission {
-    /// What the reviewer asked to send: the selected findings, in full.
     pub fn submission(&self) -> &Submission {
         &self.submission
     }
 
-    /// The commit the comments are attached to: the full head id.
     pub fn commit_id(&self) -> &str {
         self.review.commit_id()
     }
 
-    /// The base revision the review is pinned to.
     pub fn base(&self) -> &str {
         self.submission.base()
     }
 
-    /// The verdict, as the request carries it.
     pub fn verdict(&self) -> Verdict {
         self.review.verdict()
     }
 
-    /// The review's body exactly as it is sent: the summary and the findings
-    /// that are not comments on a line. Empty when the request has none.
     pub fn body(&self) -> &str {
         self.review.body()
     }
 
-    /// The inline comments exactly as they are sent.
     pub fn comments(&self) -> &[WrittenComment] {
         self.review.comments()
     }
 
-    /// Where the provider says it goes, in its own words.
     pub fn destination(&self) -> &str {
         &self.destination
     }
 
-    /// The account the provider says the review will be posted as.
     pub fn account(&self) -> Option<&str> {
         self.account.as_deref()
     }
 
-    /// The API address the request goes to, as the host resolved it.
     pub fn api(&self) -> &str {
         &self.api
     }
 
-    /// The path of the one request that will be made.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The JSON text of the one request that will be made.
     pub fn request_body(&self) -> &str {
         &self.body
     }
 
-    /// The title of the provider that prepared it.
     pub fn provider_title(&self) -> &str {
         &self.title
     }
 }
 
-/// A submission attempt that is about to leave the host: what the application
-/// must make durable *before* the request is made. The application keeps it as
-/// its submission attempt record, which also says what became of it.
-///
-/// If the application ends while the forge holds the answer, this is all that
-/// is known afterwards, which is why it is written first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionAttempt {
     provider: String,
@@ -179,23 +115,19 @@ pub struct SubmissionAttempt {
 }
 
 impl SubmissionAttempt {
-    /// The provider the review is sent through.
     pub fn provider(&self) -> &str {
         &self.provider
     }
 
-    /// The address of the pull request it is sent to.
     pub fn address(&self) -> &str {
         &self.address
     }
 
-    /// Everything that is about to be sent.
     pub fn prepared(&self) -> &PreparedSubmission {
         &self.prepared
     }
 }
 
-/// One finding as it was sent: its identity and exact words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentFinding {
     id: FindingId,
@@ -204,23 +136,19 @@ pub struct SentFinding {
 }
 
 impl SentFinding {
-    /// The private finding it is the copy of.
     pub fn id(&self) -> &FindingId {
         &self.id
     }
 
-    /// The exact words that were sent.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Where they were sent.
     pub fn place(&self) -> &SubmittedPlace {
         &self.place
     }
 }
 
-/// A review the forge accepted, in a form that can be kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentReview {
     review_id: Option<String>,
@@ -271,27 +199,22 @@ impl SentReview {
         }
     }
 
-    /// The forge's identity for the review, when it said one.
     pub fn review_id(&self) -> Option<&str> {
         self.review_id.as_deref()
     }
 
-    /// The review's address, when the forge gave one.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
 
-    /// The commit the comments were attached to.
     pub fn commit_id(&self) -> &str {
         &self.commit_id
     }
 
-    /// The base revision the review was pinned to.
     pub fn base(&self) -> &str {
         &self.base
     }
 
-    /// The verdict that was sent.
     pub fn verdict(&self) -> Verdict {
         self.verdict
     }
@@ -302,33 +225,27 @@ impl SentReview {
         self.sent_at
     }
 
-    /// The summary that was sent, trimmed; empty when there was none.
     pub fn summary(&self) -> &str {
         &self.summary
     }
 
-    /// The review's body as it was sent.
     pub fn body(&self) -> &str {
         &self.body
     }
 
-    /// Where it was sent, in the provider's words.
     pub fn destination(&self) -> &str {
         &self.destination
     }
 
-    /// The account it was sent as, when the provider said which.
     pub fn account(&self) -> Option<&str> {
         self.account.as_deref()
     }
 
-    /// The findings that were sent, with the exact words of each.
     pub fn findings(&self) -> &[SentFinding] {
         &self.findings
     }
 }
 
-/// Where the opened review is now, when that is not where it is pinned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewMoved {
     pinned: (String, String),
@@ -337,69 +254,45 @@ pub struct ReviewMoved {
 }
 
 impl ReviewMoved {
-    /// The base and head the review is pinned to.
     pub fn pinned(&self) -> (&str, &str) {
         (&self.pinned.0, &self.pinned.1)
     }
 
-    /// The base and head the pull request has now.
     pub fn now(&self) -> (&str, &str) {
         (&self.now.0, &self.now.1)
     }
 
-    /// Whether it was found out when the reviewer confirmed, rather than when
-    /// the submission was first prepared.
     pub fn found_when_confirming(&self) -> bool {
         self.before_send
     }
 }
 
-/// Where a submission stands, from preparing it to knowing what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeSubmission {
-    /// Reading where the pull request is now. Nothing has been sent.
     Checking { before_send: bool },
-    /// The provider is preparing the review. Nothing has been sent.
     Preparing,
-    /// Prepared and waiting for the reviewer: nothing has been sent.
     Confirm(Box<PreparedSubmission>),
-    /// Confirmed; the request is on its way.
     Sending,
-    /// The pull request is not where the review is pinned. Nothing was sent.
     Paused(ReviewMoved),
-    /// The head could not be checked or the provider could not prepare the
-    /// review, so nothing was or will be sent.
     Failed(ForgeFailure),
-    /// The forge accepted the review.
     Accepted(Box<SentReview>),
-    /// The forge answered and did not accept it. Nothing was published.
     NotSubmitted { why: String },
-    /// There was no answer: whether the forge received it is not known.
     Unknown { why: String },
 }
 
-/// Why the host refuses to start a submission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
-    /// A review is posted as an account, and none is connected.
     AccountRequired,
-    /// The provider cannot take this review, or there is nothing to send it to.
     Unavailable(String),
 }
 
-/// Everything a submission owns inside the forge state.
 #[derive(Default)]
 pub(super) struct SubmitState {
     pub(super) state: Option<ForgeSubmission>,
     pub(super) job: Option<Job>,
-    /// What was asked for, kept across the checks before and after preparing.
     pub(super) input: Option<Submission>,
-    /// The review waiting for confirmation, or being sent.
     pub(super) prepared: Option<PreparedSubmission>,
-    /// The request the host must now make, once.
     pub(super) send: Option<SendJob>,
-    /// The reviewer confirmed this review. Leaving the review cancels a check
-    /// before sending, but not a write that has already been posted.
     pub(super) confirmed: bool,
     /// The provider and address this review was prepared for. A read of another
     /// review afterwards does not move where it is sent or recorded.
@@ -412,25 +305,19 @@ pub(super) struct SubmitState {
 }
 
 impl ForgeState {
-    /// Where the submission stands.
     pub(crate) fn submission(&self) -> Option<&ForgeSubmission> {
         self.submit.state.as_ref()
     }
 
-    /// The provider and address the submission in flight belongs to: the
-    /// review it was prepared for, whichever review is on screen now.
     pub(crate) fn submission_address(&self) -> Option<(String, String)> {
         self.submit.address.clone()
     }
 
-    /// Drops any submission, and what it was preparing or had prepared.
     pub(super) fn forget_submission(&mut self) {
         self.submit = SubmitState::default();
         self.touch();
     }
 
-    /// The verdicts the opened review's provider supports, or why it takes no
-    /// review at all.
     pub(crate) fn submit_support(&self) -> Result<Vec<Verdict>, String> {
         let Some((provider, _)) = self.opened_url() else {
             return Err("There is no opened pull request to submit a review to.".to_owned());
@@ -455,11 +342,6 @@ impl ForgeState {
         Ok(declared.verdicts().to_vec())
     }
 
-    /// Starts preparing the review `submission` describes.
-    ///
-    /// The first step is to read where the pull request is now; only if it is
-    /// still where the review is pinned does the provider prepare anything.
-    /// Nothing is sent.
     pub(crate) fn prepare_submission(
         &mut self,
         submission: Submission,
@@ -514,16 +396,10 @@ impl ForgeState {
         Ok(())
     }
 
-    /// Whether a review the reviewer confirmed has actually been posted: the
-    /// write itself is out, and its answer may come whichever review is opened
-    /// next. Nothing earlier — the check before sending, or a preparation — has
-    /// sent anything, so it can be let go.
     pub(super) fn posted(&self) -> bool {
         self.submit.confirmed && matches!(self.submit.state, Some(ForgeSubmission::Sending))
     }
 
-    /// Lets go of the submission.
-    ///
     /// A review already posted is not recalled: its answer still settles in its
     /// original history. Anything before the post has sent nothing, so it is
     /// forgotten; otherwise a provider that stopped answering the check before
@@ -535,14 +411,6 @@ impl ForgeState {
         }
     }
 
-    /// The plugin whose provider prepared the review being submitted is being
-    /// unloaded.
-    ///
-    /// A request that already left is still waited for: its answer decides what
-    /// became of the review. What cannot happen any more is asking that provider
-    /// which review it created, so an accepted send settles without that, the
-    /// same as when reading it back fails after the answer. A replacement load
-    /// then has no job of this attempt to answer for.
     pub(super) fn forget_submission_provider(&mut self) {
         if !self.posted() {
             return;
@@ -565,11 +433,6 @@ impl ForgeState {
         self.touch();
     }
 
-    /// The reviewer confirmed: read where the pull request is now once more,
-    /// and send the prepared review only if it has not moved.
-    ///
-    /// Only a review waiting for confirmation can be confirmed, and doing so
-    /// moves it on, so a second confirmation finds nothing to send.
     pub(crate) fn confirm_submission(&mut self) -> bool {
         let Some(ForgeSubmission::Confirm(_)) = self.submit.state else {
             return false;
@@ -598,12 +461,10 @@ impl ForgeState {
         true
     }
 
-    /// The request the host must make now, taken once.
     pub(crate) fn take_pending_send(&mut self) -> Option<SendJob> {
         self.submit.send.take()
     }
 
-    /// The review being sent, as the application must record it first.
     pub(crate) fn sending_attempt(&self) -> Option<SubmissionAttempt> {
         if !matches!(self.submit.state, Some(ForgeSubmission::Sending)) {
             return None;
@@ -616,8 +477,6 @@ impl ForgeState {
         })
     }
 
-    /// The application could not make the attempt durable, so the review is not
-    /// sent: nothing left, and nothing is published.
     pub(crate) fn refuse_send(&mut self, generation: u64, why: String) -> bool {
         if self.slot_of(generation) != Some(Slot::Submit)
             || !matches!(self.submit.state, Some(ForgeSubmission::Sending))
@@ -630,7 +489,6 @@ impl ForgeState {
         true
     }
 
-    /// Takes where the pull request is now, for a submission that asked.
     pub(super) fn submit_checked(&mut self, latest: ForgeRevisions) {
         let Some(ForgeSubmission::Checking { before_send }) = self.submit.state else {
             return;
@@ -675,7 +533,6 @@ impl ForgeState {
             ));
             return;
         }
-        // Unchanged: the confirmed review is sent, once.
         let Some(prepared) = self.submit.prepared.clone() else {
             return;
         };
@@ -704,7 +561,6 @@ impl ForgeState {
         });
     }
 
-    /// Stores the review a provider prepared, ready for the reviewer.
     pub(super) fn store_prepared_submission(&mut self, prepared: PreparedWrite) -> bool {
         let Some(ForgeSubmission::Preparing) = self.submit.state else {
             return false;
@@ -742,7 +598,6 @@ impl ForgeState {
         true
     }
 
-    /// Takes what the forge answered to the confirmed review.
     pub(crate) fn finish_submit_send(
         &mut self,
         generation: u64,
@@ -770,9 +625,6 @@ impl ForgeState {
                 self.submit.job = None;
             }
             Ok(response) if (200..300).contains(&response.status) => {
-                // The forge accepted it, so accepted it is: whether or not the
-                // provider that prepared it is still loaded to say which review
-                // it made, the send itself is not in doubt.
                 let Some(prepared) = self.submit.prepared.clone() else {
                     // Sending always follows preparing; with nothing prepared
                     // there is nothing to report the send as.
@@ -795,9 +647,6 @@ impl ForgeState {
                 let ForgeOperation::Revisions { url } = job.request.operation.clone() else {
                     return false;
                 };
-                // Hand the answer back to the provider so it can say which
-                // review was created. The review is already sent: whatever
-                // comes of this, it is reported as accepted.
                 self.generation = self.generation.wrapping_add(1).max(1);
                 self.submit.job = Some(Job::new(
                     ForgeRequest {
@@ -825,7 +674,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores which review the forge created from the accepted submission.
     pub(crate) fn store_submitted(
         &mut self,
         token: u64,
@@ -852,7 +700,6 @@ impl ForgeState {
         true
     }
 
-    /// Ends a submission's request with a failure.
     pub(super) fn fail_submission(&mut self, failure: ForgeFailure) {
         self.touch();
         let reading_back =
@@ -1030,7 +877,6 @@ mod tests {
         }
     }
 
-    /// The review request a faithful provider prepares for the selection.
     fn good_body(select: &[usize], verdict: Verdict, summary: &str) -> serde_json::Value {
         let submission = submission(select, verdict, summary);
         let mut parts: Vec<String> = Vec::new();
@@ -1073,7 +919,6 @@ mod tests {
 
     #[test]
     fn an_unselected_finding_cannot_be_in_the_request_because_the_operation_never_had_it() {
-        // Only the selected finding crosses to the provider.
         let operation = operation_json(URL, &submission(&[2], Verdict::Comment, ""));
         let text = operation.to_string();
         assert!(text.contains("Why TWO here?"));
@@ -1085,7 +930,6 @@ mod tests {
         assert_eq!(operation["findings"][0]["side"], "modified");
     }
 
-    /// A state that opened the pull request with a provider that submits.
     fn submitting_state(operations: Vec<ForgeCapability>) -> ForgeState {
         let mut state = ForgeState::default();
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1172,8 +1016,6 @@ mod tests {
         assert!(matches!(refusal, Err(SubmitRefusal::Unavailable(_))));
         assert!(state.submission().is_none());
 
-        // A provider that cannot say where the pull request is now cannot have
-        // its head rechecked, so it is not offered either.
         let mut blind = submitting_state(vec![ForgeCapability::Open, ForgeCapability::Submit]);
         assert!(
             blind
@@ -1187,14 +1029,12 @@ mod tests {
                 .is_err()
         );
 
-        // A verdict the provider did not declare is refused.
         let mut some = submitting_state(all_operations());
         some.connect_account("github", "ghp_token").unwrap();
         assert!(matches!(
             some.prepare_submission(submission(&[], Verdict::RequestChanges, "Because.")),
             Err(SubmitRefusal::Unavailable(_))
         ));
-        // And a review is posted as an account.
         let mut anonymous = submitting_state(all_operations());
         assert_eq!(
             anonymous.prepare_submission(submission(&[], Verdict::Approve, "")),
@@ -1219,7 +1059,6 @@ mod tests {
             "nothing is confirmed before it is prepared"
         );
 
-        // The head is read first; unchanged, the provider is asked to prepare.
         let asked = state.side_requests("github", session).remove(0);
         assert!(matches!(asked.operation, ForgeOperation::Revisions { .. }));
         assert!(state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD)));
@@ -1227,7 +1066,6 @@ mod tests {
         let asked = state.side_requests("github", session).remove(0);
         assert!(matches!(asked.operation, ForgeOperation::Submit { .. }));
         let write = prepared(&[2], Verdict::Comment, "Mind this.").unwrap();
-        // A stale generation cannot answer for it.
         assert!(!state.store_prepared(session, asked.generation + 1, "github", write.clone()));
         assert!(state.store_prepared(session, asked.generation, "github", write));
         assert!(matches!(
@@ -1239,7 +1077,6 @@ mod tests {
             "a prepared review is not a sent one"
         );
 
-        // Confirming reads the head again before anything is sent.
         assert!(state.confirm_submission());
         assert!(
             !state.confirm_submission(),
@@ -1253,8 +1090,6 @@ mod tests {
         assert!(state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD)));
         assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
         let send = state.take_pending_send().expect("sent now");
-        // What the application must make durable first is the whole review,
-        // with where it goes.
         let attempt = state.sending_attempt().expect("an attempt is being sent");
         assert_eq!(attempt.provider(), "github");
         assert!(attempt.address().contains("octo/proofread"), "{attempt:?}");
@@ -1273,7 +1108,6 @@ mod tests {
         assert_eq!(body["commit_id"], HEAD);
         assert_eq!(body["comments"][0]["body"], "Why TWO here?");
 
-        // The forge accepted it; the provider says which review was created.
         assert!(state.finish_submit_send(
             send.generation,
             Ok(exchange::WriteResponse {
@@ -1426,14 +1260,12 @@ mod tests {
         ));
         assert!(state.take_pending_send().is_none());
 
-        // The reviewer may try again after a failure.
         state
             .prepare_submission(submission(&[], Verdict::Approve, ""))
             .unwrap();
         state.cancel_submission();
         assert!(state.submission().is_none(), "cancelled: nothing is kept");
 
-        // Opening another review drops what was being prepared for this one.
         state
             .prepare_submission(submission(&[], Verdict::Approve, ""))
             .unwrap();
@@ -1467,8 +1299,6 @@ mod tests {
             "the review is confirmed and nothing has been posted"
         );
 
-        // The check before sending never answers. Leaving lets go of the
-        // attempt: nothing was posted, and the host must not be held forever.
         state.cancel_submission();
         assert!(state.submission().is_none(), "nothing was posted");
         assert!(state.sending_attempt().is_none());
@@ -1478,8 +1308,6 @@ mod tests {
             .expect("another review can be prepared afterwards");
     }
 
-    /// Takes `state` from preparing the review to the moment its request is
-    /// about to leave.
     fn about_to_post(state: &mut ForgeState) -> SendJob {
         let session = state.session_of("github");
         state
@@ -1502,7 +1330,6 @@ mod tests {
         send
     }
 
-    /// Declares the same provider again, as a reloaded plugin would.
     fn reload_provider(state: &mut ForgeState) -> u64 {
         state.begin_load("dev.proofread.github");
         let session = state
@@ -1528,8 +1355,6 @@ mod tests {
         state.connect_account("github", "ghp_token").unwrap();
         let send = about_to_post(&mut state);
 
-        // It is already out: leaving, opening another review and unloading the
-        // provider do not recall it, and its answer is still read here.
         state.cancel_submission();
         assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
         let address = state.submission_address().expect("still the same attempt");
@@ -1549,8 +1374,6 @@ mod tests {
             "the posted attempt keeps its own address"
         );
 
-        // The request that already left still settles, but no provider can say
-        // which review was created: it is accepted without that.
         assert!(state.finish_submit_send(
             send.generation,
             Ok(exchange::WriteResponse {
@@ -1586,8 +1409,6 @@ mod tests {
         state.connect_account("github", "ghp_token").unwrap();
         let send = about_to_post(&mut state);
 
-        // The forge accepted it and its provider was asked which review it
-        // made; that answer has not been read.
         assert!(state.finish_submit_send(
             send.generation,
             Ok(exchange::WriteResponse {
@@ -1603,8 +1424,6 @@ mod tests {
             "the answer was being read back"
         );
 
-        // Unloading now ends the attempt as accepted without the optional
-        // identity, rather than leaving it stranded for a replacement load.
         state.unload("dev.proofread.github");
         match state.submission() {
             Some(ForgeSubmission::Accepted(sent)) => {
@@ -1634,8 +1453,6 @@ mod tests {
         state.connect_account("github", "ghp_token").unwrap();
         let send = about_to_post(&mut state);
 
-        // The provider goes away and comes back before the request that left
-        // is answered.
         state.unload("dev.proofread.github");
         let reloaded = reload_provider(&mut state);
         assert!(state.finish_submit_send(
@@ -1657,7 +1474,6 @@ mod tests {
 
     #[test]
     fn a_posted_review_that_is_rejected_or_unanswered_still_says_so_after_unloading() {
-        // A rejection is a known answer and stays one.
         let mut state = submitting_state(all_operations());
         state.connect_account("github", "ghp_token").unwrap();
         let send = about_to_post(&mut state);
@@ -1672,7 +1488,6 @@ mod tests {
             state.submission()
         );
 
-        // No answer at all is still not known either way.
         let mut state = submitting_state(all_operations());
         state.connect_account("github", "ghp_token").unwrap();
         let send = about_to_post(&mut state);

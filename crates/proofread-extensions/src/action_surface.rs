@@ -1,14 +1,3 @@
-//! The native finding-action surface a plugin's action function is answered in.
-//!
-//! A finding action contributes a computation, not pixels: it constructs the
-//! host-registered [`ACTION_COMPONENT`] element with its function, and the host
-//! owns what that element becomes. When the reviewer invokes an action on a
-//! finding the host stores the request; the next time this element materializes
-//! it calls the function with the request, validates the answer against the
-//! contract (see the `action` module) and stores only an answer to the current
-//! request. The element draws one status line; the card, the controls and the
-//! editor or clipboard the effect reaches are the application's own.
-
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -29,8 +18,6 @@ use crate::action::{
 };
 use crate::request::{Answer, Authorized, Rejected, Verdict};
 
-/// One materialized finding action surface: the action that asked for it, the load
-/// token that issued its access, and the plugin's action function.
 #[derive(Clone)]
 struct ActionPayload {
     action: String,
@@ -38,8 +25,6 @@ struct ActionPayload {
     compute: u64,
 }
 
-/// Registers the host's finding-action component in the one catalog a plugin can
-/// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry
         .register(
@@ -124,8 +109,6 @@ impl RenderOnce for ActionHost {
     }
 }
 
-/// What this materialization must do, decided from one coherent bridge
-/// snapshot before the plugin runs.
 enum Step {
     Compute {
         ask: Box<Authorized<ActionAsk>>,
@@ -190,9 +173,6 @@ fn render_surface(
     match step {
         Step::Message { id, text, alert } => message(id, &text, alert, cx),
         Step::Compute { ask, action } => {
-            // The snapshot above released the bridge; the plugin now runs with
-            // only this request, and what it does meanwhile is seen again when
-            // the answer is settled.
             let title = action.title();
             let (text, verdict) = match ask.invoke(
                 compute,
@@ -227,15 +207,12 @@ fn render_surface(
                 let mut state = bridge.borrow_mut();
                 ask.settle(state.actions_mut(), verdict)
             };
-            // The borrow is released before the owner is told, and only a
-            // settlement that changed the action tells it.
             wake.wake_owner(cx);
             message("proofread-plugin-action-answered", &text, false, cx)
         }
     }
 }
 
-/// A native one-message region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()

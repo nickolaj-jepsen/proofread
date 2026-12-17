@@ -1,23 +1,7 @@
-//! Reading a file's content when the reviewer opens the file.
-//!
-//! A provider may list every file of a large review without reading any of its
-//! content: it declares a side as `{later: {path, accept?}}` (see `reviews.rs` in
-//! `proofread-forge-protocol`), and the side arrives as text *not loaded yet*, with the path to read
-//! it from and the content identity the provider declared for it. Nothing is
-//! read until the reviewer opens that file; then the host follows the path
-//! itself, with the same rules and the same account as any fetch (a read-only
-//! `GET` of an origin-relative path, attached to the provider's API address),
-//! and the opened review holds the file's content from then on.
-//!
-//! The provider is not asked again: it already said, in its answer, where each
-//! side lives. What the host reads is bounded like any file side: a side over
-//! the retained size is described as not loaded with its real size.
-
 use proofread_review::Content;
 
 use super::*;
 
-/// One file whose sides are being read.
 #[derive(Clone, Debug)]
 pub(crate) struct FileRead {
     generation: u64,
@@ -28,14 +12,11 @@ pub(crate) struct FileRead {
 }
 
 impl ForgeState {
-    /// Forgets the reads and refusals of the review that was on screen.
     pub(super) fn forget_file_reads(&mut self) {
         self.file_reads.clear();
         self.file_problems.clear();
     }
 
-    /// The requests that read what `file` of `comparison` still has to be read,
-    /// when the opened review holds such a file and nothing is reading it yet.
     pub(crate) fn begin_file_read(
         &mut self,
         comparison: &ComparisonId,
@@ -106,20 +87,16 @@ impl ForgeState {
         })
     }
 
-    /// How many files' content is being read now.
     pub(crate) fn files_being_read(&self) -> usize {
         self.file_reads.len()
     }
 
-    /// Every file whose content is being read now, by comparison.
     pub(crate) fn files_in_reading(&self) -> impl Iterator<Item = (&ComparisonId, &FileId)> {
         self.file_reads
             .iter()
             .map(|read| (&read.comparison, &read.file))
     }
 
-    /// Every file whose content could not be read, by comparison and file
-    /// identity, with why.
     pub(crate) fn file_problems(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.file_problems
             .iter()
@@ -128,15 +105,12 @@ impl ForgeState {
             })
     }
 
-    /// Why a file's content could not be read, when it could not.
     pub(crate) fn file_problem(&self, comparison: &ComparisonId, file: &FileId) -> Option<&str> {
         self.file_problems
             .get(&(comparison.as_str().to_owned(), file.as_str().to_owned()))
             .map(String::as_str)
     }
 
-    /// Takes what a read of a file's content found. Returns whether the opened
-    /// review now holds that content (or a refusal to show).
     pub(crate) fn finish_file_read(
         &mut self,
         generation: u64,

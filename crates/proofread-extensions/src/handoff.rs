@@ -1,76 +1,3 @@
-//! The host/plugin handoff-format boundary: the request a formatter turns into
-//! one document, the document it answers with, and who owns either.
-//!
-//! A handoff format is its own contribution family. A plugin declares one or
-//! more formats through [`HANDOFF_HOST_FUNCTION`] and answers requests through
-//! a native [`HANDOFF_COMPONENT`] host element, exactly as a grouping provider
-//! answers through its own element; the families never share a contribution, a
-//! request or a result.
-//!
-//! # The request: `proofread.handoff-request/1`
-//!
-//! The host calls the formatter's function with `(request, contract, document)`:
-//! the request's generation, the contract version, and one JSON text. It is
-//! built from the reviewer's *selected* findings and nothing else of the draft:
-//!
-//! ```text
-//! { "schema": "proofread.handoff-request/1", "request": <generation>,
-//!   "repository": { "kind": "pull-request", "forge": "GitHub",
-//!                   "repository": "owner/repo", "number": 12 | null,
-//!                   "title": "...", "url": "..." | null }
-//!                 | { "kind": "local", "name": "...",
-//!                     "remotes": [ { "name": "origin", "url": "..." } ] },
-//!   "revisions": { "comparison": "merge-base-to-head" | "tip-to-tip",
-//!                  "base": { "name": "...", "id": "<full id>" },
-//!                  "head": { "name": "...", "id": "<full id>" },
-//!                  "merge_base": "<full id>" | null,
-//!                  "since": "<full id>" | null },
-//!   "outcome": "what the reviewer asked for; empty when nothing was asked",
-//!   "findings": [ { "text": "exactly as written",
-//!                   "scope": "comparison" | "file" | "line",
-//!                   "path": "...", "old_path": "..." | null,
-//!                   "side": "original" | "modified", "line": 42,
-//!                   "snippet": { "first_line": 40, "focus": 2,
-//!                                "lines": ["...", "...", "..."] },
-//!                   "standing": "as-written" | "moved" | "unmatched",
-//!                   "moved_from": 40, "reason": "...",
-//!                   "written_against": { "base": "<id>", "head": "<id>" } } ] }
-//! ```
-//!
-//! `path`, `old_path`, `side`, `line` and `snippet` are present for the scopes
-//! that have them. `written_against` is present only when the finding was
-//! written against other revisions than `revisions`. The request carries no
-//! unselected finding, no forge selection or summary, no coverage, no
-//! publication history, no token and no local path. A formatter has no network,
-//! forge or account access through this contract.
-//!
-//! # The answer: `proofread.handoff-document/1`
-//!
-//! The formatter returns one object, and only these fields:
-//! `{ schema, request, media_type, file_name, text }`.
-//!
-//! The host refuses the answer, and shows why instead of a document, when:
-//!
-//! - `schema` is not `proofread.handoff-document/1`, a field is missing, or an
-//!   unknown field is present;
-//! - `request` is not the generation of the current request (a late answer for
-//!   an older request is stale and is dropped without a message);
-//! - `media_type` is not the one the format declared (it must be `text/...`);
-//! - `file_name` is empty, longer than [`MAX_FILE_NAME_CHARS`], has a path
-//!   separator or one of `: * ? " < > |`, a control character, a leading `.` or
-//!   a leading or trailing space or dot, or is a reserved device name;
-//! - `text` is empty, is longer than [`MAX_DOCUMENT_BYTES`] (512 KiB) of UTF-8,
-//!   or holds a control character other than newline and tab.
-//!
-//! # Ownership and staleness
-//!
-//! A format belongs to one plugin load (the session token the host issued).
-//! Several plugins may each declare formats; two with the same format id are
-//! refused, naming both. Unloading a plugin removes its formats and any request
-//! or document that was for one of them, and leaves the draft and the selection
-//! untouched. An answer is stored only if it echoes the current generation and
-//! comes from the load that owns the format.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -84,34 +11,24 @@ use serde_json::{Value, json};
 
 use crate::bridge::BridgeState;
 
-/// The `HostModule` function a plugin calls to declare a handoff format.
 pub const HANDOFF_HOST_FUNCTION: &str = "register_handoff_format";
 
-/// The native component a plugin constructs with its formatting function.
 pub const HANDOFF_COMPONENT: &str = "HandoffFormatter";
 
-/// The schema string a handoff request carries.
 pub const HANDOFF_REQUEST_SCHEMA: &str = "proofread.handoff-request/1";
 
-/// The schema string a handoff document must carry.
 pub const HANDOFF_DOCUMENT_SCHEMA: &str = "proofread.handoff-document/1";
 
-/// The most bytes of UTF-8 a document's text may hold.
 pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 
-/// The most characters a suggested file name may hold.
 pub const MAX_FILE_NAME_CHARS: usize = 100;
 
-/// The longest format identity.
 const MAX_FORMAT_ID: usize = 64;
 
-/// The longest format title.
 const MAX_FORMAT_TITLE: usize = 64;
 
-/// The longest declared media type.
 const MAX_MEDIA_TYPE: usize = 100;
 
-/// One handoff format a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffFormat {
     id: String,
@@ -121,28 +38,23 @@ pub struct HandoffFormat {
 }
 
 impl HandoffFormat {
-    /// The format's stable identity.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The name the reviewer reads, such as `Markdown`.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The media type of the documents it produces.
     pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// The plugin that provides it, so the format's source can be inspected.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 }
 
-/// The one document a formatter answered with, once validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffDocument {
     media_type: String,
@@ -151,58 +63,40 @@ pub struct HandoffDocument {
 }
 
 impl HandoffDocument {
-    /// The media type, as the format declared it.
     pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// The file name the formatter suggests, safe to offer a save prompt.
     pub fn file_name(&self) -> &str {
         &self.file_name
     }
 
-    /// The exact text that is previewed, copied and saved.
     pub fn text(&self) -> &str {
         &self.text
     }
 }
 
-/// What the handoff family holds for the request that was last made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HandoffState {
-    /// No loaded plugin contributes a handoff format.
     Unavailable,
-    /// Formats exist but no request was made.
     Idle,
-    /// The request was made and the formatter has not answered.
     Preparing {
-        /// The format asked.
         format: String,
-        /// What it was asked for.
         request: Box<HandoffRequest>,
     },
-    /// The formatter answered and the host accepted the document.
     Ready {
-        /// The format that answered.
         format: String,
-        /// What it was asked for: compare it with what the review needs now.
         request: Box<HandoffRequest>,
-        /// The document, exactly.
         document: HandoffDocument,
     },
-    /// The formatter failed or its answer was refused.
     Failed {
-        /// The format asked.
         format: Option<String>,
-        /// What it was asked for, when a request was made.
         request: Option<Box<HandoffRequest>>,
-        /// Why, in words.
         message: String,
     },
 }
 
-/// The request currently asked of a formatter.
 #[derive(Clone, Debug)]
 pub(crate) struct HandoffAsk {
     generation: u64,
@@ -219,7 +113,6 @@ impl HandoffAsk {
         &self.format
     }
 
-    /// The request as the one JSON text the formatter receives.
     pub(crate) fn json(&self) -> String {
         request_json(self.generation, &self.request).to_string()
     }
@@ -230,7 +123,6 @@ struct OwnedFormat {
     session: u64,
 }
 
-/// Everything the handoff family owns.
 #[derive(Default)]
 pub(crate) struct HandoffFamily {
     formats: Vec<OwnedFormat>,
@@ -241,7 +133,6 @@ pub(crate) struct HandoffFamily {
 }
 
 impl HandoffFamily {
-    /// Declares a format for the plugin currently loading.
     pub(crate) fn register(
         &mut self,
         plugin: &str,
@@ -304,8 +195,6 @@ impl HandoffFamily {
         Ok(session)
     }
 
-    /// Removes every format `plugin` provided, and the request or document that
-    /// was for one of them.
     pub(crate) fn unload(&mut self, plugin: &str) {
         self.formats.retain(|held| held.format.plugin != plugin);
         if self
@@ -331,7 +220,6 @@ impl HandoffFamily {
             .find(|format| format.id == id)
     }
 
-    /// The load session that owns the format, or zero.
     pub(crate) fn session_of(&self, id: &str) -> u64 {
         self.formats
             .iter()
@@ -339,10 +227,9 @@ impl HandoffFamily {
             .map_or(0, |held| held.session)
     }
 
-    /// Asks `format` for a document. Returns whether anything changed: asking
-    /// again for what is already asked, answered or failed changes nothing, so
-    /// a failing formatter is not called in a loop; the request is forgotten
-    /// (and so asked afresh) when the reviewer opens the handoff again.
+    /// Returns whether anything changed: asking again for what is already asked,
+    /// answered or failed changes nothing, so a failing formatter is not called in
+    /// a loop.
     pub(crate) fn ask(&mut self, format: &str, request: HandoffRequest) -> Result<bool, String> {
         if self.format(format).is_none() {
             return Err(format!("there is no handoff format `{format}`"));
@@ -365,8 +252,6 @@ impl HandoffFamily {
         Ok(true)
     }
 
-    /// Forgets the request, its document and any failure. Returns whether
-    /// there was anything to forget.
     pub(crate) fn forget(&mut self) -> bool {
         let held = self.ask.is_some() || self.document.is_some() || self.error.is_some();
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -380,13 +265,10 @@ impl HandoffFamily {
         self.ask.as_ref()
     }
 
-    /// Whether the current request already has its answer or its failure.
     pub(crate) fn is_settled(&self) -> bool {
         self.document.is_some() || self.error.is_some()
     }
 
-    /// Stores a validated document if it answers the current request and
-    /// comes from the load that owns the format.
     pub(crate) fn store(&mut self, token: u64, generation: u64, document: HandoffDocument) -> bool {
         let Some(ask) = self.ask.as_ref() else {
             return false;
@@ -399,8 +281,6 @@ impl HandoffFamily {
         true
     }
 
-    /// Records why the current request has no document. A late failure for a
-    /// request that is no longer current is dropped.
     pub(crate) fn fail(&mut self, token: u64, generation: u64, message: String) -> bool {
         let Some(ask) = self.ask.as_ref() else {
             return false;
@@ -455,7 +335,6 @@ fn request_json(generation: u64, request: &HandoffRequest) -> Value {
     })
 }
 
-/// The repository as every contract that describes a review states it.
 pub(crate) fn repository_json(repository: &HandoffRepository) -> Value {
     match repository {
         HandoffRepository::PullRequest {
@@ -483,7 +362,6 @@ pub(crate) fn repository_json(repository: &HandoffRepository) -> Value {
     }
 }
 
-/// The pinned revisions as every contract that describes a review states them.
 pub(crate) fn revisions_json(revisions: &proofread_review::HandoffRevisions) -> Value {
     json!({
         "comparison": revisions.comparison.token(),
@@ -555,16 +433,12 @@ pub(crate) fn finding_json(finding: &HandoffFinding) -> Value {
     Value::Object(object)
 }
 
-/// Why a formatter's answer was refused, or that it was stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The answer is for an older request: dropped without a message.
     Stale,
-    /// The answer breaks the contract.
     Refused(String),
 }
 
-/// Validates one formatter answer against the request it should answer.
 pub(crate) fn validate_document(
     value: &ComponentDataValue,
     ask: &HandoffAsk,
@@ -659,8 +533,6 @@ fn is_noncharacter(ch: char) -> bool {
     matches!(ch, '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// Whether `name` is a file name that is safe to offer a save prompt: one
-/// path component, printable, and not special on any supported platform.
 pub fn safe_file_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.chars().count() > MAX_FILE_NAME_CHARS {
         return Err(format!(
@@ -706,7 +578,6 @@ fn describe(value: &ComponentDataValue) -> &'static str {
     }
 }
 
-/// The host function a plugin calls to declare a handoff format.
 pub(crate) fn register_format(
     bridge: &Rc<RefCell<BridgeState>>,
     arguments: &HostArguments,
@@ -721,7 +592,6 @@ pub(crate) fn register_format(
     Ok(HostValue::from(session))
 }
 
-/// The contract version this boundary carries, for the component signature.
 pub(crate) const CONTRACT: u32 = HANDOFF_CONTRACT_VERSION;
 
 #[cfg(test)]

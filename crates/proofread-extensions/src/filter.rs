@@ -1,73 +1,3 @@
-//! The host/plugin file-filter boundary: the files a filter reads, the files it
-//! answers that it keeps, and who owns either.
-//!
-//! A file filter is its own contribution family, beside grouping rather than an
-//! extension of it: grouping organizes a review's outline of comparisons and is
-//! limited to one owning plugin, while a filter narrows the changed-file list of
-//! one branch review and several plugins may each provide filters. A plugin
-//! declares filters through [`FILTER_HOST_FUNCTION`] and answers through a
-//! native [`FILTER_COMPONENT`] host element. The workspace draws the list and the
-//! control that chooses a filter; the plugin never draws either.
-//!
-//! # Declaring
-//!
-//! `register_file_filter(id, title)` returns the load token the plugin's
-//! `FileFilter` element needs. The id is at most 64 lowercase letters, digits,
-//! `.`, `-` or `_` and starts with a letter or digit; the title is at most 40
-//! characters and is what the reviewer reads, always together with the name of
-//! the plugin that provides it. A filter is keyed by its plugin and its id, so
-//! two plugins may use the same id; the same plugin declaring one id twice is
-//! refused.
-//!
-//! # The request: `proofread.file-filter-request/1`
-//!
-//! The host calls the plugin's function with `(request, contract, document)`: the
-//! request's generation, the contract version (1) and one JSON text:
-//!
-//! ```text
-//! { "schema": "proofread.file-filter-request/1", "request": <generation>,
-//!   "filter": { "id": "tests-only", "title": "Tests only" },
-//!   "comparison": "<comparison id>",
-//!   "files": [ { "file": "<file id>", "path": "src/lib.rs",
-//!                "old_path": "src/old.rs" | null,
-//!                "status": "added" | "deleted" | "modified" | "renamed"
-//!                          | "mode-changed" } ] }
-//! ```
-//!
-//! It carries the changed files of the one comparison on screen, in the list's
-//! order, and nothing else: no file content, no finding, no coverage, no
-//! selection, no publication history, no account. At most
-//! [`MAX_FILTER_FILES`] files, each id and path at most [`MAX_FILTER_TEXT`]
-//! characters; a review beyond that is not offered to filters, and the workspace
-//! says so.
-//!
-//! # The answer: `proofread.file-filter-result/1`
-//!
-//! `{ schema, request, keep }`: the generation echoed, and `keep`, an array of
-//! the file ids the filter keeps. The function may return `null` while it is not
-//! ready; the host asks again when the plugin's view renders. The host refuses
-//! the answer, and the workspace shows all files and says why, when:
-//!
-//! - it is not an object, has an unknown or a missing field, or its `schema` is
-//!   not `proofread.file-filter-result/1`;
-//! - `request` is not a whole generation (an answer for an *older* request is
-//!   stale and is dropped without changing anything);
-//! - `keep` is not an array of strings, names a file id the request did not
-//!   carry (an unknown file), names one twice, or is longer than the request's
-//!   file list.
-//!
-//! The answer chooses which files are listed. It cannot select, hide from the
-//! review, mark, send or change any file or finding: coverage, findings,
-//! selections and the draft are the workspace's, and the total counts every file
-//! of the review whatever a filter shows.
-//!
-//! # Ownership and staleness
-//!
-//! A filter belongs to one plugin load (the session token the host issued).
-//! Unloading the plugin removes its filters and any request or answer that was
-//! for one of them. An answer is stored only if it echoes the current generation
-//! and comes from the load that owns the filter.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -77,34 +7,24 @@ use serde_json::json;
 
 use crate::bridge::BridgeState;
 
-/// The `HostModule` function a plugin calls to declare a file filter.
 pub const FILTER_HOST_FUNCTION: &str = "register_file_filter";
 
-/// The native component a plugin constructs with its filter function.
 pub const FILTER_COMPONENT: &str = "FileFilter";
 
-/// The schema string a filter request carries.
 pub const FILTER_REQUEST_SCHEMA: &str = "proofread.file-filter-request/1";
 
-/// The schema string a filter answer must carry.
 pub const FILTER_RESULT_SCHEMA: &str = "proofread.file-filter-result/1";
 
-/// The contract version both schemas belong to.
 pub const FILTER_CONTRACT_VERSION: u32 = 1;
 
-/// The most changed files one request describes.
 pub const MAX_FILTER_FILES: usize = 1000;
 
-/// The most characters a file id or path in a request may have.
 pub const MAX_FILTER_TEXT: usize = 1024;
 
-/// The longest filter identity.
 const MAX_FILTER_ID: usize = 64;
 
-/// The longest filter title.
 pub const MAX_FILTER_TITLE: usize = 40;
 
-/// One file filter a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileFilter {
     id: String,
@@ -113,22 +33,18 @@ pub struct FileFilter {
 }
 
 impl FileFilter {
-    /// The filter's identity within its plugin.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The name the reviewer reads, such as `Tests only`.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The plugin that provides it.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 
-    /// The filter's identity across plugins: the plugin and the filter id.
     pub fn key(&self) -> String {
         filter_key(&self.plugin, &self.id)
     }
@@ -138,7 +54,6 @@ fn filter_key(plugin: &str, id: &str) -> String {
     format!("{plugin}/{id}")
 }
 
-/// One changed file as a filter is told about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterFile {
     id: String,
@@ -147,7 +62,6 @@ pub struct FilterFile {
     status: &'static str,
 }
 
-/// What a filter is asked about: the one comparison on screen and its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterSubject {
     comparison: String,
@@ -155,7 +69,6 @@ pub struct FilterSubject {
 }
 
 impl FilterSubject {
-    /// Describes `comparison`'s changed files, or says why a filter is not asked.
     pub fn of_comparison(comparison: &Comparison) -> Result<Self, String> {
         let too_long = |what: &str| {
             format!("a {what} is longer than the {MAX_FILTER_TEXT} characters a filter reads")
@@ -206,46 +119,31 @@ impl FilterSubject {
         })
     }
 
-    /// The comparison the files belong to.
     pub fn comparison(&self) -> &str {
         &self.comparison
     }
 }
 
-/// What the filter family holds for the request that was last made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FilterState {
-    /// No filter was asked, or its request was forgotten.
     Idle,
-    /// The filter was asked and has not answered.
     Preparing {
-        /// The filter's key (`plugin/id`).
         key: String,
-        /// The comparison it was asked about.
         comparison: String,
     },
-    /// The filter answered and the host accepted the answer.
     Ready {
-        /// The filter's key.
         key: String,
-        /// The comparison the answer is for.
         comparison: String,
-        /// The file ids it keeps, in the request's order.
         keep: Vec<String>,
     },
-    /// The filter failed or its answer was refused.
     Failed {
-        /// The filter's key.
         key: String,
-        /// The comparison it was asked about.
         comparison: String,
-        /// Why, in words.
         message: String,
     },
 }
 
-/// The request currently asked of a filter.
 #[derive(Clone, Debug)]
 pub(crate) struct FilterAsk {
     generation: u64,
@@ -264,7 +162,6 @@ impl FilterAsk {
         &self.key
     }
 
-    /// The request as the one JSON text the filter receives.
     pub(crate) fn json(&self) -> String {
         json!({
             "schema": FILTER_REQUEST_SCHEMA,
@@ -292,19 +189,16 @@ enum Outcome {
     Failed(String),
 }
 
-/// Everything the filter family owns.
 #[derive(Default)]
 pub(crate) struct FilterFamily {
     filters: Vec<OwnedFilter>,
     generation: u64,
     ask: Option<FilterAsk>,
     outcome: Option<Outcome>,
-    /// How many answers were dropped because they were for an older request.
     dropped: usize,
 }
 
 impl FilterFamily {
-    /// Declares a filter for the plugin currently loading.
     pub(crate) fn register(
         &mut self,
         plugin: &str,
@@ -358,8 +252,6 @@ impl FilterFamily {
         Ok(session)
     }
 
-    /// Removes every filter `plugin` provided, and the request or answer that
-    /// was for one of them.
     pub(crate) fn unload(&mut self, plugin: &str) {
         self.filters.retain(|held| held.filter.plugin != plugin);
         if self
@@ -382,7 +274,6 @@ impl FilterFamily {
         self.filters.iter().find(|held| held.filter.key() == key)
     }
 
-    /// The filter a surface constructed with `id` and `token` answers for.
     pub(crate) fn for_surface(&self, id: &str, token: u64) -> Option<&FileFilter> {
         self.filters
             .iter()
@@ -390,8 +281,6 @@ impl FilterFamily {
             .map(|held| &held.filter)
     }
 
-    /// Asks the filter `key` about `subject`. Returns whether anything changed:
-    /// asking again for what is already asked changes nothing.
     pub(crate) fn ask(&mut self, key: &str, subject: FilterSubject) -> Result<bool, String> {
         let Some(owned) = self.get(key) else {
             return Err(format!("there is no file filter `{key}`"));
@@ -416,8 +305,6 @@ impl FilterFamily {
         Ok(true)
     }
 
-    /// Forgets the request and whatever answered it. Returns whether there was
-    /// anything to forget.
     pub(crate) fn forget(&mut self) -> bool {
         let held = self.ask.is_some() || self.outcome.is_some();
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -487,12 +374,9 @@ impl FilterFamily {
     }
 }
 
-/// Why a filter's answer was refused, or that it was stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The answer is for an older request: dropped without a message.
     Stale,
-    /// The answer breaks the contract.
     Refused(String),
 }
 
@@ -507,8 +391,6 @@ fn describe(value: &ComponentDataValue) -> &'static str {
     }
 }
 
-/// Validates one filter answer against the request it should answer and returns
-/// the file ids it keeps.
 pub(crate) fn validate_answer(
     value: &ComponentDataValue,
     ask: &FilterAsk,
@@ -594,7 +476,6 @@ pub(crate) fn validate_answer(
         }
         kept.push(id.clone());
     }
-    // Reported in the request's order, whatever order the plugin used.
     Ok(ask
         .subject
         .files
@@ -604,7 +485,6 @@ pub(crate) fn validate_answer(
         .collect())
 }
 
-/// The host function a plugin calls to declare a file filter.
 pub(crate) fn register_filter(
     bridge: &Rc<RefCell<BridgeState>>,
     arguments: &HostArguments,

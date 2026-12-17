@@ -1,46 +1,29 @@
-//! The authority a plugin asks for, read from its own inert `capabilities`
-//! block before anything runs.
-//!
-//! gpui-shell 0.11.0 publishes readers for some granted classes but no way to
-//! enumerate every requested value (network hosts, for one), so an approval
-//! sheet built only from the resolved grant can silently hide authority. This
-//! module reads the manifest file itself — the same file the loader reads — and
-//! describes every entry it finds. It executes nothing, resolves nothing, and
-//! grants nothing: it is presentation for the decision, and the manifest
-//! remains the authority that `PluginManager` turns into a policy.
-//!
-//! Anything this module does not model is printed as compact JSON rather than
-//! dropped, and a manifest whose block cannot be read leaves the entry without
-//! a description so the host can refuse approval instead of loading blind.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// One manifest's requested authority, as lines the approval sheet shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RequestedAuthority {
     lines: Vec<String>,
 }
 
 impl RequestedAuthority {
-    /// The individual requests, in a stable order.
     pub(crate) fn lines(&self) -> &[String] {
         &self.lines
     }
 
-    /// The requests as one line, for the entry's accessible label.
     pub(crate) fn summary(&self) -> String {
         self.lines.join("; ")
     }
 }
 
-/// Read every readable manifest under `plugin_dir`, keyed by plugin id.
+/// gpui-shell 0.11.0 publishes readers for some granted classes but no way to
+/// enumerate every requested value (network hosts, for one), so an approval
+/// sheet built only from the resolved grant can silently hide authority.
 ///
 /// This mirrors the discovery layout gpui-shell documents: the directory is one
-/// plugin when it holds a manifest, otherwise its subdirectories are. Reading
-/// a file is not execution; nothing here touches a script.
+/// plugin when it holds a manifest, otherwise its subdirectories are.
 pub(crate) fn read_manifests(plugin_dir: &Path) -> BTreeMap<String, RequestedAuthority> {
     let mut authorities = BTreeMap::new();
     for root in manifest_roots(plugin_dir) {
@@ -76,7 +59,6 @@ fn manifest_roots(directory: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// Describe a `capabilities` value, including the grant that defaults on.
 fn requested_authority(capabilities: Option<&Value>) -> RequestedAuthority {
     let mut lines = Vec::new();
     match capabilities {

@@ -1,14 +1,5 @@
-//! How a plugin's thrown error is told to the reviewer.
-//!
-//! The runtime reports a throw as the error's message followed by the stack,
-//! one `at name (path:line:col)` line per frame, with the absolute path of the
-//! plugin on this machine. The reviewer is told the message only: its first
-//! line, bounded. The stack stays out of every sentence.
-
-/// The longest message told to the reviewer, in characters.
 const MAX_MESSAGE_CHARS: usize = 600;
 
-/// The first line of a plugin's error, without the stack, bounded.
 pub(crate) fn message_of(error: &anyhow::Error) -> String {
     first_line(&format!("{error:#}"))
 }

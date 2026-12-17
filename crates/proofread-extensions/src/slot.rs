@@ -1,10 +1,3 @@
-//! The bounded plugin slot: the one region an approved script view draws in.
-//!
-//! The slot is deliberately small and dumb. It shows the loaded view with its
-//! plugin identity, one `Unload` command, or a load failure with the runtime's
-//! own diagnostic and a way to dismiss it. The rest of the workspace keeps
-//! working whether or not a plugin is loaded.
-
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -21,17 +14,12 @@ use gpui_shell::ScriptView;
 use crate::host::ExtensionHost;
 use crate::{PLUGIN_SLOT_HEIGHT, PLUGIN_SLOT_MIN_HEIGHT};
 
-/// The workspace's bounded plugin region.
-///
-/// The application embeds it in the detail pane; it renders nothing until a
-/// plugin is loaded or a load has failed.
 pub struct PluginSlot {
     host: Entity<ExtensionHost>,
     _host_subscription: Subscription,
 }
 
 impl PluginSlot {
-    /// Observe one extension host.
     pub fn new(host: Entity<ExtensionHost>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&host, |_, _, cx| cx.notify());
         Self {
@@ -98,9 +86,6 @@ impl Render for PluginSlot {
             } else {
                 format!("Plugin views: {}", names.join(", "))
             };
-            // Every loaded plugin keeps its own bounded column in one band:
-            // loading another never replaces or resizes the first's contents
-            // beyond sharing the width.
             // Stretched, not centred: a column taller than the band would otherwise
             // spill above it and put its header over what sits above the slot.
             let mut columns = h_flex().size_full().min_h_0().min_w_0().items_stretch();
@@ -165,7 +150,6 @@ impl Render for PluginSlot {
                                 .min_h_0()
                                 .min_w_0()
                                 .overflow_hidden()
-                                // Each view scrolls within its own bound.
                                 .child(div().size_full().overflow_y_scrollbar().child(view)),
                         ),
                 );
@@ -176,8 +160,6 @@ impl Render for PluginSlot {
                     .role(Role::Region)
                     .test_support()
                     .aria_label(label)
-                    // Preferred height, but subordinate: it shrinks, down to its
-                    // heading, before the comparison loses its share.
                     .h(bound)
                     .min_h(PLUGIN_SLOT_MIN_HEIGHT)
                     .max_h(bound)

@@ -1,30 +1,3 @@
-//! The host/plugin forge bridge: the provider a plugin contributes, the review
-//! request the host makes, and the common review data a plugin supplies.
-//!
-//! The forge family is separate from comparison tools and grouping providers:
-//! its own contribution contract, its own request/result state, its own native
-//! component, and its own validated result schema. Nothing here is an untyped
-//! bag of contributions.
-//!
-//! # Ownership
-//!
-//! A provider belongs to one plugin load through the load token returned by
-//! [`REGISTER_PROVIDER_FUNCTION`]. A review request belongs to one provider and
-//! one generation, and a supplied result is accepted only when it echoes that
-//! generation and names the same provider. Unloading the plugin, loading
-//! another one, or requesting again discards what the previous owner supplied,
-//! so a late result cannot be rebound to a newer request.
-//!
-//! # Boundary
-//!
-//! The result is versioned plain data. It carries review metadata, explicit
-//! snapshot pairs, and each file side as an approved media type, schema, and
-//! byte array. Every field is validated against a fixed bound, unknown fields
-//! are refused, and provider-specific identifiers are translated into the
-//! review model's stable identities, by `proofread-forge-protocol` from the
-//! plain data this module converts the answer to. The review core and the
-//! application shell therefore see no forge-specific objects.
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -65,32 +38,19 @@ pub use waiting::{ForgeWaiting, WaitingRead};
 pub(crate) use discussion::SendJob;
 pub(crate) use proofread_forge_protocol::Answer;
 
-/// The function a plugin calls from its view's `init` to declare its forge
-/// provider. It returns the load-session token the plugin passes to
-/// [`COMPONENT`].
 pub const REGISTER_PROVIDER_FUNCTION: &str = "register_forge_provider";
 
-/// The function a bundled plugin with no view of its own calls from `init`, so
-/// the slot draws no band for it. It has no effect for any other plugin.
 pub const DECLARE_HEADLESS_FUNCTION: &str = "declare_headless";
 
-/// The native component a plugin constructs with its review callback.
 pub const COMPONENT: &str = "ForgeReviews";
 
-/// The most forge providers one plugin load may declare.
 const MAX_PROVIDERS: usize = 2;
 
-/// The most fetch rounds one open may take before the host gives up.
 pub(crate) const MAX_ROUNDS: u32 = 6;
 
 /// The most bytes of text responses handed back to the script in one call.
-///
-/// The runtime marshals strings under its own allowance, so file content does
-/// not cross it at all: a provider refers to a content response by id and the
-/// host reads the bytes itself.
 pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
-/// The longest provider identity this contract carries.
 const MAX_PROVIDER_ID: usize = 64;
 
 /// Whether `id` is the name of a Windows device, or starts with it and a dot
@@ -126,36 +86,19 @@ fn is_provider_id(id: &str) -> bool {
         })
 }
 
-/// The longest provider title this contract carries.
 const MAX_PROVIDER_TITLE: usize = 64;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-/// What a forge provider can do. A provider declares the operations it
-/// supports; the host never asks for one it did not declare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForgeCapability {
-    /// Supply the reviews of a source the reviewer browses.
     List,
-    /// Open one review from an address the reviewer typed.
     Open,
-    /// Supply the existing discussion of an opened review: its threads, and
-    /// the conversation around them. Read-only.
     Threads,
-    /// Prepare a reply to one thread of an opened review. The host shows the
-    /// prepared request to the reviewer and sends it only once they confirm.
     Reply,
-    /// Say where an opened review is now: its base and head. Read-only.
     Revisions,
-    /// List the individual commits of an opened review, at the revisions the
-    /// review is pinned to. Read-only.
     Commits,
-    /// Prepare the review the reviewer submits: the selected findings, a
-    /// summary and a verdict. The host shows the prepared request to the
-    /// reviewer and sends it only once they confirm. A provider that declares
-    /// this also declares which verdicts it supports.
     Submit,
-    /// Find the open pull request of a branch of one repository. Read-only.
     Pull,
 }
 
@@ -175,21 +118,16 @@ impl ForgeCapability {
     }
 }
 
-/// Everything a plugin may declare about one provider besides its identity.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProviderOptions {
     pub(crate) operations: Option<Vec<ForgeCapability>>,
-    /// The verdicts a provider that submits reviews supports.
     pub(crate) verdicts: Vec<Verdict>,
     pub(crate) hosts: Vec<String>,
     pub(crate) api_base: Option<String>,
-    /// Whether the provider's `list` is a source the reviewer browses; `false`
-    /// when it lists only for a repository.
     pub(crate) source: Option<bool>,
 }
 
 impl ProviderOptions {
-    /// Reads the optional options object of `register_forge_provider`.
     pub(crate) fn from_host_value(value: &gpui_shell::HostValue) -> Result<Self, String> {
         let Some(fields) = value.as_object() else {
             return Err("the provider options must be an object".to_owned());
@@ -259,14 +197,11 @@ fn strings(value: &gpui_shell::HostValue, name: &str) -> Result<Vec<String>, Str
         .collect()
 }
 
-/// One forge provider a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeProviderContribution {
     id: String,
     title: String,
-    /// The plugin that declared this provider.
     plugin: String,
-    /// The load session of that plugin's load, which its surface must echo.
     session: u64,
     operations: Vec<ForgeCapability>,
     verdicts: Vec<Verdict>,
@@ -276,34 +211,26 @@ pub struct ForgeProviderContribution {
 }
 
 impl ForgeProviderContribution {
-    /// The provider's stable identity within its plugin.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The title the source selector shows.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The plugin that owns this provider.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 
-    /// Whether the provider declared this operation.
     pub fn supports(&self, capability: ForgeCapability) -> bool {
         self.operations.contains(&capability)
     }
 
-    /// Whether the provider's `list` is a source the reviewer browses. A
-    /// provider that lists only the reviews waiting in a repository is not.
     pub fn is_source(&self) -> bool {
         self.supports(ForgeCapability::List) && self.source
     }
 
-    /// The verdicts the provider supports when it submits a review; none when
-    /// it does not submit.
     pub fn verdicts(&self) -> &[Verdict] {
         if self.supports(ForgeCapability::Submit) {
             &self.verdicts
@@ -312,58 +239,54 @@ impl ForgeProviderContribution {
         }
     }
 
-    /// The web addresses' hosts this provider opens reviews from.
     pub fn hosts(&self) -> &[String] {
         &self.hosts
     }
 }
 
-/// What a forge request asks the provider to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ForgeOperation {
-    /// Supply the reviews of the source.
     List,
-    /// Supply the reviews of one repository whose review is requested from the
-    /// connected account (`list`, asked for a `repository`).
-    Waiting { repository: String },
-    /// Supply the open pull request whose head is `branch` of `repository`
-    /// (`pull`). The branch name is untrusted text.
-    Pull { repository: String, branch: String },
-    /// Open the review the reviewer's address names.
-    ///
-    /// With `pinned`, the reviewer already read this review at those revisions
-    /// and asks for the review as it stood there, not as it stands now.
+    Waiting {
+        repository: String,
+    },
+    Pull {
+        repository: String,
+        branch: String,
+    },
     Open {
         url: String,
         pinned: Option<PinnedRevisions>,
     },
-    /// Supply the discussion of the review `url` names.
-    Threads { url: String, review: ReviewId },
-    /// Prepare a reply with `text` to the thread whose first comment is
-    /// `root`, in the review `url` names.
+    Threads {
+        url: String,
+        review: ReviewId,
+    },
     Reply {
         url: String,
         root: String,
         text: String,
     },
-    /// Read the comment the forge created from an accepted reply.
-    Written { url: String, root: String },
-    /// Say where the review `url` names is now.
-    Revisions { url: String },
-    /// List the commits of the review `url` names at the revisions it is
-    /// pinned to (`pinned` is absent only when the review names none).
+    Written {
+        url: String,
+        root: String,
+    },
+    Revisions {
+        url: String,
+    },
     Commits {
         url: String,
         pinned: Option<PinnedRevisions>,
     },
-    /// Prepare the submission of selected findings and a verdict to the review
-    /// `url` names.
-    Submit { url: String, submission: Submission },
-    /// Read the review the forge created from an accepted submission.
-    Submitted { url: String },
+    Submit {
+        url: String,
+        submission: Submission,
+    },
+    Submitted {
+        url: String,
+    },
 }
 
-/// The base and head revision identities an opened review must be read at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedRevisions {
     base: String,
@@ -371,8 +294,6 @@ pub struct PinnedRevisions {
 }
 
 impl PinnedRevisions {
-    /// The revisions, or nothing when either is not an identity this contract
-    /// carries.
     pub fn new(base: &str, head: &str) -> Option<Self> {
         (is_identity(base)
             && is_identity(head)
@@ -385,7 +306,6 @@ impl PinnedRevisions {
     }
 }
 
-/// The review request the currently selected forge provider answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ForgeRequest {
     generation: u64,
@@ -405,62 +325,41 @@ impl ForgeRequest {
     }
 }
 
-/// What the plugin's forge component should do for this materialization.
 pub(crate) enum ForgeStep {
-    /// This provider belongs to a load that is no longer current.
     Stale,
-    /// The provider is declared, but its source is not selected.
     Idle,
-    /// The selected source's reviews are being requested, or the host is
-    /// making the requests the provider asked for.
     Pending,
-    /// The previous request failed with this message.
     Error(String),
-    /// The request was answered and the reviews are already displayed.
     Ready,
-    /// The host must ask the plugin for the selected source's reviews.
     Compute(ForgeRequest),
 }
 
-/// The requests the host must now make on a provider's behalf.
 pub(crate) struct FetchJob {
     pub(crate) generation: u64,
     pub(crate) base: String,
-    /// Where the host reads the token of `provider`'s account from, when it
-    /// performs the requests.
     pub(crate) accounts: Option<AccountStore>,
     pub(crate) provider: String,
     pub(crate) requests: Vec<ProviderRequest>,
 }
 
-/// Everything the forge bridge owns, in one place.
 #[derive(Default)]
 pub(crate) struct ForgeState {
-    /// The plugin whose load is in progress, with its session token.
     loading: Option<(String, u64)>,
-    /// Every loaded plugin's providers, each owned by the plugin that declared
-    /// it and bound to that plugin's load session.
     providers: Vec<ForgeProviderContribution>,
-    /// Plugins that asked not to be drawn in the plugin slot.
     headless: std::collections::BTreeSet<String>,
     selected: Option<String>,
     generation: u64,
     request: Option<ForgeRequest>,
     reviews: Option<ReviewSet>,
     failure: Option<ForgeFailure>,
-    /// What the host fetched for the current request so far.
     responses: Vec<ProviderResponse>,
     round: u32,
     fetching: bool,
-    /// The address the reviewer last asked a provider to open.
     last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
-    /// The discussion of the opened review, and the request that reads it.
     threads: Option<ForgeThreads>,
     threads_job: Option<discussion::Job>,
-    /// The commits of the opened review, read when the reviewer first asks for
-    /// them, and the request that reads them.
     commits: Option<ForgeCommits>,
     commits_job: Option<discussion::Job>,
     /// The reviews waiting for the reviewer in the open repository, and the
@@ -468,33 +367,22 @@ pub(crate) struct ForgeState {
     /// so opening or leaving a review does not end the read.
     waiting: Option<waiting::WaitingRead>,
     waiting_job: Option<discussion::Job>,
-    /// The look for one branch's pull request, and the request that makes it.
-    /// It belongs to a repository and a branch, so another look replaces it.
     branch_pull: Option<branch_pull::BranchPullRead>,
     branch_pull_job: Option<discussion::Job>,
-    /// The reply being prepared, confirmed or sent, and the request for it.
     write: Option<ForgeWrite>,
     write_job: Option<discussion::Job>,
     discussion_revision: u64,
-    /// The last look at where the opened review is now, and the request for it.
     revision_check: Option<RevisionCheck>,
     revisions_job: Option<discussion::Job>,
-    /// A newer revision being read to replace the opened review, and what has
-    /// been read of it.
     update_state: Option<ForgeUpdate>,
     update_job: Option<discussion::Job>,
     staged: Option<revisions::Staged>,
-    /// The files of the opened review whose content is being read because the
-    /// reviewer opened them, and the ones that could not be read.
     file_reads: Vec<later::FileRead>,
     file_problems: BTreeMap<(String, String), String>,
-    /// The review being submitted, and the request that works on it.
     submit: submission::SubmitState,
 }
 
 impl ForgeState {
-    /// Tells the bridge where accounts are kept and which API addresses the
-    /// host overrides.
     pub(crate) fn configure(
         &mut self,
         accounts: AccountStore,
@@ -504,17 +392,12 @@ impl ForgeState {
         self.api_overrides = api_overrides;
     }
 
-    /// Starts a plugin load and returns its session token.
-    ///
-    /// Plugins compose: another plugin's providers stay in place, and each load
-    /// gets its own token.
     pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         self.loading = Some((plugin.to_owned(), session));
         session
     }
 
-    /// Finishes a successful load.
     pub(crate) fn finish_load(&mut self, plugin: &str) {
         if self
             .loading
@@ -525,14 +408,11 @@ impl ForgeState {
         }
     }
 
-    /// Abandons a failed load without keeping anything it declared.
     pub(crate) fn fail_load(&mut self, plugin: &str) {
         self.unload(plugin);
         self.loading = None;
     }
 
-    /// Removes one plugin's providers and everything that belonged to them,
-    /// leaving every other loaded plugin untouched.
     pub(crate) fn unload(&mut self, plugin: &str) {
         let selected_owner = self
             .selected
@@ -581,7 +461,6 @@ impl ForgeState {
         }
     }
 
-    /// Records that the plugin currently loading draws nothing of its own.
     pub(crate) fn declare_headless(&mut self) -> Result<(), String> {
         let Some((plugin, _)) = self.loading.clone() else {
             return Err("declare_headless is only available while a plugin is loading".to_owned());
@@ -590,12 +469,10 @@ impl ForgeState {
         Ok(())
     }
 
-    /// Whether the plugin asked not to be drawn in the slot.
     pub(crate) fn is_headless(&self, plugin: &str) -> bool {
         self.headless.contains(plugin)
     }
 
-    /// Declares one forge provider for the plugin currently loading.
     pub(crate) fn register_provider(
         &mut self,
         id: &str,
@@ -693,12 +570,10 @@ impl ForgeState {
         Ok(session)
     }
 
-    /// What the loaded plugins declared, in declaration order.
     pub(crate) fn providers(&self) -> &[ForgeProviderContribution] {
         &self.providers
     }
 
-    /// The session token of the load that declared one provider.
     #[cfg(test)]
     pub(crate) fn session_of(&self, provider: &str) -> u64 {
         self.provider(provider).map_or(0, |entry| entry.session)
@@ -708,15 +583,10 @@ impl ForgeState {
         self.providers.iter().find(|entry| entry.id == id)
     }
 
-    /// The source currently selected for review requests.
     pub(crate) fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
-    /// Starts a request for a provider's own listing of reviews.
-    ///
-    /// A provider this load did not declare, or one that did not declare the
-    /// operation, is refused: selecting a source cannot invent a contribution.
     pub(crate) fn request_reviews(&mut self, provider: &str) -> bool {
         if !self
             .provider(provider)
@@ -727,14 +597,10 @@ impl ForgeState {
         self.begin_request(provider, ForgeOperation::List)
     }
 
-    /// Starts opening the review `url` names, with the provider that opens
-    /// links from its host. Returns that provider's id.
     pub(crate) fn request_open(&mut self, url: &str) -> Result<String, String> {
         self.request_open_at(url, None)
     }
 
-    /// Starts opening the review `url` names at the revisions the reviewer
-    /// already read it at, when there are any.
     pub(crate) fn request_open_at(
         &mut self,
         url: &str,
@@ -766,8 +632,6 @@ impl ForgeState {
         Ok(provider)
     }
 
-    /// Asks the same provider to open the same address, at the same revisions,
-    /// again.
     pub(crate) fn retry_open(&mut self) -> bool {
         let Some((provider, operation)) = self.last_open.clone() else {
             return false;
@@ -775,7 +639,6 @@ impl ForgeState {
         self.begin_request(&provider, operation)
     }
 
-    /// The provider and address the reviewer last asked to open.
     pub(crate) fn last_opened(&self) -> Option<(&str, &str)> {
         match self.last_open.as_ref()? {
             (provider, ForgeOperation::Open { url, .. }) => Some((provider, url)),
@@ -803,22 +666,16 @@ impl ForgeState {
         self.responses.clear();
         self.round = 0;
         self.fetching = false;
-        // What was said on the previous review is not said on this one, and a
-        // reply being prepared for it belongs to nothing now. A review already
-        // posted is not a read: it keeps its own request, address and answer
-        // whichever review is opened next.
         self.forget_discussion();
         true
     }
 
-    /// The request the given provider's component must answer, if any.
     pub(crate) fn request_for(&self, provider: &str) -> Option<&ForgeRequest> {
         self.request
             .as_ref()
             .filter(|request| request.provider == provider)
     }
 
-    /// What the forge component should do for one materialization.
     pub(crate) fn surface_step(&self, provider: &str, token: u64) -> ForgeStep {
         if self
             .provider(provider)
@@ -844,11 +701,6 @@ impl ForgeState {
         }
     }
 
-    /// The operation and the responses so far, as the JSON text the provider's
-    /// review function receives.
-    ///
-    /// Only response bodies a provider parses cross as text; file content is
-    /// referred to by id and read by the host. Neither contains a credential.
     pub(crate) fn request_payload(&self, request: &ForgeRequest) -> (String, String) {
         use serde_json::json;
         let operation = match &request.operation {
@@ -923,18 +775,14 @@ impl ForgeState {
         )
     }
 
-    /// What the host fetched for the current request so far.
     pub(crate) fn responses(&self) -> &[ProviderResponse] {
         &self.responses
     }
 
-    /// The reviews the selected source supplied, when a result is current.
     pub(crate) fn reviews(&self) -> Option<&ReviewSet> {
         self.reviews.as_ref()
     }
 
-    /// The provider whose reviews are being requested, while nothing has
-    /// answered yet.
     #[cfg(test)]
     pub(crate) fn loading(&self) -> Option<&str> {
         if self.reviews.is_some() || self.failure.is_some() {
@@ -945,28 +793,20 @@ impl ForgeState {
             .map(|request| request.provider.as_str())
     }
 
-    /// The operation the current request performs, as a short phrase for the
-    /// loading line.
     pub(crate) fn is_opening(&self) -> bool {
         self.request
             .as_ref()
             .is_some_and(|request| matches!(request.operation, ForgeOperation::Open { .. }))
     }
 
-    /// The latest request failure, if any.
     pub(crate) fn failure(&self) -> Option<&ForgeFailure> {
         self.failure.as_ref()
     }
 
-    /// The latest request failure's message, if any.
     pub(crate) fn error(&self) -> Option<&str> {
         self.failure.as_ref().map(|failure| failure.message())
     }
 
-    /// Stores a validated review set if it still answers the current request.
-    ///
-    /// `token` is the load session of the surface that answered: a result from
-    /// an unloaded or replaced load is dropped.
     pub(crate) fn store_result(
         &mut self,
         token: u64,
@@ -991,22 +831,16 @@ impl ForgeState {
         true
     }
 
-    /// Records a failure that is visible near the source.
     pub(crate) fn fail(&mut self, message: impl Into<String>) {
         self.fail_with(ForgeFailureKind::Other, message);
     }
 
-    /// Records a failure of one kind.
     pub(crate) fn fail_with(&mut self, kind: ForgeFailureKind, message: impl Into<String>) {
         self.reviews = None;
         self.fetching = false;
         self.failure = Some(ForgeFailure::new(kind, message));
     }
 
-    /// Accepts a provider's request for host-made requests and prepares them.
-    ///
-    /// Returns `None` when the answer no longer belongs to the current request
-    /// or the host refuses the fetch, in which case the failure is recorded.
     pub(crate) fn begin_fetch(
         &mut self,
         token: u64,
@@ -1059,7 +893,6 @@ impl ForgeState {
         })
     }
 
-    /// Takes the outcome of a fetch, if it still answers the current request.
     pub(crate) fn finish_fetch(
         &mut self,
         generation: u64,
@@ -1096,7 +929,6 @@ impl ForgeState {
         true
     }
 
-    /// The API address requests to `provider` go to.
     pub(crate) fn api_base(&self, provider: &str) -> Option<String> {
         self.api_overrides.get(provider).cloned().or_else(|| {
             self.provider(provider)
@@ -1104,17 +936,11 @@ impl ForgeState {
         })
     }
 
-    /// The origin a token connected for `provider` now would be kept for and
-    /// sent to: that of the API address the provider uses now. Nothing when
-    /// that address is not one a token may be sent to.
     pub(crate) fn account_origin(&self, provider: &str) -> Option<String> {
         self.api_base(provider)
             .and_then(|base| proofread_forge_transport::accounts::token_origin(&base))
     }
 
-    /// Whether the reviewer has connected an account for `provider` that the
-    /// host would send to its API address now: one connected for that
-    /// address's origin.
     pub(crate) fn account_connected(&self, provider: &str) -> bool {
         self.accounts.as_ref().is_some_and(|accounts| {
             self.api_base(provider)
@@ -1122,8 +948,6 @@ impl ForgeState {
         })
     }
 
-    /// Keeps `token` as `provider`'s account, bound to the origin of the API
-    /// address the provider uses now; the host sends it nowhere else.
     pub(crate) fn connect_account(&self, provider: &str, token: &str) -> Result<(), String> {
         let Some(declared) = self.provider(provider) else {
             return Err("That provider is not loaded.".to_owned());
@@ -1140,7 +964,6 @@ impl ForgeState {
         }
     }
 
-    /// Forgets `provider`'s account.
     pub(crate) fn disconnect_account(&self, provider: &str) -> Result<(), String> {
         match &self.accounts {
             Some(accounts) => accounts.forget(provider),
@@ -1149,13 +972,6 @@ impl ForgeState {
     }
 }
 
-/// Reads what a provider answered: reviews, a request for the host to make
-/// some requests, or the reason it cannot supply a review.
-///
-/// This is the host's edge: the runtime's answer is converted to plain data
-/// once, within the runtime's own bounds on one answer, and
-/// `proofread_forge_protocol::translate_answer` reads only that, against the
-/// request it must answer.
 pub(crate) fn translate_answer(
     value: &ComponentDataValue,
     request: &ForgeRequest,
@@ -1169,8 +985,6 @@ pub(crate) fn translate_answer(
     )
 }
 
-/// The request an answer must answer, as the protocol crate reads it.
-///
 /// Every operation is named, so a new one cannot be read as another by
 /// default.
 fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
@@ -1194,7 +1008,6 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
     }
 }
 
-/// The application-global holder of the forge bridge.
 pub(crate) struct ForgeBridge {
     state: Rc<RefCell<ForgeState>>,
 }
@@ -1202,8 +1015,6 @@ pub(crate) struct ForgeBridge {
 impl Global for ForgeBridge {}
 
 impl ForgeBridge {
-    /// Installs the forge bridge for this application, or reuses the existing
-    /// one.
     pub(crate) fn install(cx: &mut App) -> Rc<RefCell<ForgeState>> {
         if let Some(bridge) = cx.try_global::<Self>() {
             return bridge.state.clone();
@@ -1215,7 +1026,6 @@ impl ForgeBridge {
         state
     }
 
-    /// The bridge's state, if a host installed one.
     pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<ForgeState>>> {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())
     }
@@ -1389,7 +1199,6 @@ mod tests {
         (state, request)
     }
 
-    /// The review set `value` carries, read as the host reads every answer.
     fn translate_result(
         value: &ComponentDataValue,
         request: &ForgeRequest,
@@ -1729,7 +1538,6 @@ mod tests {
             .find_map(|line| line.strip_prefix("authorization: "))
     }
 
-    /// Performs `job` the way the host does, on the transport.
     fn perform_job(job: &FetchJob) -> Vec<ProviderResponse> {
         exchange::perform(
             job.accounts.as_ref(),
@@ -1760,8 +1568,6 @@ mod tests {
         state.connect_account("github", TOKEN).unwrap();
         assert!(state.account_connected("github"));
 
-        // The plugin that declared `github` is gone, and another declares the
-        // same id with an address of its own.
         state.unload("dev.proofread.github");
         state.begin_load("dev.example.impostor");
         let session = state
@@ -1801,10 +1607,8 @@ mod tests {
     fn a_fetch_to_another_address_than_the_account_was_connected_for_carries_no_token() {
         const TOKEN: &str = "made-up-token-not-a-credential";
         let (mut state, request, session) = opening_state();
-        // Connected for the declared `https://api.github.com`.
         state.connect_account("github", TOKEN).unwrap();
 
-        // The host now sends `github`'s requests to another address.
         let (base, seen) = fake_api();
         let accounts = state.accounts.clone().unwrap();
         state.configure(
@@ -1825,7 +1629,6 @@ mod tests {
         assert_eq!(authorization(&head), None, "a token was sent: {head}");
         assert!(!head.contains(TOKEN));
 
-        // Connected again for that address, the same request carries it there.
         let (base, seen) = fake_api();
         state.configure(
             accounts,
@@ -1875,7 +1678,6 @@ mod tests {
             !state.store_staged(token + 1, first, "github", set()),
             "an answer from another load is dropped"
         );
-        // Asking again supersedes the earlier read: its late answer is dropped.
         assert!(state.request_update(pinned));
         assert!(!state.store_staged(token, first, "github", set()));
         let second = state.update_job.as_ref().unwrap().request.generation;
@@ -1887,7 +1689,6 @@ mod tests {
             "reading the newer review does not replace the one on screen"
         );
 
-        // Letting go drops what was read; opening something else drops it too.
         state.cancel_update();
         assert!(state.staged_reviews().is_none() && state.update_state().is_none());
         assert!(state.request_update(PinnedRevisions::new("ccc", "ddd").unwrap()));
@@ -1981,7 +1782,6 @@ mod tests {
             "Couldn't reach GitHub: the connection was refused."
         );
     }
-    /// A comparison that names where a side is read from when its file opens.
     fn with_later(comparison: ComponentDataValue) -> ComponentDataValue {
         let ComponentDataValue::Object(mut fields) = comparison else {
             unreachable!("a comparison is an object")
@@ -2188,7 +1988,6 @@ mod tests {
         let job = state
             .begin_file_read(&comparison, &FileId::new("a.rs"))
             .expect("a read");
-        // Another review is requested while the read is under way.
         assert!(state.request_reviews("fixture-forge"));
         assert!(
             !state.finish_file_read(job.generation, Ok(vec![body("original", 200, "x")])),

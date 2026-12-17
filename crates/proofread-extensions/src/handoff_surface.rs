@@ -1,14 +1,3 @@
-//! The native handoff surface a plugin's formatting function is answered in.
-//!
-//! A handoff format contributes a computation, not pixels: it constructs the
-//! host-registered [`HANDOFF_COMPONENT`] element with its function, and the host
-//! owns what that element becomes. When the reviewer asks for a document the
-//! host stores the request; the next time this element materializes it calls the
-//! function with the request, validates the answer against the contract (see
-//! the `handoff` module) and stores only a document that answers the current
-//! request. The element draws one status line; the document is previewed,
-//! copied and saved by the application itself.
-
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -28,8 +17,6 @@ use crate::handoff::{
     validate_document,
 };
 
-/// One materialized handoff surface: the format that asked for it, the load
-/// token that issued its access, and the plugin's formatting function.
 #[derive(Clone)]
 struct HandoffPayload {
     format: String,
@@ -37,8 +24,6 @@ struct HandoffPayload {
     compute: u64,
 }
 
-/// Registers the host's handoff component in the one catalog a plugin can
-/// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry
         .register(
@@ -122,8 +107,6 @@ impl RenderOnce for HandoffHost {
     }
 }
 
-/// What this materialization must do, decided from one coherent bridge
-/// snapshot before the plugin runs.
 enum Step {
     Compute {
         ask: Box<HandoffAsk>,
@@ -200,7 +183,6 @@ fn render_surface(
             let outcome = match compute.snapshot_with(&arguments, window, cx) {
                 Ok(value) => match validate_document(&value, &ask, &format) {
                     Ok(document) => Ok(document),
-                    // A late answer for an older request is dropped silently.
                     Err(Refusal::Stale) => Err(None),
                     Err(Refusal::Refused(why)) => Err(Some(format!(
                         "The {} handoff format's document was refused: {why}",
@@ -235,10 +217,7 @@ fn render_surface(
                 ),
             };
             if changed {
-                // The dialog belongs to the application root, which renders
-                // before this surface materializes: tell the host's observers
-                // and ask for the frame that shows the document. A dropped
-                // stale answer asks for nothing, so it cannot loop.
+                // A dropped stale answer asks for nothing, so it cannot loop.
                 crate::bridge::ComparisonBridge::notify_owner(cx);
                 cx.refresh_windows();
             }
@@ -247,7 +226,6 @@ fn render_surface(
     }
 }
 
-/// A native one-message region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()

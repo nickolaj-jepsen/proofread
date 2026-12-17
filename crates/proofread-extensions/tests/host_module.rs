@@ -8,15 +8,12 @@ fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The crates whose source is the host's: this one, and those it delegates the
-/// reading of answer families to.
 const HOST_CRATES: &[&str] = &[
     ".",
     "../proofread-forge-protocol",
     "../proofread-forge-transport",
 ];
 
-/// Every file of each host crate's `src`, each cut at its unit tests.
 fn host_sources() -> Vec<String> {
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).expect("read src") {

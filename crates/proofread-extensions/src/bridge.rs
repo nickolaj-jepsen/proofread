@@ -1,27 +1,3 @@
-//! The host/plugin comparison bridge: the request a host sends, the result a
-//! plugin computes, and who owns either of them.
-//!
-//! The bridge is plain data with an explicit, versioned shape. It knows the
-//! review model's [`ArtifactInput`] (both versions of one artifact) but nothing
-//! about GPUI views or the script runtime's values; [`crate::surface`] maps
-//! those to and from the runtime.
-//!
-//! # Ownership
-//!
-//! A request belongs to one plugin load (its session token), one selected
-//! contribution, and one comparison generation. A result is accepted only when
-//! it echoes the current generation, so a result computed for an older
-//! comparison, an unloaded plugin, or another contribution is refused instead
-//! of displayed. The bridge is emptied on unload and on a new load.
-//!
-//! # Versioned boundary
-//!
-//! Both directions are bounded plain data. The request's contract version is
-//! [`proofread_review::ARTIFACT_CONTRACT_VERSION`]; the result names its own
-//! schema and must echo the request generation. Every accepted field is
-//! validated against a fixed bound before it reaches a view, so a plugin
-//! cannot return an unbounded or ill-typed value.
-
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -36,59 +12,36 @@ use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, 
 use gpui_kit::{App, Global};
 use proofread_review::ArtifactInput;
 
-/// The `HostModule` a plugin imports to declare a comparison contribution.
 pub const HOST_MODULE: &str = "proofread";
 
-/// The function a plugin calls from its view's `init` to declare its
-/// comparison tool. It returns the load-session token the plugin must pass to
-/// [`COMPONENT`].
 pub const REGISTER_FUNCTION: &str = "register_comparison_tool";
 
-/// The native component a plugin constructs with its computation callback.
 pub const COMPONENT: &str = "ComparisonSurface";
 
-/// The schema string a comparison result must carry.
 pub const RESULT_SCHEMA: &str = "proofread.comparison-result/1";
 
-/// The most comparison contributions one plugin load may declare.
 const MAX_CONTRIBUTIONS: usize = 4;
 
-/// The longest contribution id this contract carries.
 const MAX_CONTRIBUTION_ID: usize = 64;
 
-/// The longest contribution title this contract carries.
 const MAX_CONTRIBUTION_TITLE: usize = 64;
 
-/// The longest media type a contribution may declare.
 const MAX_MEDIA_TYPE: usize = 128;
 
-/// The most additional source media types one contribution may accept.
-///
-/// A tool that parses a format it was not handed natively (for example the
-/// generic opaque bytes a Git adapter supplies) names the source media it
-/// accepts, so the host can route a real repository artifact to it without the
-/// adapter knowing the format.
 const MAX_SOURCE_MEDIA_TYPES: usize = 4;
 
-/// The most rows a comparison result may carry.
 const MAX_RESULT_ROWS: usize = 128;
 
-/// The longest one result row may be.
 const MAX_RESULT_ROW_TEXT: usize = 256;
 
-/// The longest result summary may be.
 const MAX_RESULT_SUMMARY: usize = 256;
 
-/// The longest content digest may be.
 const MAX_RESULT_DIGEST: usize = 64;
 
-/// The shortest content digest may be; eight lowercase hex characters is a
-/// 32-bit digest written out.
 const MIN_RESULT_DIGEST: usize = 8;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-/// One comparison contribution a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonToolContribution {
     id: String,
@@ -112,35 +65,22 @@ impl ComparisonToolContribution {
         }
     }
 
-    /// The contribution's stable identity within its plugin.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The title the tool selector shows.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The artifact media type this tool compares.
-    ///
-    /// Selecting the tool on an artifact with another media type is refused
-    /// with the selected file and media named; the host never substitutes an
-    /// artifact that happens to match.
     pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// Additional source media types this tool declared it accepts.
-    ///
-    /// The bytes are opaque to the host: a tool that declares a generic source
-    /// media such as `application/octet-stream` validates the format itself and
-    /// refuses content it does not recognise.
     pub fn source_media_types(&self) -> &[String] {
         &self.source_media_types
     }
 
-    /// Whether this tool declared that it can receive `media_type`.
     pub fn accepts_media(&self, media_type: &str) -> bool {
         self.media_type == media_type
             || self
@@ -150,21 +90,16 @@ impl ComparisonToolContribution {
     }
 }
 
-/// Which comparison presentation the workspace is showing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ComparisonToolSelection {
-    /// The built-in text comparison, available with or without a plugin.
     #[default]
     Text,
-    /// A contribution declared by the loaded plugin.
     Plugin {
-        /// The selected contribution's stable identity.
         contribution: String,
     },
 }
 
 impl ComparisonToolSelection {
-    /// The selected contribution id, when a plugin tool is selected.
     pub fn contribution(&self) -> Option<&str> {
         match self {
             Self::Text => None,
@@ -173,7 +108,6 @@ impl ComparisonToolSelection {
     }
 }
 
-/// One row of a plugin-computed comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonResultRow {
     text: String,
@@ -188,18 +122,15 @@ impl ComparisonResultRow {
         }
     }
 
-    /// The row's plain text.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Whether the plugin marked this row as a change.
     pub fn is_changed(&self) -> bool {
         self.changed
     }
 }
 
-/// A comparison result that crossed the boundary and was validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginComparisonResult {
     plugin: String,
@@ -213,49 +144,39 @@ pub struct PluginComparisonResult {
 }
 
 impl PluginComparisonResult {
-    /// The plugin whose logic computed this result.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 
-    /// The contribution whose computation produced this result.
     pub fn contribution(&self) -> &str {
         &self.contribution
     }
 
-    /// The comparison generation this result answers.
     pub fn request(&self) -> u64 {
         self.request
     }
 
-    /// The artifact path the result was computed for.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The plugin's one-line summary.
     pub fn summary(&self) -> &str {
         &self.summary
     }
 
-    /// The plugin's digest of the supplied original side.
     pub fn original_digest(&self) -> &str {
         &self.original_digest
     }
 
-    /// The plugin's digest of the supplied modified side.
     pub fn modified_digest(&self) -> &str {
         &self.modified_digest
     }
 
-    /// The plugin's comparison rows, in its own order.
     pub fn rows(&self) -> &[ComparisonResultRow] {
         &self.rows
     }
 }
 
-/// A bridge failure worth showing: an invalid result, a refused callback, or a
-/// computation the runtime could not complete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginComparisonError {
     message: String,
@@ -268,21 +189,16 @@ impl PluginComparisonError {
         }
     }
 
-    /// The diagnostic the plugin region shows.
     pub fn message(&self) -> &str {
         &self.message
     }
 }
 
-/// What preparation of the selected comparison produced.
 pub(crate) enum Prepared {
-    /// The comparison has an artifact this boundary can carry.
     Ready(Box<ArtifactInput>),
-    /// The comparison cannot be carried, with a summary naming why.
     Unsupported(String),
 }
 
-/// The request the currently selected tool answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveRequest {
     generation: u64,
@@ -305,80 +221,39 @@ impl ActiveRequest {
     }
 }
 
-/// Everything the bridge owns, in one place.
 #[derive(Default)]
 pub(crate) struct BridgeState {
-    /// The load session of the plugin that owns the comparison family.
     session: u64,
-    /// The plugin that owns the comparison family: the one whose tools are
-    /// offered. Other loaded plugins own other families, or none.
     plugin: Option<String>,
-    /// The names plugins are shown by, for results that must say who computed
-    /// them; a plugin's identity is the fallback.
     names: std::collections::BTreeMap<String, String>,
-    /// The plugin whose load is in progress, with its session token. Only one
-    /// load runs at a time; every contribution it declares is bound to it.
     loading: Option<(String, u64)>,
-    /// The plugin that owns the grouping family, with its load session.
     group_owner: Option<(String, u64)>,
     contributions: Vec<ComparisonToolContribution>,
     selection: ComparisonToolSelection,
     generation: u64,
-    /// The comparison's preparation, independent of which plugin (if any) is
-    /// loaded. `None` means nothing is being prepared for this comparison — the
-    /// workspace has not selected an artifact, or it has none — which is
-    /// different from a preparation that is still running; `preparing` below
-    /// says which. Loading or unloading a plugin does not discard this
-    /// context.
     prepared: Option<Prepared>,
-    /// Whether a host preparation for the current comparison is still running.
-    ///
-    /// Only a genuinely in-flight preparation is presented as loading. A
-    /// comparison with no explicit artifact, or one whose detail failed to
-    /// present, has no work pending and must not claim any.
     preparing: bool,
     request: Option<ActiveRequest>,
     result: Option<PluginComparisonResult>,
     error: Option<PluginComparisonError>,
-    /// The separate grouping family: its own provider, review context,
-    /// request, validated groups, and failure. It shares the load session so
-    /// one unload removes both capabilities without either borrowing the
-    /// other's result.
     groups: GroupState,
-    /// The handoff-format family: its formats (each owned by the plugin load
-    /// that declared it), the request last made, and the document or failure
-    /// that answered it.
     handoff: HandoffFamily,
-    /// The background-analyzer family: its analyzers (each owned by the plugin
-    /// load that declared it) and the runs started on them.
     analyzers: AnalyzerFamily,
-    /// The file-filter family: its filters (each owned by the plugin load that
-    /// declared it), the request last made and the answer to it.
     filters: FilterFamily,
-    /// The finding-action family: its actions (each owned by the plugin load
-    /// that declared it), the invocation last made and the effect that answered
-    /// it.
     actions: ActionFamily,
 }
 
 impl BridgeState {
-    /// Starts a plugin load and returns its session token.
-    ///
-    /// Plugins compose: another plugin's contributions stay in place. Each load
-    /// gets its own token, so a surface or result that belongs to an earlier
-    /// load of any plugin can never be mistaken for this one.
     pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         self.loading = Some((plugin.to_owned(), session));
         session
     }
 
-    /// Records the name a plugin is shown by.
     pub(crate) fn name_plugin(&mut self, plugin: &str, name: &str) {
         self.names.insert(plugin.to_owned(), name.to_owned());
     }
 
-    /// The name a plugin is shown by, or its identity.
     pub(crate) fn plugin_name(&self, plugin: &str) -> String {
         self.names
             .get(plugin)
@@ -386,7 +261,6 @@ impl BridgeState {
             .unwrap_or_else(|| plugin.to_owned())
     }
 
-    /// Finishes a successful load.
     pub(crate) fn finish_load(&mut self, plugin: &str) {
         if self
             .loading
@@ -397,19 +271,15 @@ impl BridgeState {
         }
     }
 
-    /// Abandons a failed load without keeping anything it declared.
     pub(crate) fn fail_load(&mut self, plugin: &str) {
         self.release(plugin);
         self.loading = None;
     }
 
-    /// Removes one plugin and everything that belonged to it, leaving every
-    /// other loaded plugin's contributions untouched.
     pub(crate) fn unload(&mut self, plugin: &str) {
         self.release(plugin);
     }
 
-    /// Releases the families `plugin` owns.
     fn release(&mut self, plugin: &str) {
         if self.plugin.as_deref() == Some(plugin) {
             self.clear_comparison_owner();
@@ -432,8 +302,6 @@ impl BridgeState {
         self.session = 0;
         self.plugin = None;
         self.contributions.clear();
-        // The built-in tool is what remains after an unload: it needs no plugin
-        // and always presents text.
         self.selection = ComparisonToolSelection::Text;
         self.request = None;
         self.result = None;
@@ -441,16 +309,9 @@ impl BridgeState {
         // `prepared` and `generation` are deliberately *not* reset. The
         // prepared artifact belongs to the comparison the workspace is showing,
         // not to the plugin, so a later load may still ask a new tool about the
-        // same artifact. It cannot resurrect plugin data on its own: a request
-        // is only rebuilt for a selected contribution of a loaded plugin
-        // (`rebuild_request`), and a result is only stored for a request that is
-        // current (`store_result`). A host preparation that is still running
-        // when the plugin is unloaded therefore lands on an empty plugin state,
-        // which `proofread`'s lifecycle UI test observes.
+        // same artifact.
     }
 
-    /// Declares one contribution for the plugin currently loading.
-    ///
     /// Only state is recorded: a host function may not re-enter the engine, and
     /// the host is notified by the load that is already in progress.
     pub(crate) fn register_contribution(
@@ -530,17 +391,14 @@ impl BridgeState {
         Ok(session)
     }
 
-    /// What the loaded plugin declared, in declaration order.
     pub(crate) fn contributions(&self) -> &[ComparisonToolContribution] {
         &self.contributions
     }
 
-    /// Which presentation the workspace selected.
     pub(crate) fn selection(&self) -> &ComparisonToolSelection {
         &self.selection
     }
 
-    /// Selects a presentation; a contribution that is not declared is refused.
     pub(crate) fn select(&mut self, selection: ComparisonToolSelection) -> bool {
         if let ComparisonToolSelection::Plugin { contribution } = &selection
             && !self
@@ -557,7 +415,6 @@ impl BridgeState {
         true
     }
 
-    /// Starts a new comparison context and returns its generation.
     pub(crate) fn begin_comparison(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.prepared = None;
@@ -568,26 +425,16 @@ impl BridgeState {
         self.generation
     }
 
-    /// Records that the host has started preparing `generation`'s artifact.
-    ///
-    /// This is what a region may call loading. It is cleared by the preparation
-    /// applying, and by the comparison being replaced.
     pub(crate) fn mark_preparing(&mut self, generation: u64) {
         if generation == self.generation {
             self.preparing = true;
         }
     }
 
-    /// Whether a host preparation for the current comparison is running.
     pub(crate) fn preparing(&self) -> bool {
         self.preparing
     }
 
-    /// Applies a prepared artifact only if its comparison is still current.
-    ///
-    /// A `None` artifact means the comparison has nothing this contract can
-    /// carry; when a plugin tool is selected that is reported rather than
-    /// silently drawing nothing.
     pub(crate) fn apply_prepared(
         &mut self,
         generation: u64,
@@ -606,12 +453,7 @@ impl BridgeState {
         true
     }
 
-    /// Builds the active request from the current artifact, if a plugin tool
-    /// is selected and a plugin is loaded.
     fn rebuild_request(&mut self) {
-        // A request is built (or refused) afresh: a failure from an earlier
-        // comparison or selection never survives into a current valid one, and
-        // preparation that has not finished is loading, not unsupported.
         self.request = None;
         self.error = None;
         let Some(contribution) = self.selection.contribution().map(str::to_owned) else {
@@ -667,36 +509,26 @@ impl BridgeState {
         });
     }
 
-    /// The current request, for the plugin surface to answer.
     pub(crate) fn request(&self) -> Option<&ActiveRequest> {
         self.request.as_ref()
     }
 
-    /// The session token of the currently loaded plugin.
     pub(crate) fn session(&self) -> u64 {
         self.session
     }
 
-    /// The loaded plugin's id.
     pub(crate) fn plugin(&self) -> Option<&str> {
         self.plugin.as_deref()
     }
 
-    /// The validated result, when it answers the current request.
     pub(crate) fn result(&self) -> Option<&PluginComparisonResult> {
         self.result.as_ref()
     }
 
-    /// The latest bridge failure, if any.
     pub(crate) fn error(&self) -> Option<&PluginComparisonError> {
         self.error.as_ref()
     }
 
-    /// Stores a validated result if it still answers the current request.
-    ///
-    /// `token` is the load session of the surface that computed it: a result
-    /// from an unloaded or replaced load is dropped even when a newer load
-    /// declared the same contribution for the same comparison.
     pub(crate) fn store_result(&mut self, token: u64, result: PluginComparisonResult) -> bool {
         let Some(request) = self.request.as_ref() else {
             return false;
@@ -713,17 +545,11 @@ impl BridgeState {
         true
     }
 
-    /// Records a failure that is visible in the plugin region.
     pub(crate) fn fail(&mut self, message: impl Into<String>) {
         self.result = None;
         self.error = Some(PluginComparisonError::new(message));
     }
 
-    /// Declares the grouping provider for the plugin currently loading.
-    ///
-    /// A grouping provider belongs to the same load session as a comparison
-    /// tool, so one unload removes both and a late group result can never
-    /// answer a later load.
     pub(crate) fn register_group_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
@@ -744,10 +570,6 @@ impl BridgeState {
         Ok(session)
     }
 
-    /// Declares a handoff format for the plugin currently loading.
-    ///
-    /// Unlike comparison tools and grouping, any number of plugins may provide
-    /// formats; only a duplicate format id is refused.
     pub(crate) fn register_handoff_format(
         &mut self,
         id: &str,
@@ -764,32 +586,26 @@ impl BridgeState {
             .register(&plugin, session, id, title, media_type)
     }
 
-    /// The handoff formats the loaded plugins declared.
     pub(crate) fn handoff_formats(&self) -> Vec<HandoffFormat> {
         self.handoff.formats()
     }
 
-    /// One declared handoff format.
     pub(crate) fn handoff_format(&self, id: &str) -> Option<&HandoffFormat> {
         self.handoff.format(id)
     }
 
-    /// The load session that owns a handoff format, or zero.
     pub(crate) fn handoff_session(&self, id: &str) -> u64 {
         self.handoff.session_of(id)
     }
 
-    /// The request the formatters are asked to answer, if any.
     pub(crate) fn handoff_ask(&self) -> Option<&HandoffAsk> {
         self.handoff.current()
     }
 
-    /// Whether the current handoff request has its answer or its failure.
     pub(crate) fn handoff_settled(&self) -> bool {
         self.handoff.is_settled()
     }
 
-    /// Asks a format for a document; true when the request changed.
     pub(crate) fn ask_handoff(
         &mut self,
         format: &str,
@@ -798,12 +614,10 @@ impl BridgeState {
         self.handoff.ask(format, request)
     }
 
-    /// Forgets the handoff request and whatever answered it.
     pub(crate) fn forget_handoff(&mut self) -> bool {
         self.handoff.forget()
     }
 
-    /// Stores a validated document for the current request.
     pub(crate) fn store_handoff(
         &mut self,
         token: u64,
@@ -813,20 +627,14 @@ impl BridgeState {
         self.handoff.store(token, generation, document)
     }
 
-    /// Records why the current handoff request has no document.
     pub(crate) fn fail_handoff(&mut self, token: u64, generation: u64, message: String) -> bool {
         self.handoff.fail(token, generation, message)
     }
 
-    /// What the handoff family holds for the request last made.
     pub(crate) fn handoff_state(&self) -> HandoffState {
         self.handoff.state()
     }
 
-    /// Declares a finding action for the plugin currently loading.
-    ///
-    /// Any number of plugins may provide actions; an action is keyed by its
-    /// plugin and its id.
     pub(crate) fn register_finding_action(&mut self, id: &str, title: &str) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
@@ -837,20 +645,14 @@ impl BridgeState {
         self.actions.register(&plugin, session, id, title)
     }
 
-    /// The finding-action family: what plugins declared and how requests stand.
     pub(crate) fn actions(&self) -> &ActionFamily {
         &self.actions
     }
 
-    /// The finding-action family, to change.
     pub(crate) fn actions_mut(&mut self) -> &mut ActionFamily {
         &mut self.actions
     }
 
-    /// Declares a file filter for the plugin currently loading.
-    ///
-    /// Any number of plugins may provide filters; a filter is keyed by its
-    /// plugin and its id.
     pub(crate) fn register_file_filter(&mut self, id: &str, title: &str) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
@@ -861,17 +663,14 @@ impl BridgeState {
         self.filters.register(&plugin, session, id, title)
     }
 
-    /// The file-filter family: what plugins declared and how requests stand.
     pub(crate) fn filters(&self) -> &FilterFamily {
         &self.filters
     }
 
-    /// The file-filter family, to change.
     pub(crate) fn filters_mut(&mut self) -> &mut FilterFamily {
         &mut self.filters
     }
 
-    /// Declares an analyzer for the plugin currently loading.
     pub(crate) fn register_analyzer(&mut self, id: &str, title: &str) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
@@ -882,22 +681,18 @@ impl BridgeState {
         self.analyzers.register(&plugin, session, id, title)
     }
 
-    /// The analyzers the loaded plugins declared.
     pub(crate) fn analyzers(&self) -> Vec<Analyzer> {
         self.analyzers.analyzers()
     }
 
-    /// One declared analyzer.
     pub(crate) fn analyzer(&self, id: &str) -> Option<&Analyzer> {
         self.analyzers.analyzer(id)
     }
 
-    /// The load session that owns an analyzer, or zero.
     pub(crate) fn analyzer_session(&self, id: &str) -> u64 {
         self.analyzers.session_of(id)
     }
 
-    /// Starts a run; returns its generation.
     pub(crate) fn start_analysis(
         &mut self,
         analyzer: &str,
@@ -906,17 +701,14 @@ impl BridgeState {
         self.analyzers.start(analyzer, subject)
     }
 
-    /// The run of `analyzer` awaiting an answer, for the load `token`.
     pub(crate) fn pending_analysis(&self, analyzer: &str, token: u64) -> Option<PendingAsk> {
         self.analyzers.pending_for(analyzer, token)
     }
 
-    /// The generations and analyzers of the runs awaiting an answer.
     pub(crate) fn pending_analyses(&self) -> Vec<(u64, String)> {
         self.analyzers.pending()
     }
 
-    /// Takes an analyzer's answer; true when the run ended.
     pub(crate) fn answer_analysis(
         &mut self,
         token: u64,
@@ -926,59 +718,46 @@ impl BridgeState {
         self.analyzers.answer(token, generation, answer)
     }
 
-    /// Ends a run that was not answered in time.
     pub(crate) fn expire_analysis(&mut self, generation: u64, message: &str) -> bool {
         self.analyzers.expire(generation, message)
     }
 
-    /// Takes the runs that ended since this was last asked.
     pub(crate) fn take_analysis_ends(&mut self) -> Vec<AnalysisEnd> {
         self.analyzers.take_ends()
     }
 
-    /// Whether a run ended and awaits the application.
     pub(crate) fn has_analysis_ends(&self) -> bool {
         self.analyzers.has_ends()
     }
 
-    /// The load session of the plugin that owns the grouping family.
     pub(crate) fn group_session(&self) -> u64 {
         self.group_owner.as_ref().map_or(0, |(_, session)| *session)
     }
 
-    /// Whether a plugin owns the grouping family.
     pub(crate) fn group_plugin(&self) -> Option<&str> {
         self.group_owner.as_ref().map(|(plugin, _)| plugin.as_str())
     }
 
-    /// Starts a new review context for the grouping provider and returns its
-    /// generation. The context is kept even before a plugin is loaded, so a
-    /// provider approved later computes from the review already open.
     pub(crate) fn begin_group_review(&mut self, context: GroupContext) -> u64 {
         self.groups.begin_review(context)
     }
 
-    /// The grouping provider the loaded plugin declared, if any.
     pub(crate) fn group_provider(&self) -> Option<&crate::group::GroupingProviderContribution> {
         self.groups.provider()
     }
 
-    /// Suspends grouping while a source is being selected or loaded.
     pub(crate) fn suspend_group_review(&mut self) {
         self.groups.suspend_review();
     }
 
-    /// Records a review the grouping boundary could not describe.
     pub(crate) fn fail_group_review(&mut self, message: String) {
         self.groups.fail_review(message);
     }
 
-    /// The grouping request the plugin's surface must answer, if any.
     pub(crate) fn group_request(&self) -> Option<&GroupRequest> {
         self.groups.request()
     }
 
-    /// The groups stored for a request, when that request is still current.
     pub(crate) fn groups_for(
         &self,
         request: &GroupRequest,
@@ -986,7 +765,6 @@ impl BridgeState {
         self.groups.groups_for(request)
     }
 
-    /// Stores validated groups only if they still answer the current request.
     pub(crate) fn store_groups(
         &mut self,
         token: u64,
@@ -999,18 +777,15 @@ impl BridgeState {
         self.groups.store_groups(generation, groups)
     }
 
-    /// Records a grouping refusal worth showing.
     pub(crate) fn fail_groups(&mut self, message: impl Into<String>) {
         self.groups.fail(message);
     }
 
-    /// What the review outline should show for the current plugin and review.
     pub(crate) fn grouping_state(&self) -> GroupingState {
         self.groups.state(self.group_owner.is_some())
     }
 }
 
-/// Checks one declared media type: a bounded token, never empty.
 fn ensure_media_type(media_type: &str, what: &str) -> Result<(), String> {
     if !media_type.is_empty()
         && media_type.len() <= MAX_MEDIA_TYPE
@@ -1026,11 +801,6 @@ fn ensure_media_type(media_type: &str, what: &str) -> Result<(), String> {
     ))
 }
 
-/// Validates one plugin result against the request it answers.
-///
-/// The value is the runtime's plain-data result. Unknown fields, a different
-/// schema, a mismatched generation, or any value over its bound is refused
-/// with a message the plugin region shows.
 pub(crate) fn validate_result(
     value: &gpui_shell::ComponentDataValue,
     request: &ActiveRequest,
@@ -1222,23 +992,14 @@ fn describe_data(value: &gpui_shell::ComponentDataValue) -> &'static str {
     }
 }
 
-/// The application-global holder of the bridge.
-///
-/// A GPUI global is shared application state, and both the `HostModule`
-/// functions and a materialized component can read it from the `App` they are
-/// given. Another host in the same `App` replaces it, which matches the
-/// production single-window composition.
 pub(crate) struct ComparisonBridge {
     state: Rc<RefCell<BridgeState>>,
-    /// The application host, so a surface that stores a plugin's answer can
-    /// tell the workspace to render the regions that display it.
     owner: RefCell<Option<gpui_kit::WeakEntity<crate::ExtensionHost>>>,
 }
 
 impl Global for ComparisonBridge {}
 
 impl ComparisonBridge {
-    /// Installs the bridge for this application, or reuses the existing one.
     pub(crate) fn install(cx: &mut App) -> Rc<RefCell<BridgeState>> {
         if let Some(bridge) = cx.try_global::<Self>() {
             return bridge.state.clone();
@@ -1251,27 +1012,16 @@ impl ComparisonBridge {
         state
     }
 
-    /// Record the host a stored answer should re-render.
     pub(crate) fn attach_owner(cx: &mut App, owner: gpui_kit::WeakEntity<crate::ExtensionHost>) {
         if let Some(bridge) = cx.try_global::<Self>() {
             *bridge.owner.borrow_mut() = Some(owner);
         }
     }
 
-    /// Tell the host that plugin-supplied state changed.
-    ///
-    /// A surface stores its validated data while a frame is being drawn; the
-    /// regions that present that data are drawn by the application itself, so
-    /// they need the host's observers to run and the next frame to be drawn.
-    /// This is what makes a forge review set or a group list appear without the
-    /// user touching another control.
-    ///
     /// The publish is deferred to the end of the current effect cycle: a
     /// notification issued during a draw only invalidates the view being drawn,
     /// it does not notify the host's observers, so the answer the frame stored
-    /// would not reach the workspace that hosts it. Deferring keeps the draw
-    /// declarative and lets the runtime coalesce repeated answers into one
-    /// notification.
+    /// would not reach the workspace that hosts it.
     pub(crate) fn notify_owner(cx: &mut App) {
         let owner = cx
             .try_global::<Self>()
@@ -1283,8 +1033,6 @@ impl ComparisonBridge {
         }
     }
 
-    /// Have the host make the requests a forge provider asked for.
-    ///
     /// Like [`Self::notify_owner`], this is deferred: it starts a task on the
     /// host entity, which cannot happen while a frame is being drawn.
     pub(crate) fn start_fetch(cx: &mut App, job: crate::forge::FetchJob) {
@@ -1298,9 +1046,6 @@ impl ComparisonBridge {
         }
     }
 
-    /// Have the host send the review the reviewer confirmed, once.
-    ///
-    /// Deferred like [`Self::start_fetch`]: it starts a task on the host entity.
     pub(crate) fn start_send(cx: &mut App, job: crate::forge::SendJob) {
         let owner = cx
             .try_global::<Self>()
@@ -1312,7 +1057,6 @@ impl ComparisonBridge {
         }
     }
 
-    /// The bridge's state, if a host installed one.
     pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<BridgeState>>> {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())
     }
@@ -1344,7 +1088,6 @@ mod tests {
         )
     }
 
-    /// Load `plugin` as the comparison owner, with one tool, and return its token.
     fn load_viewer(state: &mut BridgeState, plugin: &str) -> u64 {
         state.begin_load(plugin);
         let token = state
@@ -1363,7 +1106,6 @@ mod tests {
         token
     }
 
-    /// Select the viewer's tool on the comparison and return the answerable request.
     fn request(state: &mut BridgeState) -> ActiveRequest {
         let comparison = comparison();
         let generation = state.begin_comparison();
@@ -1455,8 +1197,6 @@ mod tests {
             "nothing is waiting for an unloaded plugin's answer"
         );
 
-        // The same plugin loads again and the same comparison is selected: the
-        // request looks identical, but it belongs to a new load.
         let new_token = load_viewer(&mut state, VIEWER);
         let new_request = request(&mut state);
         assert_eq!(new_request.generation(), old_request.generation() + 1);

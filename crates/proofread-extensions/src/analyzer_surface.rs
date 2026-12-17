@@ -1,14 +1,3 @@
-//! The native surface a plugin's analysis function is answered in.
-//!
-//! An analyzer contributes a computation, not pixels: it constructs the
-//! host-registered [`ANALYZER_COMPONENT`] element with its function, and the host
-//! owns what that element becomes. While a run of that analyzer is pending, each
-//! time this element materializes it calls the function with the run's request;
-//! `null` means "not ready", anything else is the answer and is validated
-//! against the contract (see the `analyzer` module) before the run ends. The
-//! element draws one status line; findings and coverage are applied by the
-//! application itself, and only if the run is still wanted.
-
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -27,8 +16,6 @@ use crate::analyzer::{
     ANALYZER_COMPONENT, ANALYZER_CONTRACT_VERSION, ANALYZER_HOST_FUNCTION, PendingAsk,
 };
 
-/// One materialized analyzer surface: the analyzer that asked for it, the load
-/// token that issued its access, and the plugin's analysis function.
 #[derive(Clone)]
 struct AnalyzerPayload {
     analyzer: String,
@@ -36,8 +23,6 @@ struct AnalyzerPayload {
     compute: u64,
 }
 
-/// Registers the host's analyzer component in the one catalog a plugin can
-/// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry
         .register(
@@ -179,9 +164,7 @@ fn render_surface(
         .borrow_mut()
         .answer_analysis(payload.token, ask.generation, answer);
     if changed {
-        // The application root applies what the run produced; tell its
-        // observers and ask for the frame that shows it. A run that is still
-        // waiting asks for nothing, so it cannot loop.
+        // A run that is still waiting asks for nothing, so it cannot loop.
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();
     }
@@ -193,7 +176,6 @@ fn render_surface(
     message("proofread-plugin-analyzer-answered", &text, false, cx)
 }
 
-/// A native one-message region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()

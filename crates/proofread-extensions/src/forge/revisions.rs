@@ -1,49 +1,23 @@
-//! Noticing that an opened review moved, and reading its newer revision.
-//!
-//! Two more provider operations ride on the same contract as opening a review,
-//! and the same rules hold: the provider cannot reach the network and never sees
-//! an account token, and neither operation writes anything.
-//!
-//! - **`revisions`** asks only where the review is now: the provider answers
-//!   with fetches (a single GET of the review itself) and then with
-//!   `proofread.forge-revisions/1`, which
-//!   `proofread_forge_protocol::translate_revisions` reads and documents. It
-//!   touches nothing on screen.
-//! - **an update** is the ordinary `open` operation at the revisions the
-//!   reviewer chose to move to. Its answer is *staged*, not displayed: the review
-//!   on screen stays what it was until the workspace applies the staged one in a
-//!   single step, so a read that fails leaves the old review untouched.
-
 use proofread_review::ReviewSet;
 
 use super::discussion::{Job, Slot};
 use super::*;
 
-/// What the last look for a newer revision found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RevisionCheck {
-    /// The provider does not say where a review is now.
     Unsupported,
-    /// The look is under way.
     Checking,
-    /// Where the review is now.
     Latest(ForgeRevisions),
-    /// The look failed, and why.
     Failed(ForgeFailure),
 }
 
-/// Where an update stands. It is read beside the review on screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeUpdate {
-    /// The newer review is being read.
     Reading,
-    /// The newer review is read and waits to be applied.
     Ready,
-    /// The newer review could not be read, and why.
     Failed(ForgeFailure),
 }
 
-/// A newer review that has been read and is waiting to replace the one shown.
 #[derive(Clone, Debug)]
 pub(crate) struct Staged {
     pub(crate) reviews: ReviewSet,
@@ -53,22 +27,18 @@ pub(crate) struct Staged {
 }
 
 impl ForgeState {
-    /// The last look for a newer revision of the opened review.
     pub(crate) fn revision_check(&self) -> Option<&RevisionCheck> {
         self.revision_check.as_ref()
     }
 
-    /// Where the update of the opened review stands.
     pub(crate) fn update_state(&self) -> Option<&ForgeUpdate> {
         self.update_state.as_ref()
     }
 
-    /// The newer review that was read and waits to be applied.
     pub(crate) fn staged_reviews(&self) -> Option<&ReviewSet> {
         self.staged.as_ref().map(|staged| &staged.reviews)
     }
 
-    /// Forget a look and an update that belonged to the review that was open.
     pub(super) fn forget_revisions(&mut self) {
         self.revision_check = None;
         self.revisions_job = None;
@@ -77,10 +47,6 @@ impl ForgeState {
         self.staged = None;
     }
 
-    /// Starts looking where the opened review is now.
-    ///
-    /// Returns whether a look was started: a provider that does not declare the
-    /// operation is "unsupported", and nothing is asked of it.
     pub(crate) fn request_revision_check(&mut self) -> bool {
         let Some((provider, url)) = self.opened_url() else {
             return false;
@@ -93,7 +59,6 @@ impl ForgeState {
             return false;
         }
         if self.revisions_job.as_ref().is_some_and(|job| !job.answered) {
-            // One look at a time: the one under way answers for both asks.
             return false;
         }
         let (plugin, title) = (declared.plugin.clone(), declared.title.clone());
@@ -113,8 +78,6 @@ impl ForgeState {
         true
     }
 
-    /// Starts reading the opened review again at `pinned`, to replace the
-    /// review on screen once it has been read.
     pub(crate) fn request_update(&mut self, pinned: PinnedRevisions) -> bool {
         let Some((provider, url)) = self.opened_url() else {
             return false;
@@ -146,7 +109,6 @@ impl ForgeState {
         true
     }
 
-    /// Lets go of an update that was asked for.
     pub(crate) fn cancel_update(&mut self) {
         self.update_state = None;
         self.update_job = None;
@@ -154,8 +116,6 @@ impl ForgeState {
         self.touch();
     }
 
-    /// Replaces the review on screen with the staged one, in one step, and
-    /// reads its discussion again. Returns whether there was one.
     pub(crate) fn apply_update(&mut self) -> bool {
         let Some(staged) = self.staged.take() else {
             return false;
@@ -179,8 +139,6 @@ impl ForgeState {
         self.revision_check = None;
         self.revisions_job = None;
         self.touch();
-        // The commits the reviewer was reading follow the new pins; a list not
-        // asked for yet is still not read.
         let reading_commits = self.commits.is_some();
         self.forget_commits();
         if reading_commits {

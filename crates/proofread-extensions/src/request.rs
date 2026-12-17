@@ -1,41 +1,12 @@
-//! One request lifecycle for the native surfaces a plugin answers.
-//!
-//! A contribution family that asks a plugin a question follows the same
-//! sequence: the workspace asks it, the plugin's own view materializes the
-//! host element, that element calls the plugin's function once with the
-//! request, the host validates the answer against the contract, and stores it
-//! only if it still answers the request that was asked. The file filter
-//! (`filter_surface`) and the finding action (`action_surface`) each word their
-//! own lines and decode their own results; this module owns the exchange they
-//! share.
-//!
-//! An [`Authorized`] request is made from one coherent snapshot of the bridge:
-//! the load token that issued the surface's access and a clone of the question
-//! the workspace asked. The snapshot's borrow is released before the plugin
-//! runs, so plugin code never holds the bridge, and what it does while it runs
-//! (another question, an unload) is seen again when the answer is settled. A
-//! family stores an answer only for the load and generation that own the
-//! request, so an answer to a replaced or unloaded request changes nothing.
-//!
-//! Only a settlement that changed the family's state asks for a frame; a
-//! pending answer, an answer for an older request, and an answer whose request
-//! no longer exists wake nobody.
-
 use gpui_kit::{App, Window};
 use gpui_shell::{ComponentCallbackArgument, ComponentDataCallback, ComponentDataValue};
 
 use crate::action::{ActionAsk, ActionEffect, ActionFamily};
 use crate::filter::{FilterAsk, FilterFamily};
 
-/// One question a plugin was asked, as a surface sees it.
-///
-/// The adapter's request types implement this; both hold the generation the
-/// answer must echo and the document the plugin receives.
 pub(crate) trait Ask {
-    /// The generation of this question.
     fn generation(&self) -> u64;
 
-    /// The request as the one JSON text the plugin's function receives.
     fn document(&self) -> String;
 }
 
@@ -59,65 +30,41 @@ impl Ask for ActionAsk {
     }
 }
 
-/// Why an answer did not keep the contract.
 pub(crate) enum Rejected {
-    /// The answer is for an older request: dropped without a message.
     Stale,
-    /// The answer breaks the contract; the validator says why.
     Refused(String),
 }
 
-/// What the plugin's function said for the current request.
 pub(crate) enum Answer<V> {
-    /// Not ready: the surface asks again when its view next renders.
     Working,
-    /// A valid answer, to store.
     Answered(V),
-    /// The function failed, in its own words.
     Failed(String),
-    /// The answer did not keep the contract, in the validator's words.
     Refused(String),
-    /// The answer was for an older request than the current one.
     Stale,
 }
 
-/// What to do with the family once the plugin has answered, worded as the
-/// adapter shows it.
 pub(crate) enum Verdict<V> {
-    /// Not ready: ask again when this view next renders.
     Working,
-    /// A current answer that passed the contract.
     Keep(V),
-    /// The function failed or its answer was refused; the text is shown.
     Reject(String),
-    /// The answer was for an older request and is only counted.
     Drop,
 }
 
-/// Whether settling changed the family, and so whether the owner must be told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wake {
-    /// The family changed: the owner is told and the next frame shows it.
     Owner,
-    /// Nothing changed: no notification and no frame are asked for.
     None,
 }
 
 impl Wake {
-    /// Whether the owner must be told about this settlement.
     pub(crate) fn is_owner(self) -> bool {
         self == Self::Owner
     }
 
-    /// Tells the workspace that showed this surface, and asks for the frame
-    /// that shows what changed, when the settlement changed anything.
-    ///
-    /// The regions the answer reaches belong to the application root, which
-    /// renders before a surface materializes: its observers learn of the change
-    /// now and the next frame draws it. This must run with no borrow of the
-    /// bridge held, so nothing the owner does can meet a borrowed state. A
-    /// pending answer, an older answer, and an answer whose request another
-    /// question or load replaced wake nobody, so this cannot loop.
+    /// This must run with no borrow of the bridge held, so nothing the owner does
+    /// can meet a borrowed state. A pending answer, an older answer, and an answer
+    /// whose request another question or load replaced wake nobody, so this cannot
+    /// loop.
     pub(crate) fn wake_owner(self, cx: &mut App) {
         if self.is_owner() {
             crate::bridge::ComparisonBridge::notify_owner(cx);
@@ -126,23 +73,17 @@ impl Wake {
     }
 }
 
-/// The family state a current answer settles into.
 pub(crate) trait Settles<V> {
-    /// Stores the answer for the request `token` and `generation` name.
     /// Returns whether this request still owned the family.
     fn store(&mut self, token: u64, generation: u64, answer: V) -> bool;
 
-    /// Whether anything answered this request already.
     fn is_settled(&self) -> bool;
 }
 
-/// The family state a refusal or an older answer settles into.
 pub(crate) trait Refuses {
-    /// Stores the failure for the request `token` and `generation` name.
     /// Returns whether this request still owned the family.
     fn fail(&mut self, token: u64, generation: u64, message: String) -> bool;
 
-    /// Counts an answer that was for an older request.
     fn note_dropped(&mut self);
 }
 
@@ -186,25 +127,20 @@ impl Refuses for ActionFamily {
     }
 }
 
-/// One request a surface may answer for: the load token that issued its access
-/// and the question the workspace asked when the surface materialized.
 pub(crate) struct Authorized<A> {
     token: u64,
     ask: A,
 }
 
 impl<A: Ask> Authorized<A> {
-    /// Takes the request as one snapshot of the bridge held it.
     pub(crate) fn new(token: u64, ask: A) -> Self {
         Self { token, ask }
     }
 
-    /// The generation the answer must echo.
     pub(crate) fn generation(&self) -> u64 {
         self.ask.generation()
     }
 
-    /// Calls the plugin's function once with this request and maps its answer.
     pub(crate) fn invoke<V>(
         &self,
         compute: &ComponentDataCallback,
@@ -229,9 +165,6 @@ impl<A: Ask> Authorized<A> {
         }
     }
 
-    /// Settles the plugin's answer into `family`, and says whether the family
-    /// changed. A request that another question or another load has since
-    /// replaced changes nothing, however the plugin answered it.
     pub(crate) fn settle<V, F: Settles<V> + Refuses>(
         &self,
         family: &mut F,
@@ -304,8 +237,6 @@ mod tests {
         ])
     }
 
-    /// A loaded filter with one request asked, as a materialized surface would
-    /// have snapshotted it.
     fn asked(paths: &[&str]) -> (FilterFamily, Authorized<FilterAsk>) {
         let mut family = FilterFamily::default();
         family
@@ -375,8 +306,6 @@ mod tests {
         family
     }
 
-    /// A loaded action with one invocation made, as a materialized surface
-    /// would have snapshotted it.
     fn invoked(family: &mut ActionFamily, invocation: u64) -> Authorized<ActionAsk> {
         family
             .invoke(
@@ -402,7 +331,6 @@ mod tests {
         ])
     }
 
-    /// An answer shaped for the other family, echoing this request's generation.
     fn filter_shaped(generation: u64) -> ComponentDataValue {
         let string = |text: &str| ComponentDataValue::String(text.into());
         ComponentDataValue::Object(vec![
@@ -471,7 +399,6 @@ mod tests {
 
     #[test]
     fn an_answer_after_another_request_or_unload_changes_nothing_and_wakes_nobody() {
-        // Another question replaced the one this surface snapshotted.
         let (mut family, request) = asked(&["a.rs"]);
         family
             .ask("plug/tests-only", subject(&["a.rs", "b.rs"]))
@@ -486,7 +413,6 @@ mod tests {
             "the newer request was not answered by it"
         );
 
-        // Another load replaced the plugin this surface answers for.
         let (mut family, request) = asked(&["a.rs"]);
         family.unload("plug");
         assert_eq!(
@@ -504,7 +430,6 @@ mod tests {
 
     #[test]
     fn a_refusal_is_settled_once_and_an_older_answer_is_only_counted() {
-        // An answer naming a file the request did not carry is refused once.
         let (mut family, request) = asked(&["a.rs", "tests/b.rs"]);
         let generation = request.generation();
         let refused = match validate_answer(
@@ -530,7 +455,6 @@ mod tests {
             "the refusal is settled once"
         );
 
-        // An answer for an older request is counted and dropped.
         let (mut family, request) = asked(&["a.rs"]);
         family
             .ask("plug/tests-only", subject(&["a.rs", "tests/b.rs"]))
@@ -542,8 +466,6 @@ mod tests {
 
     #[test]
     fn each_family_decodes_its_own_answer_shape_and_refuses_the_other() {
-        // A filter answer is not an action answer, even when it echoes the
-        // action request's generation.
         let mut actions = action_family();
         let request = invoked(&mut actions, 1);
         let generation = request.generation();
@@ -563,7 +485,6 @@ mod tests {
             "the refused answer left the invocation unanswered"
         );
 
-        // An action answer is not a filter answer.
         let (filters, request) = asked(&["a.rs"]);
         let generation = request.generation();
         match validate_answer(&action_shaped(generation), filters.current().unwrap()) {
@@ -639,7 +560,6 @@ mod tests {
 
     #[test]
     fn a_replaced_or_unloaded_action_changes_nothing_and_wakes_nobody() {
-        // Another invocation replaced the one this surface snapshotted.
         let mut family = action_family();
         let request = invoked(&mut family, 1);
         let later = invoked(&mut family, 2);
@@ -667,7 +587,6 @@ mod tests {
             "the current invocation's own answer still settles"
         );
 
-        // Another load replaced the plugin this surface answers for.
         let mut family = action_family();
         let request = invoked(&mut family, 1);
         family.unload("plug");
@@ -688,7 +607,6 @@ mod tests {
 
     #[test]
     fn an_action_refusal_is_settled_once_and_an_older_answer_is_only_counted() {
-        // An answer outside the closed effect set is refused once.
         let mut family = action_family();
         let request = invoked(&mut family, 1);
         let generation = request.generation();
@@ -717,7 +635,6 @@ mod tests {
             "the refusal is settled once"
         );
 
-        // An answer for an older invocation is counted and dropped.
         let mut family = action_family();
         let request = invoked(&mut family, 1);
         invoked(&mut family, 2);

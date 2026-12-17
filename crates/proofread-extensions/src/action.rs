@@ -1,88 +1,3 @@
-//! The host/plugin finding-action boundary: the one finding an action is asked
-//! about, the one inert effect it answers with, and who owns either.
-//!
-//! A finding action is its own contribution family. A plugin declares named
-//! actions through [`ACTION_HOST_FUNCTION`] and answers through a native
-//! [`ACTION_COMPONENT`] host element. The workspace lists the actions by name and
-//! provider on a finding's card and in the draft, the reviewer invokes one on one
-//! finding, and the *host* applies the answer: the plugin never edits the draft,
-//! never touches the clipboard and never draws anything.
-//!
-//! # Declaring
-//!
-//! `register_finding_action(id, title)` returns the load token the plugin's
-//! `FindingAction` element needs. The id is at most 64 lowercase letters, digits,
-//! `.`, `-` or `_` and starts with a letter or digit; the title is at most 40
-//! characters and is what the reviewer reads, always together with the name of the
-//! plugin that provides it. An action is keyed by its plugin and its id, so two
-//! plugins may use the same id.
-//!
-//! # The request: `proofread.finding-action-request/1`
-//!
-//! The host calls the plugin's function with `(request, contract, document)`: the
-//! request's generation, the contract version (1) and one JSON text:
-//!
-//! ```text
-//! { "schema": "proofread.finding-action-request/1", "request": <generation>,
-//!   "action": { "id": "mark-as-nit", "title": "Mark as nit" },
-//!   "review": { "repository": { ... as in proofread.handoff-request/1 ... },
-//!               "revisions": { ... as in proofread.handoff-request/1 ... } },
-//!   "finding": { "text": "exactly as written",
-//!                "scope": "comparison" | "file" | "line",
-//!                "path": "...", "old_path": "..." | null,
-//!                "side": "original" | "modified", "line": 42,
-//!                "snippet": { "first_line": 40, "focus": 2, "lines": [...] },
-//!                "standing": "as-written" | "moved" | "unmatched",
-//!                "moved_from": 40, "reason": "...",
-//!                "written_against": { "base": "<id>", "head": "<id>" },
-//!                "origin": { "plugin": "<title>", "run": 3 } | null,
-//!                "edited_by_reviewer": false } }
-//! ```
-//!
-//! `path`, `old_path`, `side`, `line` and `snippet` are present for the scopes
-//! that have them; `origin` is present when a plugin's background run wrote the
-//! finding. The request carries that one finding and the review's identity and
-//! revisions, and nothing else of the draft: no other finding, no selection, no
-//! summary, no coverage, no publication history, no account, no local path.
-//!
-//! # The answer: `proofread.finding-action-result/1`
-//!
-//! `{ schema, request, effect, text }`: the generation echoed, one `effect` from a
-//! closed set, and its `text`. The function may return `null` while it is not
-//! ready; the host asks again when the plugin's view renders.
-//!
-//! | effect         | what the host does                                              |
-//! |----------------|-----------------------------------------------------------------|
-//! | `suggest-text` | opens the finding's own editor with `text` for the reviewer to save or cancel; nothing changes until they save |
-//! | `copy-text`    | puts `text` on the clipboard and says which action and plugin did |
-//!
-//! Both are inert with respect to the review: there is no effect that selects or
-//! deselects a finding for a destination, chooses a verdict, submits, replies,
-//! exports, saves a file, changes coverage, dismisses or triggers a revision
-//! update, removes or creates a finding (analyzers create findings). Saving a
-//! suggestion is an ordinary reviewer edit: a finding an analyzer wrote becomes
-//! "edited by you", and copies already sent or exported are not changed.
-//!
-//! The host refuses the answer, and says so without changing anything, when:
-//!
-//! - it is not an object, has an unknown or a missing field, or its `schema` is
-//!   not `proofread.finding-action-result/1`;
-//! - `request` is not a whole generation (an answer for an *older* request is
-//!   stale and is dropped);
-//! - `effect` is not one of the two above (naming the closed set);
-//! - `text` is not a string, is empty, is longer than [`MAX_SUGGESTION_CHARS`]
-//!   (`suggest-text`) or [`MAX_COPY_BYTES`] (`copy-text`), or holds a control
-//!   character other than newline and tab.
-//!
-//! # Ownership and staleness
-//!
-//! An action belongs to one plugin load (the session token the host issued).
-//! Unloading the plugin removes its actions and any request or answer that was
-//! for one of them. An answer is stored only if it echoes the current generation
-//! and comes from the load that owns the action. The application additionally
-//! drops an answer whose finding changed or was removed, or whose review is no
-//! longer the one on screen, and says so.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -92,39 +7,28 @@ use serde_json::{Value, json};
 
 use crate::bridge::BridgeState;
 
-/// The `HostModule` function a plugin calls to declare a finding action.
 pub const ACTION_HOST_FUNCTION: &str = "register_finding_action";
 
-/// The native component a plugin constructs with its action function.
 pub const ACTION_COMPONENT: &str = "FindingActionHandler";
 
-/// The schema string an action request carries.
 pub const ACTION_REQUEST_SCHEMA: &str = "proofread.finding-action-request/1";
 
-/// The schema string an action answer must carry.
 pub const ACTION_RESULT_SCHEMA: &str = "proofread.finding-action-result/1";
 
-/// The contract version both schemas belong to.
 pub const ACTION_CONTRACT_VERSION: u32 = 1;
 
 /// The most characters a suggested text may hold (the editor's own bound for a
 /// finding).
 pub const MAX_SUGGESTION_CHARS: usize = 8_000;
 
-/// The most bytes of text a `copy-text` effect may put on the clipboard.
 pub const MAX_COPY_BYTES: usize = 16 * 1024;
 
-/// The longest action identity.
 const MAX_ACTION_ID: usize = 64;
 
-/// The longest action title.
 pub const MAX_ACTION_TITLE: usize = 40;
 
-/// The effects an action may answer with. This list is the whole contract: an
-/// effect that is not here does not exist.
 pub const ACTION_EFFECTS: [&str; 2] = ["suggest-text", "copy-text"];
 
-/// One finding action a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindingAction {
     id: String,
@@ -133,22 +37,18 @@ pub struct FindingAction {
 }
 
 impl FindingAction {
-    /// The action's identity within its plugin.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The name the reviewer reads, such as `Mark as nit`.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The plugin that provides it.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 
-    /// The action's identity across plugins: the plugin and the action id.
     pub fn key(&self) -> String {
         action_key(&self.plugin, &self.id)
     }
@@ -158,7 +58,6 @@ fn action_key(plugin: &str, id: &str) -> String {
     format!("{plugin}/{id}")
 }
 
-/// The one finding an action is asked about, with the review's identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionSubject {
     repository: HandoffRepository,
@@ -169,8 +68,8 @@ pub struct ActionSubject {
 }
 
 impl ActionSubject {
-    /// Describes one finding. `origin` is the title of the plugin and the run
-    /// that wrote it, when a background run did.
+    /// `origin` is the title of the plugin and the run that wrote it, when a
+    /// background run did.
     pub fn new(
         repository: HandoffRepository,
         revisions: HandoffRevisions,
@@ -188,51 +87,33 @@ impl ActionSubject {
     }
 }
 
-/// The one inert effect an action answered with, once validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ActionEffect {
-    /// Open the finding's editor with this text; nothing changes until the
-    /// reviewer saves.
     SuggestText(String),
-    /// Put this text on the clipboard.
     CopyText(String),
 }
 
-/// What the action family holds for the invocation that was last made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ActionState {
-    /// No action was invoked, or it was forgotten.
     Idle,
-    /// The action was invoked and has not answered.
     Preparing {
-        /// The action's key (`plugin/id`).
         key: String,
-        /// The workspace's number for this invocation.
         invocation: u64,
     },
-    /// The action answered and the host accepted the answer.
     Ready {
-        /// The action's key.
         key: String,
-        /// The workspace's number for this invocation.
         invocation: u64,
-        /// The effect the workspace applies.
         effect: ActionEffect,
     },
-    /// The action failed or its answer was refused.
     Failed {
-        /// The action's key.
         key: String,
-        /// The workspace's number for this invocation.
         invocation: u64,
-        /// Why, in words.
         message: String,
     },
 }
 
-/// The request currently asked of an action.
 #[derive(Clone, Debug)]
 pub(crate) struct ActionAsk {
     generation: u64,
@@ -252,7 +133,6 @@ impl ActionAsk {
         &self.key
     }
 
-    /// The request as the one JSON text the action receives.
     pub(crate) fn json(&self) -> String {
         request_json(self).to_string()
     }
@@ -296,19 +176,16 @@ enum Outcome {
     Failed(String),
 }
 
-/// Everything the action family owns.
 #[derive(Default)]
 pub(crate) struct ActionFamily {
     actions: Vec<OwnedAction>,
     generation: u64,
     ask: Option<ActionAsk>,
     outcome: Option<Outcome>,
-    /// How many answers were dropped because they were for an older request.
     dropped: usize,
 }
 
 impl ActionFamily {
-    /// Declares an action for the plugin currently loading.
     pub(crate) fn register(
         &mut self,
         plugin: &str,
@@ -361,8 +238,6 @@ impl ActionFamily {
         Ok(session)
     }
 
-    /// Removes every action `plugin` provided, and the request or answer that
-    /// was for one of them.
     pub(crate) fn unload(&mut self, plugin: &str) {
         self.actions.retain(|held| held.action.plugin != plugin);
         if self
@@ -385,7 +260,6 @@ impl ActionFamily {
         self.actions.iter().find(|held| held.action.key() == key)
     }
 
-    /// The action a surface constructed with `id` and `token` answers for.
     pub(crate) fn for_surface(&self, id: &str, token: u64) -> Option<&FindingAction> {
         self.actions
             .iter()
@@ -393,8 +267,6 @@ impl ActionFamily {
             .map(|held| &held.action)
     }
 
-    /// Invokes the action `key` on one finding. Every invocation is a new
-    /// request, so the answer to an earlier one can never be taken for it.
     pub(crate) fn invoke(
         &mut self,
         key: &str,
@@ -418,7 +290,6 @@ impl ActionFamily {
         Ok(())
     }
 
-    /// Forgets the request and whatever answered it.
     pub(crate) fn forget(&mut self) -> bool {
         let held = self.ask.is_some() || self.outcome.is_some();
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -488,12 +359,9 @@ impl ActionFamily {
     }
 }
 
-/// Why an action's answer was refused, or that it was stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The answer is for an older request: dropped without a message.
     Stale,
-    /// The answer breaks the contract.
     Refused(String),
 }
 
@@ -508,8 +376,6 @@ fn describe(value: &ComponentDataValue) -> &'static str {
     }
 }
 
-/// Validates one action answer against the request it should answer and returns
-/// the effect the workspace applies.
 pub(crate) fn validate_answer(
     value: &ComponentDataValue,
     ask: &ActionAsk,
@@ -607,7 +473,6 @@ pub(crate) fn validate_answer(
     }
 }
 
-/// The host function a plugin calls to declare a finding action.
 pub(crate) fn register_action(
     bridge: &Rc<RefCell<BridgeState>>,
     arguments: &HostArguments,
@@ -743,8 +608,6 @@ mod tests {
             }
             other => panic!("{why}: {other:?}"),
         };
-        // Every effect the workspace owns is refused, and the refusal names the
-        // closed set.
         for effect in [
             "select",
             "deselect",

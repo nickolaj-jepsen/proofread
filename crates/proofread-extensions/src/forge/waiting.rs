@@ -1,27 +1,13 @@
-//! The pull requests waiting for the reviewer's review in one repository: the
-//! host's side of `list` asked for a `repository`.
-//!
-//! The answer, `proofread.forge-waiting/1`, is read by
-//! `proofread_forge_protocol::translate_waiting`, which documents its wire
-//! shape and limits. The host converts the runtime's answer to plain data at
-//! its edge, as it converts every answer, and names the request the answer
-//! must answer; here it keeps the read's state.
-
 use super::discussion::{Job, Slot};
 use super::*;
 
-/// Where the read of one repository's waiting reviews stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeWaiting {
-    /// The reviews are being read.
     Loading,
-    /// The reviews the provider listed.
     Loaded(WaitingList),
-    /// They could not be read, and why.
     Failed(ForgeFailure),
 }
 
-/// The read of the waiting reviews, and which provider and repository it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingRead {
     pub(super) provider: String,
@@ -30,41 +16,29 @@ pub struct WaitingRead {
 }
 
 impl WaitingRead {
-    /// The provider that was asked.
     pub fn provider(&self) -> &str {
         &self.provider
     }
 
-    /// The repository it was asked about, as it was sent.
     pub fn repository(&self) -> &str {
         &self.repository
     }
 
-    /// Where the read stands.
     pub fn state(&self) -> &ForgeWaiting {
         &self.state
     }
 }
 
 impl ForgeState {
-    /// The read of the waiting reviews, when one was started.
     pub(crate) fn waiting(&self) -> Option<&WaitingRead> {
         self.waiting.as_ref()
     }
 
-    /// Lets go of a read, and of an answer that has not arrived: what it was
-    /// for is no longer on screen.
     pub(crate) fn forget_waiting(&mut self) {
         self.waiting = None;
         self.waiting_job = None;
     }
 
-    /// Starts reading the reviews waiting for the reviewer in `repository`
-    /// (a web address with no credential in it) from `provider`. A read in
-    /// progress, for this or another repository, is abandoned: only an answer
-    /// to this one is accepted.
-    ///
-    /// A provider that did not declare `list` is never asked.
     pub(crate) fn request_waiting(&mut self, provider: &str, repository: &str) -> bool {
         let Some(declared) = self
             .provider(provider)
@@ -95,8 +69,6 @@ impl ForgeState {
         true
     }
 
-    /// Stores the reviews a provider listed, if they still answer the current
-    /// read.
     pub(crate) fn store_waiting(
         &mut self,
         token: u64,

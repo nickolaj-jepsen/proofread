@@ -1,16 +1,3 @@
-//! The native comparison surface a plugin's computation is drawn in.
-//!
-//! A plugin contributes a computation callback, not pixels: it constructs the
-//! host-registered [`COMPONENT`] element with its callback, and the host owns
-//! what that element becomes. This keeps three things apart that the proof
-//! must not conflate — the plugin's computation, the validated plain-data
-//! result, and the native view that presents it.
-//!
-//! The element is materialized from the plugin's own render, so the callback
-//! belongs to the current render generation. The exchange happens here, during
-//! materialization: the host supplies the explicit artifact request, the
-//! plugin computes, the host validates the answer, and only then is it drawn.
-
 use std::sync::Arc;
 
 use gpui_kit::base::StyledExt as _;
@@ -32,8 +19,6 @@ use crate::bridge::{
     ActiveRequest, COMPONENT, ComparisonBridge, PluginComparisonResult, validate_result,
 };
 
-/// One materialized surface: the contribution that asked for it, the load
-/// session that issued its token, and the plugin's computation callback.
 #[derive(Clone)]
 struct SurfacePayload {
     contribution: String,
@@ -41,11 +26,6 @@ struct SurfacePayload {
     compute: u64,
 }
 
-/// Builds the host's component catalog.
-///
-/// The catalog is the whole native surface a plugin can reach by constructing
-/// an element; it exists so the host can receive a script callback with plain
-/// data, which the runtime otherwise offers no public path for.
 pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
     let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, NATIVE_MODULE)?;
     registry.register(
@@ -95,8 +75,6 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
                  function; the host supplies the artifact and validates the result.",
             ),
     )?;
-    // The forge family's component shares this module (the runtime mounts one
-    // component module) but not its contract, token, or state.
     crate::forge_surface::register(&mut registry)?;
     crate::group_surface::register(&mut registry)?;
     crate::handoff_surface::register(&mut registry)?;
@@ -143,8 +121,6 @@ impl RenderOnce for ComparisonSurfaceHost {
     }
 }
 
-/// What this materialization must do, read from one coherent bridge snapshot
-/// and decided before the plugin runs.
 enum Step {
     Cached {
         result: PluginComparisonResult,
@@ -161,7 +137,6 @@ enum Step {
     },
 }
 
-/// The surface's state for this materialization, drawn as a native region.
 fn render_surface(
     payload: &SurfacePayload,
     compute: &ComponentDataCallback,
@@ -235,9 +210,6 @@ fn render_surface(
                 alert: false,
             }
         } else {
-            // The tool is selected but there is no artifact and nothing is being
-            // prepared: this comparison supplies no file for it. Saying
-            // "preparing" here would claim work that does not exist.
             Step::Message {
                 id: "proofread-plugin-comparison-unavailable",
                 text: "This comparison has no artifact for the selected tool.".to_owned(),
@@ -249,58 +221,50 @@ fn render_surface(
     match step {
         Step::Cached { result, title } => render_result(&result, &title, cx),
         Step::Message { id, text, alert } => message(id, &text, alert, cx),
-        Step::Compute { request, title } => {
-            // The one host→plugin call. Its input is the bounded explicit
-            // request; its output is plain data the host validates before use.
-            match invoke_compute(compute, &request, window, cx) {
-                Ok(value) => match validate_result(&value, &request) {
-                    Ok(result) => {
-                        // Only a result that still answers the current request
-                        // may update the view; a failure here means the
-                        // comparison moved on during the call.
-                        if bridge
-                            .borrow_mut()
-                            .store_result(payload.token, result.clone())
-                        {
-                            render_result(&result, &title, cx)
-                        } else {
-                            message(
-                                "proofread-plugin-comparison-stale",
-                                "The comparison changed while the plugin was computing; \
+        Step::Compute { request, title } => match invoke_compute(compute, &request, window, cx) {
+            Ok(value) => match validate_result(&value, &request) {
+                Ok(result) => {
+                    if bridge
+                        .borrow_mut()
+                        .store_result(payload.token, result.clone())
+                    {
+                        render_result(&result, &title, cx)
+                    } else {
+                        message(
+                            "proofread-plugin-comparison-stale",
+                            "The comparison changed while the plugin was computing; \
                                  its result was discarded.",
-                                true,
-                                cx,
-                            )
-                        }
+                            true,
+                            cx,
+                        )
                     }
-                    Err(error) => {
-                        let failure = format!("The comparison result was refused: {error}");
-                        bridge.borrow_mut().fail(failure.clone());
-                        message("proofread-plugin-comparison-error", &failure, true, cx)
-                    }
-                },
+                }
                 Err(error) => {
-                    let failure = format!(
-                        "The comparison tool failed: {}",
-                        crate::failure::message_of(&error)
-                    );
+                    let failure = format!("The comparison result was refused: {error}");
                     bridge.borrow_mut().fail(failure.clone());
                     message("proofread-plugin-comparison-error", &failure, true, cx)
                 }
+            },
+            Err(error) => {
+                let failure = format!(
+                    "The comparison tool failed: {}",
+                    crate::failure::message_of(&error)
+                );
+                bridge.borrow_mut().fail(failure.clone());
+                message("proofread-plugin-comparison-error", &failure, true, cx)
             }
-        }
+        },
     }
 }
 
-/// Calls the plugin's computation with the explicit request.
+/// QuickJS is main-thread only: a plugin's computation runs inside the frame
+/// that materializes its surface, under the runtime's layout budget (2 s, with
+/// a warning past 100 ms).
 ///
 /// Arguments are positional because the runtime's callback boundary carries
-/// plain scalars, not records: generation, comparison, both snapshot
-/// identities, the path, and each side's declared media type, schema, encoding
-/// and approved bytes. Bytes cross as one canonical base64 string, not one plain
-/// number per byte: the runtime marshals a value node by node, so a byte array
-/// would spend its whole envelope on the first few kilobytes. The host never
-/// interprets the bytes.
+/// plain scalars, not records. Bytes cross as one canonical base64 string, not
+/// one plain number per byte: the runtime marshals a value node by node, so a
+/// byte array would spend its whole envelope on the first few kilobytes.
 fn invoke_compute(
     compute: &ComponentDataCallback,
     request: &ActiveRequest,
@@ -339,8 +303,6 @@ fn invoke_compute(
     compute.snapshot_with(&arguments, window, cx)
 }
 
-/// Draws one validated result. Everything here is host-owned: a plugin cannot
-/// style, replace, or reach this view.
 fn render_result(result: &PluginComparisonResult, title: &str, cx: &mut App) -> AnyElement {
     let plugin = ComparisonBridge::state(cx).map_or_else(
         || result.plugin().to_owned(),
@@ -442,7 +404,6 @@ fn render_result(result: &PluginComparisonResult, title: &str, cx: &mut App) -> 
         .into_any_element()
 }
 
-/// A native one-message region, observed by the production UI tests.
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     div()
