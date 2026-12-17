@@ -1,6 +1,3 @@
-//! The checked serialized forms of content: bounded text and canonical base64
-//! artifact bytes. Both refuse an oversized value before allocating it.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -8,8 +5,6 @@ use serde::de::{self, Deserializer, Visitor};
 
 use crate::MAX_TEXT_SIDE_BYTES;
 
-/// Reads one string through `check`, borrowed where the format allows, so a
-/// value is refused before it is copied.
 fn read_str<'de, D, T>(
     deserializer: D,
     expecting: &'static str,
@@ -35,7 +30,6 @@ where
     deserializer.deserialize_str(Checked(expecting, check))
 }
 
-/// A text side, at most [`MAX_TEXT_SIDE_BYTES`].
 pub(crate) fn bounded_text<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Arc<str>, D::Error> {
@@ -50,8 +44,6 @@ pub(crate) fn bounded_text<'de, D: Deserializer<'de>>(
     })
 }
 
-/// An artifact side's bytes as canonical base64, at most
-/// [`crate::MAX_ARTIFACT_SIDE_BYTES`].
 pub(crate) mod artifact_bytes {
     use std::sync::Arc;
 

@@ -1,25 +1,11 @@
-//! The canonical base64 form approved bytes take where they cross a text
-//! boundary: the script runtime's plain data, and the remote helper's messages.
-//!
-//! The decoding is strict on purpose. A value that is not canonical base64 is
-//! refused with the reason, never repaired, and the decoded size is checked
-//! against [`MAX_ARTIFACT_SIDE_BYTES`] and the caller's budget *before* the
-//! bytes are allocated, so an oversized or malformed value costs a string read
-//! rather than a large allocation.
-
 use crate::MAX_ARTIFACT_SIDE_BYTES;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// The longest encoded string a side within `bytes` may occupy.
-///
-/// Used as a cheap upper bound before any decoding work: canonical base64 is
-/// four characters per three bytes, rounded up to a whole quantum.
 fn max_encoded_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
 
-/// Encodes bytes as canonical, padded base64.
 pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(max_encoded_len(bytes.len()));
     for chunk in bytes.chunks(3) {
@@ -43,8 +29,6 @@ pub fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Decodes canonical base64 into `budget` bytes of remaining content.
-///
 /// `budget` is the aggregate bound shared by every side of one answer; it is
 /// reduced by the decoded length only once the value has passed every check.
 pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, String> {
@@ -88,15 +72,11 @@ pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, Stri
     while index + 4 <= text.len() {
         let quantum = &text[index..index + 4];
         let last = index + 4 == text.len();
-        // Padding belongs to the final quantum only; every earlier quantum
-        // carries three whole bytes.
         let pad = if last { padding } else { 0 };
         let mut sextets = [0u8; 4];
         for (slot, ch) in quantum.iter().enumerate() {
             let padded = *ch == b'=' && last && slot >= 2;
             if padded {
-                // Padding is only valid at the end and only in the last two
-                // positions of the final quantum.
                 if !quantum[slot..].iter().all(|ch| *ch == b'=') {
                     return Err(format!(
                         "{at} is not canonical base64: padding inside the value"
@@ -115,9 +95,7 @@ pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, Stri
         if pad > 0 {
             // A canonical encoding leaves the unused trailing bits of the final
             // quantum zero; a value that does not is a second spelling of the
-            // same bytes and is refused rather than accepted in two forms. One
-            // padding character carries three used sextets (two whole bytes), two
-            // padding characters carry two (one whole byte).
+            // same bytes and is refused rather than accepted in two forms.
             let spare = match pad {
                 2 => sextets[1] & 0b1111,
                 _ => sextets[2] & 0b11,

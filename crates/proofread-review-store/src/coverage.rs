@@ -1,15 +1,3 @@
-//! The reviewer's marks of each review, kept on this device.
-//!
-//! Marks are private, device-local state like a draft, and are kept the same
-//! way: one file per review (`coverage/<digest>.json`) beside the workspace
-//! state, written atomically and read back tolerantly. They live beside the
-//! draft rather than inside it so that trouble with one cannot cost the other:
-//! a draft file written before coverage existed is untouched and still loads,
-//! and a coverage file that cannot be read never takes a finding with it.
-//!
-//! The coverage mode is a preference of the reviewer, not a property of a
-//! review, and is not read here.
-
 use std::path::PathBuf;
 
 use crate::MAX_FIELD;
@@ -21,10 +9,8 @@ use proofread_review::{FileId, ReviewKey};
 use proofread_review_files::ReviewFiles;
 use serde::{Deserialize, Serialize};
 
-/// The only coverage document version this build writes and understands.
 const COVERAGE_VERSION: u32 = 1;
 
-/// Where this device keeps the reviewer's marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoverageStore {
     files: ReviewFiles,
@@ -35,8 +21,6 @@ impl CoverageStore {
     /// layout earlier builds wrote.
     pub const DIRECTORY: &str = "coverage";
 
-    /// The marks kept in `files`. Composition places them in
-    /// [`Self::DIRECTORY`] beside the workspace file.
     #[must_use]
     pub fn new(files: ReviewFiles) -> Self {
         Self { files }
@@ -46,7 +30,6 @@ impl CoverageStore {
         self.files.path(key, "json")
     }
 
-    /// The marks saved for a review, or an empty record.
     #[must_use]
     pub fn load(&self, key: &ReviewKey) -> ReviewCoverage {
         self.read(key)
@@ -86,8 +69,6 @@ impl CoverageStore {
         Some(record)
     }
 
-    /// Replace the saved record of its review. An error means this change was
-    /// not remembered; the previous file is intact.
     pub fn save(&self, record: &ReviewCoverage) -> std::io::Result<()> {
         let document = Document {
             version: COVERAGE_VERSION,
@@ -154,7 +135,6 @@ impl HoldField {
     }
 
     fn into_hold(self) -> Option<Hold> {
-        // A hold has the shape of a mark's change, so it is read the same way.
         let mark = MarkField {
             file: self.file,
             by: CoverageSource::Reviewer.token(),
@@ -309,8 +289,6 @@ mod tests {
         let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
         assert!(loaded.is_held(reviewed.file(), reviewed.change()));
-        // Nothing held: the key is not written, so an older reader's file is
-        // byte-compatible, and a file without it loads with no holds.
         let mut none = loaded.clone();
         none.allow(reviewed.file(), reviewed.change());
         store(&dir).save(&none).unwrap();
@@ -371,8 +349,6 @@ mod tests {
         );
     }
 
-    /// The file a review lives in is a promise to earlier builds: a changed
-    /// digest or name would orphan what is already on disk.
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
         let store = CoverageStore::new(ReviewFiles::in_directory("/state/coverage"));

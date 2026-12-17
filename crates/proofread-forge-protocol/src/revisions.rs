@@ -1,18 +1,8 @@
-//! Where an opened review is now.
-//!
-//! **`revisions`** asks only where the review is now: the provider answers
-//! with fetches (a single GET of the review itself) and then with
-//! `proofread.forge-revisions/1`: `{schema, request, provider, base: {name,
-//! id}, head: {name, id}}`. It touches nothing on screen.
-
 use crate::fields::{MAX_REVISION_ID, MAX_REVISION_NAME, identity, text};
 use crate::value::{Request, Value, as_object, echo, field, only};
 
-/// The schema of a provider's answer with where a review is now.
 pub const REVISIONS_SCHEMA: &str = "proofread.forge-revisions/1";
 
-/// Where a review's base and head are now, by the names and ids the provider
-/// gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeRevisions {
     base: (String, String),
@@ -20,20 +10,15 @@ pub struct ForgeRevisions {
 }
 
 impl ForgeRevisions {
-    /// The base's name and full id.
     pub fn base(&self) -> (&str, &str) {
         (&self.base.0, &self.base.1)
     }
 
-    /// The head's name and full id.
     pub fn head(&self) -> (&str, &str) {
         (&self.head.0, &self.head.1)
     }
 }
 
-/// Reads a provider's answer with where the review is now.
-///
-/// The answer must echo `request`'s generation and provider.
 pub fn translate_revisions(value: &Value, request: &Request) -> Result<ForgeRevisions, String> {
     let at = "the revisions";
     let fields = as_object(value, at)?;

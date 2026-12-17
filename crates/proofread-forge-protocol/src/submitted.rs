@@ -1,22 +1,11 @@
-//! The review a forge created for a submission: what the host reads after it
-//! sent the confirmed write.
-//!
-//! `proofread.forge-submitted/1`:
-//! `{schema, request, provider, submitted: {id, url?}}`. `id` is the forge's
-//! name for the review (a short single-line text); `url`, when given, is a
-//! plain address of at most 300 characters with no whitespace or control
-//! characters.
-
 use crate::fields::{optional, text};
 use crate::value::{Request, Value, as_object, as_string, echo, field, only};
 
-/// The schema of a provider's answer that says which review the forge created.
 pub const SUBMITTED_SCHEMA: &str = "proofread.forge-submitted/1";
 
 const MAX_REVIEW_ID: usize = 40;
 const MAX_REVIEW_URL: usize = 300;
 
-/// The review the forge says it created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreatedReview {
     id: String,
@@ -24,19 +13,15 @@ pub struct CreatedReview {
 }
 
 impl CreatedReview {
-    /// The forge's name for the review.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// Where the forge shows the review, when it said.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
 }
 
-/// Reads a provider's description of the review the forge created; the answer
-/// must echo `request`'s generation and provider.
 pub(crate) fn translate_submitted(
     value: &Value,
     request: &Request,

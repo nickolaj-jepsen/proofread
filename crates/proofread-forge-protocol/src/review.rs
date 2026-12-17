@@ -1,25 +1,6 @@
-//! A submitted review's body, read back against the submission it was asked
-//! to carry.
-//!
-//! A provider that submits answers with `proofread.forge-write/1` (see
-//! `write.rs`), whose `write.body` is a **review request**:
-//! `{commit_id, event, body?, comments?}`, with `event` one of `COMMENT`,
-//! `APPROVE`, `REQUEST_CHANGES` and each comment `{path, line, side, body}`
-//! with `side` `LEFT` (the original side) or `RIGHT` (the modified side). The
-//! shape is the contract's own, so the host can read back exactly what would
-//! be sent.
-//!
-//! The prepared review is read against the submission the host asked for, and
-//! refused unless: the commit is the pinned head; the event is the verdict;
-//! every selected line finding is one comment, at its path, line and side,
-//! with its words unchanged, and no other comment exists; the review body
-//! carries the summary, every comparison finding and every file finding
-//! (naming its path) unchanged; and nothing else is in the request.
-
 use proofread_comparison::Side;
 use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
 
-/// The `event` word of a verdict in a review request.
 pub(crate) fn event_of(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Comment => "COMMENT",
@@ -34,7 +15,6 @@ fn verdict_of(event: &str) -> Option<Verdict> {
         .find(|verdict| event_of(*verdict) == event)
 }
 
-/// One inline comment of a prepared review, as it will be sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrittenComment {
     finding: FindingId,
@@ -46,38 +26,31 @@ pub struct WrittenComment {
 }
 
 impl WrittenComment {
-    /// The private finding this is the copy of.
     pub fn finding(&self) -> &FindingId {
         &self.finding
     }
 
-    /// The file the comment is on.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The side of the file whose numbering [`Self::line`] counts in.
     pub fn side(&self) -> Side {
         self.side
     }
 
-    /// The line it is on.
     pub fn line(&self) -> usize {
         self.line
     }
 
-    /// The comment's words, exactly as they are sent.
     pub fn body(&self) -> &str {
         &self.body
     }
 
-    /// The line number the finding was written on, when an update moved it.
     pub fn moved_from(&self) -> Option<usize> {
         self.moved_from
     }
 }
 
-/// The review request a provider prepared, read back from the request itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewWrite {
     commit_id: String,
@@ -87,29 +60,22 @@ pub struct ReviewWrite {
 }
 
 impl ReviewWrite {
-    /// The commit the review is attached to: the full head id.
     pub fn commit_id(&self) -> &str {
         &self.commit_id
     }
 
-    /// The verdict, as the request carries it.
     pub fn verdict(&self) -> Verdict {
         self.verdict
     }
 
-    /// The review's body exactly as it is sent; empty when the request has
-    /// none.
     pub fn body(&self) -> &str {
         &self.body
     }
 
-    /// The inline comments exactly as they are sent.
     pub fn comments(&self) -> &[WrittenComment] {
         &self.comments
     }
 
-    /// Reads `body` as a review request and checks it carries exactly what
-    /// `submission` asked it to: nothing more, nothing changed.
     pub(crate) fn read(body: &serde_json::Value, submission: &Submission) -> Result<Self, String> {
         let fields = body
             .as_object()
@@ -374,7 +340,6 @@ mod tests {
         }))
     }
 
-    /// Reads `answer` as the write a provider prepared for `submission`.
     fn translate(submission: &Submission, answer: &Value) -> Result<PreparedWrite, String> {
         translate_write(
             answer,
@@ -395,7 +360,6 @@ mod tests {
         translate(&submission, &written(good_body(select, verdict, summary)))
     }
 
-    /// The review request a faithful provider prepares for the selection.
     fn good_body(select: &[usize], verdict: Verdict, summary: &str) -> serde_json::Value {
         let submission = submission(select, verdict, summary);
         let mut parts: Vec<String> = Vec::new();
@@ -566,8 +530,6 @@ mod tests {
                 "{name} is refused: {problem}"
             );
         }
-        // The comment on the original side is the same line number on the other
-        // side: a provider cannot swap them.
         let problem = refused(&all, |body| {
             let comments = body["comments"].as_array_mut().unwrap();
             comments[0]["side"] = "LEFT".into();

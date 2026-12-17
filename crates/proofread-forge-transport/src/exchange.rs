@@ -1,40 +1,3 @@
-//! Host-managed provider requests.
-//!
-//! A forge provider cannot reach the network and is never given an account
-//! token. When it needs data it answers a review request with a *fetch*: a
-//! bounded list of read-only requests by path. The host resolves each path
-//! against the provider's API base, attaches the connected account's credential
-//! when there is one, performs the requests on a background thread, and calls
-//! the provider again with the responses. The provider therefore computes from
-//! plain data, and the credential exists only inside this module's
-//! [`perform`], on the host's side of the boundary.
-//!
-//! A fetch's requests are read, and every request is checked, by
-//! `proofread_forge_protocol::translate_fetch` and `ProviderRequest::new`;
-//! this module only performs them.
-//!
-//! # Rules the host enforces
-//!
-//! - Only `GET` is expressible in a fetch. A write (a reply, a submitted
-//!   review) is a different contract: a provider *prepares* it, Proofread shows
-//!   it to the reviewer, and only the reviewer's confirmation makes the host
-//!   send it through [`perform_write`], once.
-//! - A path is origin-relative: it starts with a single `/`, has no
-//!   authority, backslash, whitespace, control character, fragment or `..`
-//!   segment, so a provider cannot steer a request, or the credential, to
-//!   another host.
-//! - The credential goes only to the origin its account was connected for,
-//!   and only over `https` or to the loopback host, whatever the provider id
-//!   (see [`AccountStore`]).
-//! - A provider chooses only the `Accept` header, from plain media-type
-//!   characters; it cannot set `Authorization` or any other header.
-//! - Requests per round and bytes per response are bounded (rounds per
-//!   request are bounded by the extension host), and a read's redirects are
-//!   followed only a few times and only within the origin (scheme, host and
-//!   port) of the request: a redirect elsewhere is not followed, and the
-//!   provider is given the redirect answer itself, so the credential never
-//!   leaves the origin it was connected for.
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -43,7 +6,6 @@ use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
 use crate::accounts::{AccountStore, Secret, is_loopback_http};
 
-/// A client builder for requests to `base`.
 fn client_for(base: &str) -> reqwest::blocking::ClientBuilder {
     use_proxy_for(
         base,
@@ -69,21 +31,16 @@ fn use_proxy_for(
     }
 }
 
-/// The most redirects a read follows.
 const MAX_REDIRECTS: usize = 3;
 
-/// What a read does with a redirect.
 #[derive(Debug, PartialEq, Eq)]
 enum Hop {
     Follow,
-    /// Not followed: the provider is given the 3xx answer as it is.
     Stop,
     TooMany,
 }
 
-/// Decides one redirect of a read. `previous` holds the URLs already requested
-/// (the first is the one the token was attached for) and `next` is where the
-/// answer points. Only a hop to the first request's origin (scheme, host and
+/// Only a hop to the first request's origin (scheme, host and
 /// port) is followed: the HTTP client drops `Authorization` when the host or
 /// port changes but not the scheme, so an `https` read could otherwise be sent,
 /// token included, over `http`.
@@ -100,24 +57,15 @@ fn hop(previous: &[reqwest::Url], next: &reqwest::Url) -> Hop {
     }
 }
 
-/// The most bytes of one response the host reads.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 const MAX_LINK: usize = 2048;
 const WORKERS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Why a round of requests produced no responses at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreachable(pub String);
 
-/// Performs one round of requests against `base`, attaching the token of
-/// `provider`'s connected account in `accounts` to each when there is one and
-/// it was connected for the origin of `base` (see [`AccountStore`]).
-///
-/// This runs on a background thread. The one place the credential becomes a
-/// header is here; the response carries only whether it was attached.
-///
 /// The token is read when the requests are sent, not when the job was built,
 /// so the account used is the one connected at that moment. A caller must
 /// therefore build the job and spawn it in one step; otherwise an account
@@ -212,17 +160,13 @@ fn one(
     })
 }
 
-/// One write a provider prepared and the reviewer confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteRequest {
-    /// An origin-relative path, resolved against the provider's API base.
     pub path: String,
-    /// The JSON text of the body, exactly as the reviewer was shown it.
     pub body: String,
     pub accept: Option<String>,
 }
 
-/// What the forge answered to a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteResponse {
     pub status: u16,
@@ -233,13 +177,8 @@ pub struct WriteResponse {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoAnswer(pub String);
 
-/// Sends one write with the token of `provider`'s connected account in
-/// `accounts`, when there is one and it was connected for the origin of
-/// `base`, once.
-///
 /// There are no retries and no redirects: a redirected `POST` could be turned
-/// into a different request, and a retry could post twice. This runs on a
-/// background thread and is the one place a credential is attached to a write.
+/// into a different request, and a retry could post twice.
 ///
 /// The token is read when the write is sent, not when the job was built, so the
 /// account used is the one connected at that moment. A caller must therefore
@@ -313,9 +252,6 @@ mod tests {
     const TOKEN: &str = "made-up-token-not-a-credential";
     const PROVIDER: &str = "fake";
 
-    /// An account store in a throwaway directory with `TOKEN` connected for
-    /// `PROVIDER` at `base`, the way the host keeps a reviewer's account. The
-    /// directory is removed when the store is dropped.
     struct Connected {
         store: AccountStore,
         directory: PathBuf,
@@ -336,8 +272,6 @@ mod tests {
             Self { store, directory }
         }
 
-        /// Writes `PROVIDER`'s account file as `text`, the way an older
-        /// Proofread, or someone by hand, may have left it.
         fn write_file(&self, text: &str) {
             let accounts = self.directory.join("accounts");
             std::fs::create_dir_all(&accounts).unwrap();
@@ -394,7 +328,6 @@ mod tests {
     const OTHER_TOKEN: &str = "second-fake-value-not-a-credential";
     const UNCONNECTED: &str = "unconnected";
 
-    /// The `Authorization` header a raw request head carried, if any.
     fn authorization(head: &str) -> Option<&str> {
         head.lines()
             .find_map(|line| line.strip_prefix("authorization: "))
@@ -408,8 +341,6 @@ mod tests {
         }
     }
 
-    /// Two providers with different tokens in one store, both connected for
-    /// `base`.
     fn two_accounts(line: u32, base: &str) -> Connected {
         let account = Connected::new(line, base);
         account
@@ -440,8 +371,6 @@ mod tests {
         assert!(carries_token(&heads[0]) && carries_token(&heads[1]));
     }
 
-    /// "Another host" is a different host name *and* a different port. The
-    /// redirect is not followed at all, so the other host never sees the token.
     #[test]
     fn a_redirect_to_another_host_is_not_followed() {
         let (other_port, was_visited) = untouched();
@@ -464,7 +393,6 @@ mod tests {
         (port, move || listener.accept().is_ok())
     }
 
-    /// The same host on another port is another origin.
     #[test]
     fn a_redirect_to_another_port_of_the_same_host_is_not_followed() {
         let (other_port, was_visited) = untouched();
@@ -488,14 +416,12 @@ mod tests {
         assert_eq!(hop(&one, &url("http://h:8443/y")), Hop::Stop, "scheme");
         assert_eq!(hop(&one, &url("https://h:8444/y")), Hop::Stop, "port");
         assert_eq!(hop(&one, &url("https://other:8443/y")), Hop::Stop, "host");
-        // A chain that left and came back is judged against the first origin.
         let chain = [
             first.clone(),
             url("https://h:8443/a"),
             url("https://h:8443/b"),
         ];
         assert_eq!(hop(&chain, &url("https://h:8443/c")), Hop::Follow);
-        // The first request plus three redirects were made: a fourth is too many.
         let mut four = vec![first];
         four.extend((0..3).map(|n| url(&format!("https://h:8443/{n}"))));
         assert_eq!(hop(&four, &url("https://h:8443/z")), Hop::TooMany);
@@ -523,10 +449,6 @@ mod tests {
         drop(seen);
     }
 
-    /// A proxy set on the builder first (what the environment does for a
-    /// client that has none of its own) is dropped for a loopback `http`
-    /// address and kept for an `https` one, which it is given a `CONNECT` for.
-    /// No environment variable is touched.
     #[test]
     fn a_loopback_http_request_bypasses_a_proxy_and_an_https_one_keeps_it() {
         let through = |base: &str, proxy_port: u16| {
@@ -541,8 +463,6 @@ mod tests {
             .unwrap()
         };
 
-        // Loopback `http`: the server is reached directly. A proxy that
-        // accepts but never answers would make this request time out.
         let (proxy_port, proxy_was_used) = untouched();
         let (port, seen) = fake(vec![ok()]);
         let base = format!("http://127.0.0.1:{port}");
@@ -555,7 +475,6 @@ mod tests {
         assert!(seen.join().unwrap()[0].contains("bearer made-up"));
         assert!(!proxy_was_used(), "the proxy was contacted");
 
-        // `https`: the proxy is kept and is asked to tunnel (`CONNECT`).
         let (proxy_port, proxy_seen) = fake(vec![ok()]);
         let https = "https://127.0.0.1:9";
         let _ = through(https, proxy_port).get(format!("{https}/x")).send();
@@ -657,7 +576,6 @@ mod tests {
         }
     }
 
-    /// Asserts that every head carried no credential at all.
     fn no_token_in(heads: &[String]) {
         for head in heads {
             assert_eq!(authorization(head), None, "a token was sent: {head}");
@@ -684,7 +602,6 @@ mod tests {
         }
         no_token_in(&other_seen.join().unwrap());
 
-        // The origin it was connected for, under any path, still carries it.
         let under = format!("{connected}/api/v3");
         assert!(account.store.is_connected(PROVIDER, &under));
         let answers = perform(Some(&account.store), PROVIDER, &under, &[request()]).unwrap();
@@ -727,7 +644,6 @@ mod tests {
             account.store.connect(PROVIDER, &base, TOKEN).is_err(),
             "such an address cannot be connected"
         );
-        // Even when the file says that is where it belongs.
         account.write_file(&format!("{base}\n{TOKEN}\n"));
         assert!(!account.store.is_connected(PROVIDER, &base));
         let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();

@@ -1,32 +1,15 @@
-//! The comment a forge created from a reply the host sent.
-//!
-//! After the reviewer confirmed a reply and the host sent it, what the forge
-//! answered is handed back to the provider as a `written` operation, so it can
-//! say what was created.
-//!
-//! # Wire shape
-//!
-//! `proofread.forge-comment/1`: `{schema, request, provider, comment}`, where
-//! the comment is shaped like every comment of a discussion: `{id, author,
-//! created_at, body, url?}`, text exactly as written, never interpreted.
-
 use proofread_review_discussion::ThreadComment;
 
 use crate::fields::{body_text, optional, short_text};
 use crate::value::{Request, Value, as_object, as_string, echo, field, only};
 
-/// The schema of a provider's answer that describes a created comment.
 pub(crate) const COMMENT_SCHEMA: &str = "proofread.forge-comment/1";
 
-/// The longest author (or account) name a comment may carry.
 pub(crate) const MAX_AUTHOR: usize = 100;
 const MAX_TIME: usize = 40;
-/// The longest id a comment may carry.
 pub(crate) const MAX_COMMENT_ID: usize = 40;
 const MAX_URL: usize = 300;
 
-/// Reads one comment `{id, author, created_at, body, url?}` from its fields;
-/// `at` names where it was.
 pub(crate) fn comment_from(fields: &[(String, Value)], at: &str) -> Result<ThreadComment, String> {
     let url = match optional(fields, "url") {
         None => None,
@@ -49,9 +32,6 @@ pub(crate) fn comment_from(fields: &[(String, Value)], at: &str) -> Result<Threa
     ))
 }
 
-/// Reads the description of the comment a forge created.
-///
-/// The answer must echo `request`'s generation and provider.
 pub(crate) fn translate_comment(value: &Value, request: &Request) -> Result<ThreadComment, String> {
     let at = "the created comment";
     let fields = as_object(value, at)?;

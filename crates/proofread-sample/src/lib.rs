@@ -1,38 +1,18 @@
-//! Proofread's built-in deterministic sample review.
-//!
-//! The sample is what the workspace opens when no repository is available: a
-//! small, fixed history of commits with real metadata and real multi-file
-//! comparisons. It is sample data, and its [`ReviewSource`] says so, so the
-//! workspace never presents it as an opened repository.
-//!
-//! The data is immutable and deterministic: the same catalog every run, no
-//! filesystem, Git, or clock input.
-
 use proofread_comparison::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Snapshot, SnapshotId,
 };
 use proofread_review_id::{ReviewSource, ReviewSourceId, SourceProvenance};
 
-/// The sample source's stable identity.
 pub const SAMPLE_SOURCE_ID: &str = "sample/review";
 
-/// The title the workspace shows for the sample source.
 pub const SAMPLE_SOURCE_TITLE: &str = "Sample review";
 
-/// The path of the sample's structured review record.
-///
-/// This is deliberately not a text file: the built-in text comparison says so,
-/// and a specialized plugin tool parses its opaque bytes through the approved
-/// content contract.
 pub const REVIEW_RECORD_PATH: &str = "fixtures/review.record";
 
-/// The media type the sample declares for the review record bytes.
 pub const REVIEW_RECORD_MEDIA: &str = "application/vnd.proofread.review-record";
 
-/// The schema the sample declares for the review record bytes.
 pub const REVIEW_RECORD_SCHEMA: &str = "proofread.review-record/1";
 
-/// Metadata shown with one sample commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitMetadata {
     short_id: String,
@@ -53,33 +33,27 @@ impl CommitMetadata {
         }
     }
 
-    /// The abbreviated commit identity shown beside the message.
     pub fn short_id(&self) -> &str {
         &self.short_id
     }
 
-    /// Who authored the commit.
     pub fn author(&self) -> &str {
         &self.author
     }
 
-    /// When the commit was authored, as the source recorded it.
     pub fn authored_at(&self) -> &str {
         &self.authored_at
     }
 
-    /// The commit's first line.
     pub fn subject(&self) -> &str {
         &self.subject
     }
 
-    /// The commit's remaining message.
     pub fn body(&self) -> &str {
         &self.body
     }
 }
 
-/// One sample commit: its metadata and the comparison its parent review uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleCommit {
     metadata: CommitMetadata,
@@ -87,18 +61,15 @@ pub struct SampleCommit {
 }
 
 impl SampleCommit {
-    /// The commit's metadata and message.
     pub fn metadata(&self) -> &CommitMetadata {
         &self.metadata
     }
 
-    /// The explicit original/modified pair this commit is reviewed with.
     pub fn comparison(&self) -> &Comparison {
         &self.comparison
     }
 }
 
-/// The deterministic sample review: its source identity and ordered commits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleReview {
     source: ReviewSource,
@@ -106,7 +77,6 @@ pub struct SampleReview {
 }
 
 impl SampleReview {
-    /// Builds the built-in sample review.
     pub fn new() -> Self {
         let source = ReviewSource::new(
             ReviewSourceId::new(SAMPLE_SOURCE_ID),
@@ -127,7 +97,6 @@ impl SampleReview {
         }
     }
 
-    /// The review source, which states that this data is a sample.
     pub fn source(&self) -> &ReviewSource {
         &self.source
     }
@@ -137,19 +106,16 @@ impl SampleReview {
         &self.commits
     }
 
-    /// One commit by its comparison identity.
     pub fn commit(&self, id: &ComparisonId) -> Option<&SampleCommit> {
         self.commits
             .iter()
             .find(|commit| commit.comparison.id() == id)
     }
 
-    /// The comparison that follows `id` in history order, without wrapping.
     pub fn commit_after(&self, id: &ComparisonId) -> Option<&SampleCommit> {
         self.index_of(id).and_then(|ix| self.commits.get(ix + 1))
     }
 
-    /// The comparison that precedes `id` in history order, without wrapping.
     pub fn commit_before(&self, id: &ComparisonId) -> Option<&SampleCommit> {
         self.index_of(id)
             .and_then(|ix| ix.checked_sub(1).and_then(|ix| self.commits.get(ix)))
@@ -168,7 +134,6 @@ impl Default for SampleReview {
     }
 }
 
-/// Builds a comparison for one sample commit, with both snapshots named.
 fn comparison(
     short_id: &str,
     parent_label: &str,
@@ -188,7 +153,6 @@ fn comparison(
     )
 }
 
-/// A file that exists only in the modified snapshot.
 fn added(path: &str, content: &str) -> ChangedFile {
     ChangedFile::new(
         FileId::new(path),
@@ -197,7 +161,6 @@ fn added(path: &str, content: &str) -> ChangedFile {
     )
 }
 
-/// A file that exists only in the original snapshot.
 fn deleted(path: &str, content: &str) -> ChangedFile {
     ChangedFile::new(
         FileId::new(path),
@@ -206,7 +169,6 @@ fn deleted(path: &str, content: &str) -> ChangedFile {
     )
 }
 
-/// A file that exists in both snapshots at the same path.
 fn modified(path: &str, original: &str, modified: &str) -> ChangedFile {
     ChangedFile::new(
         FileId::new(path),
@@ -215,7 +177,6 @@ fn modified(path: &str, original: &str, modified: &str) -> ChangedFile {
     )
 }
 
-/// A structured artifact that exists only in the modified snapshot.
 fn added_record(path: &str, bytes: Vec<u8>) -> ChangedFile {
     ChangedFile::new(
         FileId::new(path),
@@ -227,7 +188,6 @@ fn added_record(path: &str, bytes: Vec<u8>) -> ChangedFile {
     )
 }
 
-/// A structured artifact that exists in both snapshots at the same path.
 fn modified_record(path: &str, original: Vec<u8>, modified: Vec<u8>) -> ChangedFile {
     ChangedFile::new(
         FileId::new(path),
@@ -242,8 +202,6 @@ fn modified_record(path: &str, original: Vec<u8>, modified: Vec<u8>) -> ChangedF
     )
 }
 
-/// The sample's deliberately small custom record format, written literally.
-///
 /// The bytes are opaque to the host: only the fixture plugin knows that this
 /// format is `PRR1`, a version byte, a little-endian field count, and
 /// length-prefixed UTF-8 fields. The host never parses or compares them.
@@ -468,8 +426,6 @@ fn open_a_native_window() -> SampleCommit {
             "4f2a1c9",
             "Empty baseline",
             [
-                // A root commit is compared against an empty baseline, so both
-                // of its files exist only in the modified snapshot.
                 added(
                     "Cargo.toml",
                     "[workspace]\nmembers = [\"crates/proofread\", \"crates/proofread-app\"]\nresolver = \"3\"\n",
@@ -644,8 +600,6 @@ mod tests {
             assert!(!commit.comparison().modified().label().is_empty());
         }
 
-        // The first comparison names an empty baseline, so nothing about it
-        // may claim a reviewable original side.
         let root = first.commits()[0].comparison();
         assert_eq!(root.original().label(), "Empty baseline");
         assert!(

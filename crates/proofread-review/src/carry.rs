@@ -1,18 +1,3 @@
-//! Carrying private findings across a review update.
-//!
-//! When a review moves to newer revisions every finding survives, and what it
-//! was written about is never rewritten: [`Finding::target`] and
-//! [`Finding::written_against`] stay exactly as they were. What an update adds
-//! is [`Carried`], the finding's place in the comparison now.
-//!
-//! A line finding is *matched* only when its line can be found with certainty:
-//! the same file (the same identity, or the file the new comparison itself
-//! records as a rename of it), the same side, and the recorded line text with
-//! its recorded context found at exactly one place in that side's new text.
-//! Anything else is *unmatched*. An unmatched finding is still a line finding:
-//! it is never converted to a file or comparison finding and never attached to
-//! a near-miss line. The reviewer decides what becomes of it.
-
 use crate::draft::{
     ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
     ReviewDraft, text_lines,
@@ -21,22 +6,15 @@ use crate::id::FindingId;
 use crate::{ChangedFile, Comparison};
 use proofread_comparison::Side;
 
-/// Why a finding could not be placed in the updated comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnmatchedReason {
-    /// The file is no longer part of the review.
     FileGone,
-    /// The file is still there but the side the line was on no longer has
-    /// text (a deleted or binary side).
     SideGone,
-    /// The line, or the lines around it, changed or are gone.
     LineChanged,
-    /// The line and its context are found at more than one place.
     Ambiguous,
 }
 
 impl UnmatchedReason {
-    /// A stable token naming the reason in saved data.
     pub fn token(self) -> &'static str {
         match self {
             Self::FileGone => "file-gone",
@@ -46,7 +24,6 @@ impl UnmatchedReason {
         }
     }
 
-    /// The reason a token names.
     pub fn from_token(token: &str) -> Option<Self> {
         [
             Self::FileGone,
@@ -58,7 +35,6 @@ impl UnmatchedReason {
         .find(|reason| reason.token() == token)
     }
 
-    /// The plain sentence a reviewer reads about the finding.
     pub fn explanation(self) -> &'static str {
         match self {
             Self::FileGone => "The file this was written on is no longer in this review.",
@@ -75,36 +51,23 @@ impl UnmatchedReason {
     }
 }
 
-/// Where a finding stands in the comparison it was last carried to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CarriedPlace {
-    /// A comparison-level finding: still comparison-level.
     Comparison,
-    /// A file-level finding on a file the comparison still has.
     File(FileContext),
-    /// A line finding located with certainty.
     Line {
-        /// The file in the comparison now.
         file: FileContext,
-        /// The line as it is in the comparison now.
         line: LineContext,
-        /// The line number it had before, when it moved.
         moved_from: Option<usize>,
-        /// Whether the reviewer chose this line, instead of it being found.
         placed: bool,
     },
-    /// A finding that could not be placed.
     Unmatched {
-        /// The file in the comparison now, when it still has one.
         file: Option<FileContext>,
-        /// Why it was not placed.
         reason: UnmatchedReason,
-        /// Whether the reviewer chose to keep it as it is.
         kept: bool,
     },
 }
 
-/// A finding's place in the comparison it was last carried to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Carried {
     against: ComparisonContext,
@@ -112,43 +75,32 @@ pub struct Carried {
 }
 
 impl Carried {
-    /// A finding's place in the comparison `against` names.
     pub fn new(against: ComparisonContext, place: CarriedPlace) -> Self {
         Self { against, place }
     }
 
-    /// The comparison the finding was carried to.
     pub fn against(&self) -> &ComparisonContext {
         &self.against
     }
 
-    /// Where the finding stands there.
     pub fn place(&self) -> &CarriedPlace {
         &self.place
     }
 }
 
-/// Where a finding is drawn in the comparison on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown<'a> {
-    /// Under the comparison as a whole.
     Comparison,
-    /// On a file.
     File(&'a FileContext),
-    /// On a line of a file.
     Line(&'a FileContext, &'a LineContext),
-    /// Not on a line: with the file's own findings when the file is still in
-    /// the review, and in the draft otherwise.
     Unmatched(Option<&'a FileContext>),
 }
 
 impl Finding {
-    /// Where the finding stands after the last update, when there was one.
     pub fn carried(&self) -> Option<&Carried> {
         self.carried.as_ref()
     }
 
-    /// Where the finding is drawn in the comparison now.
     pub fn shown(&self) -> Shown<'_> {
         match self.carried.as_ref().map(Carried::place) {
             None => match self.target() {
@@ -163,8 +115,6 @@ impl Finding {
         }
     }
 
-    /// The file the finding is about in the comparison now, when it is about one
-    /// that is still there.
     pub fn shown_file(&self) -> Option<&FileContext> {
         match self.shown() {
             Shown::Comparison => None,
@@ -173,11 +123,6 @@ impl Finding {
         }
     }
 
-    /// Whether the finding could not be placed in the updated comparison and
-    /// the reviewer has not placed it again: a line that was not found, or a
-    /// file that is gone.
-    ///
-    /// A finding in this state must never be published as an inline comment.
     pub fn is_unmatched(&self) -> bool {
         matches!(
             self.carried.as_ref().map(Carried::place),
@@ -185,7 +130,6 @@ impl Finding {
         )
     }
 
-    /// Why the finding is unmatched, when it is.
     pub fn unmatched_reason(&self) -> Option<UnmatchedReason> {
         match self.carried.as_ref().map(Carried::place) {
             Some(CarriedPlace::Unmatched { reason, .. }) => Some(*reason),
@@ -193,7 +137,6 @@ impl Finding {
         }
     }
 
-    /// Whether the reviewer chose to keep an unmatched finding as it is.
     pub fn is_kept_unmatched(&self) -> bool {
         matches!(
             self.carried.as_ref().map(Carried::place),
@@ -202,11 +145,6 @@ impl Finding {
     }
 }
 
-/// The file in `comparison` that a finding's file is now.
-///
-/// The same identity first; otherwise the file the comparison itself records
-/// as a rename of the one the finding stood on. A path that merely looks alike
-/// is not followed.
 fn resolve_file<'a>(comparison: &'a Comparison, was: &FileContext) -> Option<&'a ChangedFile> {
     if let Some(same) = comparison.file(was.file()) {
         return Some(same);
@@ -221,8 +159,6 @@ fn resolve_file<'a>(comparison: &'a Comparison, was: &FileContext) -> Option<&'a
     })
 }
 
-/// Where the line `anchor` is in `file`'s text on its side: exactly one place,
-/// none, or several.
 enum Found {
     One(usize),
     None,
@@ -260,7 +196,6 @@ fn find_line(file: &ChangedFile, anchor: &LineContext) -> Found {
     }
 }
 
-/// The line of `file` at `line` as a fresh anchor, when it exists as text.
 fn anchor_at(
     comparison: &Comparison,
     file: &ChangedFile,
@@ -273,11 +208,6 @@ fn anchor_at(
     }
 }
 
-/// Where `finding` stands in `comparison`, by the rules in the module docs.
-///
-/// The anchor it is looked for by is the one it stands on now: a matched or
-/// placed line is looked for by what it said when it was last found, anything
-/// else by what it was written on.
 pub fn carry(finding: &Finding, comparison: &Comparison, against: ComparisonContext) -> Carried {
     let place = match finding.shown_anchor() {
         Anchor::Comparison => CarriedPlace::Comparison,
@@ -335,8 +265,6 @@ enum Anchor<'a> {
 }
 
 impl Finding {
-    /// What an update looks for: the line it stands on, or else what it was
-    /// written on.
     fn shown_anchor(&self) -> Anchor<'_> {
         if let Some(carried) = &self.carried {
             match carried.place() {
@@ -354,23 +282,15 @@ impl Finding {
     }
 }
 
-/// What an update did to a draft's findings, counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarryReport {
-    /// Findings that stand where they stood.
     pub in_place: usize,
-    /// Line findings found again at another line.
     pub moved: usize,
-    /// Findings that could not be placed.
     pub unmatched: usize,
-    /// Findings that had been chosen for the forge and are no longer, because
-    /// they could not be placed: an unplaced line is never sent as a comment.
     pub released: usize,
 }
 
 impl ReviewDraft {
-    /// Carry every finding to `comparison`. No finding is removed and no
-    /// finding's words, identity or original context change.
     pub fn carry_forward(
         &mut self,
         comparison: &Comparison,
@@ -399,7 +319,6 @@ impl ReviewDraft {
         report
     }
 
-    /// Keep an unmatched finding as it is. It stays unmatched and labelled.
     pub fn keep_unmatched(&mut self, id: &FindingId) -> Result<(), DraftError> {
         let finding = self.finding_mut(id)?;
         match finding.carried.as_mut().map(|carried| &mut carried.place) {
@@ -411,8 +330,6 @@ impl ReviewDraft {
         }
     }
 
-    /// Place an unmatched finding on the line the reviewer chose in
-    /// `comparison`. The finding's original context is kept as history.
     pub fn place_on_line(
         &mut self,
         id: &FindingId,
@@ -443,7 +360,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Restore a saved placement exactly, without judging it.
     pub fn restore_carried(&mut self, id: &FindingId, carried: Carried) -> Result<(), DraftError> {
         self.finding_mut(id)?.carried = Some(carried);
         Ok(())
@@ -601,7 +517,6 @@ mod tests {
         assert!(
             matches!(finding.target(), FindingTarget::Line(_, anchor) if anchor.text() == "d" && anchor.line() == 4)
         );
-        // Still shown with the file, not on any line.
         assert!(matches!(finding.shown(), Shown::Unmatched(Some(_))));
     }
 
@@ -667,8 +582,6 @@ mod tests {
             matches!(draft.finding(&file_finding).unwrap().shown(), Shown::File(f) if f.path() == "src/y.txt")
         );
 
-        // The same text under another path that the comparison does not call a
-        // rename of this file is a different file.
         let (mut draft, line, _, _) = written();
         let unrelated = comparison(
             "3",
@@ -699,7 +612,6 @@ mod tests {
     fn the_reviewer_may_keep_place_or_remove_an_unmatched_finding() {
         let (mut draft, line, file, _) = written();
         let (next, _) = carried_to(&mut draft, "a\nb\nc\nD\ne\nf\ng\n");
-        // Only an unmatched finding can be kept or placed again.
         assert!(draft.keep_unmatched(&file).is_err());
 
         draft.keep_unmatched(&line).unwrap();
@@ -726,7 +638,6 @@ mod tests {
         };
         assert_eq!((now.text(), now.line(), *placed), ("D", 4, true));
         assert!(!finding.is_unmatched());
-        // The original context is kept as history.
         assert!(matches!(finding.target(), FindingTarget::Line(_, anchor) if anchor.text() == "d"));
 
         draft.remove(&line).expect("removed on request");
@@ -737,8 +648,6 @@ mod tests {
     fn a_later_update_looks_for_the_line_where_it_was_last_found() {
         let (mut draft, line, _, _) = written();
         carried_to(&mut draft, "new\na\nb\nc\nd\ne\nf\ng\n");
-        // The text before the line changes in the next update: the line is
-        // still found by what it said when it was last found.
         carried_to(&mut draft, "newer\nb\nc\nd\ne\nf\ng\n");
         let Some(CarriedPlace::Line {
             line: found,
@@ -787,7 +696,6 @@ mod tests {
             Err(DraftError::Unplaced),
             "an unplaced line is not put in for inline publication"
         );
-        // Keeping it does not give it a place.
         draft.keep_unmatched(&line).unwrap();
         assert_eq!(
             draft.put_in(Destination::Forge, &line, &none),
@@ -811,7 +719,6 @@ mod tests {
             submission.findings()[0].place(),
             SubmittedPlace::File { path } if path == "src/x.txt"
         ));
-        // Placing it again on a line the reviewer chose makes it sendable.
         let next = comparison(
             "2",
             vec![file_of("src/x.txt", "a\nb\nc\nD changed\ne\nf\ng\n")],
@@ -852,8 +759,6 @@ mod tests {
         let (mut draft, line, file, all) = written();
         draft.leave_out(Destination::Forge, &file).unwrap();
         draft.leave_out(Destination::Handoff, &all).unwrap();
-        // A line finding that was left out stays left out when it loses its
-        // place, and is not counted as dropped from the selection.
         draft.leave_out(Destination::Forge, &line).unwrap();
         let (_, report) = carried_to(&mut draft, "a\nb\nc\nD changed\ne\nf\ng\n");
         assert_eq!(report.unmatched, 1);

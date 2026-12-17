@@ -1,39 +1,15 @@
-//! A write a provider prepared: the one request the host sends only once the
-//! reviewer confirmed it.
-//!
-//! A provider can never cause a send by itself. For `reply` (and `submit`) it
-//! *prepares* the write: it answers with `proofread.forge-write/1`, a
-//! description of exactly one request. What is read here refuses what the host
-//! will not send; the host then shows the reviewer where it goes and what it
-//! says, and only the reviewer's confirmation makes it send, once.
-//!
-//! # Wire shape
-//!
-//! `proofread.forge-write/1`:
-//! `{schema, request, provider, write: {method: "POST", path, body, accept?,
-//! destination, account?}}`. `path` is origin-relative to the provider's own API
-//! address and has no query; `body` is a JSON object. When the operation
-//! carried text the reviewer wrote, that text must appear unchanged as a string
-//! in `body`, so a provider cannot show one thing and send another. A
-//! submission's `body` is the review request, read back against what the
-//! reviewer selected (`review.rs` documents that reading).
-
 use crate::comment::MAX_AUTHOR;
 use crate::fields::{is_media_type, optional, short_text, validate_path};
 use crate::review::ReviewWrite;
 use crate::value::{Operation, Request, Value, as_object, as_string, describe, echo, field, only};
 
-/// The schema of a provider's answer that prepares one write.
 pub const WRITE_SCHEMA: &str = "proofread.forge-write/1";
 
-/// The most bytes the JSON body of a prepared review may have.
 pub const MAX_SUBMISSION_WRITE_BYTES: usize = 512 * 1024;
 
 const MAX_WRITE_BODY: usize = 20_000;
 const MAX_DESTINATION: usize = 300;
 
-/// A write the provider described, validated: the one request the host may
-/// send once the reviewer confirms it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedWrite {
     review: Option<ReviewWrite>,
@@ -45,33 +21,26 @@ pub struct PreparedWrite {
 }
 
 impl PreparedWrite {
-    /// The review request it carries, read back from the request itself, when
-    /// the operation was a submission.
     pub fn review(&self) -> Option<&ReviewWrite> {
         self.review.as_ref()
     }
 
-    /// The origin-relative path the request goes to.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The JSON body of the request, exactly as it will be sent.
     pub fn body(&self) -> &serde_json::Value {
         &self.body
     }
 
-    /// The media type the request asks for, when the provider named one.
     pub fn accept(&self) -> Option<&str> {
         self.accept.as_deref()
     }
 
-    /// Where the provider says it goes, in its own words.
     pub fn destination(&self) -> &str {
         &self.destination
     }
 
-    /// The account the forge says the write will be made as.
     pub fn account(&self) -> Option<&str> {
         self.account.as_deref()
     }
@@ -100,7 +69,6 @@ fn to_json(value: &Value) -> serde_json::Value {
     }
 }
 
-/// Whether `text` appears unchanged as a string anywhere in `value`.
 fn carries(value: &serde_json::Value, text: &str) -> bool {
     match value {
         serde_json::Value::String(found) => found == text,
@@ -110,13 +78,6 @@ fn carries(value: &serde_json::Value, text: &str) -> bool {
     }
 }
 
-/// Reads a provider's description of one write and refuses what the host will
-/// not send: another method, a path that leaves the provider's API, a body that
-/// is not an object, or one that does not carry the reviewer's own text.
-///
-/// The answer must echo `request`'s generation and provider. When the request
-/// is a submission, the body is read back against what the reviewer selected
-/// (see [`ReviewWrite`]), and a body that is refused there is refused.
 pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
     let at = "the prepared request";
     let fields = as_object(value, at)?;
@@ -161,9 +122,6 @@ pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<Prepar
     {
         return Err("the prepared request does not carry the reviewer's text unchanged".to_owned());
     }
-    // A submission is read back from the request itself: the host knows what the
-    // reviewer selected, and refuses a request that carries more, less or
-    // something changed.
     let review = match request.operation {
         Operation::Submit { submission } => Some(
             ReviewWrite::read(&body, submission)
@@ -175,7 +133,6 @@ pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<Prepar
         None => None,
         Some(value) => {
             let accept = as_string(value, "write accept")?;
-            // The same plain media-type rule a fetch applies.
             if !is_media_type(accept) {
                 return Err("write accept is not a plain media type".to_owned());
             }
@@ -239,7 +196,6 @@ mod tests {
         ])
     }
 
-    /// Reads a reply's write; a reply carries no review to read back.
     fn translate_prepared(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
         translate_write(value, request)
     }
@@ -276,7 +232,6 @@ mod tests {
                 "{why}: {method} {path}"
             );
         }
-        // A provider cannot show one text and send another.
         let other = object(vec![("body", string("Something else"))]);
         assert!(
             translate_prepared(&prepared("POST", REPLY_PATH, other), &request)

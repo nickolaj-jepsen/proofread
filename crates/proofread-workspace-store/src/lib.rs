@@ -1,21 +1,3 @@
-//! The workspace document kept between runs, and the headless store for it.
-//!
-//! What a restart may bring back is deliberately narrow: the repositories the
-//! reviewer visited, the worktree they were last in, the width they gave the
-//! history pane, and the one review they were reading — which comparison, at
-//! which pinned revisions, in which mode, and the file and change they were on.
-//! No selected commit, parent, tool, plugin approval, comment, or checkout
-//! request is written, because those belong to the session that produced them
-//! and to owners that outlive a restart only by being read again. The findings
-//! of a review are not here either: they live in the review's own draft file
-//! (`proofread-review-store`), which this record only points at.
-//!
-//! The file lives in the standard per-user state directory, outside every
-//! repository, and is written atomically: a torn write can lose the latest
-//! change but never the state already on disk. Reading is bounded and tolerant
-//! by design — a missing, unreadable, oversized, malformed, or newer-versioned
-//! file means "nothing saved", never a failed start.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -23,92 +5,52 @@ use proofread_atomic_file::{read_bounded, replace_atomically};
 use proofread_comparison::{BranchComparisonMode, ReviewFacts, ReviewPreset, ReviewShape};
 use serde::{Deserialize, Serialize};
 
-/// The newest document version this build reads.
-///
 /// Version 3 is the same document with a host on the repositories that are on
 /// another machine. A document that names none is written as version 2, so a
 /// workspace that never left this machine is the file earlier builds wrote.
 const STATE_VERSION: u32 = 3;
 
-/// The version a document with no repository on another host is written as.
 const LOCAL_STATE_VERSION: u32 = 2;
 
 /// The oldest document version this build still reads. Version 1 is the same
 /// document without a review.
 const OLDEST_STATE_VERSION: u32 = 1;
 
-/// The furthest change index kept: a position beyond any real file is noise.
 const MAX_SAVED_CHANGE: usize = 1_000_000;
 
-/// The most bytes this owner will read or write.
-///
-/// The field bounds below keep each field small, and [`WorkspaceStore::save`]
-/// forgets the least recent repositories' eyes and folders when all of them
-/// together would not fit, so everything this build writes can be read back;
-/// the cap exists so a corrupted or hostile file is refused before it is
-/// parsed.
 const MAX_STATE_BYTES: usize = 256 * 1024;
 
-/// The longest path, repository identity, or name kept.
 const MAX_STATE_TEXT: usize = 4096;
 
-/// How many visited repositories are kept, most recent first.
-///
-/// It matches the in-memory navigation list: a picker that remembers more than
-/// the workspace can show would have entries nothing ever selects.
+/// It matches the in-memory navigation list (`MAX_KNOWN_REPOSITORIES`): a
+/// picker that remembers more than the workspace can show would have entries
+/// nothing ever selects.
 const MAX_RECENT_REPOSITORIES: usize = 8;
 
-/// How many hidden refs one repository keeps. The rest are shown again after a
-/// restart rather than letting one repository's refs outgrow the file's bound.
 const MAX_HIDDEN_REFS: usize = 256;
 
-/// How many hidden prefixes (a whole group of refs each) one repository keeps.
 const MAX_HIDDEN_PREFIXES: usize = 64;
 
-/// How many closed sidebar folders one repository keeps.
 const MAX_CLOSED_FOLDERS: usize = 64;
 
-/// The narrowest saved width, in rems, worth restoring.
 const MIN_SANE_HISTORY_WIDTH_REM: f32 = 1.;
 
-/// The widest saved width, in rems, worth restoring.
-///
-/// A saved width larger than any plausible window is a corrupt document, not a
-/// layout choice; the window clamp decides the real value from here.
 const MAX_SANE_HISTORY_WIDTH_REM: f32 = 200.;
 
-/// Where the application keeps its own state between runs.
-///
-/// The path is supplied by the composition: the desktop bootstrap resolves the
-/// standard per-user location (`$XDG_STATE_HOME/proofread/workspace.json` on
-/// Linux), and a test root supplies its own temporary one.
-/// A store is a plain location, not a configuration format, and this owner
-/// writes only that one file: it reads no repository through it and discovers no
-/// other path. It also does not police the location — a host that named a
-/// directory inside a repository would get exactly that — so the trustworthy
-/// location is the resolved standard one or one the host chose deliberately.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceStore {
     path: PathBuf,
 }
 
 impl WorkspaceStore {
-    /// Use an explicit state file.
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
-    /// The state file this store reads and replaces.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Read the saved workspace, or nothing if it cannot be trusted.
-    ///
-    /// Every failure — no file, no permission, too many bytes, invalid UTF-8,
-    /// malformed or newer JSON — is the same answer: this start begins without
-    /// saved state. Nothing is repaired or overwritten here; the next committed
-    /// context replaces the file through the ordinary write path.
     pub fn load(&self) -> SavedWorkspace {
         let Some(text) = read_bounded(&self.path, MAX_STATE_BYTES) else {
             return SavedWorkspace::default();
@@ -122,12 +64,6 @@ impl WorkspaceStore {
         document.into_saved()
     }
 
-    /// Replace the saved workspace with `saved`.
-    ///
-    /// The document is written to a sibling file and renamed over the old one,
-    /// so an interrupted write leaves the previous state intact. Callers run
-    /// this off the UI thread and treat an error as "this change was not
-    /// remembered"; nothing in the session depends on it.
     pub fn save(&self, saved: &SavedWorkspace) -> std::io::Result<()> {
         let mut document = Document::from_saved(saved);
         let mut text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
@@ -158,18 +94,13 @@ impl WorkspaceStore {
     }
 }
 
-/// What a restart may bring back, in the order it is shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedWorkspace {
     recents: Vec<SavedRepository>,
     active: Option<SavedWorktree>,
     history_width_rem: Option<f32>,
-    /// The sidebar's width and whether the reviewer collapsed it: per reviewer,
-    /// across reviews.
     sidebar_width_rem: Option<f32>,
     sidebar_collapsed: bool,
-    /// How the reviewer reads a diff, across reviews: one file at a time
-    /// instead of every file in one scroll, and side by side instead of unified.
     single_file: bool,
     split: bool,
     review: Option<SavedReview>,
@@ -181,9 +112,6 @@ impl SavedWorkspace {
         active: Option<SavedWorktree>,
         history_width_rem: Option<f32>,
     ) -> Self {
-        // A recent entry is a repository, not a checkout: visiting a second
-        // worktree of one repository moves that repository up rather than
-        // listing the same history twice.
         let mut seen: Vec<String> = Vec::new();
         let mut unique = Vec::new();
         for entry in recents {
@@ -218,25 +146,20 @@ impl SavedWorkspace {
         }
     }
 
-    /// The same state remembering how the reviewer reads a diff.
     pub fn with_reading(mut self, single_file: bool, split: bool) -> Self {
         self.single_file = single_file;
         self.split = split;
         self
     }
 
-    /// Whether the reviewer chose one file at a time.
     pub fn single_file(&self) -> bool {
         self.single_file
     }
 
-    /// Whether the reviewer chose a split diff.
     pub fn split(&self) -> bool {
         self.split
     }
 
-    /// The same state remembering the repository sidebar's width and whether it
-    /// is collapsed.
     pub fn with_sidebar(mut self, width_rem: Option<f32>, collapsed: bool) -> Self {
         self.sidebar_width_rem = width_rem
             .filter(|width| width.is_finite())
@@ -245,62 +168,44 @@ impl SavedWorkspace {
         self
     }
 
-    /// The sidebar width the reviewer last chose, in rems.
     pub fn sidebar_width_rem(&self) -> Option<f32> {
         self.sidebar_width_rem
     }
 
-    /// Whether the reviewer left the sidebar collapsed.
     pub fn sidebar_collapsed(&self) -> bool {
         self.sidebar_collapsed
     }
 
-    /// The same state remembering the review that was being read.
     pub fn with_review(mut self, review: Option<SavedReview>) -> Self {
         self.review = review;
         self
     }
 
-    /// The review the last run was reading, when it was reading one.
     pub fn review(&self) -> Option<&SavedReview> {
         self.review.as_ref()
     }
 
-    /// Visited repositories, most recent first.
     pub fn recents(&self) -> &[SavedRepository] {
         &self.recents
     }
 
-    /// The checkout the last run was in, when it had one open.
-    ///
-    /// Visiting a repository without being in one — a dragged divider, a picker
-    /// entry that was never opened — does not reopen anything on the next start.
     pub fn active_worktree(&self) -> Option<&Path> {
         self.active.as_ref().map(|active| active.worktree())
     }
 
-    /// The host the active checkout is on, when it is not this machine.
     pub fn active_host(&self) -> Option<&str> {
         self.active.as_ref().and_then(SavedWorktree::host)
     }
 
-    /// The repository identity the active checkout belonged to.
     pub fn active_repository(&self) -> Option<&str> {
         self.active.as_ref().map(SavedWorktree::repository)
     }
 
-    /// The history width the reviewer last chose, in rems.
     pub fn history_width_rem(&self) -> Option<f32> {
         self.history_width_rem
     }
 }
 
-/// One visited repository: the shared identity, its name, the checkout the
-/// reviewer was last in, and the refs hidden from its sidebar's graph.
-///
-/// What the sidebar remembers lives here, on the recents entry, so it is kept
-/// exactly as long as the repository is: a repository that falls off the
-/// recents list forgets its eyes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedRepository {
     repository: String,
@@ -337,13 +242,10 @@ impl SavedRepository {
         self
     }
 
-    /// The host the checkout is on, when it is not this machine.
     pub fn host(&self) -> Option<&str> {
         self.host.as_deref()
     }
 
-    /// The same repository with these sidebar folders (`refs/heads/claude/`)
-    /// closed. Folders past the bound are not remembered.
     pub fn with_closed_folders(mut self, folders: impl IntoIterator<Item = String>) -> Self {
         self.closed_folders = folders
             .into_iter()
@@ -359,8 +261,6 @@ impl SavedRepository {
         &self.closed_folders
     }
 
-    /// The same repository with these refs, by full name, hidden from its
-    /// graph. Names past the bound are not remembered.
     pub fn with_hidden_refs(mut self, hidden: impl IntoIterator<Item = String>) -> Self {
         self.hidden_refs = hidden
             .into_iter()
@@ -370,9 +270,6 @@ impl SavedRepository {
         self
     }
 
-    /// The same repository with every ref under these prefixes (`refs/remotes/`,
-    /// `refs/heads/claude/`) hidden from its graph, now and when created later.
-    /// Prefixes past the bound are not remembered.
     pub fn with_hidden_prefixes(mut self, prefixes: impl IntoIterator<Item = String>) -> Self {
         self.hidden_prefixes = prefixes
             .into_iter()
@@ -382,33 +279,27 @@ impl SavedRepository {
         self
     }
 
-    /// The prefixes that hide every ref under them.
     pub fn hidden_prefixes(&self) -> &BTreeSet<String> {
         &self.hidden_prefixes
     }
 
-    /// The refs hidden from this repository's graph, by full name.
     pub fn hidden_refs(&self) -> &BTreeSet<String> {
         &self.hidden_refs
     }
 
-    /// The canonical shared-repository identity.
     pub fn repository(&self) -> &str {
         &self.repository
     }
 
-    /// The repository's own name, shared by every checkout.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The checkout to open to return to this repository.
     pub fn worktree(&self) -> &Path {
         &self.worktree
     }
 }
 
-/// The checkout a restart reopens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedWorktree {
     repository: String,
@@ -425,31 +316,25 @@ impl SavedWorktree {
         }
     }
 
-    /// The same checkout as it is on the host `alias`.
     #[must_use]
     pub fn on_host(mut self, alias: impl Into<String>) -> Self {
         self.host = Some(alias.into());
         self
     }
 
-    /// The host the checkout is on, when it is not this machine.
     pub fn host(&self) -> Option<&str> {
         self.host.as_deref()
     }
 
-    /// The canonical shared-repository identity the checkout belongs to.
     pub fn repository(&self) -> &str {
         &self.repository
     }
 
-    /// The checkout path, read again on restart rather than trusted.
     pub fn worktree(&self) -> &Path {
         &self.worktree
     }
 }
 
-/// One revision a review is pinned to: the name the reviewer knew it by and
-/// the full identity it meant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedRevision {
     name: String,
@@ -477,54 +362,34 @@ impl SavedRevision {
     }
 }
 
-/// A local branch comparison: both sides pinned, and how they are compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedBranch {
-    /// The shared identity of the repository the comparison was read from.
     pub repository: String,
     pub target: SavedRevision,
     pub feature: SavedRevision,
     pub mode: BranchComparisonMode,
-    /// The branch a commit or a range of commits was chosen on, which names
-    /// the review ("a1b2c3d on agent/foo"). Absent for a review of two named
-    /// branches, and for a commit that was chosen on no branch.
     pub on: Option<String>,
-    /// How the review was started (its preset, a range's oldest commit), which
-    /// decides its name. Absent for a review of two named branches.
     pub shape: Option<ReviewShape>,
-    /// What its commits are, taken when they were read, for the line under the
-    /// name. Absent until they have been read.
     pub facts: Option<ReviewFacts>,
 }
 
-/// A pull request opened by its address, at the revisions that were read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedPullRequest {
     pub provider: String,
-    /// The address the reviewer opened, which is what opens it again.
     pub address: String,
     pub title: String,
     pub base: String,
     pub head: String,
-    /// The identity of the review's private draft, so the findings can be
-    /// reached even when the pull request itself cannot be fetched.
     pub draft_source: String,
     pub draft_review: String,
 }
 
-/// What a review is: the thing a restart opens again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedSubject {
     Branch(SavedBranch),
     PullRequest(SavedPullRequest),
 }
 
-/// Where in the review the reviewer was reading.
-///
-/// It is stated in terms of the comparison rather than of the screen: the file
-/// by its stable identity (and the path it showed, for a file whose identity
-/// changed), and the ordinal of the change in that file. Both mean the same
-/// place at any window size or zoom.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedPlace {
     pub file: Option<String>,
@@ -532,45 +397,28 @@ pub struct SavedPlace {
     pub change: usize,
 }
 
-/// What the last update of the review did, so a restart shows the same
-/// markers and notes the update left.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedUpdate {
-    /// The pinned base and head before the update.
     pub from: (String, String),
-    /// The paths whose change differed from before, or were new.
     pub changed: Vec<String>,
-    /// How many files of the earlier review left it.
     pub left: usize,
-    /// How many of those had been covered by a mark.
     pub covered_left: usize,
-    /// What the update did to the reading position, in words.
     pub notes: Vec<String>,
 }
 
-/// A branch review narrowed to what is new since the reviewer last read it:
-/// the head that was read, and whether the narrower comparison is the one shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSince {
-    /// The full id of the head the reviewer last read.
     pub from: String,
-    /// How many commits the branch gained since.
     pub commits: usize,
-    /// Whether that head is no longer part of the branch, so the two are
-    /// compared tip to tip.
     pub rewritten: bool,
-    /// Whether the review shows only what is new.
     pub shown: bool,
 }
 
-/// The most changed paths, and the longest path or note, one update keeps.
 const MAX_UPDATE_PATHS: usize = 50;
 const MAX_UPDATE_TEXT: usize = 512;
 const MAX_UPDATE_NOTES: usize = 4;
 
 impl SavedUpdate {
-    /// The update as the file can hold it: what does not fit is left out, never
-    /// cut.
     fn bounded(self) -> Option<Self> {
         let fits = |value: &String| !value.is_empty() && value.len() <= MAX_UPDATE_TEXT;
         if !bounded(&self.from.0) || !bounded(&self.from.1) {
@@ -594,21 +442,16 @@ impl SavedUpdate {
     }
 }
 
-/// The review that was being read, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedReview {
     subject: SavedSubject,
     place: SavedPlace,
     update: Option<SavedUpdate>,
-    /// The token of the list column's open tab.
     tab: Option<String>,
-    /// What is new since the last read, for a branch review that offers it.
     since: Option<SavedSince>,
 }
 
 impl SavedReview {
-    /// A review to remember, or nothing when a field is too large to write
-    /// back: the file must always be readable by the build that wrote it.
     pub fn new(subject: SavedSubject, place: SavedPlace) -> Option<Self> {
         let fits = match &subject {
             SavedSubject::Branch(branch) => {
@@ -638,8 +481,6 @@ impl SavedReview {
         if !fits {
             return None;
         }
-        // A place that cannot be kept loses only itself: the review reopens at
-        // its first file.
         let place_fits =
             place.file.as_deref().is_none_or(bounded) && place.path.as_deref().is_none_or(bounded);
         let place = if place_fits {
@@ -659,35 +500,29 @@ impl SavedReview {
         })
     }
 
-    /// The same review with the tab of the list column that is open.
     pub fn with_tab(mut self, tab: Option<&str>) -> Self {
         self.tab = tab.filter(|tab| bounded(tab)).map(str::to_owned);
         self
     }
 
-    /// The same review narrowed, or offering to narrow, to what is new.
     pub fn with_since(mut self, since: Option<SavedSince>) -> Self {
         self.since = since.filter(|since| bounded(&since.from));
         self
     }
 
-    /// What is new since the last read, when the review offers it.
     pub fn since(&self) -> Option<&SavedSince> {
         self.since.as_ref()
     }
 
-    /// The token of the tab that was open, when one was kept.
     pub fn tab(&self) -> Option<&str> {
         self.tab.as_deref()
     }
 
-    /// The same review with what its last update did.
     pub fn with_update(mut self, update: Option<SavedUpdate>) -> Self {
         self.update = update.and_then(SavedUpdate::bounded);
         self
     }
 
-    /// What the review's last update did, when it left markers.
     pub fn update(&self) -> Option<&SavedUpdate> {
         self.update.as_ref()
     }
@@ -701,8 +536,6 @@ impl SavedReview {
     }
 }
 
-/// The on-disk shape. It is a private wire format; `SavedWorkspace` is the
-/// model the rest of the application uses.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -726,11 +559,8 @@ pub struct ReviewField {
     pull_request: Option<PullRequestField>,
     #[serde(default)]
     place: Option<PlaceField>,
-    /// What the last update did. Absent in a state no update has touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<UpdateField>,
-    /// The tab of the list column that was open. A name this build does not
-    /// know opens the first tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab: Option<String>,
     /// What is new since the last read. Optional, so the version stays: a
@@ -851,13 +681,10 @@ struct RepositoryField {
     worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<String>,
-    /// Full ref names hidden from the sidebar's graph. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_refs: Vec<String>,
-    /// Ref prefixes whose every ref is hidden. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_prefixes: Vec<String>,
-    /// Sidebar folders (ref prefixes) the reviewer closed. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     closed_folders: Vec<String>,
 }
@@ -882,7 +709,6 @@ struct LayoutField {
     sidebar_width_rem: Option<f32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sidebar_collapsed: bool,
-    /// Absent means the defaults: every file in one scroll, unified.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     single_file: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -936,8 +762,6 @@ impl Document {
         }
     }
 
-    /// Turn a parsed document into the model, dropping anything this build
-    /// cannot use instead of rejecting the whole file.
     fn into_saved(self) -> SavedWorkspace {
         let recents: Vec<SavedRepository> = self
             .recent_repositories
@@ -1072,8 +896,6 @@ impl ReviewField {
         }
     }
 
-    /// The review this field describes, or nothing when it is not exactly one
-    /// review this build can open.
     pub fn into_review(self) -> Option<SavedReview> {
         let subject = match (self.branch, self.pull_request) {
             (Some(branch), None) => {
@@ -1148,22 +970,11 @@ impl ReviewField {
     }
 }
 
-/// The absolute form of a checkout a repository was opened by.
-///
-/// Opening a repository accepts a path relative to the working directory
-/// (`.`, `../project`), and the summary keeps exactly the text that was typed.
-/// That text would name something else — or nothing — to the next run, so the
-/// state records the same location made absolute.
-///
 /// Only making it absolute is right, and deliberately not "cleaning" it:
 /// `..` is a file-system operation, not text editing. In `root/alias/../project`
 /// where `alias` is a symbolic link, the kernel follows the link and then steps
 /// out of the link's target, which can be a different directory than
-/// `root/project`. Resolving `..` here would rewrite which repository the path
-/// names, so the path is stored — and later opened — exactly as the file system
-/// reads it. `std::path::absolute` makes a relative path absolute against the
-/// working directory without resolving `..` (it drops only `.`), and an
-/// already-absolute path is kept as it was typed.
+/// `root/project`.
 fn absolute_checkout(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         return path;
@@ -1171,7 +982,6 @@ fn absolute_checkout(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-/// Whether a text field is worth reading at all.
 fn short_enough(value: &str) -> bool {
     value.len() <= MAX_STATE_TEXT
 }
@@ -1180,16 +990,10 @@ fn bounded(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_STATE_TEXT
 }
 
-/// Whether a saved checkout is a path that can be opened.
-///
-/// The application only restores absolute locations: a relative path would mean
-/// something different in another working directory, and a path with an
-/// interior NUL cannot name a directory.
 fn usable_path(value: &str) -> bool {
     bounded(value) && !value.contains('\0') && Path::new(value).is_absolute()
 }
 
-/// Whether a saved width is a plausible layout choice.
 fn valid_width(width: Option<f32>) -> Option<f32> {
     width.filter(|width| {
         width.is_finite()
@@ -1216,7 +1020,6 @@ mod tests {
         )
     }
 
-    /// Supplemental codec invariant (the production UI seam covers restoration).
     #[test]
     fn a_saved_workspace_round_trips_through_its_file() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1225,7 +1028,6 @@ mod tests {
         assert_eq!(store.load(), saved());
     }
 
-    /// Supplemental: the read bound is enforced before parsing.
     #[test]
     fn an_oversized_file_is_refused_without_parsing_it() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1241,7 +1043,6 @@ mod tests {
         );
     }
 
-    /// Supplemental: a malformed or newer document is nothing, not an error.
     #[test]
     fn malformed_and_newer_documents_read_as_nothing() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1266,13 +1067,6 @@ mod tests {
         );
     }
 
-    /// Supplemental: a typed path is remembered as an absolute location that
-    /// keeps every `..` the file system reads.
-    ///
-    /// Lexical `..` resolution is not a safe cleanup here: across a symbolic
-    /// link it names a different directory than the one the open resolved to.
-    /// The production scenario in `tests/integration/restore.rs` proves that with two real
-    /// repositories and a real link; this pins the helper's own rule.
     #[test]
     fn a_checkout_is_remembered_absolute_without_rewriting_its_dot_dot() {
         let cwd = std::env::current_dir().expect("a working directory");
@@ -1286,13 +1080,10 @@ mod tests {
             Some(SavedWorktree::new("/work/project/.git", &relative)),
             None,
         );
-        // Made absolute against the working directory, `..` intact.
         let expected = cwd.join("..").join("sibling");
         assert_eq!(saved.recents()[0].worktree(), expected);
         assert_eq!(saved.active_worktree(), Some(expected.as_path()));
 
-        // An absolute path is kept as it was typed, `..` and all: this is the
-        // path the native open actually used.
         assert_eq!(
             absolute_checkout(PathBuf::from("/work/alias/../project")),
             PathBuf::from("/work/alias/../project")
@@ -1301,14 +1092,12 @@ mod tests {
             absolute_checkout(PathBuf::from("/../project")),
             PathBuf::from("/../project")
         );
-        // Only the `.` components go, which no file system distinguishes.
         assert_eq!(
             absolute_checkout(PathBuf::from("/work/./project")),
             PathBuf::from("/work/project")
         );
     }
 
-    /// Supplemental: only locations that round-trip exactly are remembered.
     #[test]
     fn a_checkout_whose_path_is_not_utf8_is_not_remembered() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -1327,7 +1116,6 @@ mod tests {
         assert_eq!(saved.active_worktree(), None);
     }
 
-    /// Supplemental: a failed replacement leaves the previous state intact.
     #[test]
     fn a_failed_write_keeps_the_state_that_was_already_saved() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1379,8 +1167,6 @@ mod tests {
         .expect("a review that fits")
     }
 
-    /// Supplemental codec invariant: the review the reviewer was reading, its
-    /// pinned revisions, its mode and its place come back exactly.
     #[test]
     fn the_review_being_read_round_trips_through_its_file() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1392,9 +1178,6 @@ mod tests {
         }
     }
 
-    /// The refs hidden in a repository's sidebar are kept with that
-    /// repository, are not written when none are hidden, and a file written
-    /// before they existed still loads.
     #[test]
     fn hidden_refs_stay_with_their_repository_and_a_file_without_them_loads() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1445,9 +1228,6 @@ mod tests {
         assert_eq!(store.load().recents().len(), 1, "an older file still loads");
     }
 
-    /// Every recent repository may hide as many refs as one may, and the file
-    /// still fits its bound: the least recent repositories forget their eyes
-    /// and folders first, and the most recent keeps its own.
     #[test]
     fn eyes_too_large_for_the_file_are_forgotten_from_the_least_recent_first() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1488,8 +1268,6 @@ mod tests {
         );
     }
 
-    /// The branch a commit was chosen on is kept, is not written when there is
-    /// none, and a file written without it still loads.
     #[test]
     fn the_branch_a_commit_was_chosen_on_is_kept_and_a_file_without_it_loads() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1524,9 +1302,6 @@ mod tests {
         assert_eq!(store.load().review(), Some(&on(None)));
     }
 
-    /// How a review was started and what its commits are survive a save and a
-    /// load, are not written when absent, and a kind this build does not know
-    /// reads as a review of two named branches.
     #[test]
     fn the_shape_and_facts_of_a_review_are_kept() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1581,8 +1356,6 @@ mod tests {
         assert_eq!(store.load().review(), Some(&with(None, None)));
     }
 
-    /// What an update did comes back with the review it moved, and a state
-    /// written before updates existed has none.
     #[test]
     fn what_the_last_update_did_is_kept_with_the_review() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1603,7 +1376,6 @@ mod tests {
             assert_eq!(loaded, state);
             assert_eq!(loaded.review().and_then(SavedReview::update), Some(&update));
         }
-        // Without an update the key is not written at all.
         store
             .save(&saved().with_review(Some(branch_review())))
             .expect("saved");
@@ -1611,9 +1383,6 @@ mod tests {
         assert!(!text.contains("\"update\""), "{text}");
     }
 
-    /// The sidebar's width and collapsed state are remembered, and a file from
-    /// before the sidebar (a layout with only the list column's width) loads
-    /// with the sidebar expanded.
     #[test]
     fn the_sidebar_is_remembered_and_a_file_without_one_loads() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1638,8 +1407,6 @@ mod tests {
         assert!(!loaded.sidebar_collapsed());
     }
 
-    /// How the reviewer reads is remembered with the layout, and a file from
-    /// before it loads with every file in one scroll, unified.
     #[test]
     fn how_the_reviewer_reads_is_remembered_and_defaults_to_one_scroll_unified() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1665,9 +1432,6 @@ mod tests {
         assert!(!loaded.single_file() && !loaded.split());
     }
 
-    /// Supplemental: a file written before reviews were remembered still loads,
-    /// and a file that names no single review this build can open drops only
-    /// the review.
     #[test]
     fn an_older_file_loads_and_an_unusable_review_costs_only_the_review() {
         let directory = TempDir::new().expect("a temporary directory");
@@ -1712,8 +1476,6 @@ mod tests {
         assert!(WorkspaceStore::at(&path).load().review().is_some());
     }
 
-    /// Supplemental: a review whose text could not be read back is not written
-    /// at all, so the write path never produces a file this build refuses.
     #[test]
     fn a_review_too_large_to_read_back_is_not_remembered() {
         let huge = "x".repeat(MAX_STATE_TEXT + 1);
@@ -1736,8 +1498,6 @@ mod tests {
         assert_eq!(kept.place(), &SavedPlace::default());
     }
 
-    /// A repository on another host is saved with its host, as version 3; a
-    /// workspace that never left this machine is still the version 2 file.
     #[test]
     fn a_repository_on_another_host_is_saved_with_its_host_as_version_three() {
         let directory = TempDir::new().expect("a temporary directory");

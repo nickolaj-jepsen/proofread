@@ -1,33 +1,10 @@
-//! The bounded plain-data artifact a comparison tool may compute on.
-//!
-//! A specialized tool receives both versions of one changed artifact, not a
-//! unified text patch and not a path it may open. This module is the review
-//! side of that contract: it carries the explicitly selected artifact from an
-//! approved [`Comparison`] as opaque bytes with the media type and schema the
-//! source declares, and refuses a selection it cannot carry with a named
-//! reason instead of substituting another file.
-//!
-//! The contract is versioned. The version belongs to the request/result pair a
-//! host and a tool exchange, so a tool loaded later cannot be fed a shape it
-//! does not understand.
-
 use proofread_comparison::MAX_ARTIFACT_SIDE_BYTES;
 
 use crate::id::{ComparisonId, FileId, SnapshotId};
 use crate::{ChangedFile, Comparison, Content, FileVersion};
 
-/// The version of the artifact request/result contract.
-///
-/// Bumped when either side of the exchange changes shape. A tool that does not
-/// recognise the version refuses the request rather than guessing.
-///
-/// Version 2 spells each side's bytes as a canonical base64 string with an
-/// explicit `encoding`, instead of one plain number per byte: the script
-/// runtime marshals a callback's arguments value by value, so a byte array spent
-/// the whole envelope on the first few kilobytes.
 pub const ARTIFACT_CONTRACT_VERSION: u32 = 2;
 
-/// One side of the selected artifact, as plain data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactSide {
     media_type: String,
@@ -44,27 +21,19 @@ impl ArtifactSide {
         }
     }
 
-    /// The media type the supplying source declares.
     pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// The schema the supplying source declares.
     pub fn schema(&self) -> &str {
         &self.schema
     }
 
-    /// The approved bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 }
 
-/// Both versions of one explicitly selected changed artifact.
-///
-/// The artifact is identified by stable review identities and by its own path,
-/// never by a list position or by whichever file happened to qualify first. A
-/// selection that cannot be carried has an [`ArtifactProblem`] instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactInput {
     contract: u32,
@@ -78,11 +47,6 @@ pub struct ArtifactInput {
 }
 
 impl ArtifactInput {
-    /// Carries `file` from `comparison`, or names why it cannot.
-    ///
-    /// Only a file present on both sides, within [`MAX_ARTIFACT_SIDE_BYTES`]
-    /// per side, is eligible. The caller names the file; this function never
-    /// substitutes another one.
     pub fn for_file(comparison: &Comparison, file: &FileId) -> Result<Self, ArtifactProblem> {
         let Some(changed) = comparison.file(file) else {
             return Err(ArtifactProblem::new(format!(
@@ -119,48 +83,39 @@ impl ArtifactInput {
         })
     }
 
-    /// The contract version this request was built for.
     pub fn contract(&self) -> u32 {
         self.contract
     }
 
-    /// The comparison the artifact belongs to.
     pub fn comparison(&self) -> &ComparisonId {
         &self.comparison
     }
 
-    /// The original snapshot the artifact came from.
     pub fn original_snapshot(&self) -> &SnapshotId {
         &self.original_snapshot
     }
 
-    /// The modified snapshot the artifact came from.
     pub fn modified_snapshot(&self) -> &SnapshotId {
         &self.modified_snapshot
     }
 
-    /// The stable identity of the changed file.
     pub fn file(&self) -> &FileId {
         &self.file
     }
 
-    /// The path shown for the changed file.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The original side's declared identity and bytes.
     pub fn original(&self) -> &ArtifactSide {
         &self.original
     }
 
-    /// The modified side's declared identity and bytes.
     pub fn modified(&self) -> &ArtifactSide {
         &self.modified
     }
 }
 
-/// Why one explicitly selected artifact cannot cross the boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactProblem {
     summary: String,
@@ -173,7 +128,6 @@ impl ArtifactProblem {
         }
     }
 
-    /// The one-line reason shown near the comparison.
     pub fn summary(&self) -> &str {
         &self.summary
     }

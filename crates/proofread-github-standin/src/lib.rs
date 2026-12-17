@@ -1,15 +1,3 @@
-//! A controlled local HTTP endpoint that stands in for the GitHub REST API.
-//!
-//! The real bundled GitHub plugin is pointed at this server through the host's
-//! API-base override (`PROOFREAD_GITHUB_API_URL`). The server answers the
-//! handful of read endpoints a pull request needs, behaves like GitHub for a
-//! private repository (it answers `404` to a request that carries no accepted
-//! credential), and records every request it received so a test can assert
-//! what actually crossed the wire.
-//!
-//! Development only: `proofread`'s integration tests use this library, and the
-//! `proofread-github-standin` binary serves [`scenario`] for a session.
-
 pub mod scenario;
 
 use std::collections::BTreeMap;
@@ -20,7 +8,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-/// One changed file of a pull request, with the text on each side.
 #[derive(Clone)]
 pub struct PrFile {
     pub path: &'static str,
@@ -30,8 +17,6 @@ pub struct PrFile {
     pub new: Option<&'static str>,
 }
 
-/// `count` modified files spread over `directories` directories, each with a
-/// distinct text on both sides: a pull request too long to list in one page.
 pub fn many_files(count: usize, directories: usize) -> Vec<PrFile> {
     let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
     (0..count)
@@ -47,14 +32,10 @@ pub fn many_files(count: usize, directories: usize) -> Vec<PrFile> {
         .collect()
 }
 
-/// The id of the commit `number` (from 1) of [`many_commits`]: distinct in its
-/// first seven characters, as ids shown short are.
 pub fn commit_sha(number: usize) -> String {
     format!("c{number:06x}{:033x}", 0)
 }
 
-/// `count` commits, oldest first, each the child of the one before: a pull
-/// request with a long history.
 pub fn many_commits(count: usize) -> Vec<PrCommit> {
     (0..count)
         .map(|index| PrCommit {
@@ -71,7 +52,6 @@ pub fn many_commits(count: usize) -> Vec<PrCommit> {
         .collect()
 }
 
-/// One pull request the endpoint can serve.
 #[derive(Clone)]
 pub struct PullRequest {
     pub owner: &'static str,
@@ -87,8 +67,6 @@ pub struct PullRequest {
     pub files: Vec<PrFile>,
 }
 
-/// A pull request whose review is requested from the account, as the search
-/// lists it.
 #[derive(Clone)]
 pub struct Waiting {
     pub number: u64,
@@ -96,7 +74,6 @@ pub struct Waiting {
     pub author: &'static str,
 }
 
-/// One commit of a pull request, oldest first in a list.
 #[derive(Clone)]
 pub struct PrCommit {
     pub sha: String,
@@ -106,15 +83,10 @@ pub struct PrCommit {
     pub date: String,
 }
 
-/// What the Git trees endpoint does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Trees {
-    /// Answer with the entries asked for.
     Serve,
-    /// Answer a tree with only some of its entries and `"truncated": true`, as
-    /// GitHub does for a tree too large to list.
     Truncated,
-    /// Answer every tree request with this status.
     Status(u16),
     /// Refuse the `{sha}:{directory}` form, which GitHub's documentation does
     /// not describe (it says only "the SHA1 value or ref name"), with this
@@ -122,27 +94,22 @@ pub enum Trees {
     RefuseDirectoryForm(u16),
 }
 
-/// One review comment (a comment on a line or a file of the diff).
 #[derive(Clone)]
 pub struct ReviewComment {
     pub id: u64,
     pub in_reply_to: Option<u64>,
     pub path: &'static str,
-    /// The line on the pull request's current head, absent when outdated.
     pub line: Option<u64>,
     pub original_line: u64,
-    /// `RIGHT` (the head's numbering) or `LEFT` (the base's).
     pub side: &'static str,
     pub commit: &'static str,
     pub original_commit: &'static str,
-    /// `line` or `file`.
     pub subject: &'static str,
     pub author: &'static str,
     pub body: &'static str,
     pub created_at: &'static str,
 }
 
-/// A comment on the pull request as a whole.
 #[derive(Clone)]
 pub struct ConversationComment {
     pub id: u64,
@@ -151,7 +118,6 @@ pub struct ConversationComment {
     pub created_at: &'static str,
 }
 
-/// A submitted review and its summary.
 #[derive(Clone)]
 pub struct ReviewSummary {
     pub id: u64,
@@ -161,7 +127,6 @@ pub struct ReviewSummary {
     pub submitted_at: &'static str,
 }
 
-/// Everything said about one pull request.
 #[derive(Clone, Default)]
 pub struct Discussion {
     pub review_comments: Vec<ReviewComment>,
@@ -169,39 +134,27 @@ pub struct Discussion {
     pub reviews: Vec<ReviewSummary>,
 }
 
-/// What the endpoint does when a reply is posted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReplyBehavior {
-    /// Create the comment and answer `201` with it.
     Accept,
-    /// Answer with this status and a GitHub-style message.
     Reject(u16),
-    /// Read the request, then close the connection without answering.
     Drop,
-    /// Read the request and hold the answer back for a long while, as a
-    /// service that is slow to answer does. The request is on record at once.
     Hold,
-    /// Create the comment as `Accept` does, then close the connection without
-    /// answering: the reply is on the forge and the sender never learns it.
     AcceptThenDrop,
 }
 
-/// One request the endpoint received.
 #[derive(Clone, Debug)]
 pub struct Received {
     pub method: String,
-    /// The path and query exactly as sent.
     pub target: String,
     pub authorization: Option<String>,
     pub accept: Option<String>,
     pub user_agent: Option<String>,
     pub content_type: Option<String>,
-    /// The request body, when there was one.
     pub body: Option<String>,
 }
 
 impl Received {
-    /// Whether this request is anything but a read.
     pub fn writes(&self) -> bool {
         self.method != "GET"
     }
@@ -211,65 +164,39 @@ impl Received {
 pub enum Hidden {
     /// A private repository answers `404`, as GitHub does without credentials.
     AsNotFound,
-    /// The endpoint answers `401` without accepted credentials.
     AsUnauthorized,
 }
 
 struct Inner {
     pulls: BTreeMap<(String, String, u64), PullRequest>,
-    /// The bearer token that unlocks the pulls, when they are private.
     required_token: Option<String>,
     hidden: Hidden,
     received: Vec<Received>,
-    /// What a pull request used to be before it moved on: its old revisions
-    /// still answer comparisons and file reads, as a real forge's do.
     superseded: Vec<PullRequest>,
     discussions: BTreeMap<(String, String, u64), Discussion>,
-    /// How many items one page of a list holds.
     page_size: usize,
     reply: ReplyBehavior,
-    /// What the endpoint does when a review is submitted.
     review: ReplyBehavior,
-    /// The next accepted review's answer waits for this before it is written,
-    /// while the review itself is already on record.
     review_hold: Option<Arc<ReviewHold>>,
-    /// The message a rejected review carries, when it is not the default.
     review_message: Option<String>,
     /// The diff each file has in a comparison, by path. A file with no entry
     /// has no `patch`, as a large or binary file has none on GitHub.
     patches: BTreeMap<String, String>,
-    /// The login the authenticated user has.
     login: &'static str,
-    /// Comments created by accepted replies, as `(owner, repo, comment)`.
     created: Vec<serde_json::Value>,
-    /// How many reviews were accepted.
     created_reviews: u64,
-    /// Every list of the discussion answers with this status when set.
     discussion_failure: Option<u16>,
-    /// How long a pull request's discussion lists take to answer.
     delays: BTreeMap<u64, Duration>,
-    /// The mode a file has on each side, by its path; a file with no entry has
-    /// `100644` on every side it exists on.
     modes: BTreeMap<String, (Option<String>, Option<String>)>,
     trees: Trees,
-    /// The most files a comparison lists in all, as GitHub caps it.
     compare_cap: usize,
-    /// The commits of the revisions with this head, oldest first.
     commits: BTreeMap<(String, String, String), Vec<PrCommit>>,
-    /// The repository a pull request's head is in, by its owner, repository
-    /// and number, when it is not the pull request's own.
     head_repositories: BTreeMap<(String, String, u64), String>,
-    /// Every comparison answers with this status when set.
     compare_failure: Option<u16>,
-    /// The pull requests waiting for the account's review, by repository.
     waiting: BTreeMap<(String, String), Vec<Waiting>>,
-    /// Every search answers with this status when set.
     waiting_failure: Option<u16>,
-    /// How long a repository's search takes to answer.
     waiting_delays: BTreeMap<(String, String), Duration>,
-    /// Told of every request as it is answered.
     report: Option<Report>,
-    /// How long the content of any file takes to answer.
     content_delay: Duration,
 }
 
@@ -277,7 +204,6 @@ struct Inner {
 /// answered with (`None` when the endpoint hung up without answering).
 type Report = Box<dyn Fn(&Received, Option<u16>) + Send>;
 
-/// The running endpoint. Dropping it stops the server.
 pub struct GitHub {
     address: SocketAddr,
     inner: Arc<Mutex<Inner>>,
@@ -289,12 +215,10 @@ impl GitHub {
         Self::serving_at("127.0.0.1:0", pulls)
     }
 
-    /// Serve on a specific address, such as one a test saw refuse connections.
     pub fn serving_at(address: &str, pulls: impl IntoIterator<Item = PullRequest>) -> Self {
         Self::try_serving_at(address, pulls).expect("bind the local endpoint")
     }
 
-    /// Serve on a specific address, or say why it cannot be bound.
     pub fn try_serving_at(
         address: &str,
         pulls: impl IntoIterator<Item = PullRequest>,
@@ -359,7 +283,6 @@ impl GitHub {
         })
     }
 
-    /// Make the pull requests private: only this bearer token unlocks them.
     pub fn require_token(self, token: &str, hidden: Hidden) -> Self {
         {
             let mut inner = self.inner.lock().unwrap();
@@ -369,14 +292,11 @@ impl GitHub {
         self
     }
 
-    /// Tell `report` of every request as it is answered, with the status it
-    /// got (`None` when the endpoint hung up without answering).
     pub fn reporting(self, report: impl Fn(&Received, Option<u16>) + Send + 'static) -> Self {
         self.inner.lock().unwrap().report = Some(Box::new(report));
         self
     }
 
-    /// Serve what has been said on pull request `number` of `owner/repo`.
     pub fn with_discussion(
         self,
         owner: &str,
@@ -392,7 +312,6 @@ impl GitHub {
         self
     }
 
-    /// Replace what has been said on a pull request, as new comments arrive.
     pub fn set_discussion(&self, owner: &str, repo: &str, number: u64, discussion: Discussion) {
         self.inner
             .lock()
@@ -401,19 +320,16 @@ impl GitHub {
             .insert((owner.to_owned(), repo.to_owned(), number), discussion);
     }
 
-    /// Serve lists in pages of `size` items, linked with `Link: rel="next"`.
     pub fn paginating(self, size: usize) -> Self {
         self.inner.lock().unwrap().page_size = size;
         self
     }
 
-    /// Serve the pull requests waiting for the account's review in `owner/repo`.
     pub fn with_waiting(self, owner: &str, repo: &str, waiting: Vec<Waiting>) -> Self {
         self.set_waiting(owner, repo, waiting);
         self
     }
 
-    /// Change what is waiting in `owner/repo`.
     pub fn set_waiting(&self, owner: &str, repo: &str, waiting: Vec<Waiting>) {
         self.inner
             .lock()
@@ -422,12 +338,10 @@ impl GitHub {
             .insert((owner.to_owned(), repo.to_owned()), waiting);
     }
 
-    /// Make every search answer with `status` (or normally again with `None`).
     pub fn fail_waiting(&self, status: Option<u16>) {
         self.inner.lock().unwrap().waiting_failure = status;
     }
 
-    /// Make the search of `owner/repo` slow to answer.
     pub fn delay_waiting(&self, owner: &str, repo: &str, delay: Duration) {
         self.inner
             .lock()
@@ -436,9 +350,6 @@ impl GitHub {
             .insert((owner.to_owned(), repo.to_owned()), delay);
     }
 
-    /// Make every read of a file's content slow to answer (or answer at once
-    /// again with a zero delay).
-    ///
     /// The test executor runs a read inline when the window next waits, so a
     /// test sees a file as being read only until its next wait: in the same
     /// closure that started the read.
@@ -446,30 +357,22 @@ impl GitHub {
         self.inner.lock().unwrap().content_delay = delay;
     }
 
-    /// Make every list of the discussion answer with `status` (or answer
-    /// normally again with `None`).
     pub fn fail_discussions(&self, status: Option<u16>) {
         self.inner.lock().unwrap().discussion_failure = status;
     }
 
-    /// Make the discussion lists of pull request `number` slow to answer.
     pub fn delay_discussion(&self, number: u64, delay: Duration) {
         self.inner.lock().unwrap().delays.insert(number, delay);
     }
 
-    /// Choose what a posted reply does.
     pub fn on_reply(&self, behavior: ReplyBehavior) {
         self.inner.lock().unwrap().reply = behavior;
     }
 
-    /// Choose what a submitted review does.
     pub fn on_review(&self, behavior: ReplyBehavior) {
         self.inner.lock().unwrap().review = behavior;
     }
 
-    /// Put the next review on record as the endpoint's behavior says, and hold
-    /// its answer until the returned handle is released: the review is on the
-    /// forge while the sender has not been told so.
     pub fn hold_next_review(&self) -> Arc<ReviewHold> {
         let hold = Arc::new(ReviewHold::default());
         let mut inner = self.inner.lock().unwrap();
@@ -477,15 +380,12 @@ impl GitHub {
         hold
     }
 
-    /// Make a rejected review carry this message, as GitHub's own do.
     pub fn reject_reviews_with(&self, status: u16, message: &str) {
         let mut inner = self.inner.lock().unwrap();
         inner.review = ReplyBehavior::Reject(status);
         inner.review_message = Some(message.to_owned());
     }
 
-    /// Give `path` the diff `patch` in comparisons, as GitHub does for a file
-    /// whose diff it shows.
     pub fn with_patch(self, path: &str, patch: &str) -> Self {
         self.inner
             .lock()
@@ -495,7 +395,6 @@ impl GitHub {
         self
     }
 
-    /// Change the diff `path` has in comparisons, or give it none.
     pub fn set_patch(&self, path: &str, patch: Option<&str>) {
         let mut inner = self.inner.lock().unwrap();
         match patch {
@@ -504,8 +403,6 @@ impl GitHub {
         };
     }
 
-    /// Give `path` the file modes `original` and `modified`, as GitHub's trees
-    /// show them.
     pub fn with_modes(self, path: &str, original: &str, modified: &str) -> Self {
         self.inner.lock().unwrap().modes.insert(
             path.to_owned(),
@@ -514,7 +411,6 @@ impl GitHub {
         self
     }
 
-    /// Change the file modes `path` has, as a later push would.
     pub fn set_modes(&self, path: &str, original: &str, modified: &str) {
         self.inner.lock().unwrap().modes.insert(
             path.to_owned(),
@@ -522,24 +418,19 @@ impl GitHub {
         );
     }
 
-    /// Choose what the Git trees endpoint does.
     pub fn on_trees(&self, behavior: Trees) {
         self.inner.lock().unwrap().trees = behavior;
     }
 
-    /// Cap the files a comparison lists in all (GitHub's own cap is 300).
     pub fn capping_compare_at(self, files: usize) -> Self {
         self.inner.lock().unwrap().compare_cap = files;
         self
     }
 
-    /// Make every comparison answer with `status` (or answer again with `None`).
     pub fn fail_comparisons(&self, status: Option<u16>) {
         self.inner.lock().unwrap().compare_failure = status;
     }
 
-    /// Serve the commits that a comparison ending at `head` lists, oldest
-    /// first. A pull request that moved on keeps the commits of its old head.
     pub fn with_commits(self, owner: &str, repo: &str, head: &str, commits: Vec<PrCommit>) -> Self {
         self.inner.lock().unwrap().commits.insert(
             (owner.to_owned(), repo.to_owned(), head.to_owned()),
@@ -548,8 +439,6 @@ impl GitHub {
         self
     }
 
-    /// Serve pull request `number` of `owner/repo` with its head in another
-    /// repository, `head_repository` (`owner/name`).
     pub fn with_head_repository(
         self,
         owner: &str,
@@ -564,7 +453,6 @@ impl GitHub {
         self
     }
 
-    /// The reviews that were submitted, in order.
     pub fn review_posts(&self) -> Vec<Received> {
         self.writes()
             .into_iter()
@@ -572,12 +460,10 @@ impl GitHub {
             .collect()
     }
 
-    /// The login `GET /user` answers with.
     pub fn login(&self) -> &'static str {
         self.inner.lock().unwrap().login
     }
 
-    /// The requests that were not reads.
     pub fn writes(&self) -> Vec<Received> {
         self.received()
             .into_iter()
@@ -585,8 +471,6 @@ impl GitHub {
             .collect()
     }
 
-    /// Move a pull request on to new revisions: it is now `pull`, and what it
-    /// was before still answers requests that name its old revisions.
     pub fn advance(&self, pull: PullRequest) {
         let mut inner = self.inner.lock().unwrap();
         let key = (pull.owner.to_owned(), pull.repo.to_owned(), pull.number);
@@ -595,24 +479,19 @@ impl GitHub {
         }
     }
 
-    /// Stop answering: the address refuses connections from now on, while what
-    /// was received stays readable.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         thread::sleep(Duration::from_millis(100));
     }
 
-    /// The base URL the plugin's API requests are sent to.
     pub fn url(&self) -> String {
         format!("http://{}", self.address)
     }
 
-    /// Every request received so far, in order.
     pub fn received(&self) -> Vec<Received> {
         self.inner.lock().unwrap().received.clone()
     }
 
-    /// The `Authorization` values of the requests received, in order.
     pub fn authorizations(&self) -> Vec<Option<String>> {
         self.received()
             .into_iter()
@@ -620,7 +499,6 @@ impl GitHub {
             .collect()
     }
 
-    /// Forget what was received, between two phases of one test.
     pub fn clear_received(&self) {
         self.inner.lock().unwrap().received.clear();
     }
@@ -632,7 +510,6 @@ impl Drop for GitHub {
     }
 }
 
-/// A local address nothing listens on, for connection-failure tests.
 pub fn refused_address() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a throwaway port");
     let address = listener.local_addr().expect("throwaway address");
@@ -640,21 +517,15 @@ pub fn refused_address() -> SocketAddr {
     address
 }
 
-/// A held answer: the accepted review is on record, and the response waits
-/// until the test releases it.
 #[derive(Default)]
 pub struct ReviewHold {
     released: Mutex<bool>,
     changed: Condvar,
 }
 
-/// How long a held answer waits for its test before it is written anyway. A
-/// test that forgets to release, or unwinds before it can, must not leave the
-/// sending side of another test waiting for it.
 const HOLD: Duration = Duration::from_secs(120);
 
 impl ReviewHold {
-    /// Let the held answer be written, as a slow service finally answers.
     pub fn release(&self) {
         *self
             .released
@@ -684,23 +555,18 @@ impl ReviewHold {
 }
 
 impl Drop for ReviewHold {
-    /// A test that unwinds with the answer held releases it on its way out.
     fn drop(&mut self) {
         self.release();
     }
 }
 
-/// What the endpoint answers.
 struct Answer {
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
     link: Option<String>,
-    /// Close the connection without answering.
     hang_up: bool,
-    /// Wait this long before answering.
     delay: Duration,
-    /// Wait for this to be released before answering.
     hold: Option<Arc<ReviewHold>>,
 }
 
@@ -863,8 +729,6 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
             br#"{"message":"Not Found"}"#.to_vec(),
         );
     }
-    // Comparisons and file reads answer the revisions a pull request has now and
-    // the ones it had before it moved.
     let revisions: Vec<&PullRequest> = pulls
         .iter()
         .copied()
@@ -1055,7 +919,6 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
     }
 }
 
-/// The blob id GitHub would give `text`: equal text has an equal id.
 fn blob_sha(text: &str) -> String {
     use std::hash::{Hash as _, Hasher as _};
     let mut first = std::collections::hash_map::DefaultHasher::new();
@@ -1082,7 +945,6 @@ fn commit_json(commit: &PrCommit) -> serde_json::Value {
     })
 }
 
-/// A Git tree, as `GET /git/trees/{sha}` or `{sha}:{directory}` answers it.
 fn tree(
     inner: &Inner,
     revisions: &[&PullRequest],
@@ -1278,7 +1140,6 @@ fn query_number(target: &str, name: &str) -> Option<usize> {
         .and_then(|value| value.parse().ok())
 }
 
-/// One page of `items` as the request asks for it, with its `Link` header.
 fn page(inner: &Inner, request: &Received, host: &str, items: Vec<serde_json::Value>) -> Answer {
     let path = request.target.split('?').next().unwrap_or_default();
     let per_page = query_number(&request.target, "per_page")
@@ -1417,7 +1278,6 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
     answer
 }
 
-/// The search for the pull requests whose review is requested from the account.
 /// `@me` is nobody without credentials, so an anonymous search is refused.
 fn route_search(inner: &Inner, request: &Received, authorized: bool) -> Answer {
     if !authorized {

@@ -1,19 +1,3 @@
-//! What this device sent to a forge, per review: the file I/O of the
-//! publication history.
-//!
-//! A submission attempt record holds the *published copy*: the exact summary
-//! and comments as they were sent, where, against which revisions, as which
-//! account, and when. It is written once and never recomputed from a finding.
-//!
-//! Each review has its own file (`publications/<digest>.json`) beside the
-//! drafts, versioned and bounded, replaced atomically. Unlike a draft, an
-//! unreadable file is **not** treated as empty: it is kept as it is, reported,
-//! and nothing is written over it, because an empty history would let a second
-//! copy of something already sent go out unnoticed.
-//!
-//! How a record reads to the reviewer, and the journal that writes an attempt
-//! before its request leaves, stay with the window.
-
 use std::io::Read as _;
 use std::path::PathBuf;
 
@@ -24,27 +8,17 @@ use proofread_review::{FindingId, ReviewKey, Verdict};
 use proofread_review_files::ReviewFiles;
 use serde::{Deserialize, Serialize};
 
-/// The only document version this build writes and understands.
 const VERSION: u32 = 1;
 
-/// The most bytes one review's publication file may hold, read or written.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// The most records one review keeps. A full history refuses a new attempt
-/// instead of dropping an old record: what was sent is never forgotten to make
-/// room.
 pub const MAX_RECORDS: usize = 100;
 
-/// Where a record stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Written before the request left; no answer has settled it yet.
     Pending,
-    /// It is on the forge.
     Confirmed,
-    /// The forge refused it, or the reviewer found it is not there.
     NotSubmitted,
-    /// No answer: it is not known whether the forge received it.
     NotConfirmed,
 }
 
@@ -70,16 +44,12 @@ impl State {
     }
 }
 
-/// Who settled a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The forge's own answer.
     Forge,
-    /// The reviewer, after checking.
     Reviewer,
 }
 
-/// Where one finding went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Comparison,
@@ -93,8 +63,6 @@ pub enum Place {
     },
 }
 
-/// The published copy of one finding: the private original it is the copy of,
-/// and its exact words as the submission sent them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedCopy {
     pub finding: FindingId,
@@ -102,24 +70,18 @@ pub struct PublishedCopy {
     pub place: Place,
 }
 
-/// One submission attempt as this device keeps it, and what came of it. It is
-/// the durable record of the same attempt the extensions host hands over as
-/// `proofread_extensions::SubmissionAttempt` just before the request leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionAttempt {
     pub id: String,
     pub state: State,
     /// Who settled it; meaningful for `Confirmed` and `NotSubmitted`.
     pub by: By,
-    /// The forge's message, or why the attempt is not confirmed.
     pub note: String,
     pub attempted_at: u64,
     pub settled_at: Option<u64>,
     pub provider: String,
     pub provider_title: String,
-    /// Where it went, in the provider's words.
     pub destination: String,
-    /// The pull request's address.
     pub address: String,
     pub account: Option<String>,
     pub review_id: Option<String>,
@@ -128,51 +90,36 @@ pub struct SubmissionAttempt {
     pub base: String,
     pub verdict: Verdict,
     pub summary: String,
-    /// The review's body exactly as it was sent.
     pub body: String,
     pub findings: Vec<PublishedCopy>,
 }
 
 impl SubmissionAttempt {
-    /// Whether the record says the forge has it, by its answer or by the
-    /// reviewer's check.
     pub fn is_sent(&self) -> bool {
         self.state == State::Confirmed
     }
 
-    /// Whether it is not known that the forge received it. An attempt nothing
-    /// settled counts: it is the same not knowing.
     pub fn is_uncertain(&self) -> bool {
         matches!(self.state, State::NotConfirmed | State::Pending)
     }
 
-    /// The time the record is dated by: when the forge answered, else when the
-    /// attempt was made.
     pub fn at(&self) -> u64 {
         self.settled_at.unwrap_or(self.attempted_at)
     }
 
-    /// The link to read it at: the review's own, else the pull request's.
     pub fn link(&self) -> &str {
         self.url.as_deref().unwrap_or(&self.address)
     }
 }
 
-// ---------------------------------------------------------------------------
-// The store.
-
-/// Where this device keeps its publication records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicationStore {
     files: ReviewFiles,
 }
 
-/// What a review's file held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Loaded {
     pub records: Vec<SubmissionAttempt>,
-    /// Why the file could not be read, when it exists and could not. It is
-    /// left exactly as it is, and nothing is written over it.
     pub problem: Option<String>,
 }
 
@@ -181,8 +128,6 @@ impl PublicationStore {
     /// layout earlier builds wrote.
     pub const DIRECTORY: &str = "publications";
 
-    /// The records kept in `files`. Composition places them in
-    /// [`Self::DIRECTORY`] beside the workspace file.
     #[must_use]
     pub fn new(files: ReviewFiles) -> Self {
         Self { files }
@@ -192,7 +137,6 @@ impl PublicationStore {
         self.files.path(key, "json")
     }
 
-    /// The records a review has, or why the file cannot be trusted.
     pub fn load(&self, key: &ReviewKey) -> Loaded {
         let path = self.file(key);
         let file = match std::fs::File::open(&path) {
@@ -241,18 +185,15 @@ impl PublicationStore {
         }
     }
 
-    /// Change a review's records and keep the result, or say why not.
-    ///
-    /// The change is applied to what is on disk now, so a record written by
-    /// another settle is never lost. A file that cannot be read is never
-    /// written over, and a history that would pass its bounds refuses the
-    /// change.
     pub fn update<T>(
         &self,
         key: &ReviewKey,
         change: impl FnOnce(&mut Vec<SubmissionAttempt>) -> Result<T, String>,
     ) -> Result<(T, Vec<SubmissionAttempt>), String> {
         let loaded = self.load(key);
+        // An unreadable file is **not** treated as empty: it is kept as it is, reported,
+        // and nothing is written over it, because an empty history would let a second
+        // copy of something already sent go out unnoticed.
         if let Some(problem) = loaded.problem {
             return Err(problem);
         }
@@ -280,9 +221,6 @@ impl PublicationStore {
         Ok((result, records))
     }
 
-    /// The records of a review as it is opened. An attempt that is still
-    /// pending, and is not the one this process has in flight, was cut off: it
-    /// is not confirmed, and that is written down.
     pub fn open(&self, key: &ReviewKey, in_flight: Option<&str>, now: u64) -> Loaded {
         let loaded = self.load(key);
         if loaded.problem.is_some()
@@ -304,7 +242,6 @@ impl PublicationStore {
                 records,
                 problem: None,
             },
-            // Not written: it still reads as not confirmed.
             Err(_) => Loaded {
                 records: {
                     let mut records = loaded.records;
@@ -336,7 +273,6 @@ impl Loaded {
 }
 
 impl SubmissionAttempt {
-    /// The attempt was cut off: no answer was ever read.
     pub fn cut_off(&mut self, now: u64) {
         self.state = State::NotConfirmed;
         self.by = By::Forge;
@@ -346,10 +282,6 @@ impl SubmissionAttempt {
         self.settled_at = Some(now);
     }
 
-    /// The reviewer checked the pull request and says what is there.
-    ///
-    /// Only a record that is not confirmed can be settled this way; anything
-    /// else is left alone.
     pub fn settle_by_reviewer(&mut self, on_forge: bool, now: u64) -> bool {
         if !self.is_uncertain() {
             return false;
@@ -369,9 +301,6 @@ impl SubmissionAttempt {
         true
     }
 }
-
-// ---------------------------------------------------------------------------
-// The wire shape: private; `SubmissionAttempt` is the model.
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -620,7 +549,6 @@ mod tests {
             .unwrap();
         assert_eq!(kept, vec![confirmed.clone()]);
         assert_eq!(store.load(&key).records, vec![confirmed]);
-        // Another review has its own history.
         assert_eq!(
             store.load(&ReviewKey::new(
                 key.source().clone(),
@@ -675,7 +603,6 @@ mod tests {
         assert_eq!(loaded.records[0].state, State::NotConfirmed);
         assert_eq!(loaded.records[0].settled_at, Some(1_700_000_100));
         assert_eq!(loaded.records[1].state, State::Pending);
-        // The change was written down, not just shown.
         assert_eq!(store.load(&key).records[0].state, State::NotConfirmed);
     }
 

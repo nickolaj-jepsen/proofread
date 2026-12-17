@@ -1,25 +1,3 @@
-//! The discussion of an opened review.
-//!
-//! **`threads`** is a read-only provider operation: the provider cannot reach
-//! the network and never sees an account token. It answers with fetches (the
-//! host makes them, with the account when there is one) and finally with a
-//! `proofread.forge-threads/1` discussion: threads at their locations, and the
-//! conversation around them.
-//!
-//! # Wire shape
-//!
-//! A comment is `{id, author, created_at, body, url?}`: text exactly as
-//! written, never interpreted.
-//!
-//! `proofread.forge-threads/1`:
-//! `{schema, request, provider, threads: [{root, location, comments}],
-//! conversation: [{kind, state?, id, author, created_at, body, url?}],
-//! truncated: {threads, conversation, summaries}}` where `location` is
-//! `{kind: "file", path}` or `{kind: "line", path, current, original}`; a line
-//! anchor is `{side: "original" | "modified", line, revision}` and `current` is
-//! `null` when the forge no longer places the thread on a line. `kind` of a
-//! conversation item is `comment` or `summary` (with its `state`).
-
 use proofread_comparison::Side;
 use proofread_review_discussion::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
@@ -32,7 +10,6 @@ use crate::value::{
     Operation, Request, Value, as_array, as_object, as_string, describe, echo, field, only,
 };
 
-/// The schema of a provider's answer with the discussion of a review.
 pub(crate) const THREADS_SCHEMA: &str = "proofread.forge-threads/1";
 
 const MAX_LINE: f64 = 10_000_000.;
@@ -97,10 +74,6 @@ fn location(value: &Value, at: &str) -> Result<ThreadLocation, String> {
     }
 }
 
-/// Reads a provider's discussion answer.
-///
-/// The answer must echo `request`'s generation and provider and answer a
-/// request for the discussion of a review, which it then belongs to.
 pub(crate) fn translate_threads(value: &Value, request: &Request) -> Result<ThreadSet, String> {
     let at = "the discussion";
     let fields = as_object(value, at)?;

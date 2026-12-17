@@ -1,9 +1,3 @@
-//! Any answer a forge provider gives, read by its schema.
-//!
-//! The host converts the runtime's answer to plain data once, at its edge, and
-//! hands it here with the request it must answer; the answer's `schema` says
-//! which family reads it, and each family checks the rest.
-
 use proofread_review::ReviewSet;
 use proofread_review_discussion::{ThreadComment, ThreadSet};
 
@@ -20,39 +14,21 @@ use crate::value::{Request, Value, as_object, as_string, field};
 use crate::waiting::{WAITING_SCHEMA, WaitingList, translate_waiting};
 use crate::write::{PreparedWrite, WRITE_SCHEMA, translate_write};
 
-/// What a provider's answer means.
 #[derive(Debug)]
 pub enum Answer {
-    /// The reviews of a source, or the one review a link opens.
     Reviews(ReviewSet),
-    /// Requests the host must make before the provider can answer.
     Fetch(Vec<ProviderRequest>),
-    /// Why the provider cannot supply what it was asked for.
     Failure(ForgeFailure),
-    /// The discussion of an opened review.
     Threads(ThreadSet),
-    /// One write the provider prepared, for the reviewer to confirm.
     Prepared(PreparedWrite),
-    /// The comment the forge created from an accepted reply.
     Comment(ThreadComment),
-    /// Where an opened review is now.
     Revisions(ForgeRevisions),
-    /// The commits of an opened review.
     Commits(CommitList),
-    /// The reviews waiting for the reviewer in one repository.
     Waiting(WaitingList),
-    /// The open pull request of one branch.
     BranchPull(BranchPull),
-    /// The review the forge created from an accepted submission.
     Submitted(CreatedReview),
 }
 
-/// Reads what a provider answered to `request`: reviews, a request for the
-/// host to make some requests, the reason it cannot supply a review, or one of
-/// the other families, by the answer's `schema`.
-///
-/// A review set is read as the source titled `title`, and its sides may refer
-/// to the `responses` the host fetched for this request.
 pub fn translate_answer(
     value: &Value,
     request: &Request,
@@ -88,7 +64,6 @@ mod tests {
     use crate::failure::ForgeFailureKind;
     use crate::value::Operation;
 
-    /// A request to open a pull request of the GitHub provider.
     const REQUEST: Request = Request {
         generation: 1,
         provider: "github",

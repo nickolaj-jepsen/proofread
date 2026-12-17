@@ -1,30 +1,19 @@
-//! Where a review's private files live on this device.
-//!
-//! Drafts, coverage and publication history each keep one file per review in a
-//! directory beside the workspace file. The name is a digest of the review's
-//! key, so it is always a safe, bounded file name; the key itself is stored
-//! inside the file and checked on reading. The names are a promise to earlier
-//! builds: changing the digest or the layout would orphan what is on disk.
-
 use std::path::PathBuf;
 
 use proofread_review_id::ReviewKey;
 
-/// One directory holding one file per review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewFiles {
     directory: PathBuf,
 }
 
 impl ReviewFiles {
-    /// The files kept in `directory`. Composition decides where that is.
     pub fn in_directory(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
         }
     }
 
-    /// Every `.json` file in the directory, stray temporary files left out.
     pub fn entries(&self) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return Vec::new();
@@ -42,8 +31,8 @@ impl ReviewFiles {
             .collect()
     }
 
-    /// The file of `key` with `extension` (`json`, or `replies.json` for a
-    /// sibling of the draft).
+    // The names are a promise to earlier builds: changing the digest or the layout
+    // would orphan what is on disk.
     pub fn path(&self, key: &ReviewKey, extension: &str) -> PathBuf {
         let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
         let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);

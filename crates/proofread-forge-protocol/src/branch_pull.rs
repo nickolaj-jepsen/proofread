@@ -1,27 +1,8 @@
-//! The open pull request of one branch.
-//!
-//! **`pull`** is the provider's operation for finding the pull request a
-//! branch is the head of. Asked for a `repository` (the repository's web
-//! address, with no credential in it) and a `branch` (a branch name, which is
-//! untrusted text), a provider answers with fetches the host makes with the
-//! account when there is one, and finally with `proofread.forge-branch-pull/1`.
-//!
-//! # Wire shape
-//!
-//! `{schema, request, provider, pull}` where `pull` is `null` (no open pull
-//! request has that head) or the waiting list's row `[url, number, title,
-//! author]`, read as it is there (see `translate_waiting`). A provider that
-//! finds several answers with the one it judges to be the branch's. It may add
-//! `head`, the full id of the pull request's head commit (40 to 64 hex
-//! digits), which lets the commit menu say when the local branch differs.
-
 use crate::value::{Operation, Request, Value, as_object, as_string, echo, field, only};
 use crate::waiting::{WaitingReview, translate_row};
 
-/// The schema of a provider's answer with a branch's open pull request.
 pub const BRANCH_PULL_SCHEMA: &str = "proofread.forge-branch-pull/1";
 
-/// What the provider found for a branch: its open pull request, or none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchPull {
     pull: Option<WaitingReview>,
@@ -29,22 +10,15 @@ pub struct BranchPull {
 }
 
 impl BranchPull {
-    /// The open pull request, if the branch has one.
     pub fn pull(&self) -> Option<&WaitingReview> {
         self.pull.as_ref()
     }
 
-    /// The full id of the pull request's head commit, when the provider said.
     pub fn head(&self) -> Option<&str> {
         self.head.as_deref()
     }
 }
 
-/// Reads a provider's answer with a branch's open pull request.
-///
-/// The answer must echo `request`'s generation and provider and answer a
-/// request for a branch's pull request; a row that breaks the contract is
-/// refused with a message naming where.
 pub fn translate_branch_pull(value: &Value, request: &Request) -> Result<BranchPull, String> {
     let at = "the branch's pull request";
     let fields = as_object(value, at)?;
@@ -154,7 +128,6 @@ mod tests {
     #[test]
     fn what_breaks_the_contract_is_refused() {
         let bad = |pull: Value| translate_branch_pull(&answer(pull), &request()).unwrap_err();
-        // A credential in the address, a short row, a bad number, a list of rows.
         assert!(
             bad(Value::Array(vec![
                 string("https://user:secret@github.com/octo/proofread/pull/12"),
@@ -176,7 +149,6 @@ mod tests {
             .contains("number")
         );
         assert!(bad(string("nope")).contains("must be a row of four values"));
-        // An unknown field, another generation, another provider, no `pull`.
         let mut extra = answer(Value::Null);
         if let Value::Object(fields) = &mut extra {
             fields.push(("more".to_owned(), Value::Null));

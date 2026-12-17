@@ -1,44 +1,18 @@
-//! A provider's request for the host to read on its behalf, and what the host
-//! read.
-//!
-//! `proofread.forge-fetch/1`: `{schema, request, provider, requests}`, with
-//! `requests` 1 to [`MAX_REQUESTS_PER_ROUND`] objects `{id, path, method?,
-//! accept?, body?}`. Only `GET` is expressible; `path` is origin-relative (see
-//! [`validate_path`]); a provider chooses only the `Accept` header, from plain
-//! media-type characters, and cannot name any other header; `body` is `text`
-//! (the default) or `content`.
-//!
-//! What is read here is only the provider's request. The host resolves each
-//! path against the provider's API address, attaches the account's credential
-//! and performs the reads; none of that is reachable from here.
-
 use crate::fields::{is_media_type, validate_path};
 use crate::value::{Request, Value, as_object, echo, field, only};
 
-/// The schema of an answer that asks the host to make requests first.
 pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
 
-/// The most requests one fetch may carry.
 pub(crate) const MAX_REQUESTS_PER_ROUND: usize = 128;
 
 const MAX_ID: usize = 64;
 
-/// How a response body is handed back to the provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyUse {
-    /// The provider parses the body, so it receives it as text.
     Text,
-    /// The body is file content the provider only refers to by id.
     Content,
 }
 
-/// One read-only request the host makes on a provider's behalf: an
-/// origin-relative path, an optional plain media type to accept, and how the
-/// body is handed back.
-///
-/// Every request is checked as a fetch checks it, whether a provider asked for
-/// it or the host made it from a path a provider named, so the host's
-/// transport only ever sends a checked path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderRequest {
     id: String,
@@ -48,8 +22,6 @@ pub struct ProviderRequest {
 }
 
 impl ProviderRequest {
-    /// A request the host makes itself, checked as a fetch's request is; `at`
-    /// names it in a refusal.
     pub fn new(
         id: &str,
         path: &str,
@@ -68,44 +40,34 @@ impl ProviderRequest {
         })
     }
 
-    /// The name the provider refers to the response by.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The origin-relative path to read.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The media type to accept, when one was asked for.
     pub fn accept(&self) -> Option<&str> {
         self.accept.as_deref()
     }
 
-    /// How the body is handed back.
     pub fn body(&self) -> BodyUse {
         self.body
     }
 }
 
-/// What came back for one request: the host's own record of what it read,
-/// which a review set's sides may then refer to by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderResponse {
     pub id: String,
     pub status: u16,
-    /// Whether the host attached an account credential to this request.
     pub authenticated: bool,
     pub body_use: BodyUse,
     /// The body, unless it was longer than the host reads of one response.
     pub body: Option<Vec<u8>>,
-    /// The `Link` header, which a provider follows to read a list page by page.
     pub link: Option<String>,
 }
 
-/// Reads the requests a provider's fetch answer carries; the answer must echo
-/// `request`'s generation and provider.
 pub fn translate_fetch(value: &Value, request: &Request) -> Result<Vec<ProviderRequest>, String> {
     let fields = as_object(value, "the fetch")?;
     only(
@@ -117,7 +79,6 @@ pub fn translate_fetch(value: &Value, request: &Request) -> Result<Vec<ProviderR
     read_requests(field(fields, "requests", "the fetch")?)
 }
 
-/// Reads the requests of a fetch's `requests`.
 fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
     let Value::Array(items) = value else {
         return Err("`requests` must be an array".to_owned());

@@ -1,61 +1,20 @@
-//! File coverage: which changed files of a review have been marked
-//! **Reviewed**, by whom or what, and for which change.
-//!
-//! Coverage is the reviewer's private record of progress. It is not approval:
-//! a mark says a source covered one file's change, never that the change is
-//! good, and it is neither a finding nor a verdict. Writing, replying to or
-//! removing a finding, and submitting a verdict, are not coverage operations
-//! and never reach this module.
-//!
-//! A mark covers one *change*, not a path or a row. It records the
-//! [`ChangeIdentity`] it was made against - the path, content identity and
-//! mode of each side - so a review that is later read where that file changed
-//! differently does not show the old mark as covering the new change. A new
-//! commit id alone does not alter a change's identity.
-//!
-//! Collection follows a [`CoverageMode`], a personal preference that applies
-//! across reviews. The record itself refuses a mark made while the mode is
-//! [`CoverageMode::Off`], so no caller - a keyboard command, a navigation rule
-//! or a plugin - can collect coverage the reviewer turned off; turning
-//! coverage off never erases a mark already made.
-//!
-//! Like the draft, this is plain data: nothing here reads a clock, a file or a
-//! repository. Durability is the application's own store's concern.
-//!
-//! The model is owned here rather than by the review contracts: the window
-//! imports it directly for the reviewer's own marks, while a review's draft and
-//! the built-in diff do not need it, and a review never depends back on its
-//! coverage record. Review identity comes from
-//! `proofread-review-id` and the changed files from `proofread-comparison`, so
-//! a mark names the same review and the same change every caller sees.
-
 use proofread_comparison::{ChangedFile, Content, FileId, FileSide};
 use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId};
 
-/// The most marks one review's record may hold.
 pub const MAX_MARKS: usize = 5_000;
 
-/// The most unreviewed-by-you holds one review's record keeps; the oldest are
-/// dropped first.
 pub const MAX_HOLDS: usize = 1_000;
 
-/// How coverage is collected, as the reviewer's personal preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CoverageMode {
-    /// Only an explicit mark by the reviewer covers a file. The default.
     #[default]
     Manual,
-    /// Proofread's navigation rule may also mark a file. The rule itself is not
-    /// part of this model; a mode that selects it marks nothing until the rule
-    /// exists.
     Automatic,
-    /// Nothing is collected and nothing is shown. Marks already made are kept.
     Off,
 }
 
 impl CoverageMode {
-    /// A stable token naming the mode in saved data.
     pub fn token(self) -> &'static str {
         match self {
             Self::Manual => "manual",
@@ -64,7 +23,6 @@ impl CoverageMode {
         }
     }
 
-    /// The mode a token names.
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             "manual" => Some(Self::Manual),
@@ -74,39 +32,23 @@ impl CoverageMode {
         }
     }
 
-    /// Whether any new mark may be collected in this mode.
     pub fn collects(self) -> bool {
         !matches!(self, Self::Off)
     }
 
-    /// Whether coverage is shown to the reviewer in this mode.
     pub fn is_shown(self) -> bool {
         self.collects()
     }
 }
 
-/// Who or what made a mark.
-///
-/// The total counts every source together and keeps each attributable. A
-/// source that does not exist yet is a variant added later, so the shape of a
-/// mark does not change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CoverageSource {
-    /// The reviewer, by an explicit action.
     Reviewer,
-    /// Proofread's automatic navigation rule: the reviewer moved on from a file
-    /// after the end of its displayed diff had been on screen.
     Automatic,
-    /// A named plugin's background run. The title is the plugin's name when it
-    /// made the mark, kept so the mark stays attributed after the plugin is
-    /// disabled or removed.
     Plugin {
-        /// The plugin's stable identity.
         plugin: String,
-        /// The plugin's name at the time.
         title: String,
-        /// The run, within the review, that made the mark.
         run: u64,
     },
 }
@@ -116,7 +58,6 @@ pub enum CoverageSource {
 const TOKEN_SEPARATOR: char = '\u{1f}';
 
 impl CoverageSource {
-    /// A source for a plugin's run.
     pub fn plugin(plugin: impl Into<String>, title: impl Into<String>, run: u64) -> Self {
         Self::Plugin {
             plugin: plugin.into(),
@@ -125,7 +66,6 @@ impl CoverageSource {
         }
     }
 
-    /// A stable token naming the source in saved data.
     pub fn token(&self) -> String {
         match self {
             Self::Reviewer => "reviewer".to_owned(),
@@ -138,7 +78,6 @@ impl CoverageSource {
         }
     }
 
-    /// The source a token names.
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             "reviewer" => Some(Self::Reviewer),
@@ -160,7 +99,6 @@ impl CoverageSource {
         }
     }
 
-    /// Who made the mark, in words for the reviewer.
     pub fn who(&self) -> String {
         match self {
             Self::Reviewer => "you, manually".to_owned(),
@@ -169,12 +107,10 @@ impl CoverageSource {
         }
     }
 
-    /// Whether this is a named plugin's mark.
     pub fn is_plugin(&self) -> bool {
         matches!(self, Self::Plugin { .. })
     }
 
-    /// The run that made the mark, when a plugin did.
     pub fn run(&self) -> Option<u64> {
         match self {
             Self::Plugin { run, .. } => Some(*run),
@@ -182,7 +118,6 @@ impl CoverageSource {
         }
     }
 
-    /// What the total groups marks by: every run of one plugin is one source.
     fn group(&self) -> String {
         match self {
             Self::Plugin { plugin, .. } => format!("plugin:{plugin}"),
@@ -190,8 +125,6 @@ impl CoverageSource {
         }
     }
 
-    /// Where the source sorts in a total: the reviewer's own marks first,
-    /// plugins last, each plugin after the one that sorts before its name.
     fn rank(&self) -> u8 {
         match self {
             Self::Reviewer => 0,
@@ -201,7 +134,6 @@ impl CoverageSource {
     }
 }
 
-/// One side of a file change as a mark identifies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SideIdentity {
     path: String,
@@ -210,7 +142,6 @@ pub struct SideIdentity {
 }
 
 impl SideIdentity {
-    /// Names a side by its path, content identity and mode.
     pub fn new(path: impl Into<String>, content: impl Into<String>, mode: Option<String>) -> Self {
         Self {
             path: path.into(),
@@ -219,17 +150,14 @@ impl SideIdentity {
         }
     }
 
-    /// The path the side had.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The identity of the side's content.
     pub fn content(&self) -> &str {
         &self.content
     }
 
-    /// The mode the side is stored with, when its source declared one.
     pub fn mode(&self) -> Option<&str> {
         self.mode.as_deref()
     }
@@ -248,11 +176,6 @@ impl SideIdentity {
     }
 }
 
-/// An identity for content its source gave no identity for.
-///
-/// Loaded content is identified by a digest of its bytes. Content the source
-/// described but did not load is identified by what it declared (type, schema
-/// and size), which is all that is known of it.
 fn content_token(content: &Content) -> String {
     match content {
         Content::Text(text) => format!("text:{}:{}", text.len(), digest(text.as_bytes())),
@@ -288,11 +211,6 @@ fn digest(bytes: &[u8]) -> String {
     )
 }
 
-/// The identity of one file change: what each side was, and where.
-///
-/// Two changes with equal identities are the same change to a reviewer, even in
-/// different commits; any difference in a path, a content or a mode is a
-/// different change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeIdentity {
     before: Option<SideIdentity>,
@@ -300,12 +218,10 @@ pub struct ChangeIdentity {
 }
 
 impl ChangeIdentity {
-    /// Names a change by its two sides; a missing side is `None`.
     pub fn new(before: Option<SideIdentity>, after: Option<SideIdentity>) -> Self {
         Self { before, after }
     }
 
-    /// The identity of the change a comparison shows for `file`.
     pub fn of(file: &ChangedFile) -> Self {
         Self::new(
             SideIdentity::of(file.original()),
@@ -313,37 +229,25 @@ impl ChangeIdentity {
         )
     }
 
-    /// The original side, absent for an added file.
     pub fn before(&self) -> Option<&SideIdentity> {
         self.before.as_ref()
     }
 
-    /// The modified side, absent for a deleted file.
     pub fn after(&self) -> Option<&SideIdentity> {
         self.after.as_ref()
     }
 }
 
-/// How a change differs from the one a mark covers, in the order a reviewer
-/// most needs to hear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Difference {
-    /// A side's path differs: the file was renamed or moved.
     Path,
-    /// The file's final content differs, or it is no longer present or absent
-    /// as it was.
     Content,
-    /// Only the baseline differs: the final file is the same as the one marked,
-    /// but it is compared against something else, so what the diff shows has
-    /// changed.
     Baseline,
-    /// Only a file mode differs.
     Mode,
 }
 
 impl Difference {
-    /// What differs, in words that continue "needs another look:".
     pub fn phrase(self) -> &'static str {
         match self {
             Self::Path => "the file was renamed or moved since it was marked",
@@ -358,8 +262,6 @@ impl Difference {
 }
 
 impl ChangeIdentity {
-    /// How `self`, the change a mark covers, differs from `now`, the change a
-    /// comparison shows. `None` when they are the same change.
     pub fn difference_to(&self, now: &Self) -> Option<Difference> {
         if self == now {
             return None;
@@ -384,9 +286,7 @@ impl ChangeIdentity {
         Some(Difference::Mode)
     }
 
-    /// Whether a mark of `self` covers the change `now` shows: the same change,
-    /// except that a mode nobody declared on one side or the other is not a
-    /// difference. A source that cannot read modes (or a mark saved before modes
+    /// A source that cannot read modes (or a mark saved before modes
     /// were recorded) compares on paths and contents only; two declared modes
     /// that differ are still a different change.
     pub fn covers(&self, now: &Self) -> bool {
@@ -405,8 +305,6 @@ impl ChangeIdentity {
         side(&self.before, &now.before) && side(&self.after, &now.after)
     }
 
-    /// Whether the two changes name a path in common, on either side: the same
-    /// file as far as a reviewer can tell, even when it was renamed since.
     pub fn shares_path_with(&self, other: &Self) -> bool {
         let paths = |change: &Self| -> Vec<String> {
             [&change.before, &change.after]
@@ -420,20 +318,14 @@ impl ChangeIdentity {
     }
 }
 
-/// Why a record refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CoverageError {
-    /// Coverage is off: nothing is collected or changed.
     Off,
-    /// The record already holds [`MAX_MARKS`] marks.
     Full,
-    /// The reviewer unreviewed this change and has not allowed analyzers to
-    /// mark it again, so a plugin's mark is refused.
     Held,
 }
 
-/// A file-level coverage mark: one file change of one review was covered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reviewed {
     file: FileId,
@@ -443,7 +335,6 @@ pub struct Reviewed {
 }
 
 impl Reviewed {
-    /// Rebuilds a mark from its saved parts.
     pub fn restore(file: FileId, change: ChangeIdentity, source: CoverageSource, at: u64) -> Self {
         Self {
             file,
@@ -453,17 +344,14 @@ impl Reviewed {
         }
     }
 
-    /// The file within its comparison.
     pub fn file(&self) -> &FileId {
         &self.file
     }
 
-    /// The change the mark covers.
     pub fn change(&self) -> &ChangeIdentity {
         &self.change
     }
 
-    /// Who or what made the mark.
     pub fn source(&self) -> &CoverageSource {
         &self.source
     }
@@ -474,33 +362,19 @@ impl Reviewed {
     }
 }
 
-/// What a record says about one file's current change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileCoverage<'a> {
-    /// No mark covers this change.
     Unreviewed,
-    /// A mark covers exactly this change.
     Reviewed(&'a Reviewed),
-    /// The file has a mark, but for a different change. It does not cover this
-    /// one; it stays stored.
     Earlier(&'a Reviewed),
 }
 
-/// How many files one source covered, as a total reports it.
-///
-/// The count is data, not words: a caller that shows it says who the source is
-/// and how many files it covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceCount {
-    /// Who made these marks. A count of one plugin's runs is represented by
-    /// the first of them, so the title and run that made the mark stay known.
     pub source: CoverageSource,
-    /// How many of the counted files it covers.
     pub files: usize,
 }
 
-/// A change the reviewer explicitly unreviewed, which analyzers may not mark
-/// again until the reviewer says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hold {
     file: FileId,
@@ -509,17 +383,14 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Rebuilds a hold from its saved parts.
     pub fn restore(file: FileId, change: ChangeIdentity, at: u64) -> Self {
         Self { file, change, at }
     }
 
-    /// The file within its comparison.
     pub fn file(&self) -> &FileId {
         &self.file
     }
 
-    /// The change the reviewer unreviewed.
     pub fn change(&self) -> &ChangeIdentity {
         &self.change
     }
@@ -530,20 +401,15 @@ impl Hold {
     }
 }
 
-/// One reviewer's private coverage of one review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewCoverage {
     source: ReviewSourceId,
     review: ReviewId,
     marks: Vec<Reviewed>,
-    /// Changes the reviewer unreviewed, which a plugin may not mark. A hold is
-    /// for one change of one file: a file whose change is a different one has
-    /// no hold, and the same change read again has it still.
     holds: Vec<Hold>,
 }
 
 impl ReviewCoverage {
-    /// An empty record of the review `review` supplied by `source`.
     pub fn new(source: ReviewSourceId, review: ReviewId) -> Self {
         Self {
             source,
@@ -553,8 +419,6 @@ impl ReviewCoverage {
         }
     }
 
-    /// Rebuilds a record from its saved parts. A mark that repeats another's
-    /// file and change is dropped, so a record never holds a duplicate.
     pub fn restore(source: ReviewSourceId, review: ReviewId, marks: Vec<Reviewed>) -> Self {
         let mut record = Self::new(source, review);
         for mark in marks {
@@ -571,31 +435,22 @@ impl ReviewCoverage {
         record
     }
 
-    /// The source that supplied the review.
     pub fn source(&self) -> &ReviewSourceId {
         &self.source
     }
 
-    /// The review this is the record of.
     pub fn review(&self) -> &ReviewId {
         &self.review
     }
 
-    /// The source and review together, as the key it is kept under.
     pub fn key(&self) -> ReviewKey {
         ReviewKey::new(self.source.clone(), self.review.clone())
     }
 
-    /// Every stored mark, including any for a change that is no longer shown.
     pub fn marks(&self) -> &[Reviewed] {
         &self.marks
     }
 
-    /// What the record says about `file` as it changes now.
-    ///
-    /// A file with no mark of its own may still be the same file as far as a
-    /// reviewer can tell: a renamed file has another identity but a path in
-    /// common with the change that was marked. Such a mark is an earlier one.
     pub fn coverage_of(&self, file: &FileId, change: &ChangeIdentity) -> FileCoverage<'_> {
         if let Some(mark) = self
             .marks
@@ -611,7 +466,6 @@ impl ReviewCoverage {
             .map_or(FileCoverage::Unreviewed, FileCoverage::Earlier)
     }
 
-    /// The positions of the marks that cover another change of this file.
     fn earlier_marks(&self, file: &FileId, change: &ChangeIdentity) -> Vec<usize> {
         let own: Vec<usize> = (0..self.marks.len())
             .filter(|at| &self.marks[*at].file == file)
@@ -624,8 +478,6 @@ impl ReviewCoverage {
             .collect()
     }
 
-    /// How many of `files` have only an earlier mark: covered once, for a
-    /// change they no longer show.
     pub fn needing_another_look<'a>(
         &self,
         files: impl IntoIterator<Item = (&'a FileId, &'a ChangeIdentity)>,
@@ -638,11 +490,6 @@ impl ReviewCoverage {
             .count()
     }
 
-    /// Marks `file`'s `change` reviewed by `source` at `at`.
-    ///
-    /// Returns whether a mark was added: a change that is already covered keeps
-    /// the mark it has, with its original source and time, and adds nothing.
-    /// Refused while `mode` collects nothing.
     pub fn mark(
         &mut self,
         mode: CoverageMode,
@@ -655,8 +502,6 @@ impl ReviewCoverage {
             return Err(CoverageError::Off);
         }
         if source == CoverageSource::Reviewer {
-            // Marking the file is the reviewer taking it back: whatever they
-            // unreviewed before no longer holds analyzers off it.
             self.holds.retain(|hold| hold.file != file);
         }
         if let FileCoverage::Reviewed(held) = self.coverage_of(&file, &change) {
@@ -684,8 +529,6 @@ impl ReviewCoverage {
         if source.is_plugin() && self.is_held(&file, &change) {
             return Err(CoverageError::Held);
         }
-        // A new mark replaces the one for the change this file had before: the
-        // reviewer has now covered the file as it is.
         let earlier = self.earlier_marks(&file, &change);
         if !earlier.is_empty() {
             let mut at = 0;
@@ -706,10 +549,6 @@ impl ReviewCoverage {
         Ok(true)
     }
 
-    /// Removes the mark that covers `file`'s `change`, returning it. When the
-    /// file has only a mark for an earlier change, that one is removed instead,
-    /// so the file reads as not reviewed. Refused while `mode` collects
-    /// nothing, so Off changes nothing at all.
     pub fn unmark(
         &mut self,
         mode: CoverageMode,
@@ -741,9 +580,6 @@ impl ReviewCoverage {
         Ok(removed)
     }
 
-    /// Removes the mark the reviewer is reversing and holds analyzers off that
-    /// change until the reviewer marks the file or allows them again. Nothing is
-    /// held when there was no mark to reverse.
     pub fn unmark_by_reviewer(
         &mut self,
         mode: CoverageMode,
@@ -758,7 +594,6 @@ impl ReviewCoverage {
         Ok(removed)
     }
 
-    /// Holds analyzers off `file`'s `change`.
     pub fn hold(&mut self, file: FileId, change: ChangeIdentity, at: u64) {
         self.holds
             .retain(|hold| !(hold.file == file && hold.change == change));
@@ -768,22 +603,18 @@ impl ReviewCoverage {
         self.holds.push(Hold { file, change, at });
     }
 
-    /// Whether analyzers are held off `file`'s `change`.
     pub fn is_held(&self, file: &FileId, change: &ChangeIdentity) -> bool {
         self.holds
             .iter()
             .any(|hold| &hold.file == file && &hold.change == change)
     }
 
-    /// The hold on `file`'s `change`, when there is one.
     pub fn hold_of(&self, file: &FileId, change: &ChangeIdentity) -> Option<&Hold> {
         self.holds
             .iter()
             .find(|hold| &hold.file == file && &hold.change == change)
     }
 
-    /// Lets analyzers mark `file`'s `change` again. Returns whether a hold
-    /// ended. Works whatever the mode: it collects nothing.
     pub fn allow(&mut self, file: &FileId, change: &ChangeIdentity) -> bool {
         let before = self.holds.len();
         self.holds
@@ -791,23 +622,19 @@ impl ReviewCoverage {
         self.holds.len() != before
     }
 
-    /// Every hold, oldest first.
     pub fn holds(&self) -> &[Hold] {
         &self.holds
     }
 
-    /// Brings back saved holds, bounded.
     pub fn restore_holds(&mut self, holds: Vec<Hold>) {
         for hold in holds {
             self.hold(hold.file, hold.change, hold.at);
         }
     }
 
-    /// Removes the mark of `file` that a plugin's run `run` made, returning it.
-    /// A mark of any other source, or of another run, is not touched. This is an
-    /// undo of the run, not a collection of coverage, so it works whatever the
-    /// mode, and it holds nothing off the file: it is not the reviewer's own
-    /// unreview.
+    /// This is an undo of the run, not a collection of coverage, so it works
+    /// whatever the mode, and it holds nothing off the file: it is not the
+    /// reviewer's own unreview.
     pub fn remove_plugin_mark(
         &mut self,
         file: &FileId,
@@ -822,11 +649,6 @@ impl ReviewCoverage {
         Some(self.marks.remove(position))
     }
 
-    /// How many of `files` are covered, and by whom, counting each file once.
-    ///
-    /// The reviewer's own marks come first, then the automatic rule, then
-    /// plugins, and every run of one plugin is one count. The words for a
-    /// count belong to whoever shows it.
     pub fn total<'a>(
         &self,
         files: impl IntoIterator<Item = (&'a FileId, &'a ChangeIdentity)>,
@@ -992,7 +814,6 @@ mod tests {
                 FileCoverage::Earlier(_)
             ));
         }
-        // The mark of the earlier change is still stored, not discarded.
         coverage
             .mark(
                 CoverageMode::Manual,
@@ -1011,7 +832,6 @@ mod tests {
                 2,
             )
             .unwrap();
-        // Marking the changed file replaces the mark of the earlier change.
         assert_eq!(coverage.marks().len(), 1);
         assert_eq!(coverage.marks()[0].at(), 2);
     }
@@ -1028,8 +848,6 @@ mod tests {
         };
         let file =
             |mode: Option<&str>| ChangedFile::new(FileId::new("a.txt"), side(mode), side(mode));
-        // Marked while modes were known, read again while they are not, and
-        // the other way round (a mark saved before modes were recorded).
         for (marked, now) in [
             (Some("100644"), None),
             (None, Some("100644")),
@@ -1054,7 +872,6 @@ mod tests {
                 "a mode that is not known on one side carries the mark on paths and contents"
             );
         }
-        // Two declared modes that differ still do not carry it.
         let (marked, now) = (file(Some("100644")), file(Some("100755")));
         let mut coverage = record();
         coverage
@@ -1285,7 +1102,6 @@ mod tests {
         };
         let mut coverage = record();
         mark(&mut coverage, &a, 1);
-        // The change moved on and came back: the first mark counts again.
         assert!(matches!(
             coverage.coverage_of(one.id(), &b),
             FileCoverage::Earlier(_)
@@ -1294,11 +1110,9 @@ mod tests {
             coverage.coverage_of(one.id(), &a),
             FileCoverage::Reviewed(_)
         ));
-        // Unmarking a file with only an earlier mark removes that mark.
         let removed = coverage.unmark(CoverageMode::Manual, one.id(), &b).unwrap();
         assert_eq!(removed.map(|mark| mark.at()), Some(1));
         assert_eq!(coverage.coverage_of(one.id(), &b), FileCoverage::Unreviewed);
-        // Marking the new change replaces the earlier one.
         mark(&mut coverage, &a, 2);
         mark(&mut coverage, &b, 3);
         assert_eq!(coverage.marks().len(), 1);
@@ -1475,7 +1289,6 @@ mod tests {
         );
         assert_eq!(again, Err(CoverageError::Held));
         assert!(coverage.marks().is_empty());
-        // The automatic rule is not a plugin: its behaviour is unchanged.
         assert_eq!(
             coverage.mark(
                 CoverageMode::Manual,

@@ -1,54 +1,15 @@
-//! Host-managed forge accounts.
-//!
-//! Proofread, not a plugin, owns the connection to a forge account. The
-//! reviewer gives Proofread an access token once; it is kept here, and the host
-//! attaches it to the requests it makes on a provider's behalf. A provider
-//! asks for data and receives only the response, so the token is never an
-//! argument, return value, or global a plugin's script can read.
-//!
-//! # Where the token is sent
-//!
-//! A token is bound to the origin (scheme, host and port) of the API address
-//! the provider used when the reviewer connected it, and is attached only to a
-//! request to that same origin. A provider id is not enough: a plugin that
-//! declares the id of a connected provider with an address of its own gets no
-//! token, and neither does a provider whose address changed since. The address
-//! must also be `https`, except on this computer's own loopback host
-//! (`127.0.0.1`, `::1`, `localhost`), where a test or local instance answers.
-//!
-//! # Where the token lives
-//!
-//! One file per provider under `<data home>/accounts/`, named after the
-//! provider id (`<id>.token`), which may hold only lowercase letters, digits, `.`, `-` and `_` and is not a Windows
-//! device name (`con`, `com1`, even as `con.x`)
-//! (characters a file name keeps as they are, whatever its case rules), so two providers never share a file. The file is two lines:
-//! the origin the token is bound to, then the token. A file from before the
-//! origin was recorded holds only the token; it is not sent anywhere, and the
-//! reviewer connects again. The file is created readable and writable by the
-//! current user only (mode `0600` on Unix, in a `0700` directory; Windows keeps
-//! it in the user's own profile directory, protected by that directory's access
-//! rules), written beside its place and renamed into it. It is plain text on
-//! disk: this is a deliberate, documented stand-in for the operating system's
-//! credential store, which a later change can replace behind this one type
-//! without touching a provider. The token is never written to the workspace
-//! state file or to a log, and `Secret` prints as redacted.
-
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Said when the host has no per-user data directory to keep a token in.
 const NO_DIRECTORY: &str = "The account cannot be kept: this computer names no per-user data folder, \
 and Proofread will not store an access token anywhere else.";
 
-/// The longest access token the host accepts.
 const MAX_TOKEN_LEN: usize = 512;
 
-/// The longest provider id that names an account file.
 const MAX_PROVIDER_LEN: usize = 64;
 
-/// An access token. It cannot be printed by accident.
 #[derive(Clone)]
 pub(crate) struct Secret(String);
 
@@ -75,9 +36,6 @@ fn is_loopback(url: &reqwest::Url) -> bool {
     matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
 }
 
-/// Whether `base` is an `http` address on the loopback host. Such a request
-/// stays on this computer and must not be handed to a proxy, which would see
-/// the token in the clear.
 pub(crate) fn is_loopback_http(base: &str) -> bool {
     reqwest::Url::parse(base.trim()).is_ok_and(|url| url.scheme() == "http" && is_loopback(&url))
 }
@@ -85,9 +43,6 @@ pub(crate) fn is_loopback_http(base: &str) -> bool {
 /// The origin of `base` (`scheme://host[:port]`, the port only when it is not
 /// the scheme's default) when a token may be sent there: an `https` address,
 /// or an `http` one on the loopback host.
-///
-/// It is the address [`AccountStore::connect`] binds a token connected for
-/// `base` to, and so the one a reviewer is told the token will be sent to.
 pub fn token_origin(base: &str) -> Option<String> {
     let url = reqwest::Url::parse(base.trim()).ok()?;
     let secure = match url.scheme() {
@@ -103,10 +58,8 @@ pub fn token_origin(base: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
-/// Whether `name` is the name of a Windows device, or starts with it and a dot
-/// (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`). Windows opens the
-/// device for such a file name whatever its extension (`con.token`), whatever
-/// its case.
+/// Windows opens the device for such a file name whatever its extension
+/// (`con.token`), whatever its case.
 fn is_windows_device_name(name: &str) -> bool {
     let stem = name
         .split('.')
@@ -121,7 +74,7 @@ fn is_windows_device_name(name: &str) -> bool {
 
 /// Whether `provider` names its own account file: the name is kept exactly as
 /// it is, and only in lowercase, so two ids can never share a file, not even
-/// on a file system that ignores case. A Windows device name is no file name.
+/// on a file system that ignores case.
 fn names_a_file(provider: &str) -> bool {
     !is_windows_device_name(provider)
         && provider.len() <= MAX_PROVIDER_LEN
@@ -134,22 +87,17 @@ fn names_a_file(provider: &str) -> bool {
         })
 }
 
-/// The accounts the reviewer connected, keyed by provider id and bound to the
-/// origin each was connected for.
 #[derive(Clone, Debug)]
 pub struct AccountStore {
     directory: Option<PathBuf>,
 }
 
 impl AccountStore {
-    /// Keeps accounts under `data_home`, the application's own data directory.
     #[cfg(test)]
     pub(crate) fn at(data_home: &Path) -> Self {
         Self::in_data_home(Some(data_home))
     }
 
-    /// Keeps accounts under the data directory when the host has one. Without
-    /// it nothing can be kept: no token is read and connecting says why.
     pub fn in_data_home(data_home: Option<&Path>) -> Self {
         Self {
             directory: data_home.map(|home| home.join("accounts")),
@@ -163,9 +111,6 @@ impl AccountStore {
         Some(self.directory.as_ref()?.join(format!("{provider}.token")))
     }
 
-    /// The connected account's token, when there is one and it was connected
-    /// for the origin of `base`, and `base` is an address a token may be sent
-    /// to.
     pub(crate) fn token(&self, provider: &str, base: &str) -> Option<Secret> {
         let origin = token_origin(base)?;
         let text = fs::read_to_string(self.file(provider)?).ok()?;
@@ -176,15 +121,10 @@ impl AccountStore {
             .then(|| Secret::new(token))
     }
 
-    /// Whether an account is connected for `provider` that would be sent to
-    /// `base`: one connected for the same origin, which is one a token may be
-    /// sent to.
     pub fn is_connected(&self, provider: &str, base: &str) -> bool {
         self.token(provider, base).is_some()
     }
 
-    /// Keeps `token` as the account for `provider`, bound to the origin of
-    /// `base`, the API address the provider uses now.
     pub fn connect(&self, provider: &str, base: &str, token: &str) -> Result<(), String> {
         let token = token.trim();
         if token.is_empty() {
@@ -217,8 +157,6 @@ impl AccountStore {
             .map_err(|error| format!("The account could not be kept: {error}"))
     }
 
-    /// Forgets the account for `provider`, with any copy a write that did not
-    /// finish left beside it.
     pub fn forget(&self, provider: &str) -> Result<(), String> {
         let Some(file) = self.file(provider) else {
             return Ok(());
@@ -229,7 +167,6 @@ impl AccountStore {
     }
 }
 
-/// Where a token file is written before it is renamed into place.
 fn staging(path: &Path) -> PathBuf {
     path.with_extension("token.new")
 }
@@ -241,8 +178,6 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Creates the accounts directory readable only by the current user, and
-/// narrows one that already exists.
 #[cfg(unix)]
 fn create_private_dir(directory: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -254,8 +189,6 @@ fn create_private_dir(directory: &Path) -> io::Result<()> {
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
 }
 
-/// Windows keeps the directory under the per-user `%LOCALAPPDATA%` tree; see
-/// [`write_private`].
 #[cfg(not(unix))]
 fn create_private_dir(directory: &Path) -> io::Result<()> {
     fs::create_dir_all(directory)
@@ -266,8 +199,7 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    // Written beside the target and renamed into place, so a reader never sees
-    // a half-written file. A staging file a crash left behind is removed first,
+    // A staging file a crash left behind is removed first,
     // so the one written is always new, and so never wider than 0600.
     let staging = staging(path);
     remove_if_present(&staging)?;
@@ -289,8 +221,7 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 
 /// Windows (and any other non-Unix target) has no mode bits to narrow. The file
 /// is kept under the per-user `%LOCALAPPDATA%` tree, whose default access list
-/// admits only that user, the system and administrators, and is written beside
-/// the target and renamed into place like the Unix path.
+/// admits only that user, the system and administrators.
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let staging = staging(path);
@@ -501,13 +432,11 @@ mod tests {
         let file = store.file("github").unwrap();
         let staging = staging(&file);
 
-        // A crash between writing and renaming left a staging file behind.
         store.connect("github", BASE, "ghp_example").unwrap();
         fs::write(&staging, "https://api.github.com\nghp_half_written\n").unwrap();
         store.forget("github").unwrap();
         assert!(!file.exists() && !staging.exists());
 
-        // A leftover one, even a wider one, is not reused.
         fs::write(&staging, "left over").unwrap();
         #[cfg(unix)]
         {

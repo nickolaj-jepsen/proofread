@@ -1,20 +1,3 @@
-//! A forge provider's answers, read without the script runtime.
-//!
-//! The host receives a provider's answer from the script runtime, converts it
-//! at its own edge to plain data ([`Value`]) and hands it here with the
-//! identity of the request it must answer ([`Request`]). What is read here is
-//! only that data: no account, credential, network or window is reachable, so
-//! an answer cannot gain any of them by being read. A discussion answer is
-//! read into the shared discussion's own headless records
-//! (`proofread-review-discussion`), so a comment or thread has one owner and is
-//! not copied across this edge.
-//!
-//! Every answer family is read here: [`translate_answer`] reads an answer by
-//! its schema, so the host converts each answer once, at its edge, and makes
-//! one call. The host keeps what acts on an answer: approval, a plugin's
-//! lifecycle and the window; the fetch transport with the reviewer's account
-//! belongs to `proofread-forge-transport`.
-
 mod answer;
 mod branch_pull;
 mod comment;

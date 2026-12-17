@@ -1,79 +1,44 @@
-//! What a reviewer hands to an agent: the selected findings, the review they
-//! belong to, the exact revisions, and the outcome the reviewer wants.
-//!
-//! A handoff request is built from the draft and nothing else of it. It holds
-//! only the findings chosen for [`Destination::Handoff`], each with the words
-//! the reviewer wrote, the place it is about and the lines around it; the
-//! reviewer's requested outcome; and the identity of the review. It holds no
-//! unselected finding, no forge selection or summary, no coverage and no
-//! publication history, so a formatter that consumes it cannot leak them.
-//!
-//! Choosing a finding for a handoff publishes nothing, so a line finding that
-//! has no place in the review any more can be chosen: a handoff quotes what the
-//! finding was written on, and says plainly that the line was not found in the
-//! current revisions.
-
 use crate::carry::{CarriedPlace, Shown};
 use crate::draft::{Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft};
 use proofread_comparison::PinnedRevision;
 use proofread_comparison::Side;
 
-/// The version of the handoff request and document contract.
 pub const HANDOFF_CONTRACT_VERSION: u32 = 1;
 
-/// The most findings one handoff may carry.
 pub const MAX_HANDOFF_FINDINGS: usize = 100;
 
-/// The most bytes of the reviewer's own words one handoff may carry: the
-/// requested outcome and every selected finding together.
 pub const MAX_HANDOFF_TEXT_BYTES: usize = 256 * 1024;
 
-/// A remote of a local repository, as the repository itself names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffRemote {
-    /// The remote's name, such as `origin`.
     pub name: String,
     /// Its address, with any credential already removed.
     pub url: String,
 }
 
-/// Which repository the handoff is about, in terms a recipient can use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffRepository {
-    /// A pull request on a forge.
     PullRequest {
-        /// The forge's name, such as `GitHub`.
         forge: String,
-        /// The repository on the forge, such as `owner/repo`.
         repository: String,
-        /// The pull request's number, when the forge's identity carries one.
         number: Option<u64>,
-        /// The pull request's title.
         title: String,
-        /// The address the pull request was opened from, when known.
         url: Option<String>,
     },
-    /// A repository on the reviewer's device, which has no forge to name.
     Local {
         /// The repository's name (its directory name), never its full path.
         name: String,
-        /// The remotes it has, which let a recipient find the same repository.
         remotes: Vec<HandoffRemote>,
     },
 }
 
-/// Which two revisions the comparison was read between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoffComparison {
-    /// From the merge base of the two to the head: what the head proposes
-    /// since it left the base.
     MergeBaseToHead,
-    /// From the base's tip to the head's tip, exactly as they stand.
     TipToTip,
 }
 
 impl HandoffComparison {
-    /// A stable token naming the comparison on the contract.
     pub fn token(self) -> &'static str {
         match self {
             Self::MergeBaseToHead => "merge-base-to-head",
@@ -82,31 +47,20 @@ impl HandoffComparison {
     }
 }
 
-/// The exact revisions the review is pinned to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffRevisions {
-    /// Which comparison was read.
     pub comparison: HandoffComparison,
-    /// The target (base) revision, by the name it was pinned under and its id.
     pub base: PinnedRevision,
-    /// The feature (head) revision.
     pub head: PinnedRevision,
-    /// The merge base's full id, when the two share one.
     pub merge_base: Option<String>,
-    /// The full id of the head the reviewer last read, when the review being
-    /// handed off was narrowed to what is new since; the revisions above stay
-    /// the review's own.
     pub since: Option<String>,
 }
 
-/// The lines of a file around a finding, as they were recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffSnippet {
     /// The one-based number of the first line shown.
     pub first_line: usize,
-    /// The lines in file order.
     pub lines: Vec<String>,
-    /// The index in [`Self::lines`] of the line the finding is about.
     pub focus: usize,
 }
 
@@ -124,78 +78,46 @@ impl HandoffSnippet {
     }
 }
 
-/// What a handoff finding is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffPlace {
-    /// The whole comparison.
     Comparison,
-    /// One file, with no line.
     File {
-        /// The file's path.
         path: String,
-        /// The path a renamed file had before.
         old_path: Option<String>,
     },
-    /// One line of one file.
     Line {
-        /// The file's path.
         path: String,
-        /// The path a renamed file had before.
         old_path: Option<String>,
-        /// Which side's numbering the line counts in.
         side: Side,
         /// The one-based line number.
         line: usize,
-        /// The line and the lines around it.
         snippet: HandoffSnippet,
     },
 }
 
-/// Where a finding stands in the revisions the handoff describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffStanding {
-    /// Where it was written, or where the update found it again unchanged.
     AsWritten,
-    /// A review update found the line again at another number.
-    Moved {
-        /// The line number it was written on.
-        from: usize,
-    },
-    /// The review was updated and the finding was not found in the current
-    /// revisions; its place is the one it was written on.
-    Unmatched {
-        /// Why, in words.
-        reason: String,
-    },
+    Moved { from: usize },
+    Unmatched { reason: String },
 }
 
-/// One selected finding as the recipient reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffFinding {
-    /// The reviewer's words, exactly.
     pub text: String,
-    /// What it is about.
     pub place: HandoffPlace,
-    /// Where it stands in the current revisions.
     pub standing: HandoffStanding,
-    /// The base and head ids it was written against, when they are not the
-    /// ones the handoff describes.
     pub written_against: Option<(String, String)>,
 }
 
-/// Why a handoff cannot be prepared as it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffProblem {
-    /// No finding is selected for the handoff.
     NothingSelected,
-    /// More findings are selected than one handoff carries.
     TooMany(usize),
-    /// The words together are more than one handoff carries.
     TooLarge(usize),
 }
 
 impl HandoffProblem {
-    /// The problem in words the reviewer acts on.
     pub fn message(&self) -> String {
         match self {
             Self::NothingSelected => {
@@ -216,7 +138,6 @@ impl HandoffProblem {
     }
 }
 
-/// What a formatter is asked to turn into a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffRequest {
     repository: HandoffRepository,
@@ -226,12 +147,6 @@ pub struct HandoffRequest {
 }
 
 impl HandoffRequest {
-    /// Build the request from the findings chosen for the handoff, or say what
-    /// stops it.
-    ///
-    /// `current_base` and `current_head` are the full ids the review is pinned
-    /// to now; a finding written against others says so. The outcome is the
-    /// text the reviewer kept for [`Destination::Handoff`], trimmed.
     pub fn of_draft(
         draft: &ReviewDraft,
         repository: HandoffRepository,
@@ -263,29 +178,23 @@ impl HandoffRequest {
         })
     }
 
-    /// The review's identity.
     pub fn repository(&self) -> &HandoffRepository {
         &self.repository
     }
 
-    /// The exact revisions.
     pub fn revisions(&self) -> &HandoffRevisions {
         &self.revisions
     }
 
-    /// What the reviewer asked for; empty when they asked for nothing.
     pub fn outcome(&self) -> &str {
         &self.outcome
     }
 
-    /// The selected findings, in the order they were written.
     pub fn findings(&self) -> &[HandoffFinding] {
         &self.findings
     }
 }
 
-/// One finding as a recipient (a handoff formatter, or a plugin's finding action)
-/// reads it, against the revisions the review is at now.
 pub fn handoff_finding(
     finding: &Finding,
     current_base: &str,

@@ -1,6 +1,3 @@
-//! `proofread-github-standin`: serve the stand-in GitHub's built-in scenario
-//! on a local port, for a development session. See `--help`.
-
 use std::io::Write as _;
 use std::process::ExitCode;
 

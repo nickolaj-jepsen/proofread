@@ -1,33 +1,10 @@
-//! The pull requests waiting for the reviewer's review in one repository.
-//!
-//! **`list`** is the provider's operation for what it can list. Asked for a
-//! `repository` (the repository's web address, with no credential in it), a
-//! provider answers with the reviews of that repository whose review is
-//! requested from the connected account. Asked for nothing, it lists a source
-//! the reviewer browses, as before. Like every other operation it cannot reach
-//! the network and never sees an account token: it answers with fetches (the
-//! host makes them with the account when there is one) and finally with
-//! `proofread.forge-waiting/1`.
-//!
-//! # Wire shape
-//!
-//! `{schema, request, provider, waiting: [row]}` where a row is
-//! `[url, number, title, author]`: the pull request's web address (the address
-//! the reviewer would open it from), its number, its title (one line) and the
-//! login of its author. A row, not an object, because the script runtime
-//! returns at most 4096 values and 1024 object keys in one answer. At most
-//! [`MAX_WAITING`] rows are accepted; a provider that has more lists the ones it
-//! read.
-
 use crate::fields::one_line;
 use crate::value::{
     Operation, Request, Value, as_array, as_object, as_string, describe, echo, field, only,
 };
 
-/// The schema of a provider's answer with the reviews waiting for the reviewer.
 pub const WAITING_SCHEMA: &str = "proofread.forge-waiting/1";
 
-/// The most waiting reviews one answer may carry.
 pub const MAX_WAITING: usize = 50;
 
 const MAX_WAITING_URL: usize = 300;
@@ -35,7 +12,6 @@ const MAX_WAITING_TITLE: usize = 200;
 const MAX_WAITING_AUTHOR: usize = 100;
 const MAX_NUMBER: f64 = 1_000_000_000.;
 
-/// One review waiting for the reviewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingReview {
     url: String,
@@ -45,46 +21,34 @@ pub struct WaitingReview {
 }
 
 impl WaitingReview {
-    /// The address the review opens from.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// The review's number in its repository.
     pub fn number(&self) -> u64 {
         self.number
     }
 
-    /// The review's title.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The login of the review's author.
     pub fn author(&self) -> &str {
         &self.author
     }
 }
 
-/// What the provider listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingList {
     reviews: Vec<WaitingReview>,
 }
 
 impl WaitingList {
-    /// The reviews, in the provider's order.
     pub fn reviews(&self) -> &[WaitingReview] {
         &self.reviews
     }
 }
 
-/// Reads a provider's answer with the reviews waiting for the reviewer.
-///
-/// The answer must echo `request`'s generation and provider and answer a
-/// request for waiting reviews. Every row is checked and nothing is
-/// truncated: a value that breaks the contract is refused with a message
-/// naming where.
 pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList, String> {
     let at = "the waiting reviews";
     let fields = as_object(value, at)?;
@@ -112,8 +76,8 @@ pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList
     Ok(WaitingList { reviews })
 }
 
-/// Reads one row, `[url, number, title, author]`, of a pull request. `at` names
-/// where it is in the answer.
+// A row, not an object, because the script runtime returns at most 4096 values
+// and 1024 object keys in one answer.
 pub(crate) fn translate_row(item: &Value, at: &str) -> Result<WaitingReview, String> {
     let Value::Array(cells) = item else {
         return Err(format!(

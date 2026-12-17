@@ -4,7 +4,6 @@ description = "A stand-in for GitHub's REST API on a local port, for development
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Development only: never published, whatever the workspace says.
 publish = false
 license.workspace = true
 

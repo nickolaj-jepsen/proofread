@@ -1,40 +1,10 @@
-//! The commits of an opened review.
-//!
-//! **`commits`** is a read-only provider operation: the provider cannot reach
-//! the network and never sees an account token. It answers with fetches (the
-//! host makes them, with the account when there is one) and finally with
-//! `proofread.forge-commits/1`.
-//!
-//! The operation names the revisions the review is pinned to
-//! (`pinned: {base, head}`), so the list describes the commits of *those*
-//! revisions: a review whose head moved on is still listed as it was read, and
-//! the list is read again only when the review is updated to newer ones.
-//!
-//! # Wire shape
-//!
-//! `proofread.forge-commits/1`:
-//! `{schema, request, provider, commits: [row], truncated, total?}`, ordered
-//! oldest to newest, where a commit is the row
-//! `[id, parents, subject, message, author, authored_at, url]`. `id` and each of
-//! `parents` are the forge's full commit ids; `subject` is the first line of
-//! `message`, which is the whole message; `authored_at` is the forge's own time
-//! text; `url` is a web link or `null`. A row, not an object per commit, because
-//! the script runtime returns at most 4096 values and 1024 object keys in one
-//! answer, which seven keys a commit would spend on 146 commits. `truncated`
-//! says the provider's list was cut off by a bound of its own (it did not read
-//! every page), and `total`, when the provider knows it, is how many commits the
-//! review has. A provider that cut its list off lists the *oldest* commits it
-//! read, in order, so the list is a prefix of the review's history.
-
 use crate::fields::{MAX_REVISION_ID, body_text, flag, identity, one_line, optional};
 use crate::value::{
     Operation, Request, Value, as_array, as_object, as_string, describe, echo, field, only,
 };
 
-/// The schema of a provider's answer with the commits of a review.
 pub(crate) const COMMITS_SCHEMA: &str = "proofread.forge-commits/1";
 
-/// The most commits one answer may carry.
 pub const MAX_COMMITS: usize = 300;
 
 const MAX_PARENTS: usize = 8;
@@ -42,10 +12,8 @@ const MAX_SUBJECT: usize = 300;
 const MAX_COMMIT_NAME: usize = 100;
 const MAX_COMMIT_TIME: usize = 40;
 const MAX_COMMIT_URL: usize = 300;
-/// The most characters of messages one answer may carry in all.
 const MAX_MESSAGES_TOTAL: usize = 400_000;
 
-/// One commit of a review, as its provider described it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeCommit {
     id: String,
@@ -58,48 +26,39 @@ pub struct ForgeCommit {
 }
 
 impl ForgeCommit {
-    /// The commit's full id.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The first seven characters of the id, for a row.
     pub fn short_id(&self) -> String {
         proofread_comparison::short_revision(&self.id)
     }
 
-    /// The full ids of the commit's parents.
     pub fn parents(&self) -> &[String] {
         &self.parents
     }
 
-    /// The first line of the message.
     pub fn subject(&self) -> &str {
         &self.subject
     }
 
-    /// The whole message, exactly as written.
     pub fn message(&self) -> &str {
         &self.message
     }
 
-    /// The author's name.
     pub fn author(&self) -> &str {
         &self.author
     }
 
-    /// When the commit was authored, as the provider wrote it.
     pub fn authored_at(&self) -> &str {
         &self.authored_at
     }
 
-    /// A web link to the commit, when the provider gave one.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
 }
 
-/// The commits a provider listed for a review, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitList {
     commits: Vec<ForgeCommit>,
@@ -108,26 +67,19 @@ pub struct CommitList {
 }
 
 impl CommitList {
-    /// The commits, oldest first.
     pub fn commits(&self) -> &[ForgeCommit] {
         &self.commits
     }
 
-    /// Whether the provider cut its list off at a bound of its own.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
 
-    /// How many commits the review has, when the provider said.
     pub fn total(&self) -> Option<u64> {
         self.total
     }
 }
 
-/// Reads a provider's commits answer.
-///
-/// The answer must echo `request`'s generation and provider and answer a
-/// request for the commits.
 pub fn translate_commits(value: &Value, request: &Request) -> Result<CommitList, String> {
     let at = "the commits";
     let fields = as_object(value, at)?;
@@ -158,6 +110,9 @@ pub fn translate_commits(value: &Value, request: &Request) -> Result<CommitList,
     let mut commits: Vec<ForgeCommit> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let at = format!("commit {index}");
+        // A row, not an object per commit, because the script runtime returns at most
+        // 4096 values and 1024 object keys in one answer, which seven keys a commit
+        // would spend on 146 commits.
         let Value::Array(cells) = item else {
             return Err(format!(
                 "{at} must be a row of seven values, got {}",
@@ -345,16 +300,12 @@ mod tests {
             let error = translated(&value).expect_err("refused");
             assert!(error.contains(needle), "{needle}: {error}");
         };
-        // A row of another shape.
         refused(
             answer(vec![array(vec![string("x")])], vec![]),
             "row of seven",
         );
         refused(answer(vec![string("not a row")], vec![]), "row of seven");
-        // A commit twice.
         refused(answer(vec![row(0), row(0)], vec![]), "repeats");
-        // An id that is not an identity, a subject that is empty or has a
-        // control character, a message with one.
         let with = |index: usize, value: Value| {
             let Value::Array(mut cells) = row(0) else {
                 unreachable!()
@@ -373,7 +324,6 @@ mod tests {
             with(1, array((0..9).map(|n| string(&id(n))).collect())),
             "parents",
         );
-        // Counts and flags.
         refused(
             answer((0..MAX_COMMITS + 1).map(row).collect(), vec![]),
             "at most",
@@ -386,7 +336,6 @@ mod tests {
             answer(vec![row(0)], vec![("truncated", string("yes"))]),
             "truncated",
         );
-        // An unknown field.
         refused(answer(vec![row(0)], vec![("extra", number(1.))]), "extra");
     }
 

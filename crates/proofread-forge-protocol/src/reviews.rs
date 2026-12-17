@@ -1,21 +1,3 @@
-//! A provider's review set: the reviews of a source, or the one review a link
-//! opens.
-//!
-//! `proofread.forge-reviews/2`: `{schema, request, provider, reviews}`, with at
-//! most 16 reviews `{id, title, context, description?, revisions?,
-//! comparisons}`, each comparison `{id, original, modified, files, later?,
-//! files_note?}` and each file an object `{path, original_path?,
-//! original_mode?, modified_mode?, original, modified}` or a compact row
-//! `[path, original_path, original, modified]`. A side is `null`, approved
-//! content `{media, schema, encoding, bytes}` (canonical base64, see
-//! [`crate::wire`]), a response the host fetched `{response}`, or, in a row,
-//! `[mode, identity]` read later from the comparison's `later` templates.
-//! `proofread.forge-reviews/1` (one number per byte) is no longer read.
-//!
-//! Provider identities are namespaced into the review model's own
-//! (`forge/<provider>/review/<id>`), bounded and never duplicated, so the
-//! review core sees no forge-specific objects.
-
 use proofread_comparison::PinnedRevision;
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Review, ReviewId,
@@ -30,92 +12,50 @@ use crate::fields::{
 };
 use crate::value::{Request, Value, as_array, as_object, as_string, describe, field, only};
 
-/// The schema string a supplied review set must carry.
-///
-/// Version 2 carries approved content as canonical base64 strings with an
-/// explicit `encoding` discriminator beside them, instead of one plain number
-/// per byte. The earlier shape spent the runtime's whole return envelope on the
-/// first few kilobytes; the script runtime marshals a returned value node by
-/// node and counts every array element.
-///
-/// A file may also carry an `original_path` — the path a renamed file had on
-/// its original side. Without it both sides are the same path.
 pub const REVIEWS_SCHEMA: &str = "proofread.forge-reviews/2";
 
-/// The most reviews one result may carry.
 const MAX_REVIEWS: usize = 16;
 
-/// The longest translated review identity.
 const MAX_REVIEW_ID: usize = 160;
 
-/// The longest review title this contract carries.
 const MAX_REVIEW_TITLE: usize = 120;
 
-/// The longest review context this contract carries.
 const MAX_REVIEW_CONTEXT: usize = 200;
 
-/// The most comparisons one review may carry.
 const MAX_COMPARISONS: usize = 8;
 
-/// The longest translated comparison identity.
 const MAX_COMPARISON_ID: usize = 160;
 
-/// The longest translated snapshot identity.
 const MAX_SNAPSHOT_ID: usize = 160;
 
-/// The longest snapshot label a provider may supply.
 const MAX_SNAPSHOT_LABEL: usize = 120;
 
 /// The most files one comparison may carry. GitHub's own comparison lists no
 /// more than this many, so a provider of that forge reaches the same limit.
 pub const MAX_FILES: usize = 300;
 
-/// The longest note a provider may make on the completeness of a file list.
 const MAX_FILES_NOTE: usize = 300;
 
-/// The longest description a review may carry.
 const MAX_DESCRIPTION: usize = 8000;
 
-/// The most revisions one review may name.
 const MAX_REVISIONS: usize = 6;
 
 const MAX_REVISION_ROLE: usize = 24;
 
-/// The largest file side the host retains from a fetched response; a larger
-/// side is described as not loaded with its real size.
 const MAX_SIDE_BYTES: usize = 256 * 1024;
 
-/// The media type and schema of fetched bytes that are not text.
 const BLOB_MEDIA: &str = "application/octet-stream";
 const BLOB_SCHEMA: &str = "forge/blob";
 
-/// The longest media type or schema one side may declare.
 const MAX_CONTENT_IDENTITY: usize = 128;
 
-/// The most approved content bytes one result may carry in total.
-///
-/// The per-side bound keeps one artifact small; this keeps the whole envelope a
-/// known cost even when every side is at its own limit. A result over either
-/// bound is refused rather than truncated.
-///
-/// These are the bounds in force, on the decoded content: the boundary checks
-/// each side and the shared budget before it allocates, and refuses rather than
-/// truncating. Content crosses the runtime as canonical base64 text, so the
+/// Content crosses the runtime as canonical base64 text, so the
 /// encoded form spends the runtime's own cumulative string allowance instead of
 /// one plain-data node per byte; at this aggregate that is about 699 000
 /// characters, inside the runtime's one megabyte. A larger review set would have
 /// to change the wire contract, not these figures.
 pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
-/// Validates one supplied review set against the request it answers and
-/// translates it into the review model, as the source titled `title`.
-///
-/// Every identity is validated, every string and collection is bounded, text
-/// content becomes review text, and any other content keeps its declared media
-/// type, schema, and bytes. A side may refer to one of the `responses` the
-/// host fetched for this request. A value that does not match the contract is
-/// refused with a message naming where it was wrong; nothing is truncated or
-/// guessed.
 pub(crate) fn translate_reviews(
     value: &Value,
     request: &Request,
@@ -254,7 +194,6 @@ pub(crate) fn translate_reviews(
     ))
 }
 
-/// Translates one review's comparison, naming its place in any refusal.
 fn translate_comparison(
     value: &Value,
     at: &str,
@@ -367,8 +306,6 @@ fn translate_file(
         at,
     )?;
     let path = text(field(fields, "path", at)?, "path", at, MAX_PATH)?;
-    // A renamed file names the path it had, so its original side is not
-    // mistaken for the same file at the same path.
     let previous = fields
         .iter()
         .find(|(name, _)| name == "original_path")
@@ -403,9 +340,6 @@ fn translate_file(
     Ok(ChangedFile::new(FileId::new(path), original, modified))
 }
 
-/// Where a comparison's read-later sides are read from: one template for each
-/// side, in which `{path}` stands for the side's path, and the media type to ask
-/// for.
 struct Later {
     original: String,
     modified: String,
@@ -443,7 +377,6 @@ fn translate_later(value: &Value, at: &str) -> Result<Later, String> {
     })
 }
 
-/// `path` with each segment percent-encoded, as a URL path carries it.
 fn encode_path(path: &str) -> String {
     path.split('/')
         .map(|segment| {
@@ -466,15 +399,9 @@ fn encode_path(path: &str) -> String {
         .join("/")
 }
 
-/// One changed file as a compact row: `[path, original_path, original, modified]`.
-///
 /// A row exists so a review of hundreds of files fits the script runtime's
 /// allowance for one answer (4096 values and 1024 object keys, which an object
-/// per file would spend on its keys alone). Each side is `null` (the file has no
-/// such side) or `[mode, identity]`: the side's mode (or `null` when unknown)
-/// and the forge's own identity for its content, which the review needs because
-/// nothing of the content is loaded. The side is read when the file is opened,
-/// from the comparison's `later` template for that side.
+/// per file would spend on its keys alone).
 fn translate_row(cells: &[Value], at: &str, later: Option<&Later>) -> Result<ChangedFile, String> {
     let [path, previous, original, modified] = cells else {
         return Err(format!(
@@ -550,13 +477,10 @@ fn translate_row(cells: &[Value], at: &str, later: Option<&Later>) -> Result<Cha
     Ok(ChangedFile::new(FileId::new(path), original, modified))
 }
 
-/// The most characters a content identity carries.
 const MAX_CONTENT_ID: usize = 128;
 
-/// The most characters a file mode carries (Git writes six octal digits).
 const MAX_MODE: usize = 8;
 
-/// One side's declared mode, which only a side that exists can have.
 fn mode(
     fields: &[(String, Value)],
     name: &str,
@@ -574,7 +498,6 @@ fn mode(
     mode_text(value, name, at).map(Some)
 }
 
-/// A file mode: one to eight octal digits, such as `100644`.
 fn mode_text(value: &Value, name: &str, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.is_empty() || value.len() > MAX_MODE || !value.chars().all(|ch| ch.is_digit(8)) {
@@ -585,7 +508,6 @@ fn mode_text(value: &Value, name: &str, at: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-/// One explicit file side: present content, or an explicit missing side.
 fn side_of(
     path: &str,
     content: Option<Content>,
@@ -608,7 +530,6 @@ fn side_of(
     FileSide::present_with(path, content, facts)
 }
 
-/// One side's content, or `None` when the provider declared it absent.
 fn translate_side(
     value: &Value,
     at: &str,
@@ -654,12 +575,6 @@ fn translate_side(
     Ok(Some(Content::artifact(media, schema, bytes)))
 }
 
-/// A side whose content is a response the host fetched, named by id.
-///
-/// The provider never handles the bytes: it says which response holds this
-/// side, and the host reads them. Text becomes review text; any other bytes
-/// keep an opaque media type. A side larger than the retained limit, or past the
-/// shared budget, is described as not loaded with its real size.
 fn translate_response_side(
     fields: &[(String, Value)],
     at: &str,
@@ -726,7 +641,6 @@ fn translate_revisions(value: &Value, at: &str) -> Result<Vec<ReviewRevision>, S
     Ok(revisions)
 }
 
-/// A review's long description: printable text with its own line breaks.
 fn description_text(value: &Value, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} description"))?;
     if value.chars().count() > MAX_DESCRIPTION
@@ -741,9 +655,6 @@ fn description_text(value: &Value, at: &str) -> Result<String, String> {
     Ok(value.replace("\r\n", "\n").trim_end().to_owned())
 }
 
-/// What one side's response holds, as review content, when the host reads a
-/// side the review named to be read later: text, opaque bytes, or a
-/// description of a side too large to keep.
 pub fn fetched_content(response: &ProviderResponse) -> Content {
     let Some(body) = response.body.as_deref() else {
         return Content::unloaded_unknown_size(Content::TEXT_MEDIA_TYPE, Content::TEXT_SCHEMA);
@@ -767,8 +678,6 @@ mod tests {
     use super::*;
     use crate::value::Operation;
 
-    /// A request as the host asks it: what the answer must echo, and the title
-    /// of the source the reviews are read as.
     struct Asked {
         request: Request<'static>,
         title: &'static str,
@@ -784,7 +693,6 @@ mod tests {
         }
     }
 
-    /// The fixture provider's first request for its source's reviews.
     fn fixture() -> Asked {
         Asked {
             request: Request {
@@ -796,7 +704,6 @@ mod tests {
         }
     }
 
-    /// A request to open a pull request of the GitHub provider.
     fn github() -> Asked {
         Asked {
             request: Request {
@@ -1055,7 +962,6 @@ mod tests {
                 vec![comparison("c1", vec![file("a.txt", absent(), absent())])],
             )],
         );
-        // A file with no present side is not a change.
         let error =
             translate_result(&bad_byte, &request).expect_err("both sides absent is refused");
         assert!(
@@ -1369,7 +1275,6 @@ mod tests {
         }
     }
 
-    /// A comparison that names where a side is read from when its file opens.
     fn with_later(comparison: Value) -> Value {
         let Value::Object(mut fields) = comparison else {
             unreachable!("a comparison is an object")
@@ -1517,7 +1422,6 @@ mod tests {
             assert!(refused.contains(wanted), "{wanted}: {refused}");
             assert!(refused.contains("file 0"), "{refused}");
         }
-        // Without the comparison's own templates there is nowhere to read from.
         let request = fixture();
         let value = result(
             &request,
@@ -1531,7 +1435,6 @@ mod tests {
         );
         let refused = translate_result(&value, &request).expect_err("no templates");
         assert!(refused.contains("later"), "{refused}");
-        // A template that is not a path of the provider's own API is refused.
         for template in [
             "//elsewhere/{path}",
             "/contents/{path}/{path}",

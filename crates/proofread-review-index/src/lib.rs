@@ -1,23 +1,3 @@
-//! The reviews this device holds work for, and how to open each again.
-//!
-//! A draft or a coverage file says what the reviewer did in a review, not what
-//! the review is, so neither can be opened from. Each review that was on screen
-//! keeps one small record beside them (`reviews/<digest>.json`): the pinned
-//! revisions and the checkout it was read in, which are what the workspace file
-//! keeps for the one review a restart reopens, and when and how far the reviewer
-//! got. The switcher and the sidebar list these records, most recently touched
-//! first, and open any of them as a restart would.
-//!
-//! Like every other file here it is written atomically and read tolerantly: a
-//! file that cannot be read is a review that is not listed, never a failed
-//! start, and it never costs a draft or a mark.
-//!
-//! Nothing here resolves where the application keeps its state, nor reads a
-//! draft or a mark as the review store does: composition hands down the three
-//! directories, and the drafts and coverage files are only read for the keys
-//! and revisions they name. What a review is called on screen stays with the
-//! window.
-
 use std::path::PathBuf;
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
@@ -30,39 +10,28 @@ use proofread_workspace_store::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The only document version this build writes and understands.
 const INDEX_VERSION: u32 = 1;
 
-/// The most bytes one record may hold, read or written.
 const MAX_BYTES: usize = 256 * 1024;
 
-/// How far through the files of a review the reviewer is, as the app says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Covered {
     pub reviewed: usize,
     pub files: usize,
-    /// The total in the words the files list uses ("1 of 2 files reviewed").
     pub phrase: String,
 }
 
-/// One review this device holds work for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownReview {
-    /// What the review is: the thing that is opened again, at its pinned
-    /// revisions and where the reviewer was.
     pub review: SavedReview,
-    /// The checkout it was read in. A pull request read without a clone has none.
     pub worktree: Option<PathBuf>,
     /// The host the checkout is on, when it is not this machine: then
     /// `worktree` is a path there, and is never opened here.
     pub host: Option<String>,
     /// When the review last changed, in seconds since the Unix epoch.
     pub touched: i64,
-    /// Whether it has a finding or a mark: what makes it a review in progress.
     pub work: bool,
-    /// How many of its findings were not sent.
     pub unsent: usize,
-    /// Whether anything of it was sent to its forge.
     pub sent: bool,
     pub covered: Option<Covered>,
     /// Why the review cannot be opened again, when what its files carry does
@@ -72,7 +41,6 @@ pub struct KnownReview {
 }
 
 impl KnownReview {
-    /// The key the review's draft and coverage are kept under.
     #[must_use]
     pub fn key_of(review: &SavedReview) -> ReviewKey {
         match review.subject() {
@@ -94,7 +62,6 @@ impl KnownReview {
     }
 }
 
-/// Where this device keeps the records of the reviews it holds work for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewIndex {
     files: ReviewFiles,
@@ -107,11 +74,6 @@ impl ReviewIndex {
     /// layout earlier builds wrote.
     pub const DIRECTORY: &str = "reviews";
 
-    /// The records kept in `files`, and the reviews named by the drafts in
-    /// `drafts` and the coverage files in `coverage`. Composition places them
-    /// side by side beside the workspace file ([`Self::DIRECTORY`] and the
-    /// review store's directories), so a host that supplies no state keeps
-    /// none of them.
     #[must_use]
     pub fn new(files: ReviewFiles, drafts: ReviewFiles, coverage: ReviewFiles) -> Self {
         Self {
@@ -121,8 +83,6 @@ impl ReviewIndex {
         }
     }
 
-    /// Replace the record of its review. An error means this change was not
-    /// remembered; the previous record is intact.
     pub fn save(&self, known: &KnownReview) -> std::io::Result<()> {
         let document = Document {
             version: INDEX_VERSION,
@@ -149,11 +109,6 @@ impl ReviewIndex {
         replace_atomically(&self.files.path(&known.key(), "json"), text.as_bytes())
     }
 
-    /// Every review on this device with work in it, most recently touched
-    /// first: those with a record, and those that only have a draft or a
-    /// coverage file, from before records were kept. Reviews touched at the
-    /// same moment keep the order they were found in; the window breaks those
-    /// ties by what it calls each review.
     #[must_use]
     pub fn all(&self) -> Vec<KnownReview> {
         let mut known: Vec<KnownReview> = self
@@ -173,19 +128,13 @@ impl ReviewIndex {
     }
 }
 
-/// What a draft or a coverage file says about the review it belongs to.
 #[derive(Default)]
 struct Found {
-    /// The newest modification of either file, in seconds since the Unix epoch.
     touched: i64,
-    /// Whether a finding or a mark is in it.
     work: bool,
-    /// The revisions the newest finding was written against: its target's and
-    /// its feature's (a pull request's base and head).
     revisions: Option<(String, String)>,
 }
 
-/// The keys a draft or a coverage file is read for, whatever else it holds.
 #[derive(Deserialize)]
 struct Seen {
     source: String,
@@ -197,8 +146,6 @@ struct Seen {
 }
 
 impl ReviewIndex {
-    /// The reviews the drafts and the coverage files name, whether or not a
-    /// record says how to open them.
     fn found(&self) -> Vec<KnownReview> {
         let mut found: std::collections::BTreeMap<(String, String), Found> =
             std::collections::BTreeMap::new();
@@ -261,9 +208,6 @@ fn revisions_of(finding: &serde_json::Value) -> Option<(String, String)> {
 /// has it is never opened.
 const NOT_KEPT: &str = "unknown";
 
-/// A review as far as its draft or coverage file lets it be known: named by its
-/// identity, with no title and no coverage total, and listed with the reason
-/// when the files do not say how to open it.
 fn derive(source: &str, review: &str, found: Found) -> Option<KnownReview> {
     let (base, head) = found
         .revisions
@@ -393,7 +337,6 @@ fn read(path: &std::path::Path) -> Option<KnownReview> {
     })
 }
 
-/// The on-disk shape: a private wire format; [`KnownReview`] is the model.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -477,8 +420,6 @@ mod tests {
         assert_eq!(index.all(), vec![known("newer", 20), known("older", 10)]);
     }
 
-    /// The branch a commit was chosen on is part of its record, and choosing
-    /// the same commit on another branch is still the one review.
     #[test]
     fn a_record_keeps_the_branch_a_commit_was_chosen_on() {
         let directory = TempDir::new().expect("a directory");
@@ -504,8 +445,6 @@ mod tests {
         assert_eq!(index.all(), vec![on("agent/bar")]);
     }
 
-    /// How a review was started and what its commits are come back with the
-    /// record, and a record written without them lists the review as before.
     #[test]
     fn a_record_keeps_the_kind_and_the_facts_of_its_review() {
         use proofread_comparison::{ReviewFacts, ReviewPreset, ReviewShape};
@@ -653,15 +592,11 @@ mod tests {
             covered: None,
             unopenable: None,
         };
-        // A record from before what was sent was kept has nothing unsent and
-        // nothing sent.
         let mut branch = known("topic", 1_765_000_000);
         branch.unsent = 0;
         let listed = index(&directory).all();
         assert_eq!(listed, vec![pull_request, branch]);
 
-        // Written again, each record is the same bytes under the same name,
-        // with what was sent after `work`.
         let rewritten = TempDir::new().expect("a directory");
         for known in &listed {
             index(&rewritten).save(known).expect("save");
@@ -739,8 +674,6 @@ mod tests {
         assert_eq!(index(&directory).all(), vec![expected]);
     }
 
-    /// A review on another host keeps the host beside its path, and a record
-    /// of a local one has no new field.
     #[test]
     fn a_review_on_another_host_keeps_its_host_and_a_local_record_does_not() {
         let directory = TempDir::new().expect("a directory");
@@ -770,8 +703,6 @@ mod tests {
         }
     }
 
-    /// A draft of a repository on another host never has its path looked for
-    /// on this machine, whatever that path is here.
     #[test]
     fn a_draft_on_another_host_is_never_probed_as_a_local_checkout() {
         let found = Found {

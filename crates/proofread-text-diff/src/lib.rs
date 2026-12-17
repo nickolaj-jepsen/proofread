@@ -1,31 +1,18 @@
-//! Proofread's built-in text comparison tool.
-//!
-//! The review model hands this tool both explicit sides of every changed file.
-//! It computes a unified patch per file, which the workspace renders with GPUI
-//! Kit's `Diff` component in split mode. Nothing here depends on GPUI or Git:
-//! another tool can replace or precede it through
-//! [`proofread_comparison::ComparisonTools`].
-
 use proofread_comparison::{
     ChangedFile, ChangedLines, Comparison, ComparisonTool, FileSide, LineSpan, PreparedComparison,
     PreparedFile,
 };
 
-/// Computes a text patch from the two sides of each changed file.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextComparisonTool;
 
 impl TextComparisonTool {
-    /// Creates the built-in text tool.
     pub fn new() -> Self {
         Self
     }
 }
 
 impl ComparisonTool for TextComparisonTool {
-    /// The built-in tool is the fallback presentation: it accepts every
-    /// comparison and reports a file it cannot show as text instead of hiding
-    /// that file or claiming it has no changes.
     fn supports(&self, _comparison: &Comparison) -> bool {
         true
     }
@@ -39,7 +26,6 @@ impl ComparisonTool for TextComparisonTool {
 /// rather than a minimal diff, keeping the built-in tool's memory bounded.
 const MAX_LCS_CELLS: usize = 4_000_000;
 
-/// Lines of context around each changed group.
 const CONTEXT_LINES: usize = 3;
 
 fn prepare_file(file: &ChangedFile) -> PreparedFile {
@@ -59,13 +45,6 @@ fn prepare_file(file: &ChangedFile) -> PreparedFile {
     }
 }
 
-/// A one-line statement of a change that has no changed text line.
-///
-/// The patch's headers already say it where the Diff component draws them; this
-/// is the same fact in one sentence, so the workspace can name the change beside
-/// the comparison and nothing has to claim the file is unchanged. `None` means
-/// the changed text lines speak for themselves, or the file is presented some
-/// other way.
 fn change_summary(file: &ChangedFile, changes: &[ChangedLines]) -> Option<String> {
     if !changes.is_empty() {
         return None;
@@ -102,7 +81,6 @@ fn change_summary(file: &ChangedFile, changes: &[ChangedLines]) -> Option<String
     }
 }
 
-/// A mode named after the content, when the source declared one.
 fn mode_phrase(mode: Option<&str>) -> String {
     mode.map_or_else(String::new, |mode| format!(" (mode {mode})"))
 }
@@ -112,11 +90,6 @@ fn side_is_text(side: &FileSide) -> bool {
         .is_none_or(|version| version.content().as_text().is_some())
 }
 
-/// An accurate one-line description of a file this tool cannot show as text.
-///
-/// A moved artifact names the path it had as well as the one it has: the row is
-/// keyed by the modified path, so without that the original path would simply
-/// disappear from the description.
 fn unsupported_summary(file: &ChangedFile) -> String {
     let moved = match (file.original().version(), file.modified().version()) {
         (Some(original), Some(modified)) if original.path() != modified.path() => {
@@ -132,8 +105,6 @@ fn unsupported_summary(file: &ChangedFile) -> String {
     )
 }
 
-/// A content type and size, with the storage schema only where it says
-/// something a reader can use: Git's own blob schema is bookkeeping.
 fn kind_and_size(media_type: &str, schema: &str, size: Option<u64>) -> String {
     let size = size.map_or_else(
         || "size not reported".to_owned(),
@@ -176,14 +147,6 @@ fn side_text(side: &FileSide) -> &str {
         .unwrap_or("")
 }
 
-/// A unified patch for one file, with `/dev/null` for a missing side, and the
-/// changed groups its hunks cover.
-///
-/// The patch is ordinary Git form, including the extended headers that describe
-/// a change without a textual hunk: a created or deleted file's mode, a mode
-/// change, and a pure rename with the same content on both sides. The Diff
-/// component already presents those headers accurately, so a file that only
-/// changed its mode or its path does not look unchanged.
 fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
     let original_path = file.original().version().map(|version| version.path());
     let modified_path = file.modified().version().map(|version| version.path());
@@ -228,20 +191,11 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
     (patch, changes)
 }
 
-/// The sentinel a patch uses for the side a file does not have.
 const MISSING_SIDE: &str = "/dev/null";
 
-/// Serialises one display path for a unified patch.
-///
 /// The patch is read by the Diff component's public parser, which treats a
 /// path that starts with a quote as a C-escaped quoted token and decodes it,
-/// and which cannot parse a header whose path merely ends with a quote. So a
-/// display path that contains a quote — or a backslash, whitespace or a control
-/// character, all of which are ambiguous in a patch line — is written quoted
-/// with those characters escaped. The parser then decodes the token back to
-/// exactly this display string: a backslash is doubled so one decode returns
-/// one backslash, never an octal byte, and a quote is escaped so it cannot end
-/// the token early. Ordinary paths stay unquoted, as in Git's own output.
+/// and which cannot parse a header whose path merely ends with a quote.
 fn patch_path(path: &str) -> String {
     let ambiguous = path.is_empty()
         || path.chars().any(|character| {
@@ -275,12 +229,6 @@ fn patch_path(path: &str) -> String {
     quoted
 }
 
-/// The extended headers that describe what changed besides the text.
-///
-/// Each line states a fact the sides' source declared: the mode a file was
-/// created or deleted with, the two modes of a metadata-only change, and — for
-/// a file that moved — both paths and, when the content identity is the same on
-/// both sides, the exact-rename marker Git uses.
 fn metadata_headers(
     original: &FileSide,
     modified: &FileSide,
@@ -328,7 +276,6 @@ fn metadata_headers(
     headers
 }
 
-/// One source line and whether the file terminates it with a newline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line<'a> {
     text: &'a str,
@@ -356,7 +303,6 @@ fn split_lines(text: &str) -> Vec<Line<'_>> {
     lines
 }
 
-/// One step of the line comparison, in output order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step<'a> {
     Equal(Line<'a>),
@@ -370,10 +316,6 @@ impl Step<'_> {
     }
 }
 
-/// Longest-common-subsequence line comparison of both sides.
-///
-/// Above [`MAX_LCS_CELLS`] the sides are compared as a whole replacement, so
-/// the tool never allocates an unbounded table.
 fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>> {
     if original.len().saturating_mul(modified.len()) > MAX_LCS_CELLS {
         let mut steps = Vec::with_capacity(original.len() + modified.len());
@@ -415,19 +357,12 @@ fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>
     steps
 }
 
-/// One emitted hunk: its `@@` header, its body lines, and the changed groups
-/// inside it.
-///
-/// A group is one contiguous run of removed and added lines, which is what a
-/// reviewer calls a change; a hunk may hold several, apart by a few unchanged
-/// lines.
 struct Hunk {
     header: String,
     lines: Vec<String>,
     changed: Vec<ChangedLines>,
 }
 
-/// Groups changes into hunks with surrounding context, as a unified diff does.
 fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
     let changes: Vec<usize> = steps
         .iter()
@@ -529,8 +464,6 @@ fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
         .collect()
 }
 
-/// Writes one patch body line and, when the source line lacks a final newline,
-/// the marker Git uses to say so.
 fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
     lines.push(format!("{sign}{}", line.text));
     if !line.terminated {
@@ -545,7 +478,6 @@ mod tests {
         ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
     };
 
-    /// One modified text file whose both sides have the given path.
     fn comparison_with(original: Option<&str>, modified: Option<&str>) -> PreparedComparison {
         let side = |text: Option<&str>| match text {
             Some(path) => FileSide::present(path, Content::text("old\n")),
@@ -568,7 +500,6 @@ mod tests {
         ))
     }
 
-    /// One comparison whose single file has the given two sides.
     fn comparison(original: Option<&str>, modified: Option<&str>) -> Comparison {
         let side = |text: Option<&str>| match text {
             Some(text) => FileSide::present("notes.txt", Content::text(text)),
@@ -586,7 +517,6 @@ mod tests {
         )
     }
 
-    /// One side with the facts a Git-like source declares about it.
     fn facted(path: &str, text: &str, identity: &str, mode: &str) -> FileSide {
         FileSide::present_with(
             path,
@@ -772,9 +702,6 @@ mod tests {
 
     #[test]
     fn a_rename_patch_keeps_both_escaped_paths_distinct() {
-        // The display paths a Git source supplies for invalid bytes are already
-        // escaped; the tool must embed them as they are, not normalise them
-        // back into one lossy string.
         let comparison = Comparison::new(
             ComparisonId::new("test/raw-rename"),
             Snapshot::new(SnapshotId::new("test/original"), "Original"),
@@ -797,9 +724,6 @@ mod tests {
         );
         let prepared = TextComparisonTool.prepare(&comparison);
         let patch = prepared.files()[0].patch();
-        // The display paths contain backslashes, so each token is quoted and
-        // its backslashes doubled: the parser decodes it once, back to the
-        // display path, never into an octal byte.
         assert!(
             patch.contains("rename from \"records/x\\\\376.record\""),
             "the path it had is kept: {patch}"
@@ -812,16 +736,12 @@ mod tests {
 
     #[test]
     fn a_path_that_would_confuse_the_patch_parser_is_quoted() {
-        // A really named `note"` cannot be written unquoted: the header would
-        // end with a quote and the parser would look for a quoted second path.
         let quoted = comparison_with(Some("note\""), Some("note\""));
         assert_eq!(
             quoted.files()[0].patch(),
             "diff --git \"a/note\\\"\" \"b/note\\\"\"\n--- \"a/note\\\"\"\n+++ \"b/note\\\"\"\n@@ -1,1 +1,1 @@\n-old\n+new\n"
         );
 
-        // A space, a backslash and a control character are each ambiguous in a
-        // patch line; quoting escapes them so one decode restores the text.
         let space = comparison_with(Some("notes with space.txt"), Some("notes with space.txt"));
         let patch = space.files()[0].patch();
         assert!(
@@ -838,8 +758,6 @@ mod tests {
             "a backslash is doubled, not read as an escape: {patch}"
         );
 
-        // A tab cannot appear raw in a patch line; it is written as an escape
-        // the parser understands.
         let control = comparison_with(Some("a\tb.txt"), Some("a\tb.txt"));
         assert!(
             control.files()[0]
@@ -1001,7 +919,6 @@ mod tests {
             prepared.files()[0].change_summary(),
             Some("mode 100644 → 100755 · same content on both sides")
         );
-        // A file with changed text does not need a summary: its hunks speak.
         let edited =
             TextComparisonTool.prepare(&self::tests::comparison(Some("old\n"), Some("new\n")));
         assert_eq!(edited.files()[0].change_summary(), None);

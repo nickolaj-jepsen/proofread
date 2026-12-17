@@ -1,13 +1,7 @@
-//! Atomic file replacement and bounded reading, shared by every owner that
-//! keeps a document on disk.
-//!
-//! A torn write can lose the latest change but never the file already there.
-
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Write `bytes` over `path` without ever leaving it half written.
 pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
@@ -44,14 +38,8 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The most bytes a coverage document or the preferences document may hold:
-/// the bound both pass to [`read_bounded`]. The coverage store also refuses to
-/// write past it; the preferences document is only read.
 pub const DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// The text of `path`, or nothing when it cannot be opened, is not UTF-8, or
-/// holds more than `limit` bytes.
-///
 /// The read is bounded before allocating: a file that grew past the cap is
 /// refused even if it looked small a moment ago.
 pub fn read_bounded(path: &Path, limit: usize) -> Option<String> {

@@ -1,51 +1,26 @@
-//! Shared discussion on a review: threads other people started, and the
-//! conversation around them.
-//!
-//! A thread is a snapshot of what a forge showed at one moment. It is shared
-//! feedback, kept apart from the reviewer's private draft: nothing here is a
-//! finding, a finding is never a thread, and reading or answering a thread says
-//! nothing about what has been read.
-//!
-//! A thread is identified by its provider and the id of the comment that began
-//! it, so the same thread has the same identity every time it is fetched. Where
-//! it sits is stated as the forge gave it: a line (with the revision it was made
-//! on), a file, or the review as a whole. Whether that place is on the
-//! comparison being shown is decided against the comparison, never guessed: a
-//! thread whose line is not there is *outdated* and keeps its original path,
-//! line and revision.
-//!
-//! Text is kept exactly as written. Nothing here interprets markup.
-
 use std::sync::Arc;
 
 use proofread_comparison::{Comparison, Side};
 use proofread_review_id::ReviewId;
 
-/// The most threads one fetched discussion may hold.
 pub const MAX_THREADS: usize = 600;
 
-/// The most comments one thread may hold.
 pub const MAX_THREAD_COMMENTS: usize = 200;
 
-/// The most items of conversation and review summaries a discussion may hold.
 pub const MAX_CONVERSATION: usize = 600;
 
-/// A thread's stable identity: its provider and the comment that began it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ThreadId(Arc<str>);
 
 impl ThreadId {
-    /// The identity of the thread `root_comment` began at `provider`.
     pub fn new(provider: &str, root_comment: &str) -> Self {
         Self(format!("{provider}/{root_comment}").into())
     }
 
-    /// The identity from its saved text.
     pub fn from_text(text: &str) -> Self {
         Self(text.into())
     }
 
-    /// The identity as text, stable across fetches and restarts.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -57,7 +32,6 @@ impl std::fmt::Debug for ThreadId {
     }
 }
 
-/// One comment: who wrote it, when, and what they wrote, as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadComment {
     id: String,
@@ -68,7 +42,6 @@ pub struct ThreadComment {
 }
 
 impl ThreadComment {
-    /// A comment as the forge gave it.
     pub fn new(
         id: impl Into<String>,
         author: impl Into<String>,
@@ -85,12 +58,10 @@ impl ThreadComment {
         }
     }
 
-    /// The forge's own id for the comment.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The author's login.
     pub fn author(&self) -> &str {
         &self.author
     }
@@ -100,18 +71,15 @@ impl ThreadComment {
         &self.created_at
     }
 
-    /// Its text, exactly as written.
     pub fn body(&self) -> &str {
         &self.body
     }
 
-    /// The address of the comment on the forge, when it gave one.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
 }
 
-/// A line a thread sits on, and the revision that line is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineAnchor {
     side: Side,
@@ -120,7 +88,6 @@ pub struct LineAnchor {
 }
 
 impl LineAnchor {
-    /// A line of one side of a revision.
     pub fn new(side: Side, line: usize, revision: impl Into<String>) -> Self {
         Self {
             side,
@@ -129,7 +96,6 @@ impl LineAnchor {
         }
     }
 
-    /// Which side's numbering the line counts in.
     pub fn side(&self) -> Side {
         self.side
     }
@@ -139,42 +105,36 @@ impl LineAnchor {
         self.line
     }
 
-    /// The revision the line is in.
     pub fn revision(&self) -> &str {
         &self.revision
     }
 }
 
-/// Where a thread was started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadLocation {
-    /// On a line of a file. `current` is where the forge now places it, when it
-    /// still can; `original` is where it was made.
     Line {
         path: String,
         current: Option<LineAnchor>,
         original: LineAnchor,
     },
-    /// On a file as a whole.
-    File { path: String },
+    File {
+        path: String,
+    },
 }
 
-/// Where a thread stands against the comparison being read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Placement {
-    /// On this line of this file of the comparison.
     Line {
         path: String,
         side: Side,
         line: usize,
     },
-    /// On this file, which the comparison changes.
-    File { path: String },
-    /// Not on the comparison: its file or line is not in what is shown.
+    File {
+        path: String,
+    },
     Outdated,
 }
 
-/// One thread other people started: a root comment and the replies after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedThread {
     id: ThreadId,
@@ -183,7 +143,6 @@ pub struct SharedThread {
 }
 
 impl SharedThread {
-    /// A thread of at least one comment.
     pub fn new(
         id: ThreadId,
         location: ThreadLocation,
@@ -196,34 +155,28 @@ impl SharedThread {
         })
     }
 
-    /// Its stable identity.
     pub fn id(&self) -> &ThreadId {
         &self.id
     }
 
-    /// Where it was started.
     pub fn location(&self) -> &ThreadLocation {
         &self.location
     }
 
-    /// The comment that began it.
     pub fn root(&self) -> &ThreadComment {
         &self.comments[0]
     }
 
-    /// Every comment, oldest first.
     pub fn comments(&self) -> &[ThreadComment] {
         &self.comments
     }
 
-    /// The file it is about.
     pub fn path(&self) -> &str {
         match &self.location {
             ThreadLocation::Line { path, .. } | ThreadLocation::File { path } => path,
         }
     }
 
-    /// Adds a comment that was just published to this thread.
     pub fn push(&mut self, comment: ThreadComment) {
         if self.comments.len() < MAX_THREAD_COMMENTS
             && self.comments.iter().all(|kept| kept.id != comment.id)
@@ -232,11 +185,6 @@ impl SharedThread {
         }
     }
 
-    /// Where this thread stands on `comparison`, read at `head_revision`.
-    ///
-    /// A line thread is on the comparison when the forge anchors it to the
-    /// head being read (or, failing that, when it was made on that head) and
-    /// the file is one the comparison changes. Anything else is outdated.
     pub fn placement(&self, comparison: &Comparison, head_revision: &str) -> Placement {
         let changed = |path: &str| comparison.files().iter().any(|file| file.path() == path);
         match &self.location {
@@ -261,16 +209,12 @@ impl SharedThread {
     }
 }
 
-/// What one piece of the pull-request conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversationKind {
-    /// A comment on the review as a whole.
     Comment,
-    /// A submitted review's summary, with the state it was submitted in.
     Summary { state: String },
 }
 
-/// One item of conversation on the review as a whole, read-only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationItem {
     kind: ConversationKind,
@@ -278,41 +222,32 @@ pub struct ConversationItem {
 }
 
 impl ConversationItem {
-    /// An item of conversation.
     pub fn new(kind: ConversationKind, comment: ThreadComment) -> Self {
         Self { kind, comment }
     }
 
-    /// What it is.
     pub fn kind(&self) -> &ConversationKind {
         &self.kind
     }
 
-    /// Who wrote it, when, and what.
     pub fn comment(&self) -> &ThreadComment {
         &self.comment
     }
 }
 
-/// Which parts of the discussion were cut off by the fetch's bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Truncation {
-    /// Review-comment threads were cut off.
     pub threads: bool,
-    /// Conversation comments were cut off.
     pub conversation: bool,
-    /// Review summaries were cut off.
     pub summaries: bool,
 }
 
 impl Truncation {
-    /// Whether anything was cut off.
     pub fn any(self) -> bool {
         self.threads || self.conversation || self.summaries
     }
 }
 
-/// A review's shared discussion, as fetched at one moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadSet {
     provider: String,
@@ -323,7 +258,6 @@ pub struct ThreadSet {
 }
 
 impl ThreadSet {
-    /// A fetched discussion of `review`.
     pub fn new(
         provider: impl Into<String>,
         review: ReviewId,
@@ -340,42 +274,34 @@ impl ThreadSet {
         }
     }
 
-    /// The provider that supplied it.
     pub fn provider(&self) -> &str {
         &self.provider
     }
 
-    /// The review it belongs to.
     pub fn review(&self) -> &ReviewId {
         &self.review
     }
 
-    /// Every thread, in the order the forge listed their first comments.
     pub fn threads(&self) -> &[SharedThread] {
         &self.threads
     }
 
-    /// One thread by identity.
     pub fn thread(&self, id: &ThreadId) -> Option<&SharedThread> {
         self.threads.iter().find(|thread| thread.id() == id)
     }
 
-    /// Mutable access to one thread, to add a reply the forge accepted.
     pub fn thread_mut(&mut self, id: &ThreadId) -> Option<&mut SharedThread> {
         self.threads.iter_mut().find(|thread| thread.id() == id)
     }
 
-    /// The comments on the review as a whole and review summaries.
     pub fn conversation(&self) -> &[ConversationItem] {
         &self.conversation
     }
 
-    /// What the fetch's bound cut off.
     pub fn truncated(&self) -> Truncation {
         self.truncated
     }
 
-    /// Whether there is nothing at all to show.
     pub fn is_empty(&self) -> bool {
         self.threads.is_empty() && self.conversation.is_empty()
     }
@@ -474,8 +400,6 @@ mod tests {
 
     #[test]
     fn a_thread_made_on_the_head_being_read_stays_on_its_original_line() {
-        // The pull request moved on and the forge anchors the thread to the new
-        // head, but the reviewer is reading the head it was made on.
         let thread = line_thread(
             Some(LineAnchor::new(Side::Modified, 9, "newer")),
             LineAnchor::new(Side::Modified, 2, HEAD),

@@ -1,22 +1,9 @@
-//! The one scenario the `proofread-github-standin` binary serves: pull request
-//! [`NUMBER`] of [`OWNER`]/[`REPO`] with one thread on its diff, and two more
-//! pull requests of the same repository waiting for the account's review.
-//!
-//! The repository is private: a read answers only with [`TOKEN`], a made-up
-//! token that unlocks this stand-in and nothing else.
-
 use crate::{Discussion, GitHub, Hidden, PrFile, PullRequest, ReviewComment, Waiting};
 
-/// The owner of the scenario's repository.
 pub const OWNER: &str = "octo";
-/// The scenario's repository.
 pub const REPO: &str = "proofread";
-/// The pull request with a thread.
 pub const NUMBER: u64 = 12;
-/// The pull requests waiting for the account's review.
 pub const WAITING: [u64; 2] = [13, 14];
-/// The bearer token that unlocks the repository. It is made up: it is no
-/// GitHub credential and unlocks nothing but this stand-in.
 pub const TOKEN: &str = "fake-token-for-the-proofread-github-standin";
 
 const BASE_SHA: &str = "1111111111111111111111111111111111111111";
@@ -38,7 +25,6 @@ pub fn read(path: &str, previous: Option<&str>) -> String {
 }
 ";
 
-/// Pull request [`NUMBER`], and the two [`WAITING`], all open on `main`.
 pub fn pull_requests() -> Vec<PullRequest> {
     let pull = |number: u64, title, head_ref, base_sha, head_sha, files| PullRequest {
         owner: OWNER,
@@ -110,8 +96,6 @@ pub fn pull_requests() -> Vec<PullRequest> {
     ]
 }
 
-/// The thread on pull request [`NUMBER`]: a question on the reader's new
-/// line, and the author's answer.
 pub fn discussion() -> Discussion {
     let comment = |id, in_reply_to, author, body, created_at| ReviewComment {
         id,
@@ -149,8 +133,6 @@ pub fn discussion() -> Discussion {
     }
 }
 
-/// The pull requests waiting for the account's review, as the search lists
-/// them.
 pub fn waiting() -> Vec<Waiting> {
     vec![
         Waiting {
@@ -166,8 +148,6 @@ pub fn waiting() -> Vec<Waiting> {
     ]
 }
 
-/// Serve the scenario on `127.0.0.1:port` (`0`: any free port), private
-/// behind [`TOKEN`].
 pub fn serve(port: u16) -> std::io::Result<GitHub> {
     Ok(
         GitHub::try_serving_at(&format!("127.0.0.1:{port}"), pull_requests())?
@@ -185,7 +165,6 @@ mod tests {
 
     use super::*;
 
-    /// Send one GET and return the answer's status line and body.
     fn get(url: &str, path: &str, token: Option<&str>) -> (String, String) {
         let address = url.strip_prefix("http://").expect("an http URL");
         let mut stream = TcpStream::connect(address).expect("connect to the stand-in");

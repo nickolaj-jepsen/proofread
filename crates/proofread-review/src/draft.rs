@@ -1,24 +1,3 @@
-//! A reviewer's private review draft and the findings written in it.
-//!
-//! A review is the shared subject; each reviewer has one private draft of it.
-//! The draft belongs to this device and to this reviewer: writing, editing or
-//! removing a finding is a local change to local state. It is never a
-//! submission and says nothing about what has been read, so it does not touch
-//! coverage, verdicts or any forge.
-//!
-//! A finding is whatever the reviewer wanted to keep: a question, a note, an
-//! observation, a defect. It is about a line, a file, or the whole comparison.
-//! An anchored finding records what it was written against - the comparison's
-//! pinned revisions, the file's identity and path, the side and line number,
-//! and the original text with a little around it - so a later update can find
-//! the place again or say honestly that it could not, while still showing the
-//! original context. A row number or a line number alone is never the anchor.
-//!
-//! The draft is plain data with no Git, forge, or view types. Its durability
-//! is the application core's concern; nothing here reads or writes a file.
-//! A finding's own words are the only part an edit changes, so copies of it
-//! shared elsewhere stay snapshots kept apart from the editable original.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::carry::Carried;
@@ -30,56 +9,34 @@ use crate::submission::Verdict;
 use crate::{ChangedFile, Comparison, Content, FileSide};
 use proofread_comparison::Side;
 
-/// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;
 
-/// The most findings one draft may hold.
 pub const MAX_FINDINGS: usize = 200;
 
-/// The most places one draft keeps words that are not a finding yet for.
 pub const MAX_UNSAVED_PLACES: usize = 50;
 
-/// How many lines of context are kept on each side of an anchored line.
 pub(crate) const CONTEXT_LINES: usize = 2;
 
-/// The most characters kept of an anchored line or one of its context lines.
 pub(crate) const MAX_LINE_CHARS: usize = 240;
 
-/// Why a draft refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DraftError {
-    /// The finding has no words.
     Empty,
-    /// The finding is longer than [`MAX_FINDING_CHARS`].
     TooLong,
-    /// The draft already holds [`MAX_FINDINGS`] findings.
     Full,
-    /// The draft has no such finding.
     Missing,
-    /// The finding has no place in the review now, so it cannot be chosen for
-    /// this destination until the reviewer places it again or removes it.
     Unplaced,
 }
 
-/// Where selected findings can go. Each destination has its own selection, and
-/// the draft keeps what the reviewer left out of each: leaving a finding out of
-/// one does not leave it out of another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Destination {
-    /// The review on the forge (a GitHub pull request).
     Forge,
-    /// An agent handoff: a self-contained task a reviewer copies or saves.
-    ///
-    /// Selecting a finding for it publishes nothing, so a line finding that no
-    /// longer has a place in the review can still be in it: the handoff quotes
-    /// what it was written on rather than anchoring a comment.
     Handoff,
 }
 
 impl Destination {
-    /// A stable token naming the destination in saved data.
     pub fn token(self) -> &'static str {
         match self {
             Self::Forge => "forge",
@@ -87,7 +44,6 @@ impl Destination {
         }
     }
 
-    /// The destination a token names.
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             "forge" => Some(Self::Forge),
@@ -97,30 +53,20 @@ impl Destination {
     }
 }
 
-/// Why a finding already shared with the forge is out of the forge's selection
-/// until the reviewer asks for it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// The finding was sent to the forge.
     Sent,
-    /// An attempt that carried the finding is not confirmed: it may have reached
-    /// the forge.
     NotConfirmed,
 }
 
-/// The findings the forge already has, or may have, and why. The draft cannot
-/// know this itself: it is the record of what was published that does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Delivered(BTreeMap<FindingId, Delivery>);
 
 impl Delivered {
-    /// Nothing is held: what a handoff, which records no delivery, always has.
     pub fn none() -> Self {
         Self::default()
     }
 
-    /// Records that `id` is held for `hold`. A finding that was sent stays
-    /// [`Delivery::Sent`] when an unconfirmed attempt also carried it.
     pub fn hold(&mut self, id: FindingId, hold: Delivery) {
         let entry = self.0.entry(id).or_insert(hold);
         if hold == Delivery::Sent {
@@ -128,51 +74,35 @@ impl Delivered {
         }
     }
 
-    /// Why `id` is held, when it is.
     pub fn of(&self, id: &FindingId) -> Option<Delivery> {
         self.0.get(id).copied()
     }
 }
 
-/// Where a finding stands in one destination's selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Inclusion {
-    /// In the selection.
     In,
-    /// Out because the reviewer left it out.
     LeftOut,
-    /// Out because the forge already has it, or may: it goes only if the
-    /// reviewer puts it in on purpose.
     Delivered(Delivery),
-    /// Cannot be in the selection: it is a line finding with no line in the
-    /// review now, which a forge review has nowhere to publish.
     Unplaced,
 }
 
-/// The most characters a destination's summary may hold.
 pub const MAX_SUMMARY_CHARS: usize = 20_000;
 
-/// Where words that are not a finding yet were being written.
-///
-/// A composer keeps what was typed in it with the draft, by the place it was
-/// open at, so the words are offered again the next time a composer opens there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ComposerPlace {
-    /// A line of the file shown at `path`, on one side.
     Line {
         path: String,
         side: Side,
         line: usize,
     },
-    /// A file, by the path it is shown at.
-    File { path: String },
-    /// The whole change.
+    File {
+        path: String,
+    },
     Change,
-    /// New words for a finding that is already kept.
     Finding(FindingId),
 }
 
-/// The comparison a finding was written against, exactly as it was pinned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonContext {
     comparison: ComparisonId,
@@ -183,8 +113,6 @@ pub struct ComparisonContext {
 }
 
 impl ComparisonContext {
-    /// Captures the comparison and the base and head revision ids the review
-    /// was pinned to when the finding was written.
     pub fn new(
         comparison: &Comparison,
         base_revision: impl Into<String>,
@@ -199,7 +127,6 @@ impl ComparisonContext {
         )
     }
 
-    /// Rebuilds a context from its saved parts.
     pub fn restore(
         comparison: ComparisonId,
         original: SnapshotId,
@@ -216,33 +143,27 @@ impl ComparisonContext {
         }
     }
 
-    /// The comparison that was on screen.
     pub fn comparison(&self) -> &ComparisonId {
         &self.comparison
     }
 
-    /// The snapshot that comparison read from.
     pub fn original(&self) -> &SnapshotId {
         &self.original
     }
 
-    /// The snapshot that comparison read to.
     pub fn modified(&self) -> &SnapshotId {
         &self.modified
     }
 
-    /// The full id of the target revision the review was pinned to.
     pub fn base_revision(&self) -> &str {
         &self.base_revision
     }
 
-    /// The full id of the feature revision the review was pinned to.
     pub fn head_revision(&self) -> &str {
         &self.head_revision
     }
 }
 
-/// A changed file as a finding names it: by identity, with the paths it had.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContext {
     file: FileId,
@@ -251,7 +172,6 @@ pub struct FileContext {
 }
 
 impl FileContext {
-    /// Names a file by its identity and the paths it has now and had before.
     pub fn new(file: FileId, path: impl Into<String>, old_path: Option<String>) -> Self {
         Self {
             file,
@@ -270,24 +190,19 @@ impl FileContext {
         Self::new(file.id().clone(), file.path(), old_path)
     }
 
-    /// The file's identity within its comparison.
     pub fn file(&self) -> &FileId {
         &self.file
     }
 
-    /// The path the file has now (the original path of a deleted file).
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The path a renamed file had before.
     pub fn old_path(&self) -> Option<&str> {
         self.old_path.as_deref()
     }
 }
 
-/// A line of a file as it was when a finding was written: where, and what it
-/// said, with the lines around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineContext {
     side: Side,
@@ -298,7 +213,6 @@ pub struct LineContext {
 }
 
 impl LineContext {
-    /// Rebuilds a line's context from its saved parts.
     pub fn new(
         side: Side,
         line: usize,
@@ -315,7 +229,6 @@ impl LineContext {
         }
     }
 
-    /// Which side's numbering [`Self::line`] counts in.
     pub fn side(&self) -> Side {
         self.side
     }
@@ -325,46 +238,34 @@ impl LineContext {
         self.line
     }
 
-    /// The line's own text at the time of writing.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// The lines just before it, in file order.
     pub fn before(&self) -> &[String] {
         &self.before
     }
 
-    /// The lines just after it, in file order.
     pub fn after(&self) -> &[String] {
         &self.after
     }
 }
 
-/// What a finding is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FindingTarget {
-    /// The whole comparison.
     Comparison,
-    /// One changed file, including one with no text diff.
     File(FileContext),
-    /// One line of one changed file.
     Line(FileContext, LineContext),
 }
 
 impl FindingTarget {
-    /// A target on the whole of `file`, when the comparison has it.
     pub fn file(comparison: &Comparison, file: &FileId) -> Option<Self> {
         comparison
             .file(file)
             .map(|changed| Self::File(FileContext::of(changed)))
     }
 
-    /// A target on one line of `file`, when that line exists as text.
-    ///
-    /// The line's text and the lines around it are read from the comparison's
-    /// own content, so what is recorded is what the reviewer was looking at.
     pub fn line(comparison: &Comparison, file: &FileId, side: Side, line: usize) -> Option<Self> {
         let changed = comparison.file(file)?;
         let content = match side {
@@ -388,7 +289,6 @@ impl FindingTarget {
         ))
     }
 
-    /// The file this target is about, when it is about one.
     pub fn file_context(&self) -> Option<&FileContext> {
         match self {
             Self::Comparison => None,
@@ -397,7 +297,6 @@ impl FindingTarget {
     }
 }
 
-/// The lines of one side's text, when the side has text.
 pub(crate) fn text_lines(side: &FileSide) -> Option<Vec<&str>> {
     match side.version()?.content() {
         Content::Text(text) => Some(text.lines().collect()),
@@ -405,35 +304,21 @@ pub(crate) fn text_lines(side: &FileSide) -> Option<Vec<&str>> {
     }
 }
 
-/// One private finding: the reviewer's words and what they were written about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
     id: FindingId,
     text: String,
     written_against: ComparisonContext,
     target: FindingTarget,
-    /// Where the finding stands after a review update, when it has been
-    /// carried to a later comparison. `written_against` and `target` are the
-    /// original context and never change.
     pub(crate) carried: Option<Carried>,
-    /// Who contributed the finding when it was not the reviewer: a plugin's
-    /// background run. Absent on the reviewer's own findings.
     origin: Option<FindingOrigin>,
-    /// Whether the reviewer changed the words of a contributed finding since it
-    /// arrived. The origin is kept either way, so the two can be told apart.
     edited_by_reviewer: bool,
 }
 
-/// The most characters a contributing plugin's key for one finding may hold.
 pub const MAX_KEY_CHARS: usize = 128;
 
-/// How many keys a draft remembers having been contributed, so that a finding
-/// the reviewer removed is not brought back by a rerun.
 const MAX_CONTRIBUTED: usize = 2_000;
 
-/// Who contributed a finding, and in which run: a plugin's name as it was at
-/// the time, the run within the review, the plugin's own stable key for the
-/// observation, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindingOrigin {
     plugin: String,
@@ -444,7 +329,6 @@ pub struct FindingOrigin {
 }
 
 impl FindingOrigin {
-    /// Names a contribution by its plugin, run, key and time.
     pub fn new(
         plugin: impl Into<String>,
         title: impl Into<String>,
@@ -461,22 +345,18 @@ impl FindingOrigin {
         }
     }
 
-    /// The contributing plugin's stable identity.
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
 
-    /// The plugin's name when it contributed.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The run, within the review, that contributed it.
     pub fn run(&self) -> u64 {
         self.run
     }
 
-    /// The plugin's own stable key for the observation.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -488,8 +368,6 @@ impl FindingOrigin {
 }
 
 impl Finding {
-    /// Rebuilds a finding from its saved parts, with the same bounds a new
-    /// one has.
     pub fn restore(
         id: FindingId,
         text: impl Into<String>,
@@ -507,53 +385,42 @@ impl Finding {
         })
     }
 
-    /// Restores who contributed the finding, and whether the reviewer has
-    /// changed its words since.
     pub fn with_origin(mut self, origin: FindingOrigin, edited_by_reviewer: bool) -> Self {
         self.origin = Some(origin);
         self.edited_by_reviewer = edited_by_reviewer;
         self
     }
 
-    /// Restores where a review update left the finding.
     pub fn with_carried(mut self, carried: Carried) -> Self {
         self.carried = Some(carried);
         self
     }
 
-    /// Who contributed the finding, when a plugin did.
     pub fn origin(&self) -> Option<&FindingOrigin> {
         self.origin.as_ref()
     }
 
-    /// Whether the finding came from a plugin and the reviewer has changed its
-    /// words since.
     pub fn edited_by_reviewer(&self) -> bool {
         self.edited_by_reviewer
     }
 
-    /// The finding's stable identity inside its draft.
     pub fn id(&self) -> &FindingId {
         &self.id
     }
 
-    /// The reviewer's words.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// The comparison the finding was written against.
     pub fn written_against(&self) -> &ComparisonContext {
         &self.written_against
     }
 
-    /// What the finding is about.
     pub fn target(&self) -> &FindingTarget {
         &self.target
     }
 }
 
-/// The words of a finding, trimmed and within bounds.
 fn checked_text(text: String) -> Result<String, DraftError> {
     let text = text.trim();
     if text.is_empty() {
@@ -565,7 +432,6 @@ fn checked_text(text: String) -> Result<String, DraftError> {
     Ok(text.to_owned())
 }
 
-/// One reviewer's private collection of findings about one review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewDraft {
     id: DraftId,
@@ -573,38 +439,20 @@ pub struct ReviewDraft {
     review: ReviewId,
     pub(crate) findings: Vec<Finding>,
     next: u64,
-    /// The findings the reviewer left out of each destination's selection. A
-    /// finding is in a selection unless it is here, held, or unplaced.
     pub(crate) left_out: BTreeMap<Destination, BTreeSet<FindingId>>,
-    /// The held findings the reviewer put into the forge's selection on
-    /// purpose. Not saved: a restart asks again before a second copy is sent.
     send_again: BTreeSet<FindingId>,
-    /// When each finding was last handed off (seconds since the epoch). A
-    /// handed-off finding is out of the handoff's selection by default.
+    /// When each finding was last handed off (seconds since the epoch).
     handed_off: BTreeMap<FindingId, u64>,
-    /// The handed-off findings the reviewer ticked again on purpose. Not saved.
     hand_again: BTreeSet<FindingId>,
-    /// The summary the reviewer is writing for each destination.
     summaries: BTreeMap<Destination, String>,
-    /// The verdict the reviewer chose for the forge's review, if any.
     verdict: Option<Verdict>,
-    /// The next run's number within this review.
     next_run: u64,
-    /// What each background run of a plugin did, oldest first.
     runs: Vec<RunRecord>,
-    /// The `(plugin, key)` of every finding a plugin ever contributed here, kept
-    /// after the finding is removed.
     contributed: Vec<(String, String)>,
-    /// Words typed in a composer and not saved as a finding, by the place they
-    /// were written at. Only discarding, or saving them, removes them.
     unsaved: Vec<(ComposerPlace, String)>,
 }
 
 impl ReviewDraft {
-    /// An empty draft of the review `review` supplied by `source`.
-    ///
-    /// The draft's identity follows the review's, so drafts of separate
-    /// reviews are distinct and one review always finds its own draft.
     pub fn new(source: ReviewSourceId, review: ReviewId) -> Self {
         Self {
             id: DraftId::new(format!("{}\u{1f}{}", source.as_str(), review.as_str())),
@@ -625,8 +473,6 @@ impl ReviewDraft {
         }
     }
 
-    /// Rebuilds a draft from its saved parts, dropping nothing silently: the
-    /// caller decides what to do with a finding that cannot be restored.
     pub fn restore(
         source: ReviewSourceId,
         review: ReviewId,
@@ -657,8 +503,6 @@ impl ReviewDraft {
         }
     }
 
-    /// Writes a finding a plugin's run contributed, attributed to it. It is in
-    /// the selections like any other finding.
     pub fn add_contributed(
         &mut self,
         text: impl Into<String>,
@@ -675,42 +519,34 @@ impl ReviewDraft {
         Ok(id)
     }
 
-    /// Whether `plugin` has ever contributed a finding with `key` to this
-    /// review, one the reviewer may since have removed.
     pub fn has_contribution(&self, plugin: &str, key: &str) -> bool {
         self.contributed
             .iter()
             .any(|(held_plugin, held_key)| held_plugin == plugin && held_key == key)
     }
 
-    /// The saved contribution keys, oldest first.
     pub fn saved_contributions(&self) -> impl Iterator<Item = (&str, &str)> {
         self.contributed
             .iter()
             .map(|(plugin, key)| (plugin.as_str(), key.as_str()))
     }
 
-    /// Brings back saved contribution keys.
     pub fn restore_contributions(&mut self, keys: impl IntoIterator<Item = (String, String)>) {
         for key in keys {
             self.remember_contribution(key);
         }
     }
 
-    /// The number the next run of a plugin gets in this review. Numbers are
-    /// never reused, so a mark or finding names its run for good.
     pub fn take_run_number(&mut self) -> u64 {
         let number = self.next_run;
         self.next_run += 1;
         number
     }
 
-    /// The counter the next run's number is made from, saved with the draft.
     pub fn next_run_number(&self) -> u64 {
         self.next_run
     }
 
-    /// Brings back the run counter and the records of earlier runs.
     pub fn restore_runs(&mut self, next: u64, runs: Vec<RunRecord>) {
         let highest = runs.iter().map(RunRecord::number).max().unwrap_or(0);
         self.next_run = next.max(highest.saturating_add(1)).max(1);
@@ -718,9 +554,6 @@ impl ReviewDraft {
         self.drop_old_details();
     }
 
-    /// Keeps what a run did. Only the newest [`MAX_RUNS`] records are kept, and
-    /// only the newest [`MAX_DETAILED_RUNS`] of them keep their itemized
-    /// effects.
     pub fn record_run(&mut self, record: RunRecord) {
         self.next_run = self.next_run.max(record.number.saturating_add(1));
         self.runs.retain(|held| held.number != record.number);
@@ -738,8 +571,6 @@ impl ReviewDraft {
         }
     }
 
-    /// Marks a run undone, with what the undo did. Returns whether the run
-    /// exists and had not been undone before: a run is undone once.
     pub fn mark_run_undone(&mut self, number: u64, undone: RunUndone) -> bool {
         match self.runs.iter_mut().find(|run| run.number == number) {
             Some(run) if run.undone.is_none() => {
@@ -750,7 +581,6 @@ impl ReviewDraft {
         }
     }
 
-    /// The finding `plugin` contributed under `key`, when the draft holds it.
     pub fn contributed_finding(&self, plugin: &str, key: &str) -> Option<&Finding> {
         self.findings.iter().find(|finding| {
             finding
@@ -759,9 +589,6 @@ impl ReviewDraft {
         })
     }
 
-    /// Replaces the words and place of a finding a plugin contributed, and
-    /// attributes it to the run that did. The reviewer's left-out findings
-    /// are not touched; whether the finding may be replaced is the caller's rule.
     pub fn revise_contributed(
         &mut self,
         id: &FindingId,
@@ -785,9 +612,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Removes a finding a plugin contributed because the plugin withdrew it,
-    /// and forgets that it was contributed, so the plugin may contribute it
-    /// again. Only a plugin's own finding is removed.
     pub fn withdraw_contributed(&mut self, id: &FindingId) -> Option<Finding> {
         let finding = self.finding(id)?;
         let origin = finding.origin()?.clone();
@@ -796,15 +620,11 @@ impl ReviewDraft {
         Some(removed)
     }
 
-    /// Forgets that `plugin` contributed `key`.
     pub fn forget_contribution(&mut self, plugin: &str, key: &str) {
         self.contributed
             .retain(|(held_plugin, held_key)| !(held_plugin == plugin && held_key == key));
     }
 
-    /// Puts a finding back as it was, in the place its identity sorts to, and
-    /// remembers that its plugin contributed it. Refused when the draft is full
-    /// or already holds a finding with that identity.
     pub fn put_back(&mut self, finding: Finding) -> Result<(), DraftError> {
         if self.findings.len() >= MAX_FINDINGS {
             return Err(DraftError::Full);
@@ -832,8 +652,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Puts a finding that has been revised back as it was. Refused when the
-    /// draft no longer holds a finding with that identity.
     pub fn put_back_revised(&mut self, before: Finding) -> Result<(), DraftError> {
         let held = self
             .findings
@@ -844,53 +662,42 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// What each run did, oldest first.
     pub fn runs(&self) -> &[RunRecord] {
         &self.runs
     }
 
-    /// One run's record, by its number.
     pub fn run(&self, number: u64) -> Option<&RunRecord> {
         self.runs.iter().find(|run| run.number == number)
     }
 
-    /// The draft's identity, derived from the review it is about.
     pub fn id(&self) -> &DraftId {
         &self.id
     }
 
-    /// The source that supplied the review.
     pub fn source(&self) -> &ReviewSourceId {
         &self.source
     }
 
-    /// The review this is the draft of.
     pub fn review(&self) -> &ReviewId {
         &self.review
     }
 
-    /// The source and review together, as the key it is kept under.
     pub fn key(&self) -> ReviewKey {
         ReviewKey::new(self.source.clone(), self.review.clone())
     }
 
-    /// The counter the next finding's identity is made from; saved so an
-    /// identity is never handed out twice.
     pub fn next_sequence(&self) -> u64 {
         self.next
     }
 
-    /// Every finding, in the order they were written.
     pub fn findings(&self) -> &[Finding] {
         &self.findings
     }
 
-    /// One finding by its identity.
     pub fn finding(&self, id: &FindingId) -> Option<&Finding> {
         self.findings.iter().find(|finding| finding.id() == id)
     }
 
-    /// The findings about one file, whether about the file or a line of it.
     pub fn findings_in_file<'a>(&'a self, file: &'a FileId) -> impl Iterator<Item = &'a Finding> {
         self.findings.iter().filter(move |finding| {
             finding
@@ -900,7 +707,6 @@ impl ReviewDraft {
         })
     }
 
-    /// Writes a new finding.
     pub fn add(
         &mut self,
         text: impl Into<String>,
@@ -925,9 +731,6 @@ impl ReviewDraft {
         Ok(id)
     }
 
-    /// Replaces a finding's words. What it was written against is kept. New
-    /// words were not handed off, so a finding reworded after a handoff is new
-    /// to the next one.
     pub fn edit(&mut self, id: &FindingId, text: impl Into<String>) -> Result<(), DraftError> {
         let text = checked_text(text.into())?;
         let finding = self
@@ -945,7 +748,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Removes a finding from the draft, returning it.
     pub fn remove(&mut self, id: &FindingId) -> Option<Finding> {
         let index = self
             .findings
@@ -962,9 +764,6 @@ impl ReviewDraft {
         Some(self.findings.remove(index))
     }
 
-    /// Where the finding stands in `destination`'s selection, or `None` when the
-    /// draft has no such finding. `held` is what the forge already has; it
-    /// matters for [`Destination::Forge`] only.
     pub fn inclusion(
         &self,
         destination: Destination,
@@ -997,13 +796,10 @@ impl ReviewDraft {
         Some(Inclusion::In)
     }
 
-    /// Whether the finding is in `destination`'s selection.
     pub fn is_selected(&self, destination: Destination, id: &FindingId, held: &Delivered) -> bool {
         self.inclusion(destination, id, held) == Some(Inclusion::In)
     }
 
-    /// The selection for `destination`: every finding that is not left out, not
-    /// held and can be sent there, in the order they were written.
     pub fn selected(&self, destination: Destination, held: &Delivered) -> Vec<&Finding> {
         self.findings
             .iter()
@@ -1011,8 +807,6 @@ impl ReviewDraft {
             .collect()
     }
 
-    /// Leave a finding out of `destination`'s selection. It stays in the draft
-    /// and in the other destination's selection.
     pub fn leave_out(
         &mut self,
         destination: Destination,
@@ -1028,10 +822,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Put a finding back into `destination`'s selection. A held finding is put
-    /// in on purpose, to be sent again. A finding with no place in the review
-    /// cannot be put into the forge's selection: it is not turned into
-    /// anything else.
     pub fn put_in(
         &mut self,
         destination: Destination,
@@ -1054,10 +844,6 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Record that these findings were handed off at `at` (seconds since the
-    /// epoch). They are out of the handoff's selection by default from now on;
-    /// ticking one again hands it off again. A finding the draft does not hold
-    /// is ignored.
     pub fn mark_handed_off(&mut self, ids: &[FindingId], at: u64) {
         for id in ids {
             if self.finding(id).is_some() {
@@ -1067,45 +853,34 @@ impl ReviewDraft {
         }
     }
 
-    /// Forget which handed-off findings were ticked again: a panel opened anew
-    /// starts from what was not handed off.
     pub fn settle_hand_again(&mut self) {
         self.hand_again.clear();
     }
 
-    /// When the finding was last handed off, if it was.
     pub fn handed_off_at(&self, id: &FindingId) -> Option<u64> {
         self.handed_off.get(id).copied()
     }
 
-    /// What was handed off and when, for writing the draft down.
     pub fn saved_handed_off(&self) -> impl Iterator<Item = (&FindingId, u64)> {
         self.handed_off.iter().map(|(id, at)| (id, *at))
     }
 
-    /// Bring back when findings were handed off. Only findings the draft holds
-    /// are kept.
     pub fn restore_handed_off(&mut self, handed: impl IntoIterator<Item = (FindingId, u64)>) {
         for (id, at) in handed {
             self.mark_handed_off(std::slice::from_ref(&id), at);
         }
     }
 
-    /// Forget that these findings were put in to be sent again, as after a
-    /// submission carried them: they are held now, and out by default.
     pub fn settle_send_again(&mut self, ids: &[FindingId]) {
         for id in ids {
             self.send_again.remove(id);
         }
     }
 
-    /// The summary the reviewer is writing for `destination`, as typed.
     pub fn summary(&self, destination: Destination) -> &str {
         self.summaries.get(&destination).map_or("", String::as_str)
     }
 
-    /// Keep the summary the reviewer is writing for `destination`. A summary of
-    /// nothing but space is none.
     pub fn set_summary(
         &mut self,
         destination: Destination,
@@ -1123,17 +898,14 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// The verdict the reviewer chose for the forge's review, if they did.
     pub fn verdict(&self) -> Option<Verdict> {
         self.verdict
     }
 
-    /// Keep the verdict chosen for the forge's review, or none.
     pub fn set_verdict(&mut self, verdict: Option<Verdict>) {
         self.verdict = verdict;
     }
 
-    /// The words kept for `place` that were never saved as a finding.
     pub fn unsaved(&self, place: &ComposerPlace) -> Option<&str> {
         self.unsaved
             .iter()
@@ -1141,16 +913,12 @@ impl ReviewDraft {
             .map(|(_, text)| text.as_str())
     }
 
-    /// Every place that holds unsaved words, with them, oldest first.
     pub fn unsaved_places(&self) -> impl Iterator<Item = (&ComposerPlace, &str)> {
         self.unsaved
             .iter()
             .map(|(place, text)| (place, text.as_str()))
     }
 
-    /// Keep the words typed at `place`. Words of nothing but space are none, so
-    /// the place holds nothing. Only [`Self::discard_unsaved`] and saving the
-    /// words as a finding take them away.
     pub fn keep_unsaved(
         &mut self,
         place: ComposerPlace,
@@ -1175,13 +943,10 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// Throw away the words kept for `place`.
     pub fn discard_unsaved(&mut self, place: &ComposerPlace) {
         self.unsaved.retain(|(held, _)| held != place);
     }
 
-    /// Bring back unsaved words as they were written down. A place that names a
-    /// finding the draft no longer holds is dropped.
     pub fn restore_unsaved(&mut self, kept: impl IntoIterator<Item = (ComposerPlace, String)>) {
         for (place, text) in kept {
             if let ComposerPlace::Finding(id) = &place
@@ -1193,8 +958,6 @@ impl ReviewDraft {
         }
     }
 
-    /// What the reviewer left out of each destination, for writing the draft
-    /// down.
     pub fn saved_left_out(&self) -> impl Iterator<Item = (Destination, &BTreeSet<FindingId>)> {
         self.left_out
             .iter()
@@ -1202,15 +965,12 @@ impl ReviewDraft {
             .map(|(destination, left)| (*destination, left))
     }
 
-    /// The destinations that have a summary kept, with it.
     pub fn saved_summaries(&self) -> impl Iterator<Item = (Destination, &str)> {
         self.summaries
             .iter()
             .map(|(destination, text)| (*destination, text.as_str()))
     }
 
-    /// Bring back what was left out and the summaries. Only findings the draft
-    /// holds are kept.
     pub fn restore_submission(
         &mut self,
         left_out: impl IntoIterator<Item = (Destination, Vec<FindingId>)>,
@@ -1785,20 +1545,17 @@ mod tests {
             draft.is_selected(Destination::Forge, &given, &none),
             "the forge's selection does not care what an agent was given"
         );
-        // Ticking it again hands it off again; handing it off settles that.
         draft.put_in(Destination::Handoff, &given, &none).unwrap();
         assert!(draft.is_selected(Destination::Handoff, &given, &none));
         draft.mark_handed_off(std::slice::from_ref(&given), 1_700_000_100);
         assert!(!draft.is_selected(Destination::Handoff, &given, &none));
         assert_eq!(draft.handed_off_at(&given), Some(1_700_000_100));
-        // The same words keep the record; new words are new to the next handoff.
         draft.edit(&given, "given").unwrap();
         assert_eq!(draft.handed_off_at(&given), Some(1_700_000_100));
         draft.edit(&given, "given, reworded").unwrap();
         assert_eq!(draft.handed_off_at(&given), None);
         assert!(draft.is_selected(Destination::Handoff, &given, &none));
         draft.mark_handed_off(std::slice::from_ref(&given), 1_700_000_200);
-        // Removing the finding forgets the record.
         draft.remove(&given);
         assert_eq!(draft.saved_handed_off().count(), 0);
     }
@@ -1829,13 +1586,11 @@ mod tests {
             0,
             "sending again is not saved"
         );
-        // Once the submission carried it, it is held again.
         draft.settle_send_again(std::slice::from_ref(&sent));
         assert_eq!(
             draft.inclusion(Destination::Forge, &sent, &held),
             Some(Inclusion::Delivered(Delivery::Sent))
         );
-        // Leaving a put-in finding out takes it out again.
         draft.put_in(Destination::Forge, &sent, &held).unwrap();
         draft.leave_out(Destination::Forge, &sent).unwrap();
         assert_eq!(
@@ -1855,10 +1610,7 @@ mod tests {
             Some(Inclusion::Delivered(Delivery::NotConfirmed))
         );
         assert!(draft.selected(Destination::Forge, &held).is_empty());
-        // Settled as not on the forge: nothing holds it, and it is back in
-        // without the reviewer doing anything.
         assert!(draft.is_selected(Destination::Forge, &unsure, &Delivered::none()));
-        // Sent wins over not confirmed.
         held.hold(unsure.clone(), Delivery::Sent);
         held.hold(unsure.clone(), Delivery::NotConfirmed);
         assert_eq!(held.of(&unsure), Some(Delivery::Sent));
@@ -1891,12 +1643,10 @@ mod tests {
             "words not saved are no finding"
         );
 
-        // A place holds one text: keeping again replaces it.
         draft.keep_unsaved(line.clone(), "a whole thought").unwrap();
         assert_eq!(draft.unsaved(&line), Some("a whole thought"));
         assert_eq!(draft.unsaved_places().count(), 3);
 
-        // Words of nothing but space are no words: the place holds nothing.
         draft.keep_unsaved(file.clone(), " \n ").unwrap();
         assert_eq!(draft.unsaved(&file), None);
 
@@ -1929,7 +1679,6 @@ mod tests {
             draft.keep_unsaved(ComposerPlace::Change, "one more"),
             Err(DraftError::Full)
         );
-        // A place that already holds words may always be rewritten.
         draft
             .keep_unsaved(
                 ComposerPlace::Line {

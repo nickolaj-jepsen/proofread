@@ -1,47 +1,22 @@
-//! What a reviewer sends to a forge: the selected findings, a verdict, and a
-//! summary, as one submission.
-//!
-//! A submission is built from the draft and nothing else. It holds only the
-//! findings chosen for the forge (the rest of the draft is not part of it by
-//! construction), each with the place it is sent to, and the revisions the
-//! review is pinned to. Building one decides, before anything is asked of a
-//! forge, what cannot be sent: a line finding that has no place in the review
-//! now is a problem to say, never a comment moved to another line, the file or
-//! the summary.
-//!
-//! A finding, a summary and a verdict are not coverage operations: nothing
-//! here reads or changes a coverage mark.
-
 use crate::carry::{Carried, CarriedPlace, Shown};
 use crate::draft::{Delivered, Destination, Finding, ReviewDraft};
 use crate::id::FindingId;
 use proofread_comparison::Side;
 
-/// The most findings one submission may carry.
 pub const MAX_SUBMISSION_FINDINGS: usize = 100;
 
-/// The most bytes of the reviewer's own words one submission may carry: the
-/// summary and every selected finding together.
 pub const MAX_SUBMISSION_TEXT_BYTES: usize = 256 * 1024;
 
-/// The reviewer's decision on a pull request, chosen explicitly.
-///
-/// It is independent of coverage and of the number of findings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Verdict {
-    /// Feedback with no decision.
     Comment,
-    /// The change is good to merge.
     Approve,
-    /// The change should not merge as it is.
     RequestChanges,
 }
 
 impl Verdict {
-    /// Every verdict, in the order they are offered.
     pub const ALL: [Verdict; 3] = [Self::Comment, Self::Approve, Self::RequestChanges];
 
-    /// A stable token naming the verdict in saved data and on the contract.
     pub fn token(self) -> &'static str {
         match self {
             Self::Comment => "comment",
@@ -50,14 +25,12 @@ impl Verdict {
         }
     }
 
-    /// The verdict a token names.
     pub fn from_token(token: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|verdict| verdict.token() == token)
     }
 
-    /// The verdict as a reviewer reads it.
     pub fn words(self) -> &'static str {
         match self {
             Self::Comment => "Comment",
@@ -72,24 +45,20 @@ impl Verdict {
     }
 }
 
-/// Where one finding is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmittedPlace {
-    /// The whole comparison: general feedback.
     Comparison,
-    /// One file, with no line.
-    File { path: String },
-    /// One line of one file, as the review shows it now.
+    File {
+        path: String,
+    },
     Line {
         path: String,
         side: Side,
         line: usize,
-        /// The line number it was written on, when an update moved it.
         moved_from: Option<usize>,
     },
 }
 
-/// One selected finding as it is sent: its exact words and its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmittedFinding {
     id: FindingId,
@@ -98,37 +67,28 @@ pub struct SubmittedFinding {
 }
 
 impl SubmittedFinding {
-    /// The finding this is the copy of.
     pub fn id(&self) -> &FindingId {
         &self.id
     }
 
-    /// The reviewer's words, exactly.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Where it is sent.
     pub fn place(&self) -> &SubmittedPlace {
         &self.place
     }
 }
 
-/// Why a submission cannot be made as it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmissionProblem {
-    /// This verdict, with no comment, needs a summary of its own.
     NeedsSummary(Verdict),
-    /// A selected finding has no place in the review now.
     Unplaced { id: FindingId, words: String },
-    /// More findings are selected than one submission carries.
     TooMany(usize),
-    /// The words together are more than one submission carries.
     TooLarge(usize),
 }
 
 impl SubmissionProblem {
-    /// The problem in words the reviewer acts on.
     pub fn message(&self) -> String {
         match self {
             Self::NeedsSummary(verdict) => format!(
@@ -153,8 +113,6 @@ impl SubmissionProblem {
     }
 }
 
-/// What the reviewer would send: the pinned revisions, the verdict, the
-/// summary, and the selected findings in the order they were written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submission {
     base: String,
@@ -165,12 +123,6 @@ pub struct Submission {
 }
 
 impl Submission {
-    /// Build the submission of the findings chosen for `destination`, or say
-    /// what stops it.
-    ///
-    /// `base` and `head` are the full ids of the revisions the review is
-    /// pinned to. The summary is trimmed; nothing else of the reviewer's words
-    /// is changed.
     pub fn of_draft(
         draft: &ReviewDraft,
         destination: Destination,
@@ -213,27 +165,22 @@ impl Submission {
         })
     }
 
-    /// The base revision the review is pinned to.
     pub fn base(&self) -> &str {
         &self.base
     }
 
-    /// The head revision the comments are attached to.
     pub fn head(&self) -> &str {
         &self.head
     }
 
-    /// The verdict.
     pub fn verdict(&self) -> Verdict {
         self.verdict
     }
 
-    /// The summary, trimmed; empty when there is none.
     pub fn summary(&self) -> &str {
         &self.summary
     }
 
-    /// The findings sent, in the order they were written.
     pub fn findings(&self) -> &[SubmittedFinding] {
         &self.findings
     }

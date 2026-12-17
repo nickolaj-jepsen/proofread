@@ -1,9 +1,3 @@
-//! Review groups are ordered metadata over explicit comparison references.
-//!
-//! These tests pin the review model's own invariants: identity is stable, a
-//! reference resolves only against the exact snapshot pair and files it names,
-//! and groups may overlap while keeping provider order.
-
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, GroupId, GroupReference,
     REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups, Snapshot, SnapshotId,
@@ -51,8 +45,6 @@ fn a_reference_resolves_only_against_its_exact_snapshot_pair_and_files() {
         Some("src/lib.rs")
     );
 
-    // The same comparison identity paired with other snapshots is a different
-    // original/modified pair and must not silently accept the reference.
     let other = Comparison::new(
         compared.id().clone(),
         Snapshot::new(
@@ -64,11 +56,9 @@ fn a_reference_resolves_only_against_its_exact_snapshot_pair_and_files() {
     );
     assert!(!selected.resolves_against(&other));
 
-    // A file that is not part of the comparison does not resolve either.
     let missing_file = reference(&compared, &["src/missing.rs"]);
     assert!(!missing_file.resolves_against(&compared));
 
-    // A reference naming a whole comparison carries no selected file.
     let whole = reference(&compared, &[]);
     assert!(whole.resolves_against(&compared));
     assert_eq!(whole.first_file(), None);
@@ -171,8 +161,6 @@ fn every_selected_comparison_and_file_is_an_ordered_member() {
         [
             reference(&first, &["src/view.rs", "docs/layout.md"]),
             reference(&second, &["src/view.rs"]),
-            // A reference with no file selects the comparison itself, so it is
-            // still one reachable destination.
             reference(&whole, &[]),
         ],
     );

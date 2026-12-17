@@ -1,23 +1,3 @@
-//! Proofread's review contracts: explicit comparisons, snapshots, and files.
-//!
-//! Comparison values and the tool contract are owned by `proofread-comparison`
-//! and re-exported here, so review callers keep one import path. This crate is
-//! the boundary between review data and its presentation. It depends on neither
-//! GPUI nor a Git library: a source supplies approved
-//! content, and a [`ComparisonTool`] turns that data into a presentation. The
-//! model never reads a repository, index, or file path to obtain content, so
-//! another comparison source can supply the same shapes without going through
-//! Git. Content is either text or opaque artifact bytes with the media type and
-//! schema their source declares; a specialized tool can carry both sides of an
-//! explicitly selected artifact through [`ArtifactInput`] without the review
-//! layer interpreting the bytes.
-//!
-//! Identities are explicit and domain-derived: a [`ReviewSourceId`] identifies
-//! where a review came from, a [`ComparisonId`] an original/modified snapshot
-//! pair, a [`SnapshotId`] one side of it, and a [`FileId`] a changed file. They
-//! are stable values rather than list positions, so selection and navigation
-//! survive reordering and re-rendering.
-
 mod artifact;
 mod carry;
 mod draft;
