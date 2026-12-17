@@ -1,3 +1,4 @@
+use gpui_kit::component::diff::DiffState;
 use proofread_comparison::Side;
 use std::sync::Arc;
 
@@ -5,6 +6,8 @@ use std::sync::Arc;
 pub(crate) struct PatchLine {
     original: Option<usize>,
     modified: Option<usize>,
+    changed: bool,
+    hunk: usize,
 }
 
 impl PatchLine {
@@ -45,6 +48,7 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
     let mut original = 0usize;
     let mut modified = 0usize;
     let mut in_hunk = false;
+    let mut hunk = 0;
     for text in patch.lines() {
         if let Some(header) = text.strip_prefix("@@ -") {
             let Some((first_original, first_modified)) = hunk_starts(header) else {
@@ -54,6 +58,7 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
             original = first_original;
             modified = first_modified;
             in_hunk = true;
+            hunk += 1;
             continue;
         }
         if !in_hunk {
@@ -65,6 +70,8 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
                 lines.push(PatchLine {
                     original: Some(original),
                     modified: None,
+                    changed: true,
+                    hunk,
                 });
                 original += 1;
             }
@@ -72,6 +79,8 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
                 lines.push(PatchLine {
                     original: None,
                     modified: Some(modified),
+                    changed: true,
+                    hunk,
                 });
                 modified += 1;
             }
@@ -80,6 +89,8 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
                 lines.push(PatchLine {
                     original: Some(original),
                     modified: Some(modified),
+                    changed: false,
+                    hunk,
                 });
                 original += 1;
                 modified += 1;
@@ -97,23 +108,111 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     Some((start(original)?, start(modified)?))
 }
 
+/// How the diff folds a hunk's unchanged lines: the lines of context it keeps
+/// around each change, `None` for every line, and the shortest run it folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Folding {
+    pub context: Option<usize>,
+    pub min_folded: usize,
+}
+
+impl Folding {
+    pub(crate) fn of(diff: &DiffState) -> Self {
+        Self {
+            context: diff.context_lines(),
+            min_folded: diff.min_collapsed_lines(),
+        }
+    }
+}
+
+/// Which lines the diff shows before anything is expanded. The Kit keeps its
+/// folds to itself, so this follows the rule it folds by: a hunk's unchanged
+/// lines further than `context` from any change in it are folded, unless the
+/// run they make is shorter than `min_folded`.
+pub(crate) fn shown(lines: &[PatchLine], folding: Folding) -> Vec<bool> {
+    let Some(context) = folding.context else {
+        return vec![true; lines.len()];
+    };
+    let mut shown: Vec<bool> = lines.iter().map(|line| line.changed).collect();
+    let mut start = 0;
+    while start < lines.len() {
+        let hunk = lines[start].hunk;
+        let end = lines[start..]
+            .iter()
+            .position(|line| line.hunk != hunk)
+            .map_or(lines.len(), |len| start + len);
+        let mut since = None;
+        for ix in start..end {
+            since = if lines[ix].changed {
+                Some(0)
+            } else {
+                since.map(|n: usize| n + 1)
+            };
+            shown[ix] |= since.is_some_and(|n| n <= context);
+        }
+        let mut until = None;
+        for ix in (start..end).rev() {
+            until = if lines[ix].changed {
+                Some(0)
+            } else {
+                until.map(|n: usize| n + 1)
+            };
+            shown[ix] |= until.is_some_and(|n| n <= context);
+        }
+        let mut ix = start;
+        while ix < end {
+            if shown[ix] {
+                ix += 1;
+                continue;
+            }
+            let run = ix;
+            while ix < end && !shown[ix] {
+                ix += 1;
+            }
+            if ix - run < folding.min_folded {
+                shown[run..ix].fill(true);
+            }
+        }
+        start = end;
+    }
+    shown
+}
+
 fn index_of(lines: &[PatchLine], from: Spot) -> Option<usize> {
     lines
         .iter()
         .position(|line| line.on(from.side) == Some(from.line))
 }
 
-pub(crate) fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
-    let index = index_of(lines, from)?.checked_add_signed(delta)?;
+/// Moves over the lines the diff shows. A line it folds by default is only
+/// selected once it has been expanded; from there the step is to the line
+/// beside it, which the same expansion most likely showed.
+pub(crate) fn step(lines: &[PatchLine], shown: &[bool], from: Spot, delta: isize) -> Option<Spot> {
+    let mut index = index_of(lines, from)?;
+    let is_shown = |ix: usize| shown.get(ix).copied().unwrap_or(true);
+    if !is_shown(index) {
+        return lines.get(index.checked_add_signed(delta)?)?.spot();
+    }
+    for _ in 0..delta.unsigned_abs() {
+        index = loop {
+            index = index.checked_add_signed(delta.signum())?;
+            lines.get(index)?;
+            if is_shown(index) {
+                break index;
+            }
+        };
+    }
     lines.get(index)?.spot()
 }
 
-pub(crate) fn first(lines: &[PatchLine]) -> Option<Spot> {
-    lines.first().and_then(|line| line.spot())
+pub(crate) fn first(lines: &[PatchLine], shown: &[bool]) -> Option<Spot> {
+    let index = (0..lines.len()).find(|&ix| shown.get(ix).copied().unwrap_or(true))?;
+    lines[index].spot()
 }
 
-pub(crate) fn last(lines: &[PatchLine]) -> Option<Spot> {
-    lines.last().and_then(|line| line.spot())
+pub(crate) fn last(lines: &[PatchLine], shown: &[bool]) -> Option<Spot> {
+    let index = (0..lines.len()).rfind(|&ix| shown.get(ix).copied().unwrap_or(true))?;
+    lines[index].spot()
 }
 
 #[cfg(test)]
@@ -159,7 +258,7 @@ mod tests {
     #[test]
     fn plain_steps_walk_through_removed_lines_too() {
         let lines = patch_lines(PATCH);
-        let down = |from: Spot| step(&lines, from, 1);
+        let down = |from: Spot| step(&lines, &[], from, 1);
         assert_eq!(down(spot(Side::Modified, 1)), Some(spot(Side::Original, 2)));
         assert_eq!(
             down(spot(Side::Original, 2)),
@@ -173,12 +272,12 @@ mod tests {
         );
         assert_eq!(down(spot(Side::Modified, 12)), None, "the patch ends");
         assert_eq!(
-            step(&lines, spot(Side::Modified, 3), -1),
+            step(&lines, &[], spot(Side::Modified, 3), -1),
             Some(spot(Side::Modified, 2))
         );
-        assert_eq!(step(&lines, spot(Side::Modified, 1), -1), None);
+        assert_eq!(step(&lines, &[], spot(Side::Modified, 1), -1), None);
         assert_eq!(
-            step(&lines, spot(Side::Modified, 99), 1),
+            step(&lines, &[], spot(Side::Modified, 99), 1),
             None,
             "not a line of it"
         );
@@ -188,26 +287,120 @@ mod tests {
     fn a_line_of_either_side_is_found_by_its_own_number() {
         let lines = patch_lines(PATCH);
         assert_eq!(
-            step(&lines, spot(Side::Original, 3), 1),
+            step(&lines, &[], spot(Side::Original, 3), 1),
             Some(spot(Side::Modified, 4))
         );
-        assert_eq!(first(&lines), Some(spot(Side::Modified, 1)));
-        assert_eq!(last(&lines), Some(spot(Side::Modified, 12)));
+        assert_eq!(first(&lines, &[]), Some(spot(Side::Modified, 1)));
+        assert_eq!(last(&lines, &[]), Some(spot(Side::Modified, 12)));
     }
 
     #[test]
     fn a_patch_with_no_hunk_has_no_lines() {
         let lines = patch_lines("diff --git a/f b/g\nrename from f\nrename to g\n");
         assert!(lines.is_empty());
-        assert_eq!(first(&lines), None);
+        assert_eq!(first(&lines, &[]), None);
     }
 
     #[test]
     fn a_file_created_or_emptied_counts_its_lines_from_one() {
         let created = patch_lines("--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b\n");
-        assert_eq!(first(&created), Some(spot(Side::Modified, 1)));
-        assert_eq!(last(&created), Some(spot(Side::Modified, 2)));
+        assert_eq!(first(&created, &[]), Some(spot(Side::Modified, 1)));
+        assert_eq!(last(&created, &[]), Some(spot(Side::Modified, 2)));
         let emptied = patch_lines("--- a/f\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n");
-        assert_eq!(last(&emptied), Some(spot(Side::Original, 2)));
+        assert_eq!(last(&emptied, &[]), Some(spot(Side::Original, 2)));
+    }
+
+    const FOLDING: Folding = Folding {
+        context: Some(3),
+        min_folded: 2,
+    };
+
+    /// A file of `count` lines with the `changed` ones replaced, as one hunk.
+    fn whole_file(changed: &[usize], count: usize) -> String {
+        let mut patch = format!("--- a/f\n+++ b/f\n@@ -1,{count} +1,{count} @@\n");
+        for line in 1..=count {
+            if changed.contains(&line) {
+                patch.push_str(&format!("-old {line}\n+new {line}\n"));
+            } else {
+                patch.push_str(&format!(" line {line}\n"));
+            }
+        }
+        patch
+    }
+
+    fn shown_lines(patch: &str, folding: Folding) -> Vec<usize> {
+        let lines = patch_lines(patch);
+        shown(&lines, folding)
+            .into_iter()
+            .zip(lines.iter())
+            .filter(|(shown, _)| *shown)
+            .filter_map(|(_, line)| line.on(Side::Modified))
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_file_hunk_shows_three_lines_around_each_change() {
+        assert_eq!(
+            shown_lines(&whole_file(&[10], 20), FOLDING),
+            vec![7, 8, 9, 10, 11, 12, 13]
+        );
+    }
+
+    #[test]
+    fn a_gap_too_short_to_fold_is_shown() {
+        assert_eq!(
+            shown_lines(&whole_file(&[3, 11], 20), FOLDING),
+            (1..=14).collect::<Vec<_>>(),
+            "line 7, between the context of both changes, is too short to fold"
+        );
+        let shown = shown_lines(&whole_file(&[3, 14], 20), FOLDING);
+        assert!(!shown.contains(&8) && shown.contains(&6) && shown.contains(&11));
+    }
+
+    #[test]
+    fn with_no_context_every_line_is_shown() {
+        let folding = Folding {
+            context: None,
+            min_folded: 2,
+        };
+        assert_eq!(
+            shown_lines(&whole_file(&[10], 20), folding),
+            (1..=20).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn steps_pass_over_folded_lines_to_the_next_shown_one() {
+        let lines = patch_lines(&whole_file(&[5, 15], 20));
+        let shown = shown(&lines, FOLDING);
+        assert_eq!(
+            step(&lines, &shown, spot(Side::Modified, 8), 1),
+            Some(spot(Side::Modified, 12)),
+            "9–11 are folded"
+        );
+        assert_eq!(
+            step(&lines, &shown, spot(Side::Modified, 12), -1),
+            Some(spot(Side::Modified, 8))
+        );
+        assert_eq!(
+            first(&lines, &shown),
+            Some(spot(Side::Modified, 1)),
+            "line 1 alone is too short to fold"
+        );
+        assert_eq!(last(&lines, &shown), Some(spot(Side::Modified, 18)));
+    }
+
+    #[test]
+    fn from_an_expanded_line_a_step_goes_to_the_line_beside_it() {
+        let lines = patch_lines(&whole_file(&[5, 15], 20));
+        let shown = shown(&lines, FOLDING);
+        assert_eq!(
+            step(&lines, &shown, spot(Side::Modified, 10), 1),
+            Some(spot(Side::Modified, 11))
+        );
+        assert_eq!(
+            step(&lines, &shown, spot(Side::Modified, 9), -1),
+            Some(spot(Side::Modified, 8))
+        );
     }
 }

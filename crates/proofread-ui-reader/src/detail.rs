@@ -36,6 +36,7 @@ pub use tool_controls::{FollowControl, ToolChoice};
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
+use crate::lines::{Folding, Spot};
 use crate::pick::LinePick;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
@@ -524,6 +525,7 @@ impl ReviewDetail {
     pub fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
         if self.findings != findings {
             self.findings = findings;
+            self.keep_cards_open(cx);
             cx.notify();
         }
     }
@@ -586,6 +588,7 @@ impl ReviewDetail {
         if self.threads != threads || self.thread_provider != provider {
             self.threads = threads;
             self.thread_provider = provider;
+            self.keep_cards_open(cx);
             cx.notify();
         }
     }
@@ -1136,6 +1139,8 @@ impl ReviewDetail {
         shown.entries[index] = FileEntry::of(changed, prepared.unsupported.is_some());
         shown.files[index] = prepared;
         self.comparison = Some(updated.clone());
+        let folded = self.folded_cards(cx);
+        self.scroll.set_kept_open(folded);
         self.scroll.replace_file(index, read, cx);
         cx.notify();
         true
@@ -1600,10 +1605,64 @@ impl ReviewDetail {
 
     fn sync_diff(&mut self, cx: &mut Context<Self>) {
         let layout = self.layout();
+        let folded = self.folded_cards(cx);
+        self.scroll.set_kept_open(folded);
         self.scroll.show(layout, cx);
         self.one_sided = self.holds_one_side();
         let split = self.drawn_split();
         self.scroll.set_split(split, cx);
+    }
+
+    /// The lines with a finding or a thread on them that the diff folds by
+    /// default: a card on a folded line is not drawn, so its fold is opened.
+    fn folded_cards(&self, cx: &App) -> Vec<DiffLinePosition> {
+        let Some(shown) = self.shown.as_ref() else {
+            return Vec::new();
+        };
+        let mut on_lines: Vec<(String, Side, usize)> = self
+            .line_findings()
+            .iter()
+            .filter_map(|finding| match finding.shown() {
+                Shown::Line(file, line) => Some((file.path().to_owned(), line.side(), line.line())),
+                _ => None,
+            })
+            .collect();
+        on_lines.extend(self.threads.iter().flatten().filter_map(
+            |thread| match &thread.placement {
+                Placement::Line { path, side, line } => Some((path.clone(), *side, *line)),
+                _ => None,
+            },
+        ));
+        if on_lines.is_empty() {
+            return Vec::new();
+        }
+        let folding = Folding::of(self.diff.read(cx));
+        let mut folded = Vec::new();
+        for file in &shown.files {
+            let here: Vec<_> = on_lines
+                .iter()
+                .filter(|(path, ..)| *path == file.path)
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let on_show = crate::lines::shown(&file.lines, folding);
+            for (path, side, line) in here {
+                let at = file
+                    .lines
+                    .iter()
+                    .position(|patch_line| patch_line.on(*side) == Some(*line));
+                if at.is_some_and(|at| !on_show[at]) {
+                    folded.push(DiffLinePosition::new(path.clone(), diff_side(*side), *line));
+                }
+            }
+        }
+        folded
+    }
+
+    fn keep_cards_open(&mut self, cx: &mut Context<Self>) {
+        let folded = self.folded_cards(cx);
+        self.scroll.keep_open(folded, cx);
     }
 
     fn layout(&self) -> Layout {
@@ -2397,7 +2456,7 @@ impl ReviewDetail {
         let mut markers: Vec<DiffGutterMarker> = self.cursor_marker(cx).into_iter().collect();
         markers.extend(self.waiting_markers());
         markers.extend(self.current_change_markers());
-        markers.extend(self.anchor_markers());
+        markers.extend(self.anchor_markers(cx));
         let cursor_sentinels = sentinels.clone();
         let header_detail = cx.entity();
         let owner = self.owner.clone();
@@ -2472,7 +2531,7 @@ impl ReviewDetail {
         annotations.extend(self.thread_annotations(&shown_threads));
         // A collapsed file has no last line on show: its end is not drawn, and
         // the room under the last file hangs on that file's header instead.
-        let mut ends = self.ends_of_diff();
+        let mut ends = self.ends_of_diff(Some(Folding::of(self.diff.read(cx))));
         ends.retain(|(path, _)| !self.scroll.is_collapsed(path));
         let last_file = self.scroll.files().last().map(|file| file.path.clone());
         let space = (self.layout() == Layout::Continuous && self.follows_scroll())
@@ -2607,7 +2666,9 @@ impl ReviewDetail {
         })
     }
 
-    fn ends_of_diff(&self) -> Vec<(String, DiffLinePosition)> {
+    /// Where each held file's diff ends: its last line the diff shows unless
+    /// it is expanded. With no `folding`, every line counts as shown.
+    fn ends_of_diff(&self, folding: Option<Folding>) -> Vec<(String, DiffLinePosition)> {
         if !self.follows_scroll() {
             return Vec::new();
         }
@@ -2621,20 +2682,23 @@ impl ReviewDetail {
         held.into_iter()
             .filter(|file| file.unsupported.is_none())
             .filter_map(|file| {
-                let (side, line) = file.last_line?;
+                let shown = folding.map_or_else(Vec::new, |folding| {
+                    crate::lines::shown(&file.lines, folding)
+                });
+                let end = crate::lines::last(&file.lines, &shown)?;
                 Some((
                     file.path.clone(),
-                    DiffLinePosition::new(file.path.clone(), diff_side(side), line),
+                    DiffLinePosition::new(file.path.clone(), diff_side(end.side), end.line),
                 ))
             })
             .collect()
     }
 
-    fn end_of_diff(&self) -> Option<(String, DiffLinePosition)> {
-        let path = self.selected_file_path()?;
-        self.ends_of_diff()
-            .into_iter()
-            .find(|(end, _)| *end == path)
+    fn has_end_of_diff(&self) -> bool {
+        let Some(path) = self.selected_file_path() else {
+            return false;
+        };
+        self.ends_of_diff(None).iter().any(|(end, _)| *end == path)
     }
 
     fn header_infos(&self) -> std::collections::HashMap<String, HeaderInfo> {
@@ -2924,23 +2988,28 @@ impl ReviewDetail {
         files
     }
 
-    fn anchor_markers(&self) -> Vec<DiffGutterMarker> {
+    fn anchor_markers(&self, cx: &App) -> Vec<DiffGutterMarker> {
         if !self.follows_scroll() || self.layout() != Layout::Continuous {
             return Vec::new();
         }
         let Some(shown) = self.shown.as_ref() else {
             return Vec::new();
         };
+        let folding = Folding::of(self.diff.read(cx));
         let mut markers = Vec::new();
         for file in &shown.files {
-            let Some((side, last)) = file.last_line else {
-                continue;
-            };
-            let step = (last / ANCHORS_PER_FILE).max(ANCHOR_EVERY);
-            for line in (1..=last).step_by(step) {
+            let on_show: Vec<(usize, Spot)> = crate::lines::shown(&file.lines, folding)
+                .into_iter()
+                .zip(file.lines.iter())
+                .enumerate()
+                .filter(|(_, (shown, _))| *shown)
+                .filter_map(|(ix, (_, line))| Some((ix, line.spot()?)))
+                .collect();
+            let step = (on_show.len() / ANCHORS_PER_FILE).max(ANCHOR_EVERY);
+            for (ix, spot) in on_show.into_iter().step_by(step) {
                 markers.push(DiffGutterMarker::new(
-                    ElementId::Name(format!("{ANCHOR}{line}/{}", file.path).into()),
-                    DiffLinePosition::new(file.path.clone(), diff_side(side), line),
+                    ElementId::Name(format!("{ANCHOR}{ix}/{}", file.path).into()),
+                    DiffLinePosition::new(file.path.clone(), diff_side(spot.side), spot.line),
                 ));
             }
         }
@@ -3008,7 +3077,7 @@ impl ReviewDetail {
     fn automatic_rule_note(&self) -> Option<&'static str> {
         let file = self.selected_file_id()?;
         let path = self.selected_file_path()?;
-        if self.end_of_diff().is_none() {
+        if !self.has_end_of_diff() {
             return Some("No diff end: mark it");
         }
         if self.layout() == Layout::Continuous {
@@ -3302,7 +3371,6 @@ mod tests {
                 .collect(),
             unsupported: None,
             summary: None,
-            last_line: None,
             lines: Arc::from(Vec::new()),
             one_sided: false,
         }

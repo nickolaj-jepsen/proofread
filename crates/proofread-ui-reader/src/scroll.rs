@@ -76,6 +76,10 @@ pub(crate) struct ReadingScroll {
     ended: HashSet<String>,
     collapsed: HashSet<String>,
     frame: Rc<RefCell<Frame>>,
+    /// Lines with a card on them that the diff folds by default, and those of
+    /// them opened since the files were last handed over.
+    kept_open: Vec<DiffLinePosition>,
+    opened: Vec<DiffLinePosition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +104,8 @@ impl ReadingScroll {
             ended: HashSet::new(),
             collapsed: HashSet::new(),
             frame: Rc::default(),
+            kept_open: Vec::new(),
+            opened: Vec::new(),
         }
     }
 
@@ -117,6 +123,7 @@ impl ReadingScroll {
         self.landing = None;
         self.ended.clear();
         self.collapsed.clear();
+        self.opened.clear();
         *self.frame.borrow_mut() = Frame::default();
     }
 
@@ -272,6 +279,8 @@ impl ReadingScroll {
         self.diff
             .update(cx, |state, cx| state.set_files(documents, cx));
         self.apply_collapsed(cx);
+        self.opened.clear();
+        self.open_kept(cx);
         self.bring_to_top(cx);
         if let Some(range) = selection {
             self.diff
@@ -313,6 +322,8 @@ impl ReadingScroll {
                 self.diff
                     .update(cx, |state, cx| state.set_files(documents, cx));
                 self.apply_collapsed(cx);
+                self.opened.clear();
+                self.open_kept(cx);
                 match top {
                     Some(top) => self
                         .diff
@@ -328,6 +339,68 @@ impl ReadingScroll {
                 self.held = Held::Nothing;
                 self.show(self.layout, cx);
             }
+        }
+    }
+
+    /// Hands over the lines with a card on them that the diff folds by default,
+    /// to be opened whenever the files are handed over (which folds them again).
+    pub(crate) fn set_kept_open(&mut self, lines: Vec<DiffLinePosition>) {
+        self.kept_open = lines;
+    }
+
+    /// As [`Self::set_kept_open`], and opens the new ones now, keeping the
+    /// line at the top of the view where it is.
+    pub(crate) fn keep_open<T: 'static>(
+        &mut self,
+        lines: Vec<DiffLinePosition>,
+        cx: &mut Context<T>,
+    ) {
+        self.kept_open = lines;
+        if self.held == Held::Nothing
+            || self
+                .kept_open
+                .iter()
+                .all(|line| self.opened.contains(line) || !self.draws_file_of(line))
+        {
+            return;
+        }
+        let top = {
+            let diff = self.diff.read(cx);
+            diff.top_visible_line(DiffSide::Modified)
+                .or_else(|| diff.top_visible_line(DiffSide::Original))
+        };
+        self.open_kept(cx);
+        if let Some(top) = top {
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(top, cx));
+        }
+    }
+
+    fn draws_file_of(&self, line: &DiffLinePosition) -> bool {
+        let path = line.path().as_str();
+        if self.collapsed.contains(path) {
+            return false;
+        }
+        match self.held {
+            Held::Nothing => false,
+            Held::Everything => self.by_path.contains_key(path),
+            Held::One(index) => self.files.get(index).is_some_and(|file| file.path == path),
+        }
+    }
+
+    /// The Kit opens a fold only by scrolling to a line in it, so the caller
+    /// scrolls to where it wants to be afterwards.
+    fn open_kept<T: 'static>(&mut self, cx: &mut Context<T>) {
+        let opening: Vec<DiffLinePosition> = self
+            .kept_open
+            .iter()
+            .filter(|line| !self.opened.contains(line) && self.draws_file_of(line))
+            .cloned()
+            .collect();
+        for line in opening {
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(line.clone(), cx));
+            self.opened.push(line);
         }
     }
 

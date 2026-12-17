@@ -8,7 +8,6 @@ pub(crate) struct ShownFile {
     pub changes: Vec<ChangedLines>,
     pub unsupported: Option<String>,
     pub summary: Option<String>,
-    pub last_line: Option<(Side, usize)>,
     pub lines: std::sync::Arc<[crate::lines::PatchLine]>,
     pub one_sided: bool,
 }
@@ -58,7 +57,6 @@ impl ComparisonPresentation {
                     changes: file.changes().to_vec(),
                     unsupported: file.unsupported_summary().map(str::to_owned),
                     summary: file.change_summary().map(str::to_owned),
-                    last_line: last_line(file.patch()),
                     one_sided: one_sided(&lines),
                     lines,
                 }
@@ -81,37 +79,6 @@ impl ComparisonPresentation {
 
     pub(crate) fn placements(&self) -> crate::syntax::Placements {
         self.placements.clone()
-    }
-}
-
-/// It is read from the last hunk: its header gives where each side's run ends,
-/// and the last body line says which side that line is on (a trailing removal
-/// is an original line, anything else is a modified one).
-fn last_line(patch: &str) -> Option<(Side, usize)> {
-    let (header, body) = {
-        let at = patch
-            .rfind("\n@@ ")
-            .map(|at| at + 1)
-            .or_else(|| patch.starts_with("@@ ").then_some(0))?;
-        let hunk = &patch[at..];
-        let (header, body) = hunk.split_once('\n')?;
-        (header, body)
-    };
-    let ranges = header.strip_prefix("@@ -")?.split(" @@").next()?;
-    let (original, modified) = ranges.split_once(" +")?;
-    let end = |range: &str| -> Option<usize> {
-        let (start, count) = match range.split_once(',') {
-            Some((start, count)) => (start.parse::<usize>().ok()?, count.parse::<usize>().ok()?),
-            None => (range.parse::<usize>().ok()?, 1),
-        };
-        (count > 0).then(|| start + count - 1)
-    };
-    let last = body.lines().rfind(|line| !line.starts_with('\\'))?;
-    match last.chars().next() {
-        Some('-') => end(original).map(|line| (Side::Original, line)),
-        _ => end(modified)
-            .map(|line| (Side::Modified, line))
-            .or_else(|| end(original).map(|line| (Side::Original, line))),
     }
 }
 
@@ -258,32 +225,5 @@ mod tests {
     fn the_component_choice_stands_where_it_already_has_one() {
         assert_eq!(syntax_language("src/lib.rs"), None);
         assert_eq!(language_of("deep.dir/x.py"), "python");
-    }
-
-    #[test]
-    fn the_last_line_of_a_patch_is_found_from_its_last_hunk() {
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\
-                     @@ -10,3 +10,4 @@\n x\n+y\n z\n w\n";
-        assert_eq!(last_line(patch), Some((Side::Modified, 13)));
-    }
-
-    #[test]
-    fn a_patch_ending_in_a_removal_ends_on_the_original_side() {
-        let patch = "--- a/f\n+++ b/f\n@@ -1,3 +1,1 @@\n a\n-b\n-c\n";
-        assert_eq!(last_line(patch), Some((Side::Original, 3)));
-    }
-
-    #[test]
-    fn a_no_newline_marker_is_not_a_line() {
-        let patch = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n";
-        assert_eq!(last_line(patch), Some((Side::Modified, 1)));
-    }
-
-    #[test]
-    fn a_patch_with_no_hunk_has_no_last_line() {
-        assert_eq!(
-            last_line("diff --git a/f b/g\nrename from f\nrename to g\n"),
-            None
-        );
     }
 }

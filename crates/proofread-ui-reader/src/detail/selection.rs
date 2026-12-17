@@ -33,7 +33,9 @@ impl ReviewDetail {
         else {
             return;
         };
-        if let Some(next) = lines::step(&held, cursor, delta) {
+        let folding = lines::Folding::of(self.diff.read(cx));
+        let shown = lines::shown(&held, folding);
+        if let Some(next) = lines::step(&held, &shown, cursor, delta) {
             self.select_spot(path, next, extend.then_some(range), cx);
             return;
         }
@@ -48,10 +50,11 @@ impl ReviewDetail {
             at = neighbour;
             let lines = &self.shown.as_ref().map(|shown| &shown.files[at].lines);
             let spot = lines.and_then(|lines| {
+                let shown = lines::shown(lines, folding);
                 if delta > 0 {
-                    lines::first(lines)
+                    lines::first(lines, &shown)
                 } else {
-                    lines::last(lines)
+                    lines::last(lines, &shown)
                 }
             });
             if let Some(spot) = spot {
