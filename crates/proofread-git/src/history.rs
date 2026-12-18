@@ -451,7 +451,7 @@ pub fn read_history_at(
             let unread =
                 |error: git2::Error| Problem::new(format!("`{name}` could not be read: {error}"));
             let tip = repository.refname_to_id(name).map_err(unread)?;
-            walk_order(&repository, vec![tip], unread)?
+            walk_order(&repository, path.as_ref(), vec![tip], unread)?
         }
         // The walk is decided by the tips, not by `HEAD`: a checkout whose
         // `HEAD` names a branch that does not exist yet (unborn, or orphaned
@@ -477,7 +477,7 @@ pub fn read_history_at(
                     ref_tips,
                 });
             }
-            walk_order(&repository, pushed, |error| {
+            walk_order(&repository, path.as_ref(), pushed, |error| {
                 Problem::new(format!(
                     "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
                 ))
@@ -558,6 +558,7 @@ static ORDERS: Mutex<Vec<KeptOrder>> = Mutex::new(Vec::new());
 
 fn walk_order(
     repository: &git2::Repository,
+    path: &Path,
     tips: Vec<git2::Oid>,
     unread: impl Fn(git2::Error) -> Problem,
 ) -> Result<Arc<[git2::Oid]>, Problem> {
@@ -574,7 +575,12 @@ fn walk_order(
             return Ok(order);
         }
     }
-    let mut walk = repository
+    // libgit2 reads a shallow boundary when it opens a repository, so one that
+    // went away since is still in `repository`: an order to keep is walked in a
+    // repository opened after the check.
+    let opened = keeps.then(|| open_repository(path)).transpose()?;
+    let walked = opened.as_ref().unwrap_or(repository);
+    let mut walk = walked
         .revwalk()
         .map_err(|error| Problem::new(format!("The history could not be walked: {error}")))?;
     // Newest first, with parents kept after their children so a page boundary
@@ -588,7 +594,7 @@ fn walk_order(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| Problem::new(format!("A commit could not be read: {error}")))?
         .into();
-    if keeps {
+    if keeps && !parents_can_change(walked) {
         let mut kept = ORDERS.lock().unwrap_or_else(PoisonError::into_inner);
         if kept.len() >= KEPT_ORDERS {
             kept.remove(0);
