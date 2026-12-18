@@ -164,22 +164,16 @@ impl Proofread {
             return;
         }
         let automatic = self.review.coverage.mode() == CoverageMode::Automatic;
-        let mut unmarked_selected = false;
         let selected = self.detail.read(cx).selected_file_id();
-        for id in ids {
-            if reviewed {
-                if let Err(CoverageError::Off) =
-                    self.review.coverage.mark(id, CoverageSource::Reviewer)
-                {
-                    return;
-                }
-            } else if matches!(self.review.coverage.unmark(id), Ok(true))
-                && selected.as_ref() == Some(id)
-            {
-                unmarked_selected = true;
-            }
-        }
-        if unmarked_selected && automatic {
+        let unmarked = if reviewed {
+            self.review
+                .coverage
+                .mark_many(ids, &CoverageSource::Reviewer);
+            Vec::new()
+        } else {
+            self.review.coverage.unmark_many(ids)
+        };
+        if automatic && selected.is_some_and(|selected| unmarked.contains(&selected)) {
             self.detail
                 .update(cx, |detail, cx| detail.note_unmarked(cx));
         }

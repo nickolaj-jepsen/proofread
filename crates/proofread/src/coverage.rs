@@ -1,6 +1,6 @@
 use proofread_coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
-    ReviewCoverage, Reviewed,
+    MAX_MARKS, ReviewCoverage, Reviewed,
 };
 use proofread_review::{ComparisonId, FileId, ReviewKey};
 use proofread_review_store::CoverageStore as MarkStore;
@@ -304,6 +304,8 @@ impl Coverage {
                 tally.unknown += 1;
                 continue;
             };
+            // A mark refused for want of room has let go of the file's hold.
+            let refused = (next.marks().len() >= MAX_MARKS).then(|| next.clone());
             match next.mark(
                 self.mode,
                 file.clone(),
@@ -321,17 +323,20 @@ impl Coverage {
                     tally.held += 1;
                     tally.held_files.push(file.clone());
                 }
-                Err(_) => tally.full += 1,
+                Err(_) => {
+                    tally.full += 1;
+                    if let Some(before) = refused {
+                        next = before;
+                    }
+                }
             }
         }
-        if tally.recorded > 0 {
-            if self.keep(&next) {
-                self.record = Some(next);
-            } else {
-                tally.not_saved = tally.recorded;
-                tally.recorded = 0;
-                tally.recorded_files.clear();
-            }
+        if tally.recorded == 0 || self.keep(&next) {
+            self.record = Some(next);
+        } else {
+            tally.not_saved = tally.recorded;
+            tally.recorded = 0;
+            tally.recorded_files.clear();
         }
         tally
     }
@@ -410,6 +415,31 @@ impl Coverage {
         }
         self.record = Some(next);
         Ok(removed)
+    }
+
+    /// The files whose mark was taken off, in one save: all of them or none.
+    pub(crate) fn unmark_many(&mut self, files: &[FileId]) -> Vec<FileId> {
+        let Some(record) = self.record.as_ref() else {
+            return Vec::new();
+        };
+        let mut next = record.clone();
+        let unmarked: Vec<FileId> = files
+            .iter()
+            .filter(|file| {
+                self.change_of(file).is_some_and(|change| {
+                    matches!(
+                        next.unmark_by_reviewer(self.mode, file, change, proofread_clock::now()),
+                        Ok(Some(_))
+                    )
+                })
+            })
+            .cloned()
+            .collect();
+        if unmarked.is_empty() || !self.keep(&next) {
+            return Vec::new();
+        }
+        self.record = Some(next);
+        unmarked
     }
 
     pub(crate) fn allow(&mut self, file: &FileId) -> bool {
@@ -508,5 +538,131 @@ mod tests {
                     .join("coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
             ]
         );
+    }
+
+    fn shown(files: usize) -> proofread_review::Comparison {
+        use proofread_review::{ChangedFile, Content, FileSide, Snapshot, SnapshotId};
+        proofread_review::Comparison::new(
+            ComparisonId::new("main..topic"),
+            Snapshot::new(SnapshotId::new("a"), "main"),
+            Snapshot::new(SnapshotId::new("b"), "topic"),
+            (0..files).map(|number| {
+                let path = format!("{number}.txt");
+                ChangedFile::new(
+                    FileId::new(path.as_str()),
+                    FileSide::present(&path, Content::text("old")),
+                    FileSide::present(&path, Content::text(format!("new {number}"))),
+                )
+            }),
+        )
+    }
+
+    fn reading(dir: &TempDir, comparison: &proofread_review::Comparison) -> Coverage {
+        let mut coverage = Coverage::with_store(Some(store(dir)), CoverageMode::default());
+        coverage.follow(Some(ReviewScope {
+            key: ReviewKey::new(
+                proofread_review::ReviewSourceId::new("git/repo"),
+                proofread_review::ReviewId::new("main..topic"),
+            ),
+            base_revision: "a".to_owned(),
+            head_revision: "b".to_owned(),
+        }));
+        coverage.learn(Some(comparison));
+        coverage
+    }
+
+    /// What a record says, without the second each thing was said in.
+    fn said(record: &ReviewCoverage) -> (Vec<(FileId, CoverageSource)>, Vec<FileId>) {
+        (
+            record
+                .marks()
+                .iter()
+                .map(|mark| (mark.file().clone(), mark.source().clone()))
+                .collect(),
+            record
+                .holds()
+                .iter()
+                .map(|hold| hold.file().clone())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn marking_files_together_says_what_marking_them_one_by_one_does() {
+        const FILES: usize = 8;
+        let comparison = shown(FILES);
+        let (one, many) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let mut one_by_one = reading(&one, &comparison);
+        let mut together = reading(&many, &comparison);
+        let plugin = CoverageSource::Plugin {
+            plugin: "checks".to_owned(),
+            title: "Checks".to_owned(),
+            run: 1,
+        };
+        let mut seed = 11_u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for round in 0..300 {
+            // One more than there are: a file the comparison does not have.
+            let files: Vec<FileId> = (0..=FILES)
+                .filter(|_| next(2) == 0)
+                .map(|number| FileId::new(format!("{number}.txt")))
+                .collect();
+            match next(3) {
+                0 => {
+                    let unmarked: Vec<FileId> = files
+                        .iter()
+                        .filter(|file| one_by_one.unmark(file) == Ok(true))
+                        .cloned()
+                        .collect();
+                    assert_eq!(together.unmark_many(&files), unmarked, "round {round}");
+                }
+                kind => {
+                    let source = if kind == 1 {
+                        &CoverageSource::Reviewer
+                    } else {
+                        &plugin
+                    };
+                    for file in &files {
+                        let _ = one_by_one.mark(file, source.clone());
+                    }
+                    together.mark_many(&files, source);
+                }
+            }
+            let key = one_by_one.record().unwrap().key();
+            assert_eq!(
+                said(together.record().unwrap()),
+                said(one_by_one.record().unwrap()),
+                "round {round}"
+            );
+            assert_eq!(
+                said(&store(&many).load(&key)),
+                said(&store(&one).load(&key)),
+                "round {round}, as saved"
+            );
+        }
+    }
+
+    #[test]
+    fn files_marked_or_unmarked_together_change_nothing_when_they_cannot_be_saved() {
+        let comparison = shown(3);
+        let files: Vec<FileId> = comparison
+            .files()
+            .iter()
+            .map(|file| file.id().clone())
+            .collect();
+        let dir = TempDir::new().unwrap();
+        let mut coverage = reading(&dir, &comparison);
+        coverage.mark_many(&files[..1], &CoverageSource::Reviewer);
+        let before = coverage.record().unwrap().clone();
+        std::fs::remove_dir_all(dir.path().join("coverage")).unwrap();
+        std::fs::write(dir.path().join("coverage"), "in the way").unwrap();
+        assert!(coverage.unmark_many(&files).is_empty());
+        assert_eq!(coverage.record(), Some(&before));
+        coverage.mark_many(&files, &CoverageSource::Reviewer);
+        assert_eq!(coverage.record(), Some(&before));
+        assert!(coverage.notice.is_some(), "the reviewer is told");
     }
 }
