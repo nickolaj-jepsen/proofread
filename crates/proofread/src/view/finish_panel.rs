@@ -497,7 +497,7 @@ impl FinishPanel {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_3()
+                        .px(proofread_theme::INSET)
                         .py_2()
                         // The tab strip draws the line below itself.
                         .when(!destinations, |header| {
@@ -543,7 +543,7 @@ impl FinishPanel {
                         .child(
                             TabBar::new("proofread-finish-destination-tabs")
                                 .small()
-                                .px_3()
+                                .px(proofread_theme::INSET)
                                 .selected_index(
                                     DESTINATIONS
                                         .iter()
@@ -570,7 +570,7 @@ impl FinishPanel {
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(why.clone())
-                                .px_3()
+                                .px(proofread_theme::INSET)
                                 .pt_3()
                                 .min_w_0()
                                 .whitespace_normal()
@@ -593,7 +593,8 @@ impl FinishPanel {
                                 .flex_col()
                                 .gap_4()
                                 .min_w_0()
-                                .p_3()
+                                .px(proofread_theme::INSET)
+                                .py_3()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
                                 .children(body),
@@ -605,7 +606,7 @@ impl FinishPanel {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .px_3()
+                        .px(proofread_theme::INSET)
                         .py_2()
                         .border_t_1()
                         .border_color(theme.border)
