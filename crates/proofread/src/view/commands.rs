@@ -11,6 +11,7 @@ use gpui_kit::{
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::OpenCommandPalette;
 use crate::close_guard;
+use crate::preferences::Zoom;
 use proofread_comparison::ReviewPreset;
 use proofread_keys::bound_key;
 use proofread_ui_reader::WORKSPACE_KEY_CONTEXT;
@@ -530,11 +531,11 @@ commands! {
     "handoff", "Agent handoff…", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
     "zoom-in", "Zoom in", [ZoomIn external], smaller_than_the_largest,
-        |_, _, cx| proofread_theme::zoom_in(cx);
+        |this, _, cx| this.zoom(Zoom::In, cx);
     "zoom-out", "Zoom out", [ZoomOut external], larger_than_the_smallest,
-        |_, _, cx| proofread_theme::zoom_out(cx);
+        |this, _, cx| this.zoom(Zoom::Out, cx);
     "reset-zoom", "Reset zoom", [ResetZoom external], zoomed,
-        |_, _, cx| proofread_theme::reset_zoom(cx);
+        |this, _, cx| this.zoom(Zoom::Reset, cx);
     // A debugging aid: GPUI compiles the inspector into debug builds only. Its
     // key is the Kit's, bound there.
     #[cfg(debug_assertions)]
@@ -556,32 +557,33 @@ const IN_A_REVIEW: [&str; 8] = [
 ];
 
 #[derive(Default)]
-struct PaletteTargets(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
+struct OpenViews(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
 
-impl Global for PaletteTargets {}
+impl Global for OpenViews {}
 
-pub(super) fn register_palette_target(window: &Window, cx: &mut Context<Proofread>) {
-    let target = (window.window_handle(), cx.weak_entity());
-    let targets = cx.default_global::<PaletteTargets>();
-    targets.0.retain(|(_, view)| view.upgrade().is_some());
-    targets.0.push(target);
+pub(super) fn register_view(window: &Window, cx: &mut Context<Proofread>) {
+    let opened = (window.window_handle(), cx.weak_entity());
+    let views = cx.default_global::<OpenViews>();
+    views.0.retain(|(_, view)| view.upgrade().is_some());
+    views.0.push(opened);
 }
 
-/// Ctrl+K is an application-wide key: it must work from inside a dialog, and in
-/// the moment after a dialog closes when nothing holds the keyboard yet. Inside
-/// the workspace (a text field included) the workspace's own handler answers
-/// it first, in the keypress; this one runs for the rest, as soon as the key's
-/// own turn is over.
-pub(crate) fn open_palette_in_active_window(cx: &mut App) {
-    let Some(targets) = cx.try_global::<PaletteTargets>() else {
+/// For an application-wide key: it must work from inside a dialog, and in the
+/// moment after a dialog closes when nothing holds the keyboard yet. It runs as
+/// soon as the key's own turn is over.
+fn in_active_view(
+    cx: &mut App,
+    run: impl FnOnce(&mut Proofread, &mut Window, &mut Context<Proofread>) + 'static,
+) {
+    let Some(views) = cx.try_global::<OpenViews>() else {
         return;
     };
     let active = cx.active_window();
-    let target = targets
+    let target = views
         .0
         .iter()
         .find(|(handle, _)| Some(*handle) == active)
-        .or_else(|| (targets.0.len() == 1).then(|| &targets.0[0]))
+        .or_else(|| (views.0.len() == 1).then(|| &views.0[0]))
         .cloned();
     let Some((handle, view)) = target else {
         return;
@@ -589,11 +591,20 @@ pub(crate) fn open_palette_in_active_window(cx: &mut App) {
     cx.defer(move |cx| {
         handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.open_command_palette(window, cx))
-                    .ok();
+                view.update(cx, |view, cx| run(view, window, cx)).ok();
             })
             .ok();
     });
+}
+
+/// Inside the workspace (a text field included) the workspace's own handler
+/// answers the key first, in the keypress; this one runs for the rest.
+pub(crate) fn open_palette_in_active_window(cx: &mut App) {
+    in_active_view(cx, Proofread::open_command_palette);
+}
+
+pub(crate) fn zoom_active_window(zoom: Zoom, cx: &mut App) {
+    in_active_view(cx, move |view, _, cx| view.zoom(zoom, cx));
 }
 
 impl Proofread {
@@ -630,6 +641,11 @@ impl Proofread {
                 this.open_command_palette(window, cx);
             }))
             .into_any_element()
+    }
+
+    fn zoom(&self, zoom: Zoom, cx: &mut Context<Self>) {
+        self.preferences
+            .update(cx, |preferences, cx| preferences.zoom(zoom, cx));
     }
 
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {

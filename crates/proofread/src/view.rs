@@ -52,7 +52,7 @@ use crate::host::RepositoryLocation;
 use crate::identity;
 use crate::local_git::uncommitted::HistoryRow;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
-use crate::preferences::AppPreferences;
+use crate::preferences::{AppPreferences, TextChoices};
 use crate::review_source::{self, ActiveSource};
 use crate::state::StateStore;
 use crate::tools;
@@ -87,6 +87,7 @@ mod open_remote;
 mod open_repository;
 mod open_review;
 mod plugin_runs;
+mod preferences;
 mod pull_request;
 mod range;
 mod reader_plugins;
@@ -114,7 +115,7 @@ use crate::{
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
-pub(crate) use commands::open_palette_in_active_window;
+pub(crate) use commands::{open_palette_in_active_window, zoom_active_window};
 use discussion::DiscussionState;
 use open_review::OpenReview;
 use proofread_ui_reader::{DETAIL_KEY_CONTEXT, WORKSPACE_KEY_CONTEXT};
@@ -458,6 +459,9 @@ pub struct Proofread {
     _activation: Subscription,
     preferences: Entity<AppPreferences>,
     _preferences_observer: Subscription,
+    /// As last applied: a zoom or font set any other way stands until the
+    /// setting changes.
+    text: TextChoices,
 }
 
 impl Proofread {
@@ -487,7 +491,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> Self {
         let root_focus = cx.focus_handle();
-        commands::register_palette_target(window, cx);
+        commands::register_view(window, cx);
         let sidebar_focus = cx.focus_handle().tab_stop(true);
         let history_focus = cx.focus_handle().tab_stop(true);
         let detail_focus = cx.focus_handle().tab_stop(true);
@@ -626,8 +630,9 @@ impl Proofread {
                 this.preferences.update(cx, AppPreferences::reload);
             }
         });
-        let preferences_observer = cx.observe(&preferences, |this, _, cx| {
-            this.apply_preferences(cx);
+        let text = preferences.read(cx).text();
+        let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
+            this.apply_preferences(window, cx);
             this.complete_deferred_close(cx);
         });
         let journal = crate::publications::Journal::default();
@@ -725,8 +730,9 @@ impl Proofread {
             _activation: activation,
             preferences,
             _preferences_observer: preferences_observer,
+            text,
         };
-        this.apply_preferences(cx);
+        this.apply_preferences(window, cx);
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
         this.resume(state, start.is_none(), cx);
@@ -808,10 +814,6 @@ impl Proofread {
         if let Some(width) = saved.history_width_rem() {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width_from_file(width);
-        }
-        if let Some(zoom) = saved.zoom() {
-            proofread_theme::set_zoom(zoom, cx);
-            self.zoom = proofread_theme::zoom(cx);
         }
         self.sidebar.collapsed = saved.sidebar_collapsed();
         if let Some(width) = saved.sidebar_width_rem() {
@@ -912,7 +914,6 @@ impl Proofread {
             // The Kit keeps the panes' measured pixels, which were the last
             // zoom's: the panes are laid out again from their own widths.
             self.split = cx.new(|_| ResizableState::default());
-            self.persist_workspace(cx);
             cx.notify();
         }
     }
@@ -1026,7 +1027,6 @@ impl Proofread {
                 self.detail.read(cx).reading_choices().split,
             )
             .with_whitespace_hidden(self.detail.read(cx).reading_choices().hide_whitespace)
-            .with_zoom((self.zoom != proofread_theme::NORMAL_ZOOM).then_some(self.zoom))
             .with_review(self.review.committed_review.clone())
     }
 

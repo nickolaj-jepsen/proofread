@@ -1,7 +1,40 @@
 use std::path::PathBuf;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Task};
-use proofread_preferences::{Files, Key, Preferences, Problem};
+use proofread_preferences::{
+    CODE_FONT, CODE_SIZE, Files, INTERFACE_SIZE, Keeping, Key, Preferences, Problem, Theme,
+};
+use proofread_theme::Appearance;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
+pub(crate) fn appearance(theme: Theme) -> Appearance {
+    match theme {
+        Theme::System => Appearance::System,
+        Theme::Light => Appearance::Light,
+        Theme::Dark => Appearance::Dark,
+    }
+}
+
+/// How large the interface is, and what its code is set in.
+#[derive(Clone, PartialEq)]
+pub(crate) struct TextChoices {
+    interface_size: u16,
+    code_font: String,
+    code_size: u16,
+}
+
+impl TextChoices {
+    pub(crate) fn apply(&self, cx: &mut App) {
+        proofread_theme::set_zoom(self.interface_size, cx);
+        proofread_theme::set_code_text(&self.code_font, self.code_size, cx);
+    }
+}
 
 pub struct AppPreferences {
     layers: Preferences,
@@ -30,6 +63,29 @@ impl AppPreferences {
 
     pub fn get<T>(&self, key: &Key<T>) -> T {
         self.layers.get(key)
+    }
+
+    pub(crate) fn text(&self) -> TextChoices {
+        TextChoices {
+            interface_size: self.get(&INTERFACE_SIZE),
+            code_font: self.get(&CODE_FONT),
+            code_size: self.get(&CODE_SIZE),
+        }
+    }
+
+    /// The interface's size is the zoom: the keys change the setting.
+    pub(crate) fn zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        let size = match zoom {
+            Zoom::In => proofread_theme::larger_zoom(cx),
+            Zoom::Out => proofread_theme::smaller_zoom(cx),
+            Zoom::Reset => match self.layers.standing(&INTERFACE_SIZE).keeping {
+                Keeping::Saved => return self.reset(&INTERFACE_SIZE, cx),
+                _ => Some(proofread_theme::NORMAL_ZOOM),
+            },
+        };
+        if let Some(size) = size {
+            self.set(&INTERFACE_SIZE, &size, cx);
+        }
     }
 
     /// Why the last change was undone, if it could not be saved.

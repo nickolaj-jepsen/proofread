@@ -32,6 +32,7 @@ mod words;
 
 pub use host::RepositoryLocation;
 pub use preferences::AppPreferences;
+use preferences::Zoom;
 pub use proofread_extensions::ExtensionSources;
 use proofread_extensions::{DirectoryKind, current_app_directory};
 pub use proofread_remote_client::{Connector, RemoteLocation};
@@ -205,9 +206,9 @@ pub fn init(cx: &mut App) {
     proofread_ui_text::init(cx);
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
-    cx.on_action(|_: &ZoomIn, cx| proofread_theme::zoom_in(cx));
-    cx.on_action(|_: &ZoomOut, cx| proofread_theme::zoom_out(cx));
-    cx.on_action(|_: &ResetZoom, cx| proofread_theme::reset_zoom(cx));
+    cx.on_action(|_: &ZoomIn, cx| view::zoom_active_window(Zoom::In, cx));
+    cx.on_action(|_: &ZoomOut, cx| view::zoom_active_window(Zoom::Out, cx));
+    cx.on_action(|_: &ResetZoom, cx| view::zoom_active_window(Zoom::Reset, cx));
     let detail_single_keys = format!("{DETAIL_KEY_CONTEXT} && !Input");
     let detail_single_keys = Some(detail_single_keys.as_str());
     cx.bind_keys([
@@ -487,10 +488,14 @@ fn open_window_with_preferences(
     cx: &mut App,
 ) -> Opening {
     let preferences = AppPreferences::open(preferences, cx);
+    // Before the window is sized and drawn, so neither jumps.
+    preferences.read(cx).text().apply(cx);
     let options = window_options(cx);
     let remote_hosts = Arc::new(RemoteHosts::new(connector));
     gpui_kit::open_window(options, cx, move |window, cx| {
-        proofread_theme::follow_system(window, cx);
+        let theme = preferences.read(cx).get(&proofread_preferences::THEME);
+        proofread_theme::set_appearance(preferences::appearance(theme), window, cx);
+        proofread_theme::follow_appearance(window, cx);
         cx.new(|cx| {
             let mut view = Proofread::with_sources_and_state(
                 sources,

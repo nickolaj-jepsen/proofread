@@ -681,17 +681,18 @@ fn zooming_by_key_works_in_a_text_field_and_outlives_a_restart(cx: &mut TestAppC
     press(cx, handle, "ctrl--");
     press(cx, handle, "escape");
     assert_close(rem(cx, handle), normal * 1.1);
-    let saved = std::fs::read_to_string(root.state_file()).expect("the zoom was saved");
-    assert!(saved.contains("\"zoom\": 110"), "{saved}");
+    let file = support::preferences_beside(&root.state_file());
+    let saved = std::fs::read_to_string(&file).expect("the zoom was saved");
+    assert!(saved.contains("\"interface_size\": 110"), "{saved}");
 
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     assert_close(rem(&mut restarted, handle), normal * 1.1);
     press(&mut restarted, handle, "ctrl-0");
     assert_close(rem(&mut restarted, handle), normal);
-    let saved = std::fs::read_to_string(root.state_file()).expect("the workspace file");
+    let saved = std::fs::read_to_string(&file).expect("the settings");
     assert!(
-        !saved.contains("zoom"),
+        !saved.contains("interface_size"),
         "the normal size is not written: {saved}"
     );
 }
@@ -883,15 +884,15 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let width_rem = dragged.as_f32() / rem.as_f32();
 
+    support::write_preferences(&root.state_file(), r#""interface_size": 150"#);
     let mut zoomed = cx.new_app();
     zoomed.update(proofread::init);
-    zoomed.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
     let (handle, _view) = support::open_app(
         &mut zoomed,
         support::Entry::State(root.sources(), Some(root.store())),
     );
     settle_until(&mut zoomed, handle, |window| {
-        (pane_width(window, "proofread-list-column").as_f32() - width_rem * 20.).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - width_rem * 21.).abs() <= 1.
     });
 }
 

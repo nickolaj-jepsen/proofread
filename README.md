@@ -37,7 +37,7 @@ In the state directory:
 
 | File | Holds |
 | --- | --- |
-| `workspace.json` | Recent repositories, layout and zoom, the open review and your place in it |
+| `workspace.json` | Recent repositories and layout, the open review and your place in it |
 | `drafts/<digest>.json` | A review's findings and its plugin runs (the newest 50) |
 | `drafts/<digest>.choices.json` | What you left out of each destination, the verdict and summary, unfinished text, what was handed off |
 | `drafts/<digest>.replies.json` | Unsent replies, and a reply that was sent with no answer |

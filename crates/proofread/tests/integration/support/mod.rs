@@ -38,13 +38,25 @@ pub fn prefer(root: &std::path::Path, mode: &str) {
 }
 
 pub fn declare(root: &std::path::Path, document: &str, mode: &str) {
-    let directory = root.join("state/config");
-    std::fs::create_dir_all(&directory).expect("the config directory");
-    std::fs::write(
-        directory.join(document),
-        format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
-    )
-    .expect("write the document");
+    write_settings(
+        &root.join("state/config").join(document),
+        &format!(r#""coverage": "{mode}""#),
+    );
+}
+
+/// The preferences of a window whose workspace is saved in `state`.
+pub fn preferences_beside(state: &std::path::Path) -> std::path::PathBuf {
+    state.with_file_name("config").join("preferences.json")
+}
+
+pub fn write_preferences(state: &std::path::Path, values: &str) {
+    write_settings(&preferences_beside(state), values);
+}
+
+/// Writes a document that holds `values`, the inside of a JSON object.
+pub fn write_settings(file: &std::path::Path, values: &str) {
+    std::fs::create_dir_all(file.parent().expect("a directory")).expect("the config directory");
+    std::fs::write(file, format!("{{\"version\": 1, {values}}}")).expect("write the document");
 }
 
 /// The reviewer goes to another program and comes back.
