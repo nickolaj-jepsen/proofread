@@ -50,13 +50,15 @@ fn pull_request() -> PullRequest {
         head_ref: "pr-reader",
         head_sha: HEAD_SHA,
         merge_base_sha: "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7",
-        files: vec![PrFile {
-            path: "src/lib.rs",
-            previous: None,
-            status: "modified",
-            old: Some(library(false)),
-            new: Some(library(true)),
-        }],
+        files: ["src/lib.rs", "src/next.rs"]
+            .map(|path| PrFile {
+                path,
+                previous: None,
+                status: "modified",
+                old: Some(library(false)),
+                new: Some(library(true)),
+            })
+            .into(),
     }
 }
 
@@ -583,6 +585,132 @@ fn long_lines_and_unchanged_lines_follow_their_settings_in_the_open_review(
     assert_eq!(saved["wrap_lines"], false);
     assert_eq!(saved["unchanged_lines"], "whole_file");
     assert_eq!(reviewer.frame(cx, dialogs), 1);
+}
+
+fn wheel(cx: &mut TestAppContext, reviewer: &Reviewer, right: f32, down: f32) {
+    cx.update_window(reviewer.handle, |_, window, cx| {
+        window.scroll(
+            "diff-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(-right),
+                gpui_kit::px(-down),
+            )),
+            cx,
+        );
+    })
+    .expect("scroll the diff");
+    for _ in 0..3 {
+        cx.run_until_parked();
+        reviewer.frame(cx, |_| ());
+    }
+}
+
+#[gpui_kit::test]
+fn a_finding_stays_under_its_line_unwrapped_scrolled_sideways_and_among_more_lines(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = Reviewer::preferring(cx, r#""wrap_lines": false"#);
+    let long = long_line();
+    let place = |window: &Window, id: &str| {
+        let line = support::find_all_by_name(window, &long)
+            .into_iter()
+            .find(|line| line.visible())
+            .expect("the long line")
+            .bounds();
+        let under = window.find(id.to_owned()).bounds();
+        let right = window.viewport_size().width;
+        assert!(
+            (under.top() - line.bottom()).as_f32().abs() < 24.,
+            "{id} is under its line: {under:?}, {line:?}"
+        );
+        assert!(
+            under.left().as_f32() >= 0. && under.right() <= right,
+            "{id} is in the window whole: {under:?}"
+        );
+        (under.left(), line.left())
+    };
+    // To the change, then past the two lines of it to the long one.
+    reviewer.press(cx, "n");
+    for _ in 0..4 {
+        let is_there = cx
+            .update_window(reviewer.handle, |_, window, cx| {
+                window.press("c", cx);
+                window.render_frame(cx);
+                label_of(window, "proofread-composer-scope-line")
+                    .is_some_and(|scope| scope.contains("31"))
+            })
+            .expect("write a finding");
+        if is_there {
+            break;
+        }
+        reviewer.press(cx, "escape");
+        reviewer.press(cx, "down");
+    }
+    reviewer.frame(cx, |window| place(window, "proofread-composer"));
+    reviewer.write(cx, "Too long a line");
+    reviewer.press(cx, "ctrl-enter");
+    let card = "proofread-finding/finding-1";
+    let before = reviewer.frame(cx, |window| place(window, card));
+
+    wheel(cx, &reviewer, 300., 0.);
+    let after = reviewer.frame(cx, |window| place(window, card));
+    assert!(after.1 < before.1, "the line went sideways");
+    assert_eq!(after.0, before.0, "its finding did not");
+
+    for (option, last) in [
+        (1, CHANGED + 10),
+        (2, CHANGED + 25),
+        (3, 60),
+        (0, CHANGED + 3),
+    ] {
+        reviewer.settings_at(cx, "unchanged lines");
+        reviewer.choose(cx, "unchanged-lines", option);
+        reviewer.press(cx, "escape");
+        cx.run_until_parked();
+        reviewer.until(cx, "the finding under its line", |window| {
+            shows(window, card)
+        });
+        reviewer.frame(cx, |window| {
+            place(window, card);
+            assert!(has_line(window, &line(CHANGED + 3)), "option {option}");
+            if last == CHANGED + 3 {
+                assert!(!has_line(window, &line(CHANGED + 4)));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_is_marked_once_read_with_lines_unwrapped_and_all_of_it_shown(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::preferring(
+        cx,
+        r#""wrap_lines": false, "unchanged_lines": "whole_file", "coverage": "automatic""#,
+    );
+    let total = |window: &Window| label_of(window, "proofread-files-coverage");
+    let mut end_seen = false;
+    for _ in 0..80 {
+        let (end, marked) = reviewer.frame(cx, |window| {
+            (
+                window.elements().iter().any(|element| {
+                    element.visible()
+                        && support::name(element)
+                            .is_some_and(|name| name == "End of the diff of src/lib.rs")
+                }),
+                total(window),
+            )
+        });
+        end_seen |= end;
+        if marked.is_some() {
+            assert!(end_seen, "not before its end was on screen");
+            assert_eq!(
+                marked.as_deref(),
+                Some("1 of 2 reviewed \u{b7} 1 automatically")
+            );
+            return;
+        }
+        wheel(cx, &reviewer, 0., 100.);
+    }
+    panic!("the first file was never marked");
 }
 
 #[gpui_kit::test]
