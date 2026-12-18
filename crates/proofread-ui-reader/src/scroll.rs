@@ -739,7 +739,7 @@ pub(crate) fn end_marker(
                 .mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
                 .h(gpui_kit::rems(1.5))
-                .bg(theme.title_bar)
+                .bg(theme.background)
                 .child(sentinel),
         )
         .children(space.map(|(height, words)| {
