@@ -657,7 +657,7 @@ impl ReviewDetail {
                 self.scrolled_out.clear();
             }
             self.coverage = coverage;
-            if self.reconcile_collapses(cx) && restoring {
+            if self.reconcile_collapses(restoring, cx) && restoring {
                 // The files that collapsed moved what the place was restored to.
                 self.restoring = false;
                 self.scroll.bring_to_top(cx);
@@ -676,7 +676,7 @@ impl ReviewDetail {
     }
 
     /// A file the reviewer opened by hand stays open until its mark changes.
-    fn reconcile_collapses(&mut self, cx: &mut Context<Self>) -> bool {
+    fn reconcile_collapses(&mut self, placed_next: bool, cx: &mut Context<Self>) -> bool {
         let Some(shown) = self.shown.as_ref() else {
             return false;
         };
@@ -709,7 +709,7 @@ impl ReviewDetail {
             .filter(|file| reviewed.contains(*file))
             .cloned()
             .collect();
-        self.scroll.collapse_many(&changes, cx);
+        self.scroll.collapse_many(&changes, placed_next, cx);
         !changes.is_empty()
     }
 
@@ -1329,7 +1329,7 @@ impl ReviewDetail {
         });
         // The Reviewed files are collapsed before the diff is first handed its
         // files, so the place the reviewer lands on is where they read.
-        self.reconcile_collapses(cx);
+        self.reconcile_collapses(false, cx);
         let landing = self
             .landing
             .take()
