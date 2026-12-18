@@ -1397,8 +1397,7 @@ impl LocalGit {
     /// For a commit that is somewhere below the rows read: each call asks for
     /// as many rows as there are, so a far commit takes few reads.
     pub(crate) fn read_further(&mut self, cx: &mut Context<Self>) {
-        let through = self.history_entries().len() * 2;
-        self.read_through(through, cx);
+        self.read_through(rows_further(self.history_entries().len()), cx);
     }
 
     pub(crate) fn read_through(&mut self, rows: usize, cx: &mut Context<Self>) {
@@ -1816,6 +1815,14 @@ pub(crate) fn head_label(head: &HeadState) -> String {
         HeadState::Unborn { branch: None } => "unborn".to_owned(),
         _ => "head unknown".to_owned(),
     }
+}
+
+/// A page is one message from a remote host, which has a size limit: past this
+/// many rows the next step no longer doubles.
+const MOST_ROWS_A_STEP: usize = 4_000;
+
+fn rows_further(read: usize) -> usize {
+    read + read.min(MOST_ROWS_A_STEP)
 }
 
 #[cfg(test)]
@@ -2404,6 +2411,8 @@ mod tests {
             read.push(rows(cx));
         }
         assert_eq!(read, [50, 100, 200, 400, 800, 902]);
+        assert_eq!(rows_further(3_200), 6_400);
+        assert_eq!(rows_further(12_800), 16_800);
         let oids: Vec<String> = cx.update(|cx| {
             let entries = local.read(cx).history_entries();
             entries.iter().map(|entry| entry.oid().to_owned()).collect()
