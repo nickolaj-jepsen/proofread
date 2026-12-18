@@ -717,8 +717,9 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
             assert_eq!(button.disabled(), Some(true), "{token}");
             assert_eq!(
                 button.label().map(str::to_owned),
-                Some(format!("Verdict: {words}, not offered by this provider"))
+                Some(format!("{words} (not offered)"))
             );
+            assert_eq!(button.description(), Some("Not offered by this provider"));
         }
         assert_eq!(
             label_of(window, "proofread-finish-verdicts-unsupported").as_deref(),
@@ -733,7 +734,7 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet")
+            Some("Verdict")
         );
         assert_eq!(
             label_of(window, "proofread-finish-problem").as_deref(),
@@ -937,10 +938,10 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
 
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-finish-history-note").is_some()
+        label_of(window, "proofread-finish-history-empty").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let note = label_of(window, "proofread-finish-history-note").unwrap();
+        let note = label_of(window, "proofread-finish-history-empty").unwrap();
         assert!(
             note.contains(&format!("nothing here changes {RETITLED_PROVIDER}")),
             "{note}"

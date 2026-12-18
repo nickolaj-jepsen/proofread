@@ -561,7 +561,7 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         );
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet"),
+            Some("Verdict"),
             "no verdict is preselected"
         );
         assert_eq!(
@@ -1045,7 +1045,7 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
     cx.update_window(handle, |_, window, _| {
         let account = label_of(window, "proofread-finish-account").expect("the account line");
         assert!(
-            account.starts_with("Will post as grace on octo/proofread#12"),
+            account.starts_with("Posts to octo/proofread#12 as grace"),
             "{account}"
         );
         assert!(account.contains(HEAD_SHA), "{account}");
@@ -1161,7 +1161,7 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         );
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet"),
+            Some("Verdict"),
             "nothing is chosen for the reviewer"
         );
         assert_eq!(summary_of(window), "");
@@ -1828,7 +1828,7 @@ fn prepare_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, _| {
         assert_ne!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet"),
+            Some("Verdict"),
             "the verdict was kept"
         );
     })
@@ -2046,7 +2046,7 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
     cx.update_window(handle, |_, window, _| {
         let problem = label_of(window, "proofread-finish-no-account").unwrap();
         assert!(
-            problem.contains("none is connected") && problem.contains("ticks are kept"),
+            problem.contains("Not signed in to") && problem.contains("ticks are kept"),
             "{problem}"
         );
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
@@ -2311,13 +2311,11 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
             let button = window.find(format!("proofread-finish-verdict/{verdict}"));
             assert_eq!(button.disabled(), Some(true), "{verdict}");
             assert!(
-                button
-                    .label()
-                    .unwrap()
-                    .ends_with("not offered by this provider"),
+                button.label().unwrap().ends_with("(not offered)"),
                 "said in words: {:?}",
                 button.label()
             );
+            assert_eq!(button.description(), Some("Not offered by this provider"));
         }
     })
     .unwrap();
@@ -2325,7 +2323,7 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet")
+            Some("Verdict")
         );
         assert!(
             label_of(window, "proofread-finish-problem")
@@ -2441,9 +2439,9 @@ fn a_history_with_no_attempts_says_nothing_was_sent_yet(cx: &mut TestAppContext)
             label_of(window, "proofread-finish-history-heading").as_deref(),
             Some("Publication history \u{b7} 0")
         );
-        assert_eq!(
-            label_of(window, "proofread-finish-history-empty").as_deref(),
-            Some("Nothing was sent from this review yet.")
+        assert!(
+            label_of(window, "proofread-finish-history-empty")
+                .is_some_and(|words| words.starts_with("Nothing sent yet.")),
         );
         assert!(
             window
@@ -3709,7 +3707,7 @@ mod panel {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 label_of(window, "proofread-finish-verdict-label").as_deref(),
-                Some("Verdict: none chosen yet"),
+                Some("Verdict"),
                 "the key pressed before the panel opened chose nothing"
             );
         })
@@ -3720,7 +3718,7 @@ mod panel {
             assert_eq!(summary_of(window), "s123");
             assert_eq!(
                 label_of(window, "proofread-finish-verdict-label").as_deref(),
-                Some("Verdict: none chosen yet")
+                Some("Verdict")
             );
         })
         .unwrap();
@@ -3824,11 +3822,9 @@ mod panel {
             );
             assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
             assert!(window.try_find("proofread-finish-prepare").is_some());
-            assert_eq!(
-                window.find("proofread-finish-verdict/approve").label(),
-                Some("Verdict: Approve, chosen"),
-                "the verdict is kept"
-            );
+            let approve = window.find("proofread-finish-verdict/approve");
+            assert_eq!(approve.label(), Some("Approve"));
+            assert_eq!(approve.checked(), Some(true), "the verdict is kept");
         })
         .unwrap();
         assert!(github.writes().is_empty());
@@ -4388,8 +4384,8 @@ mod verdict_kept {
                 assert_eq!(
                     window
                         .find("proofread-finish-verdict/request-changes")
-                        .label(),
-                    Some("Verdict: Request changes, chosen")
+                        .checked(),
+                    Some(true)
                 );
                 assert!(
                     window
@@ -4422,7 +4418,7 @@ mod verdict_kept {
         begin_submission(&mut restarted, handle);
         restarted
             .update_window(handle, |_, window, _| {
-                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+                assert_eq!(verdict_words(window), "Verdict");
             })
             .unwrap();
     }
@@ -4445,7 +4441,7 @@ mod verdict_kept {
         begin_submission(&mut restarted, handle);
         restarted
             .update_window(handle, |_, window, _| {
-                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+                assert_eq!(verdict_words(window), "Verdict");
             })
             .unwrap();
     }
@@ -4469,7 +4465,7 @@ mod verdict_kept {
         begin_submission(&mut restarted, handle);
         restarted
             .update_window(handle, |_, window, _| {
-                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+                assert_eq!(verdict_words(window), "Verdict");
                 assert_eq!(summary_of(window), "");
             })
             .unwrap();
@@ -4924,7 +4920,7 @@ mod decisive_journey {
             );
             assert_eq!(
                 label_of(window, "proofread-finish-verdict-label").as_deref(),
-                Some("Verdict: none chosen yet"),
+                Some("Verdict"),
                 "no verdict is chosen for the reviewer"
             );
             assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
@@ -5131,10 +5127,18 @@ fn the_verdict_buttons_show_the_keys_the_keymap_binds(cx: &mut TestAppContext) {
         ("request-changes", "3", "Verdict: Request changes"),
     ] {
         cx.update_window(handle, |_, window, _| {
-            assert_eq!(
-                label_of(window, &format!("proofread-finish-verdict-key/{verdict}")),
-                Some(format!("Key: {key}")),
-                "the {verdict} button shows its key"
+            assert!(
+                window
+                    .find(format!("proofread-finish-verdict/{verdict}"))
+                    .description()
+                    .is_some_and(|tip| tip.ends_with(&format!("\u{b7} {key}"))),
+                "the {verdict} button names its key in its tooltip"
+            );
+            assert!(
+                window
+                    .try_find(format!("proofread-finish-verdict-key/{verdict}"))
+                    .is_none(),
+                "the key is not drawn beside the label"
             );
         })
         .unwrap();

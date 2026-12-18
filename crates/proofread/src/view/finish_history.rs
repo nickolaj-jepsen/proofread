@@ -71,28 +71,35 @@ pub(super) fn finish_history(
                 .text_base()
                 .font_medium()
                 .child(heading),
-        )
-        .child(line(
+        );
+    if view.records.is_empty() && view.problem.is_none() {
+        let note = history_note(view.provider_title);
+        section = section.child(
+            div()
+                .id("proofread-finish-history-empty")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(format!("Nothing sent yet. {note}"))
+                .text_size(proofread_theme::SMALL)
+                .text_color(theme.muted_foreground)
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(note.clone()).build(window, cx)
+                })
+                .child("Nothing sent yet."),
+        );
+    } else {
+        section = section.child(line(
             "proofread-finish-history-note",
             history_note(view.provider_title),
             false,
         ));
+    }
     if let Some(problem) = view.problem {
         section = section.child(line(
             "proofread-finish-history-problem",
             problem.to_owned(),
             true,
         ));
-    } else if view.records.is_empty() {
-        section = section.child(
-            div()
-                .id("proofread-finish-history-empty")
-                .role(Role::Status)
-                .test_support()
-                .aria_label("Nothing was sent from this review yet.")
-                .text_base()
-                .child("Nothing was sent from this review yet."),
-        );
     }
     for record in view.records.iter().rev() {
         section = section.child(render_record(record, settle, cx));

@@ -68,7 +68,6 @@ pub(super) struct FinishInputs {
     pub(super) provider_title: String,
     pub(super) github_unavailable: Option<String>,
     pub(super) repository: String,
-    pub(super) title: String,
     pub(super) supported: Vec<Verdict>,
     pub(super) stage: Stage,
     pub(super) head: String,
@@ -601,7 +600,7 @@ impl FinishPanel {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, AnyElement) {
         let inputs = &self.inputs;
-        let (repository, title) = (&inputs.repository, &inputs.title);
+        let repository = &inputs.repository;
         let provider_title = &inputs.provider_title;
         let supported = &inputs.supported;
         let stage = &inputs.stage;
@@ -662,11 +661,9 @@ impl FinishPanel {
             body.push(
                 line(
                     "proofread-finish-account",
+                    format!("Posts to {repository} as {who}, at {head}"),
                     format!(
-                        "Will post as {who} on {repository} “{title}”, attached to head {head}."
-                    ),
-                    format!(
-                        "Will post as {who} on {repository} “{title}”, attached to {}.",
+                        "Posts to {repository} as {who}, at {}",
                         short_revision(&head)
                     ),
                 )
@@ -694,25 +691,32 @@ impl FinishPanel {
             );
         }
         if matches!(stage, Stage::NoAccount) {
-            body.push(
-                note(
-                    "proofread-finish-no-account",
-                    format!(
-                        "A review is posted as your {provider_title} account, and none is \
-                         connected on this device. Connect one, then the review is prepared. \
-                         Your summary, verdict and ticks are kept."
-                    ),
-                    true,
-                )
-                .into_any_element(),
+            let aria = format!(
+                "Not signed in to {provider_title}. Connect an account to prepare the review; \
+                 your summary, verdict and ticks are kept."
             );
             body.push(
-                Button::new("proofread-finish-connect")
-                    .small()
-                    .outline()
-                    .label("Connect account…")
-                    .accessibility_label(format!("Connect your {provider_title} account"))
-                    .on_click(self.on(|| FinishEvent::Connect))
+                div()
+                    .id("proofread-finish-no-account")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(aria)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .min_w_0()
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Not signed in to {provider_title} \u{b7}"))
+                    .child(
+                        Button::new("proofread-finish-connect")
+                            .small()
+                            .outline()
+                            .label("Connect")
+                            .accessibility_label(format!("Connect your {provider_title} account"))
+                            .on_click(self.on(|| FinishEvent::Connect)),
+                    )
                     .into_any_element(),
             );
         }
@@ -759,60 +763,50 @@ impl FinishPanel {
 
         if accepted.is_none() {
             let choices = Verdict::ALL.map(|choice| {
-                let chosen = verdict == Some(choice);
                 let available = supported.contains(&choice);
                 let action: Box<dyn gpui_kit::Action> = match choice {
                     Verdict::Comment => Box::new(crate::ChooseCommentVerdict),
                     Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
                     Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
                 };
-                proofread_ui_reader::chosen::chosen(
-                    Button::new(ElementId::Name(
+                let words = match choice {
+                    Verdict::Comment => "Comment, no decision",
+                    Verdict::Approve => "Approve the change",
+                    Verdict::RequestChanges => "Request changes",
+                };
+                let tooltip = if !available {
+                    "Not offered by this provider".to_owned()
+                } else {
+                    match bound_key(action.as_ref(), cx) {
+                        Some(key) => format!("{words} \u{b7} {}", Kbd::format(&key)),
+                        None => words.to_owned(),
+                    }
+                };
+                proofread_ui_reader::chosen::option(
+                    Toggle::new(ElementId::Name(
                         format!("proofread-finish-verdict/{}", choice.token()).into(),
                     ))
-                    .small(),
-                    chosen,
+                    .label(if available {
+                        choice.words().to_owned()
+                    } else {
+                        format!("{} (not offered)", choice.words())
+                    }),
+                    verdict == Some(choice),
                     &theme,
                 )
                 .disabled(!available || sending)
-                .label(if available {
-                    choice.words().to_owned()
-                } else {
-                    format!("{} (not offered)", choice.words())
-                })
-                .accessibility_label(format!(
-                    "Verdict: {}, {}",
-                    choice.words(),
-                    if chosen {
-                        "chosen"
-                    } else if available {
-                        "not chosen"
-                    } else {
-                        "not offered by this provider"
-                    }
-                ))
-                .tooltip_with_action(
-                    match choice {
-                        Verdict::Comment => "Comment, no decision",
-                        Verdict::Approve => "Approve the change",
-                        Verdict::RequestChanges => "Request changes",
-                    },
-                    action.as_ref(),
-                    Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
-                )
-                .when_some(bound_key(action.as_ref(), cx), |button, key| {
-                    button.child(
-                        div()
-                            .id(format!("proofread-finish-verdict-key/{}", choice.token()))
-                            .role(Role::Label)
-                            .test_support()
-                            .aria_label(format!("Key: {}", Kbd::format(&key)))
-                            .ml_1()
-                            .child(Kbd::new(key)),
-                    )
-                })
-                .on_click(self.on(move || FinishEvent::Verdict(choice)))
+                .tooltip(tooltip)
             });
+            let choose_verdict = {
+                let intents = self.intents.clone();
+                move |checks: &Vec<bool>, window: &mut Window, cx: &mut App| {
+                    if let Some(chosen) = proofread_ui_reader::chosen::pressed(checks)
+                        .and_then(|at| Verdict::ALL.get(at))
+                    {
+                        intents(FinishEvent::Verdict(*chosen), window, cx);
+                    }
+                }
+            };
             let missing: Vec<&str> = Verdict::ALL
                 .iter()
                 .filter(|choice| !supported.contains(choice))
@@ -820,7 +814,7 @@ impl FinishPanel {
                 .collect();
             let verdict_label = match verdict {
                 Some(chosen) => format!("Verdict: {}", chosen.words()),
-                None => "Verdict: none chosen yet".to_owned(),
+                None => "Verdict".to_owned(),
             };
             body.push(
                 div()
@@ -834,15 +828,19 @@ impl FinishPanel {
                     .into_any_element(),
             );
             body.push(
-                div()
-                    .id("proofread-finish-verdicts")
+                proofread_ui_reader::chosen::keeps_keyboard(div().id("proofread-finish-verdicts"))
                     .role(Role::Group)
                     .test_support()
                     .aria_label("Verdict")
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(choices)
+                    .child(
+                        ToggleGroup::new("proofread-finish-verdict-switch")
+                            .single()
+                            .outline()
+                            .small()
+                            .children(choices)
+                            .on_click(choose_verdict),
+                    )
                     .into_any_element(),
             );
             if !missing.is_empty() {

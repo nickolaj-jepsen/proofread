@@ -2272,7 +2272,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: none chosen yet")
+            Some("Verdict")
         );
         let ticked = window
             .elements()

@@ -1057,15 +1057,13 @@ impl Proofread {
 
     fn finish_inputs(&self, cx: &App) -> FinishInputs {
         let host = self.extensions.read(cx);
-        let (repository, title) = host
+        let repository = host
             .forge_reviews()
             .and_then(|reviews| {
-                reviews.reviews().first().map(|review| {
-                    (
-                        super::review_header::forge_review_name(review.metadata()),
-                        review.metadata().title().to_owned(),
-                    )
-                })
+                reviews
+                    .reviews()
+                    .first()
+                    .map(|review| super::review_header::forge_review_name(review.metadata()))
             })
             .unwrap_or_default();
         let stage = self.stage(cx);
@@ -1087,7 +1085,6 @@ impl Proofread {
             provider_title: self.opened_provider_title(cx),
             github_unavailable: self.github_unavailable(cx),
             repository,
-            title,
             supported: host.forge_submit_support().unwrap_or_default(),
             head: self
                 .review
