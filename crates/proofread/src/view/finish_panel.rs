@@ -13,12 +13,13 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{InputEvent, TextareaState},
     kbd::Kbd,
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
@@ -122,6 +123,8 @@ pub(super) struct FinishPanel {
     workflow: FinishWorkflow,
     scroll: ScrollHandle,
     show_history: Cell<bool>,
+    history_open: bool,
+    show_raw: Cell<bool>,
     record_problem: Option<String>,
     typing: u64,
     typing_pending: bool,
@@ -187,6 +190,8 @@ impl FinishPanel {
             workflow: FinishWorkflow::Composing,
             scroll: ScrollHandle::default(),
             show_history: Cell::new(false),
+            history_open: false,
+            show_raw: Cell::new(false),
             record_problem: None,
             typing: 0,
             typing_pending: false,
@@ -250,6 +255,8 @@ impl FinishPanel {
             gpui_kit::Pixels::ZERO,
         ));
         self.show_history.set(false);
+        self.history_open = false;
+        self.show_raw.set(false);
         self.workflow = FinishWorkflow::Composing;
         self.record_problem = None;
         self.problem = None;
@@ -270,7 +277,7 @@ impl FinishPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = MarkdownField::state("Summary of your review (optional)", summary, window, cx);
+        let input = MarkdownField::state("Summary of your review", summary, window, cx);
         let intents = self.intents.clone();
         let subscription =
             window.subscribe(&input, cx, move |input, event: &InputEvent, window, cx| {
@@ -298,8 +305,14 @@ impl FinishPanel {
         self.destination = destination;
     }
 
-    pub(super) fn show_history(&self) {
+    pub(super) fn show_history(&mut self) {
+        self.history_open = true;
         self.show_history.set(true);
+    }
+
+    fn toggle_raw(&mut self) {
+        self.raw_open = !self.raw_open;
+        self.show_raw.set(self.raw_open);
     }
 
     pub(super) fn selection_changed(&mut self) {
@@ -364,6 +377,7 @@ impl FinishPanel {
         self.typing_pending = false;
         self.raw_open = false;
         self.workflow = FinishWorkflow::Sent(Box::new(sent));
+        self.history_open = true;
         self.scroll.set_offset(gpui_kit::point(
             gpui_kit::Pixels::ZERO,
             gpui_kit::Pixels::ZERO,
@@ -372,6 +386,7 @@ impl FinishPanel {
 
     pub(super) fn start_another(&mut self) {
         self.workflow = FinishWorkflow::Composing;
+        self.history_open = false;
         self.record_problem = None;
         self.problem = None;
         self.raw_open = false;
@@ -390,6 +405,7 @@ impl FinishPanel {
 
     pub(super) fn settled(&mut self) {
         self.hold = false;
+        self.history_open = true;
     }
 
     pub(super) fn set_record_problem(&mut self, words: String) {
@@ -498,6 +514,10 @@ impl FinishPanel {
                                 .font_semibold()
                                 .child(heading.clone()),
                         )
+                        .children(
+                            (destination == FinishDestination::GitHub && accepted.is_none())
+                                .then(|| self.more_menu(cx)),
+                        )
                         .child(
                             Button::new("proofread-finish-close")
                                 .small()
@@ -573,10 +593,10 @@ impl FinishPanel {
                                 .size_full()
                                 .flex()
                                 .flex_col()
-                                .gap_2()
+                                .gap_4()
                                 .min_w_0()
                                 .px_3()
-                                .pb_2()
+                                .pb_3()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
                                 .children(body),
@@ -596,6 +616,37 @@ impl FinishPanel {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn more_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = cx.entity();
+        let prepared = matches!(self.inputs.stage, Stage::Ready { current: true, .. });
+        let label = if self.raw_open && prepared {
+            "Hide raw request"
+        } else {
+            "Show raw request"
+        };
+        Button::new("proofread-finish-more")
+            .small()
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .accessibility_label("More about this review")
+            .tooltip("See the request exactly as it will be sent")
+            .dropdown_menu(move |menu, _, _| {
+                let panel = panel.clone();
+                let item = if prepared {
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        panel.update(cx, |panel, cx| {
+                            panel.toggle_raw();
+                            cx.notify();
+                        });
+                    })
+                } else {
+                    PopupMenuItem::new("Show raw request (not prepared yet)").disabled(true)
+                };
+                menu.item(item)
+            })
+            .into_any_element()
     }
 
     fn finish_github(
@@ -652,32 +703,31 @@ impl FinishPanel {
                 })
                 .child(text)
         };
+        // Each entry is one section: the body's gap separates them.
         let mut body: Vec<AnyElement> = Vec::new();
+        let mut intro: Vec<AnyElement> = Vec::new();
 
         if accepted.is_none() {
             let account = match &stage {
                 Stage::Ready { prepared, .. } => prepared.account().map(str::to_owned),
                 _ => None,
             };
-            let who = account.map_or_else(
-                || format!("your {provider_title} account"),
-                |login| login.to_owned(),
-            );
-            body.push(
+            let posts = match account {
+                Some(login) => format!("Posts to {repository} as {login}, at"),
+                None => format!("Posts to {repository} at"),
+            };
+            intro.push(
                 line(
                     "proofread-finish-account",
-                    format!("Posts to {repository} as {who}, at {head}"),
-                    format!(
-                        "Posts to {repository} as {who}, at {}",
-                        short_revision(&head)
-                    ),
+                    format!("{posts} {head}"),
+                    format!("{posts} {}", short_revision(&head)),
                 )
                 .into_any_element(),
             );
         }
         if accepted.is_some() {
             let words = accepted_receipt();
-            body.push(
+            intro.push(
                 div()
                     .id("proofread-finish-accepted")
                     .role(Role::Status)
@@ -691,7 +741,7 @@ impl FinishPanel {
             );
         }
         if let Some(problem) = &state.record_problem {
-            body.push(
+            intro.push(
                 note("proofread-finish-record-problem", problem.clone(), true).into_any_element(),
             );
         }
@@ -700,7 +750,7 @@ impl FinishPanel {
                 "Not signed in to {provider_title}. Connect an account to prepare the review; \
                  your summary, verdict and ticks are kept."
             );
-            body.push(
+            intro.push(
                 div()
                     .id("proofread-finish-no-account")
                     .flex()
@@ -729,16 +779,13 @@ impl FinishPanel {
                     .into_any_element(),
             );
         }
-        if let Some(problem) = &state.problem {
-            body.push(note("proofread-finish-problem", problem.clone(), true).into_any_element());
-        }
         let uncertain = &inputs.uncertain;
         if !uncertain.is_empty() {
             let attempts: Vec<String> = uncertain
                 .iter()
                 .map(|record| proofread_clock::describe_time(record.attempted_at))
                 .collect();
-            body.push(
+            intro.push(
                 note(
                     "proofread-finish-uncertain",
                     format!(
@@ -755,7 +802,7 @@ impl FinishPanel {
             );
         }
         if let Some(narrowed) = inputs.narrowed.clone() {
-            body.push(
+            intro.push(
                 div()
                     .id("proofread-finish-narrowed")
                     .role(Role::Alert)
@@ -770,6 +817,9 @@ impl FinishPanel {
             );
         }
 
+        body.push(section(intro));
+
+        let mut decision: Vec<AnyElement> = Vec::new();
         if accepted.is_none() {
             let choices = Verdict::ALL.map(|choice| {
                 let available = supported.contains(&choice);
@@ -803,6 +853,7 @@ impl FinishPanel {
                     verdict == Some(choice),
                     &theme,
                 )
+                .flex_1()
                 .disabled(!available || sending)
                 .tooltip(tooltip)
             });
@@ -825,7 +876,7 @@ impl FinishPanel {
                 Some(chosen) => format!("Verdict: {}", chosen.words()),
                 None => "Verdict".to_owned(),
             };
-            body.push(
+            decision.push(
                 div()
                     .id("proofread-finish-verdict-label")
                     .role(Role::Label)
@@ -833,15 +884,16 @@ impl FinishPanel {
                     .aria_label(verdict_label.clone())
                     .text_base()
                     .font_medium()
-                    .child(verdict_label)
+                    .child("Verdict")
                     .into_any_element(),
             );
-            body.push(
+            decision.push(
                 proofread_ui_reader::chosen::keeps_keyboard(div().id("proofread-finish-verdicts"))
                     .role(Role::Group)
                     .test_support()
                     .aria_label("Verdict")
                     .flex()
+                    .flex_col()
                     .min_w_0()
                     .child(
                         ToggleGroup::new("proofread-finish-verdict-switch")
@@ -849,6 +901,7 @@ impl FinishPanel {
                             .outline()
                             .small()
                             .flex_wrap()
+                            .w_full()
                             .min_w_0()
                             .children(choices)
                             .on_click(choose_verdict),
@@ -856,7 +909,7 @@ impl FinishPanel {
                     .into_any_element(),
             );
             if !missing.is_empty() {
-                body.push(
+                decision.push(
                     note(
                         "proofread-finish-verdicts-unsupported",
                         format!(
@@ -869,32 +922,35 @@ impl FinishPanel {
                     .into_any_element(),
                 );
             }
+            if let Some(problem) = &state.problem {
+                decision.push(
+                    note("proofread-finish-problem", problem.clone(), true).into_any_element(),
+                );
+            }
 
-            body.push(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x_2()
-                    .text_base()
-                    .font_medium()
-                    .child("Summary")
-                    .child(
-                        div()
-                            .text_size(proofread_theme::SMALL)
-                            .font_normal()
-                            .text_color(theme.muted_foreground)
-                            .child("optional when findings are ticked"),
-                    )
-                    .into_any_element(),
-            );
-            body.push(
-                MarkdownField::new(&panel.summary)
-                    .accessibility_id("proofread-finish-summary")
-                    .aria_label("Summary of the review")
-                    .tab_moves_focus()
-                    .into_any_element(),
-            );
+            let heading = div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x_2()
+                .text_base()
+                .font_medium()
+                .child("Summary")
+                .child(
+                    div()
+                        .text_size(proofread_theme::SMALL)
+                        .font_normal()
+                        .text_color(theme.muted_foreground)
+                        .child("optional with findings or an approval"),
+                );
+            let field = MarkdownField::new(&panel.summary)
+                .accessibility_id("proofread-finish-summary")
+                .aria_label("Summary of the review")
+                .tab_moves_focus();
+            body.push(section(vec![
+                heading.into_any_element(),
+                field.into_any_element(),
+            ]));
         }
 
         let groups = &inputs.groups;
@@ -933,16 +989,19 @@ impl FinishPanel {
                 );
             }
             if !groups.lines.is_empty() {
-                body.push(
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.push(
                     heading("proofread-finish-lines", "Comments on lines", &groups.lines)
                         .into_any_element(),
                 );
                 for row in &groups.lines {
-                    body.push(self.finish_row(row, None, !sending, cx));
+                    rows.push(self.finish_row(row, None, !sending, cx));
                 }
+                body.push(section(rows));
             }
             if !groups.body.is_empty() {
-                body.push(
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.push(
                     heading(
                         "proofread-finish-body-group",
                         "Added to the review body",
@@ -950,7 +1009,7 @@ impl FinishPanel {
                     )
                     .into_any_element(),
                 );
-                body.push(
+                rows.push(
                     note(
                         "proofread-finish-body-note",
                         format!(
@@ -962,12 +1021,14 @@ impl FinishPanel {
                     .into_any_element(),
                 );
                 for row in &groups.body {
-                    body.push(self.finish_row(row, None, !sending, cx));
+                    rows.push(self.finish_row(row, None, !sending, cx));
                 }
+                body.push(section(rows));
             }
             if !groups.already.is_empty() {
+                let mut rows: Vec<AnyElement> = Vec::new();
                 let said = format!("Already on {provider_title} · {}", groups.already.len());
-                body.push(
+                rows.push(
                     div()
                         .id("proofread-finish-already")
                         .role(Role::Heading)
@@ -979,12 +1040,14 @@ impl FinishPanel {
                         .into_any_element(),
                 );
                 for row in &groups.already {
-                    body.push(self.finish_row(row, None, !sending, cx));
+                    rows.push(self.finish_row(row, None, !sending, cx));
                 }
+                body.push(section(rows));
             }
             if !groups.not_confirmed.is_empty() {
+                let mut rows: Vec<AnyElement> = Vec::new();
                 let said = format!("Not confirmed · {}", groups.not_confirmed.len());
-                body.push(
+                rows.push(
                     div()
                         .id("proofread-finish-not-confirmed")
                         .role(Role::Heading)
@@ -995,7 +1058,7 @@ impl FinishPanel {
                         .child(said)
                         .into_any_element(),
                 );
-                body.push(
+                rows.push(
                     note(
                         "proofread-finish-not-confirmed-note",
                         format!(
@@ -1008,11 +1071,13 @@ impl FinishPanel {
                     .into_any_element(),
                 );
                 for (row, reason) in &groups.not_confirmed {
-                    body.push(self.finish_row(row, Some(reason), false, cx));
+                    rows.push(self.finish_row(row, Some(reason), false, cx));
                 }
+                body.push(section(rows));
             }
             if !groups.cannot.is_empty() {
-                body.push(
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.push(
                     div()
                         .id("proofread-finish-cannot")
                         .role(Role::Heading)
@@ -1024,8 +1089,9 @@ impl FinishPanel {
                         .into_any_element(),
                 );
                 for (row, reason) in &groups.cannot {
-                    body.push(self.finish_row(row, Some(reason), false, cx));
+                    rows.push(self.finish_row(row, Some(reason), false, cx));
                 }
+                body.push(section(rows));
             }
         }
 
@@ -1039,6 +1105,9 @@ impl FinishPanel {
                 prepared.destination(),
                 prepared.request_body()
             );
+            if state.show_raw.take() {
+                state.scroll.scroll_to_item(body.len());
+            }
             body.push(
                 div()
                     .id("proofread-finish-raw")
@@ -1059,27 +1128,42 @@ impl FinishPanel {
             );
         }
 
-        let history_at = body.len();
-        body.push(finish_history(
-            &HistoryView {
-                records: &inputs.records,
-                problem: inputs.history_problem.as_deref(),
-                provider_title,
-            },
-            &self.settle_handler(),
-            cx,
-        ));
-        if state.show_history.take() {
-            state.scroll.scroll_to_item(history_at);
+        let history = HistoryView {
+            records: &inputs.records,
+            problem: inputs.history_problem.as_deref(),
+            provider_title,
+            open: state.history_open,
+        };
+        if history.is_shown() {
+            let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.history_open = !this.history_open;
+                cx.notify();
+            });
+            if state.show_history.take() {
+                state.scroll.scroll_to_item(body.len());
+            }
+            body.push(finish_history(&history, &self.settle_handler(), toggle, cx));
         }
 
         let blocker = &inputs.blocker;
-        let mut foot = div().flex().flex_col().gap_2().min_w_0();
-        foot = match &stage {
-            Stage::Accepted(_) => foot,
+        // The busy line already says why the send waits. A second line would
+        // move the verdict buttons under the pointer that chose one.
+        let busy_says_it = matches!(stage, Stage::Working(_) | Stage::Sending(_))
+            && inputs.open_writing_button.is_none()
+            && inputs.history_problem.is_none();
+        let status = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .flex_1()
+            .min_w(rems(12.));
+        let mut status = match &stage {
+            Stage::Accepted(_) => status,
             Stage::Outcome(words) => {
                 let paused = inputs.paused;
-                foot.child(note("proofread-finish-outcome", words.clone(), true))
+                status
+                    .child(note("proofread-finish-outcome", words.clone(), true))
                     .children(paused.then(|| {
                         Button::new("proofread-finish-update")
                             .small()
@@ -1097,27 +1181,22 @@ impl FinishPanel {
                             .on_click(self.on(|| FinishEvent::PrepareAgain)),
                     )
             }
-            Stage::Working(words) | Stage::Sending(words) => foot.child(super::loading::busy_line(
-                "proofread-finish-preparing",
-                *words,
-                cx,
-            )),
-            Stage::Ready { current: true, .. } => foot.child(note(
+            Stage::Working(words) | Stage::Sending(words) => status.child(
+                super::loading::busy_line("proofread-finish-preparing", *words, cx),
+            ),
+            Stage::Ready { current: true, .. } => status.child(note(
                 "proofread-finish-ready",
-                format!(
-                    "This is what {provider_title} receives. The pull request is still at {}; \
-                     nothing is sent yet.",
-                    short_revision(&head)
-                ),
+                "Ready. Nothing is sent yet.".to_owned(),
                 false,
             )),
-            _ => foot,
+            _ => status,
         };
         if let Some(why) = &blocker
             && !matches!(stage, Stage::Outcome(_) | Stage::Accepted(_))
+            && !busy_says_it
         {
             let held = note("proofread-finish-blocked", why.clone(), false);
-            foot = foot.child(if let Some(go_to) = inputs.open_writing_button {
+            status = status.child(if let Some(go_to) = inputs.open_writing_button {
                 div()
                     .flex()
                     .flex_wrap()
@@ -1138,9 +1217,11 @@ impl FinishPanel {
             });
         }
 
+        let foot = div().flex().flex_col().gap_3().min_w_0();
+
         if let Some(sent) = accepted {
             let url = sent.url().and_then(web_address).map(str::to_owned);
-            foot = foot.child(
+            let foot = foot.child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -1199,39 +1280,14 @@ impl FinishPanel {
             ),
         };
         let key = key_cap(&crate::SendReview, cx);
-        foot = foot.child(
+        let foot = foot.child(section(decision)).child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .justify_end()
                 .gap_2()
-                .child(
-                    Button::new("proofread-finish-raw-request")
-                        .small()
-                        .ghost()
-                        .label("Raw request…")
-                        .disabled(prepared_current.is_none())
-                        .accessibility_label(if prepared_current.is_some() {
-                            "Show the prepared request exactly as it will be sent"
-                        } else {
-                            "Raw request, not available until the request is prepared"
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.raw_open = !this.raw_open;
-                            cx.notify();
-                        })),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("proofread-finish-cancel")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .accessibility_label(
-                            "Close and keep the verdict, the summary and the ticks",
-                        )
-                        .on_click(self.on(|| FinishEvent::Close)),
-                )
+                .child(status)
                 .child(
                     Button::new("proofread-finish-send")
                         .small()
@@ -1337,6 +1393,18 @@ impl FinishPanel {
             )
             .into_any_element()
     }
+}
+
+/// One group of the panel's body or foot, its parts closer to each other than
+/// to the next group.
+pub(super) fn section(parts: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .min_w_0()
+        .children(parts)
+        .into_any_element()
 }
 
 /// The review's address, when it is one a browser may be asked to open: an

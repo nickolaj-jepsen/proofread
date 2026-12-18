@@ -19,7 +19,7 @@ use proofread_review::{FindingId, HandoffRepository, HandoffRevisions};
 use proofread_ui_text::MarkdownField;
 
 use super::finish_panel::{
-    FinishDestination, FinishEvent, FinishIntents, FinishPanel, SUMMARY_PAUSE,
+    FinishDestination, FinishEvent, FinishIntents, FinishPanel, SUMMARY_PAUSE, section,
 };
 
 pub(super) type Subject = (HandoffRepository, HandoffRevisions);
@@ -543,7 +543,9 @@ impl FinishPanel {
                 })
                 .child(text)
         };
+        // Each entry is one section: the body's gap separates them.
         let mut body: Vec<AnyElement> = Vec::new();
+        let mut parts: Vec<AnyElement> = Vec::new();
 
         let format_words = match &format {
             Some(format) => format!(
@@ -556,7 +558,7 @@ impl FinishPanel {
                      or failed to load. Your draft and selection are untouched."
                 .to_owned(),
         };
-        body.push(
+        parts.push(
             div()
                 .flex()
                 .items_center()
@@ -594,7 +596,7 @@ impl FinishPanel {
                 },
                 HandoffRepository::Local { name, .. } => format!("the local repository {name}"),
             };
-            body.push(
+            parts.push(
                 line(
                     "proofread-finish-handoff-revisions",
                     format!(
@@ -610,7 +612,7 @@ impl FinishPanel {
             );
         }
         if let Some(behind) = &inputs.behind {
-            body.push(
+            parts.push(
                 alert(
                     "proofread-finish-handoff-newer",
                     format!(
@@ -625,20 +627,24 @@ impl FinishPanel {
             );
         }
 
-        body.push(
+        body.push(section(std::mem::take(&mut parts)));
+
+        parts.push(
             div()
                 .text_base()
                 .font_medium()
                 .child("Requested outcome (optional)")
                 .into_any_element(),
         );
-        body.push(
+        parts.push(
             MarkdownField::new(&pane.outcome)
                 .accessibility_id("proofread-finish-handoff-outcome")
                 .aria_label("Requested outcome of the handoff")
                 .tab_moves_focus()
                 .into_any_element(),
         );
+
+        body.push(section(std::mem::take(&mut parts)));
 
         let count_words = if inputs.rows.is_empty() {
             "There are no findings to hand off. Write one on a line, a file or the whole \
@@ -654,14 +660,16 @@ impl FinishPanel {
                 plural(selected, "finding", "findings")
             )
         };
-        body.push(
+        parts.push(
             line("proofread-finish-handoff-selected", count_words)
                 .font_medium()
                 .into_any_element(),
         );
         for row in &inputs.rows {
-            body.push(self.handoff_row(row, cx));
+            parts.push(self.handoff_row(row, cx));
         }
+
+        body.push(section(std::mem::take(&mut parts)));
 
         let document = inputs.document.clone();
         let preview_label = match &document {
@@ -671,7 +679,7 @@ impl FinishPanel {
             ),
             None => "Preview: nothing to show yet.".to_owned(),
         };
-        body.push(
+        parts.push(
             div()
                 .id("proofread-finish-handoff-preview-label")
                 .role(Role::Label)
@@ -682,7 +690,7 @@ impl FinishPanel {
                 .child(preview_label)
                 .into_any_element(),
         );
-        body.push(
+        parts.push(
             Textarea::new(&pane.preview)
                 .readonly(true)
                 .font_family(theme.mono_font_family.clone())
@@ -692,7 +700,7 @@ impl FinishPanel {
                 .h(rems(14.))
                 .into_any_element(),
         );
-        body.push(
+        parts.push(
             div()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
@@ -703,6 +711,7 @@ impl FinishPanel {
                 )
                 .into_any_element(),
         );
+        body.push(section(parts));
 
         let block = self.handoff_block(cx);
         let ready = block.is_none();
@@ -742,16 +751,6 @@ impl FinishPanel {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1())
-                    .child(
-                        Button::new("proofread-finish-cancel")
-                            .small()
-                            .ghost()
-                            .label("Cancel")
-                            .accessibility_label(
-                                "Close and keep the ticks and the requested outcome",
-                            )
-                            .on_click(self.on(|| FinishEvent::Close)),
-                    )
                     .child(
                         Button::new("proofread-finish-handoff-save")
                             .small()

@@ -1,6 +1,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, button::Button};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
@@ -17,6 +20,14 @@ pub(super) struct HistoryView<'a> {
     pub(super) records: &'a [SubmissionAttempt],
     pub(super) problem: Option<&'a str>,
     pub(super) provider_title: &'a str,
+    pub(super) open: bool,
+}
+
+impl HistoryView<'_> {
+    /// An empty history is drawn only when the reviewer asked for it.
+    pub(super) fn is_shown(&self) -> bool {
+        self.open || self.problem.is_some() || !self.records.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +41,7 @@ pub(super) type SettleHandler = Rc<dyn Fn(Settle, &mut Window, &mut App)>;
 pub(super) fn finish_history(
     view: &HistoryView<'_>,
     settle: &SettleHandler,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -59,7 +71,7 @@ pub(super) fn finish_history(
         .flex_col()
         .gap_2()
         .min_w_0()
-        .pt_2()
+        .pt_4()
         .border_t_1()
         .border_color(theme.border)
         .child(
@@ -70,7 +82,30 @@ pub(super) fn finish_history(
                 .aria_label(heading.clone())
                 .text_base()
                 .font_medium()
-                .child(heading),
+                .map(|this| {
+                    if view.records.is_empty() {
+                        return this.child(heading);
+                    }
+                    this.flex().child(
+                        Button::new("proofread-finish-history-toggle")
+                            .small()
+                            .ghost()
+                            .px_1()
+                            .icon(if view.open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label(heading)
+                            .accessibility_label(if view.open {
+                                "Hide the publication history"
+                            } else {
+                                "Show the publication history"
+                            })
+                            .aria_expanded(view.open)
+                            .on_click(toggle),
+                    )
+                }),
         );
     if view.records.is_empty() && view.problem.is_none() {
         let note = history_note(view.provider_title);
@@ -87,7 +122,7 @@ pub(super) fn finish_history(
                 })
                 .child("Nothing sent yet."),
         );
-    } else {
+    } else if view.open {
         section = section.child(line(
             "proofread-finish-history-note",
             history_note(view.provider_title),
@@ -101,7 +136,10 @@ pub(super) fn finish_history(
             true,
         ));
     }
-    for record in view.records.iter().rev() {
+    // An attempt that is not confirmed waits for the reviewer's answer, so
+    // it is drawn even while the history is closed.
+    let drawn = |record: &&SubmissionAttempt| view.open || record.is_uncertain();
+    for record in view.records.iter().rev().filter(drawn) {
         section = section.child(render_record(record, settle, cx));
     }
     section.into_any_element()

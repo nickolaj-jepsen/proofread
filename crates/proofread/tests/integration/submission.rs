@@ -449,6 +449,18 @@ fn scroll_panel_to(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     }
 }
 
+fn toggle_raw_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    click(cx, handle, "proofread-finish-more");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the raw request");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 fn begin_submission(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
@@ -638,7 +650,7 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     })
     .unwrap();
 
-    click(cx, handle, "proofread-finish-raw-request");
+    toggle_raw_request(cx, handle);
     let raw = cx
         .update_window(handle, |_, window, _| {
             label_of(window, "proofread-finish-raw").unwrap()
@@ -890,7 +902,7 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     })
     .unwrap();
     preview(cx, handle);
-    click(cx, handle, "proofread-finish-raw-request");
+    toggle_raw_request(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-finish-send").label(),
@@ -1068,7 +1080,7 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
         );
     })
     .unwrap();
-    click(cx, handle, "proofread-finish-cancel");
+    click(cx, handle, "proofread-finish-close");
     assert!(github.writes().is_empty());
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish").is_none());
@@ -1157,7 +1169,6 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
             "the summary field is gone"
         );
         assert!(window.try_find("proofread-finish-send").is_none());
-        assert!(window.try_find("proofread-finish-cancel").is_none());
         assert!(
             window
                 .find("proofread-finish-done")
@@ -2355,7 +2366,6 @@ fn a_long_finding_scrolls_inside_the_panel_and_the_send_button_stays_on_screen(
             window.find("proofread-finish-send").visible(),
             "the button that sends stays on screen"
         );
-        assert!(window.find("proofread-finish-cancel").visible());
     })
     .unwrap();
     assert!(github.writes().is_empty());
@@ -2494,6 +2504,103 @@ fn open_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 fn close_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     close_dialog(cx, handle);
+}
+
+#[gpui_kit::test]
+fn the_panel_leaves_out_an_empty_history_and_keeps_a_sent_one_closed_until_asked(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        handle,
+        github: _github,
+        environment: _environment,
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-finish-history-heading")
+                .is_none(),
+            "nothing was sent, so there is nothing to list"
+        );
+    })
+    .unwrap();
+    choose(cx, handle, "approve");
+    preview(cx, handle);
+    confirm(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            says(window, "Sent to GitHub"),
+            "the receipt shows what was sent"
+        );
+    })
+    .unwrap();
+    close_dialog(cx, handle);
+
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-history-heading").as_deref(),
+            Some("Publication history \u{b7} 1")
+        );
+        assert!(!says(window, "Sent to GitHub"), "closed: only its count");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-history-toggle");
+    cx.update_window(handle, |_, window, _| {
+        assert!(says(window, "Sent to GitHub"));
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-history-toggle");
+    cx.update_window(handle, |_, window, _| {
+        assert!(!says(window, "Sent to GitHub"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        handle,
+        github: _github,
+        environment: _environment,
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    write_line(cx, handle, &"a long line of review words, ".repeat(60));
+    for (width, height) in [(1260., 675.), (640., 480.)] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let body = window.find("proofread-finish-body").bounds();
+            let send = window.find("proofread-finish-send").bounds();
+            let tops = ["comment", "approve", "request-changes"].map(|verdict| {
+                let option = window
+                    .find(format!("proofread-finish-verdict/{verdict}"))
+                    .bounds();
+                assert!(
+                    option.top() >= body.bottom() && option.bottom() <= send.top(),
+                    "{verdict} is between the scrolling body and the send button at \
+                     {width}x{height}: {option:?}, {body:?}, {send:?}"
+                );
+                option.top()
+            });
+            assert!(
+                tops[0] == tops[1] && tops[1] == tops[2],
+                "the three verdicts are one row: {tops:?}"
+            );
+            assert!(
+                body.size.height >= window.viewport_size().height / 4.,
+                "the body keeps room to read at {width}x{height}: {body:?}"
+            );
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+    }
 }
 
 #[gpui_kit::test]
@@ -2933,6 +3040,12 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     app.update_window(handle, |_, window, _| {
         let warning = label_of(window, "proofread-finish-finding/finding-1").unwrap();
         assert!(warning.contains("may have reached GitHub"), "{warning}");
+        assert!(
+            window.try_find("proofread-finish-history-note").is_none()
+                && says(window, "It is on GitHub")
+                && says(window, "It is not on GitHub"),
+            "the question is asked even while the history is closed"
+        );
     })
     .unwrap();
     assert_eq!(github.review_posts().len(), 1, "never resent by itself");
@@ -3198,7 +3311,6 @@ fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_siz
                 "the panel fits the window: {panel:?} in {viewport:?}"
             );
             assert!(window.find("proofread-finish-send").visible());
-            assert!(window.find("proofread-finish-cancel").visible());
             if width > 1000. {
                 assert!(window.find("diff-body").bounds().size.height >= viewport.height / 2.);
             }
@@ -3251,7 +3363,6 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
             }
             for id in [
                 "proofread-finish-close",
-                "proofread-finish-cancel",
                 "proofread-finish-send",
                 "proofread-finish-lines",
                 "proofread-finish-verdict/comment",
@@ -3308,11 +3419,7 @@ fn the_panel_holds_a_long_markdown_finding_inside_a_1000_wide_window(cx: &mut Te
                 && panel.bottom() <= viewport.height,
             "the panel is inside the window: {panel:?} in {viewport:?}"
         );
-        for id in [
-            "proofread-finish-lines",
-            "proofread-finish-send",
-            "proofread-finish-cancel",
-        ] {
+        for id in ["proofread-finish-lines", "proofread-finish-send"] {
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.left() >= panel.left() && bounds.right() <= panel.right(),
@@ -3900,7 +4007,7 @@ mod panel {
         );
 
         preview(cx, handle);
-        click(cx, handle, "proofread-finish-raw-request");
+        toggle_raw_request(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let raw = label_of(window, "proofread-finish-raw").unwrap();
             assert!(raw.contains("Before."), "{raw}");
@@ -3910,7 +4017,7 @@ mod panel {
 
         click(cx, handle, "proofread-finish-tick/finding-1");
         preview(cx, handle);
-        click(cx, handle, "proofread-finish-raw-request");
+        toggle_raw_request(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let raw = label_of(window, "proofread-finish-raw").unwrap();
             assert!(!raw.contains(FIRST), "left out of the request: {raw}");
@@ -3923,7 +4030,7 @@ mod panel {
 
         choose(cx, handle, "request-changes");
         preview(cx, handle);
-        click(cx, handle, "proofread-finish-raw-request");
+        toggle_raw_request(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let raw = label_of(window, "proofread-finish-raw").unwrap();
             assert!(raw.contains("REQUEST_CHANGES"), "{raw}");
@@ -4428,11 +4535,11 @@ mod history {
         );
         begin_submission(cx, handle);
         cx.update_window(handle, |_, window, _| {
-            let panel = window.find("proofread-finish").bounds();
+            let body = window.find("proofread-finish-body").bounds();
             let history = window.find("proofread-finish-history-heading").bounds();
             assert!(
-                history.bottom() > panel.bottom(),
-                "five attempts push the history below the fold: {history:?} in {panel:?}"
+                history.bottom() > body.bottom(),
+                "the form pushes the history below the fold: {history:?} in {body:?}"
             );
         })
         .unwrap();
@@ -4443,9 +4550,9 @@ mod history {
             window.try_find("proofread-finish").is_some()
         });
         settle_until(cx, handle, |window| {
-            let panel = window.find("proofread-finish").bounds();
+            let body = window.find("proofread-finish-body").bounds();
             let history = window.find("proofread-finish-history-heading").bounds();
-            history.top() >= panel.top() && history.bottom() <= panel.bottom()
+            history.top() >= body.top() && history.bottom() <= body.bottom()
         });
         cx.update_window(handle, |_, window, _| {
             assert!(window.find("proofread-finish-history-heading").visible());
@@ -4458,9 +4565,9 @@ mod history {
         .unwrap();
         support::run_command_via(cx, handle, "what was sent");
         settle_until(cx, handle, |window| {
-            let panel = window.find("proofread-finish").bounds();
+            let body = window.find("proofread-finish-body").bounds();
             let history = window.find("proofread-finish-history-heading").bounds();
-            history.top() >= panel.top() && history.bottom() <= panel.bottom()
+            history.top() >= body.top() && history.bottom() <= body.bottom()
         });
     }
 
@@ -4709,7 +4816,6 @@ mod narrow_panel {
                     "proofread-finish-verdict/approve",
                     "proofread-finish-verdict/request-changes",
                     "proofread-finish-send",
-                    "proofread-finish-cancel",
                 ] {
                     let bounds = window.find(id).bounds();
                     assert!(

@@ -1755,7 +1755,6 @@ fn the_panel_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_ins
             for id in [
                 "proofread-finish-handoff-copy",
                 "proofread-finish-handoff-save",
-                "proofread-finish-cancel",
             ] {
                 let bounds = window.find(id).bounds();
                 assert!(
@@ -2136,11 +2135,7 @@ fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_i
                     && panel.bottom() <= viewport.height,
                 "the panel is inside the {width}x{height} window: {panel:?} in {viewport:?}"
             );
-            for id in [
-                "proofread-finish-close",
-                "proofread-finish-cancel",
-                "proofread-finish-handoff-copy",
-            ] {
+            for id in ["proofread-finish-close", "proofread-finish-handoff-copy"] {
                 let bounds = window.find(id).bounds();
                 assert!(
                     bounds.left() >= panel.left()

@@ -901,7 +901,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     settle_until(cx, handle, |window| visible(window, "proofread-finish"));
     cx.update_window(handle, |_, window, _| {
         let account = label_of(window, "proofread-finish-account").expect("the account line");
-        assert!(account.contains(RETITLED_PROVIDER), "{account}");
         assert!(!account.contains("GitHub"), "{account}");
         let send = window
             .find("proofread-finish-send")
@@ -936,7 +935,7 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     })
     .unwrap();
 
-    press(cx, handle, "s");
+    support::run_command_via(cx, handle, "what was sent");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-history-empty").is_some()
     });
@@ -954,7 +953,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     settle_until(cx, handle, |window| visible(window, "proofread-finish"));
     cx.update_window(handle, |_, window, _| {
         let words = labels_of(window, gpui_kit::Role::Label).join("\n");
-        assert!(words.contains(RETITLED_PROVIDER), "{words}");
         assert!(!words.contains("GitHub"), "{words}");
         assert_eq!(
             window

@@ -57,7 +57,9 @@ impl Proofread {
             return;
         }
         self.open_finish_panel_on(FinishDestination::GitHub, window, cx);
-        self.review.finish.read(cx).show_history();
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.show_history());
         cx.notify();
     }
 
