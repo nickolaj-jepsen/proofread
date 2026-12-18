@@ -3974,6 +3974,66 @@ mod narrow_window {
     }
 
     #[gpui_kit::test]
+    fn the_header_just_past_the_one_row_width_clips_nothing_with_the_sidebar_and_finish_panel(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+            window.press("s", cx);
+            window.render_frame(cx);
+        })
+        .expect("show the sidebar and open the Finish panel");
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        for base_font in [16., 20.] {
+            zoom(cx, base_font);
+            // Just above the one-row threshold of 90 rem.
+            cx.simulate_window_resize(handle, gpui_kit::size(px(90. * base_font + 20.), px(700.)));
+            settle_frames(cx, handle);
+            cx.update_window(handle, |_, window, _| {
+                assert!(window.try_find("proofread-finish").is_some(), "Finish is open");
+                assert!(
+                    window.try_find("proofread-sidebar").is_some_and(|bar| bar.visible()),
+                    "the sidebar is shown"
+                );
+                assert!(
+                    window.try_find("proofread-review-header-state").is_none(),
+                    "the header is on one row here"
+                );
+                let header = window.find("proofread-review-header").bounds();
+                let controls = [
+                    "proofread-branch-title",
+                    "proofread-finish-review",
+                    "proofread-branch-target",
+                    "proofread-branch-feature",
+                ];
+                for id in controls {
+                    let bounds = window.find(id).bounds();
+                    assert!(
+                        bounds.left() >= header.left() - px(1.)
+                            && bounds.right() <= header.right() + px(1.)
+                            && bounds.top() >= header.top() - px(1.)
+                            && bounds.bottom() <= header.bottom() + px(1.),
+                        "at {base_font}px {id} lies inside the header: {bounds:?} in {header:?}"
+                    );
+                }
+                for (i, a) in controls.iter().enumerate() {
+                    for b in &controls[i + 1..] {
+                        assert!(
+                            !overlap(window.find(*a).bounds(), window.find(*b).bounds()),
+                            "at {base_font}px {a} is not drawn over {b}"
+                        );
+                    }
+                }
+            })
+            .expect("measure the header");
+        }
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |t| t.font_size = default_font));
+    }
+
+    #[gpui_kit::test]
     fn the_file_picker_button_names_the_file_and_its_position_and_opens_the_files(
         cx: &mut TestAppContext,
     ) {

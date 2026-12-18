@@ -146,6 +146,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-Enter / Esc | In the finding editor: save / close and keep the text |
 | Ctrl-B / Ctrl-I / Ctrl-E | In a text field: bold, italic or code on the selection or the word at the cursor |
 | Ctrl-V | In a text field over selected words: a pasted web address makes them a link |
+| Enter, Shift-Enter / Tab, Shift-Tab | In a text field on a list item: continue the list / a plain line; indent / outdent the item |
 | `f` / `t` | Next finding / next thread |
 | Ctrl-Shift-H | Show or hide the commits of the review |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
