@@ -526,6 +526,41 @@ fn a_pull_request_that_does_not_exist_is_reported_and_the_workspace_stays_usable
 }
 
 #[gpui_kit::test]
+fn a_token_without_a_permission_is_told_which_one_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
+    github.refuse_contents(true);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-forge-account-rejected")
+            .is_some()
+    });
+    let message = cx
+        .update_window(handle, |_, window, _| {
+            alert(window, "proofread-forge-account-rejected")
+        })
+        .unwrap();
+    assert!(
+        message.contains("missing a permission") && message.contains("Contents: read-only"),
+        "{message}"
+    );
+
+    // The permission is added on GitHub; the token stays the same.
+    github.refuse_contents(false);
+    click_by_id(cx, handle, "proofread-forge-retry");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+}
+
+#[gpui_kit::test]
 fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsUnauthorized);
     let environment = Environment::new(github.url());

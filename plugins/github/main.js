@@ -78,10 +78,10 @@ const REACTIONS = [
   ["EYES", "\u{1F440}", "eyes", "eyes"],
 ];
 // What an access token needs. GitHub documents no permission for resolving a
-// thread; that a fine-grained token needs the second one is what its users
-// report.
+// thread. Tried on 2026-12-18 by the author of a pull request: with "Contents:
+// read-only" GitHub refused to resolve, with "read and write" it did.
 const TOKEN_NOTE =
-  "A fine-grained token needs \u201cPull requests: read and write\u201d. To resolve threads, GitHub may also ask for \u201cContents: read and write\u201d, which lets the token push code. A classic token needs \u201crepo\u201d.";
+  "A fine-grained token needs \u201cPull requests: read and write\u201d and \u201cContents: read-only\u201d. Only resolving threads needs \u201cContents: read and write\u201d, which also lets the token push code. A classic token needs \u201crepo\u201d.";
 
 const REPOSITORY_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/?$/i;
 const WAITING_SCHEMA = "proofread.forge-waiting/1";
@@ -198,6 +198,11 @@ function answer(generation, provider, fields) {
   return { request: generation, provider, ...fields };
 }
 
+// GitHub's words for a token that may see the repository but not this part of it.
+function lacksPermission(response) {
+  return typeof response.text === "string" && response.text.includes("Resource not accessible by");
+}
+
 // GitHub answers 404 for a private repository it will not show you, so an
 // anonymous 404 cannot honestly be called "not found".
 function refusal(generation, provider, response, what) {
@@ -206,6 +211,12 @@ function refusal(generation, provider, response, what) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
   if (status === 401 || status === 403) {
+    if (status === 403 && response.authenticated && lacksPermission(response)) {
+      return fail(
+        "account-rejected",
+        `The connected account\u2019s token is missing a permission to read this ${what} (HTTP 403). A fine-grained token needs \u201cPull requests: read and write\u201d and \u201cContents: read-only\u201d, which you can add to it on GitHub.`,
+      );
+    }
     return response.authenticated
       ? fail("account-rejected", `GitHub refused the connected account (HTTP ${status}).`)
       : fail("account-required", `GitHub needs an account to show this ${what} (HTTP ${status}).`);
@@ -1030,7 +1041,7 @@ function describeActed(generation, provider, operation, responses) {
     if (error.type === "FORBIDDEN" || error.type === "INSUFFICIENT_SCOPES") {
       const token =
         operation.of === "resolve"
-          ? " Resolving takes write access to the repository, or being the author of the pull request. A fine-grained token may also need \u201cContents: read and write\u201d."
+          ? " Resolving takes write access to the repository, or being the author of the pull request. A fine-grained token needs \u201cContents: read and write\u201d for it."
           : "";
       return fail(`GitHub refused this for the connected account.${token}${why}`);
     }

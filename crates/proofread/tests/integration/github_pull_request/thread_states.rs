@@ -126,6 +126,7 @@ fn a_refused_resolve_says_what_github_said_and_the_thread_stays_open(cx: &mut Te
     let words = seen(cx, handle, notice).unwrap();
     assert!(
         words.starts_with("Not resolved. ")
+            && words.contains("needs \u{201c}Contents: read and write\u{201d}")
             && words.contains("Resource not accessible by personal access token"),
         "{words}"
     );

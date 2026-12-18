@@ -472,7 +472,8 @@ impl Proofread {
             ForgeFailureKind::AccountRejected => (
                 "proofread-forge-account-rejected",
                 format!("{message} Connect the account again with a token it accepts."),
-                &[ForgeAction::ConnectAccount],
+                // A token can be given a permission without being replaced.
+                &[ForgeAction::ConnectAccount, ForgeAction::TryAgain],
             ),
             ForgeFailureKind::NotFound => (
                 "proofread-forge-not-found",

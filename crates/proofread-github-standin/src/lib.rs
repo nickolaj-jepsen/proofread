@@ -222,6 +222,7 @@ struct Inner {
     pulls: BTreeMap<(String, String, u64), PullRequest>,
     required_token: Option<String>,
     hidden: Hidden,
+    contents_refused: bool,
     received: Vec<Received>,
     superseded: Vec<PullRequest>,
     discussions: BTreeMap<(String, String, u64), Discussion>,
@@ -299,6 +300,7 @@ impl GitHub {
             pulls,
             required_token: None,
             hidden: Hidden::AsNotFound,
+            contents_refused: false,
             received: Vec::new(),
             superseded: Vec::new(),
             discussions: BTreeMap::new(),
@@ -361,6 +363,12 @@ impl GitHub {
             inner.hidden = hidden;
         }
         self
+    }
+
+    /// Whether the token lacks "Contents: read-only": a pull request is then
+    /// described, but its comparison, trees and files are refused.
+    pub fn refuse_contents(&self, refused: bool) {
+        self.inner.lock().unwrap().contents_refused = refused;
     }
 
     /// Serve the device flow, asking to be polled every second; it gives
@@ -822,6 +830,13 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
             404,
             "application/json",
             br#"{"message":"Not Found"}"#.to_vec(),
+        );
+    }
+    if inner.contents_refused && matches!(*kind, "compare" | "contents" | "git") {
+        return (
+            403,
+            "application/json",
+            br#"{"message":"Resource not accessible by personal access token"}"#.to_vec(),
         );
     }
     let revisions: Vec<&PullRequest> = pulls
