@@ -145,60 +145,71 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
             .test_support()
             .aria_label(comment_line(comment))
             .flex()
-            .flex_col()
-            .gap_px()
+            .items_start()
+            .gap_2()
             .min_w_0()
             .child(
                 div()
-                    .id(ElementId::Name(
-                        format!(
-                            "proofread-{scope}-comment-head/{}/{}",
-                            shown.thread.id().as_str(),
-                            comment.id()
-                        )
-                        .into(),
-                    ))
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap_2()
+                    .justify_center()
+                    .size_7()
+                    .rounded_full()
+                    .bg(theme.accent)
                     .text_size(proofread_theme::SMALL)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size_5()
-                            .rounded_full()
-                            .bg(theme.muted)
-                            .text_color(theme.muted_foreground)
-                            .child(initials(comment.author())),
-                    )
-                    .child(
-                        div()
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child(comment.author().to_owned()),
-                    )
-                    .child(div().text_color(theme.muted_foreground).child(age)),
+                    .text_color(theme.muted_foreground)
+                    .child(initials(comment.author())),
             )
             .child(
-                div().min_w_0().child(comment_body(
-                    ElementId::Name(
-                        format!(
-                            "proofread-{scope}-comment-body/{}/{}",
-                            shown.thread.id().as_str(),
-                            comment.id()
-                        )
-                        .into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap_px()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id(ElementId::Name(
+                                format!(
+                                    "proofread-{scope}-comment-head/{}/{}",
+                                    shown.thread.id().as_str(),
+                                    comment.id()
+                                )
+                                .into(),
+                            ))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(proofread_theme::SMALL)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(exact.clone())
+                                    .build(window, cx)
+                            })
+                            .child(
+                                div()
+                                    .font_medium()
+                                    .text_color(theme.foreground)
+                                    .child(comment.author().to_owned()),
+                            )
+                            .child(div().text_color(theme.muted_foreground).child(age)),
+                    )
+                    .child(
+                        div().min_w_0().child(comment_body(
+                            ElementId::Name(
+                                format!(
+                                    "proofread-{scope}-comment-body/{}/{}",
+                                    shown.thread.id().as_str(),
+                                    comment.id()
+                                )
+                                .into(),
+                            ),
+                            comment.body(),
+                        )),
                     ),
-                    comment.body(),
-                )),
             )
     };
-    let mut body = div().flex().flex_col().gap_2().min_w_0();
+    let mut body = div().flex().flex_col().gap_3().min_w_0();
     if folded {
         let fold = handlers.fold.clone();
         let thread = id.clone();
@@ -387,7 +398,8 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .w_full()
+        // A set width would keep the diff's margins from widening the card.
+        .when(frame != Frame::InDiff, |this| this.w_full())
         .min_w_0()
         .text_base()
         .text_color(theme.foreground)
@@ -409,7 +421,9 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
                 .border_color(theme.border)
                 .rounded(theme.radius)
         })
-        .when(shown.selected, |this| this.bg(theme.list_active))
+        .when(shown.selected, |this| {
+            this.bg(theme.background.blend(theme.list_active.opacity(0.4)))
+        })
         .on_click(move |_: &ClickEvent, window, cx| select(&thread, window, cx))
         .child(
             div()
@@ -614,6 +628,13 @@ fn reply_area(
                                 .child(confirmation.text.clone()),
                         ),
                 )
+                .children(details)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
                 .child(
                     Button::new("proofread-reply-confirm-details")
                         .small()
@@ -632,13 +653,6 @@ fn reply_area(
                         })
                         .on_click(move |_: &ClickEvent, window, cx| toggle(window, cx)),
                 )
-                .children(details)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
                         .child(div().flex_1())
                         .child(
                             Button::new("proofread-reply-back")
@@ -684,33 +698,46 @@ fn reply_area(
                 .min_w_0()
                 .child(
                     div()
-                        .id("proofread-reply-destination")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(format!(
-                            "Reply in this thread on {provider}: {}",
-                            reply.destination
-                        ))
-                        .text_size(proofread_theme::SMALL)
-                        .font_medium()
-                        .child(format!("Replying on {provider}: {}", reply.destination)),
-                )
-                .child(
-                    div()
-                        .id("proofread-reply-note")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(format!(
-                            "This reply is posted to {provider} in this thread, where the pull \
-                             request's participants can read it, once you confirm. It is not a \
-                             finding. Until then it is not sent."
-                        ))
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "Public on {provider} once you confirm, and not a finding. Until \
-                             then it stays on this device."
-                        )),
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x_2()
+                        .child(
+                            div()
+                                .id("proofread-reply-destination")
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(format!(
+                                    "Reply in this thread on {provider}: {}",
+                                    reply.destination
+                                ))
+                                .tooltip({
+                                    let destination = reply.destination.clone();
+                                    move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            destination.clone(),
+                                        )
+                                        .build(window, cx)
+                                    }
+                                })
+                                .text_base()
+                                .font_semibold()
+                                .child("Reply"),
+                        )
+                        .child(
+                            div()
+                                .id("proofread-reply-note")
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(format!(
+                                    "This reply is posted to {provider} in this thread, where the \
+                                     pull request's participants can read it, once you confirm. It \
+                                     is not a finding. Until then it is not sent."
+                                ))
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(format!("Public on {provider} once you confirm")),
+                        ),
                 )
                 .children(reply.no_account.then(|| {
                     div()
@@ -781,8 +808,7 @@ fn reply_area(
                                 .text_size(proofread_theme::SMALL)
                                 .text_color(theme.muted_foreground)
                                 .child(format!(
-                                    "{} shows what will be posted · {} closes and keeps your text",
-                                    proofread_keys::save_text(cx),
+                                    "Markdown · {} keeps your text",
                                     proofread_keys::escape_text(cx)
                                 )),
                         )
@@ -826,6 +852,10 @@ fn reply_area(
         .flex()
         .flex_col()
         .gap_2()
+        .mt_1()
+        .pt_3()
+        .border_t_1()
+        .border_color(theme.border)
         .min_w_0()
         .max_w(rems(48.))
         // The text field's Escape reaches here when it has nothing of its own to

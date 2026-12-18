@@ -970,10 +970,7 @@ impl Proofread {
                 );
             }
             ForgeThreads::Loaded(set) => {
-                heading = format!(
-                    "{provider} threads · {}",
-                    discussion::count_phrase(set.threads().len(), &provider)
-                );
+                heading = discussion::count_phrase(set.threads().len(), &provider);
                 if set.truncated().any() {
                     let cut = set.truncated();
                     let mut parts = Vec::new();
@@ -1173,14 +1170,20 @@ impl Proofread {
         ))
         .ghost()
         .w_full()
+        // Two lines, where the Kit's button is one line high.
+        .h(rems(3.5))
+        .px_3()
+        .rounded_none()
         .accessibility_label(said)
         .selected(shown.selected)
+        .when(shown.selected, |row| row.bg(theme.list_active))
         .on_click(go)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_start()
+                .gap_1()
                 .min_w_0()
                 .w_full()
                 .text_size(proofread_theme::SMALL)

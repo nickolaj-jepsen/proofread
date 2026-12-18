@@ -1107,6 +1107,15 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
                 && row.contains("grace: Why two readers here? Please explain <b>this</b>."),
             "{row}"
         );
+        let height = window
+            .find("proofread-thread-row/github/1001")
+            .bounds()
+            .size
+            .height;
+        assert!(
+            height >= window.rem_size() * 3.,
+            "a row has room for its two lines: {height:?}"
+        );
         assert!(
             label_of(window, "proofread-thread-row/github/1003")
                 .unwrap()
