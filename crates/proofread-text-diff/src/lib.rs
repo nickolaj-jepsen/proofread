@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
 use proofread_comparison::{
     ChangedFile, ChangedLines, Comparison, ComparisonTool, FileSide, LineSpan, PreparedComparison,
     PreparedFile,
@@ -18,8 +22,48 @@ impl ComparisonTool for TextComparisonTool {
     }
 
     fn prepare(&self, comparison: &Comparison) -> PreparedComparison {
-        PreparedComparison::new(comparison.files().iter().map(prepare_file))
+        PreparedComparison::new(prepare_files(comparison.files()))
     }
+}
+
+/// Each worker can hold one table of [`MAX_LCS_CELLS`], so they are few.
+const MAX_WORKERS: usize = 4;
+
+fn prepare_files(files: &[ChangedFile]) -> Vec<PreparedFile> {
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WORKERS)
+        .min(files.len());
+    if workers < 2 {
+        return files.iter().map(prepare_file).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut prepared = Vec::new();
+        loop {
+            let ix = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = files.get(ix) else {
+                return prepared;
+            };
+            prepared.push((ix, prepare_file(file)));
+        }
+    };
+    let mut prepared = thread::scope(|scope| {
+        // This thread works too, so a helper the system refuses only costs time.
+        let helpers: Vec<_> = (1..workers)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut prepared = work();
+        for helper in helpers {
+            match helper.join() {
+                Ok(files) => prepared.extend(files),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        prepared
+    });
+    prepared.sort_unstable_by_key(|(ix, _)| *ix);
+    prepared.into_iter().map(|(_, file)| file).collect()
 }
 
 /// Text lines longer than this product are compared as a whole replacement
@@ -275,7 +319,7 @@ fn metadata_headers(
     headers
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Line<'a> {
     text: &'a str,
     terminated: bool,
@@ -323,12 +367,36 @@ fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>
         return steps;
     }
 
+    let mut steps = Vec::with_capacity(original.len() + modified.len());
+    // The walk below always takes a matching pair, and a cell depends only on
+    // the lines after it, so the lines both sides start with need no table.
+    // The lines they end with do: the walk may match one of them earlier.
+    let prefix = original
+        .iter()
+        .zip(modified)
+        .take_while(|(old, new)| old == new)
+        .count();
+    steps.extend(original[..prefix].iter().copied().map(Step::Equal));
+    let (original, modified) = (&original[prefix..], &modified[prefix..]);
+
+    let mut ids = HashMap::new();
+    let mut numbered = |lines: &[Line<'a>]| -> Vec<usize> {
+        lines
+            .iter()
+            .map(|line| {
+                let next = ids.len();
+                *ids.entry(*line).or_insert(next)
+            })
+            .collect()
+    };
+    let original_ids = numbered(original);
+    let modified_ids = numbered(modified);
     let width = modified.len() + 1;
     let mut common = vec![0u32; (original.len() + 1) * width];
     for old in (0..original.len()).rev() {
         for new in (0..modified.len()).rev() {
             let here = old * width + new;
-            common[here] = if original[old] == modified[new] {
+            common[here] = if original_ids[old] == modified_ids[new] {
                 common[(old + 1) * width + new + 1] + 1
             } else {
                 common[(old + 1) * width + new].max(common[old * width + new + 1])
@@ -336,10 +404,9 @@ fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>
         }
     }
 
-    let mut steps = Vec::with_capacity(original.len() + modified.len());
     let (mut old, mut new) = (0, 0);
     while old < original.len() && new < modified.len() {
-        if original[old] == modified[new] {
+        if original_ids[old] == modified_ids[new] {
             steps.push(Step::Equal(original[old]));
             old += 1;
             new += 1;
@@ -429,6 +496,120 @@ fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole table compared as text: what [`diff_script`] must agree with.
+    fn plain_diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>> {
+        let width = modified.len() + 1;
+        let mut common = vec![0u32; (original.len() + 1) * width];
+        for old in (0..original.len()).rev() {
+            for new in (0..modified.len()).rev() {
+                common[old * width + new] = if original[old] == modified[new] {
+                    common[(old + 1) * width + new + 1] + 1
+                } else {
+                    common[(old + 1) * width + new].max(common[old * width + new + 1])
+                };
+            }
+        }
+        let mut steps = Vec::new();
+        let (mut old, mut new) = (0, 0);
+        while old < original.len() && new < modified.len() {
+            if original[old] == modified[new] {
+                steps.push(Step::Equal(original[old]));
+                old += 1;
+                new += 1;
+            } else if common[(old + 1) * width + new] >= common[old * width + new + 1] {
+                steps.push(Step::Delete(original[old]));
+                old += 1;
+            } else {
+                steps.push(Step::Insert(modified[new]));
+                new += 1;
+            }
+        }
+        steps.extend(original[old..].iter().copied().map(Step::Delete));
+        steps.extend(modified[new..].iter().copied().map(Step::Insert));
+        steps
+    }
+
+    /// Xorshift: the same inputs on every run.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % bound as u64).unwrap()
+        }
+
+        fn lines(&mut self, most: usize, letters: usize) -> Vec<String> {
+            (0..self.below(most + 1))
+                .map(|_| format!("line {}", self.below(letters)))
+                .collect()
+        }
+
+        fn text(&mut self, lines: &[String]) -> String {
+            let mut text = lines.join("\n");
+            if self.below(2) == 0 {
+                text.push('\n');
+            }
+            text
+        }
+    }
+
+    #[test]
+    fn the_shortcuts_choose_the_same_steps_as_the_whole_table() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for round in 0..20_000 {
+            let letters = 1 + random.below(6);
+            let original = random.lines(14, letters);
+            let modified = if round % 2 == 0 {
+                random.lines(14, letters)
+            } else {
+                // An edited copy, so both ends are usually shared.
+                let mut lines = original.clone();
+                for _ in 0..random.below(4) {
+                    let at = random.below(lines.len() + 1);
+                    if at < lines.len() && random.below(2) == 0 {
+                        lines.remove(at);
+                    } else {
+                        lines.insert(at, format!("line {}", random.below(letters)));
+                    }
+                }
+                lines
+            };
+            let (original, modified) = (random.text(&original), random.text(&modified));
+            let (old, new) = (split_lines(&original), split_lines(&modified));
+            assert_eq!(
+                diff_script(&old, &new),
+                plain_diff_script(&old, &new),
+                "{original:?} against {modified:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn files_prepared_together_keep_their_order_and_content() {
+        let files: Vec<ChangedFile> = (0..200)
+            .map(|ix| {
+                let path = format!("src/{ix}.txt");
+                // Uneven sizes, so the workers finish out of turn.
+                let body = "same\n".repeat((ix * 37) % 300);
+                ChangedFile::new(
+                    FileId::new(path.clone()),
+                    FileSide::present(path.clone(), Content::text(format!("{body}old {ix}\n"))),
+                    FileSide::present(path, Content::text(format!("new {ix}\n{body}"))),
+                )
+            })
+            .collect();
+        let alone: Vec<PreparedFile> = files.iter().map(prepare_file).collect();
+        let comparison = Comparison::new(
+            ComparisonId::new("test/many"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            files,
+        );
+        assert_eq!(TextComparisonTool.prepare(&comparison).files(), alone);
+    }
     use proofread_comparison::{
         ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
     };
