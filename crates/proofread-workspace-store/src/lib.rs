@@ -726,6 +726,9 @@ struct LayoutField {
     split: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hide_whitespace: bool,
+    /// Older files hold the zoom, which is a setting now.
+    #[serde(default, skip_serializing, rename = "zoom")]
+    _zoom: serde::de::IgnoredAny,
 }
 
 impl Document {
@@ -772,6 +775,7 @@ impl Document {
                     single_file: saved.single_file,
                     split: saved.split,
                     hide_whitespace: saved.hide_whitespace,
+                    _zoom: serde::de::IgnoredAny,
                 }),
             review: saved.review.as_ref().map(ReviewField::of),
         }
@@ -1485,6 +1489,26 @@ mod tests {
         }
         std::fs::write(&path, both(branch, "")).expect("a usable file");
         assert!(WorkspaceStore::at(&path).load().review().is_some());
+    }
+
+    #[test]
+    fn a_file_that_still_holds_the_zoom_loads_and_is_written_without_it() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            "{\"version\":2,\"layout\":{\"history_width_rem\":30,\"zoom\":125}}",
+        )
+        .expect("an older file");
+        let store = WorkspaceStore::at(&path);
+        let loaded = store.load();
+        assert_eq!(loaded.history_width_rem(), Some(30.));
+        store.save(&loaded).expect("save it again");
+        let written = std::fs::read_to_string(&path).expect("the file");
+        assert!(
+            written.contains("history_width_rem") && !written.contains("zoom"),
+            "{written}"
+        );
     }
 
     #[test]
