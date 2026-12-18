@@ -1,4 +1,7 @@
+mod format;
 mod spans;
+
+pub use format::{Mark, on_paste, toggle};
 
 pub use spans::{Span, Style, spans};
 
