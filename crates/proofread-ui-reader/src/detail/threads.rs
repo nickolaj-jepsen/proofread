@@ -396,6 +396,10 @@ impl ReviewDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As in `keep_composer_focus`.
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let Drawn {
             drawn: drawn_before,
             held,
@@ -412,8 +416,7 @@ impl ReviewDetail {
             thread_card::ReplyStage::Confirm(_) => view.focus.clone(),
             _ => field.clone(),
         };
-        // Behind a dialog, the keyboard is the dialog's.
-        if held && (!drawn_before || changed) && !window.has_active_dialog(cx) {
+        if held && (!drawn_before || changed) {
             wanted.focus(window, cx);
         }
         self.reply_drawn = Drawn {

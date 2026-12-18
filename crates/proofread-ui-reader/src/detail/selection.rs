@@ -229,6 +229,11 @@ impl ReviewDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The keyboard is the dialog's. What it left stays as it was, so the
+        // first frame without the dialog still gives it back.
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let Drawn {
             drawn: drawn_before,
             held,
@@ -238,8 +243,7 @@ impl ReviewDetail {
             return;
         };
         let handle = view.input.read(cx).focus_handle(cx);
-        // Behind a dialog, the keyboard is the dialog's.
-        if !drawn_before && held && !window.has_active_dialog(cx) {
+        if !drawn_before && held {
             handle.focus(window, cx);
         }
         self.composer_drawn = Drawn {

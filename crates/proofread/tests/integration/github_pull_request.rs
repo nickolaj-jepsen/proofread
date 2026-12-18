@@ -1680,6 +1680,40 @@ fn a_reply_continues_a_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_reply_prepared_behind_the_settings_has_the_keyboard_after_them(cx: &mut TestAppContext) {
+    let (_github, _environment, handle, _view) = reviewer_with_account(cx);
+    start_reply(cx, handle, REPLY);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-enter", cx);
+        assert!(window.try_find("proofread-reply-confirmation").is_none());
+        window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-reply-confirmation").is_some()
+    });
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-settings-pages").is_none()
+    });
+    let focused = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .elements()
+                .into_iter()
+                .rfind(|element| element.focused() == Some(true))
+                .map(|element| format!("{:?}", element.path()))
+        })
+        .unwrap();
+    assert!(
+        focused
+            .as_ref()
+            .is_some_and(|path| path.contains("proofread-reply-confirmation")),
+        "{focused:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestAppContext) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let coverage = cx
