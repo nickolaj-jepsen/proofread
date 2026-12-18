@@ -23,6 +23,7 @@ mod reading_workspace;
 mod remote_repository;
 mod restore;
 mod sample_review;
+mod settings;
 mod submission;
 mod workspace_layout;
 
