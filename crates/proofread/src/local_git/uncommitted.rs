@@ -323,15 +323,16 @@ impl LocalGit {
         let tools = Arc::clone(&self.tools);
         self.uncommitted.task = Some(cx.spawn(async move |this, cx| {
             let wanted = request.clone();
-            let prepared = cx
+            let review = cx
                 .background_spawn(async move {
-                    let review = read_uncommitted_side(&wanted.path, wanted.side)
-                        .map_err(|problem| problem.message().to_owned())?;
-                    let presentation =
-                        ComparisonPresentation::prepare(review.comparison(), &tools)?;
-                    Ok::<_, String>((review, presentation))
+                    read_uncommitted_side(&wanted.path, wanted.side)
+                        .map_err(|problem| problem.message().to_owned())
                 })
                 .await;
+            let prepared = match review {
+                Ok(review) => present(review, UncommittedReview::comparison, tools, cx).await,
+                Err(message) => Err(message),
+            };
             this.update(cx, |this, cx| {
                 this.finish_uncommitted(read, request, prepared, cx)
             })

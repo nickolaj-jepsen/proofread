@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
-use proofread_comparison::{BranchComparison, PinnedRevision};
+use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task};
+use proofread_comparison::{BranchComparison, Comparison, PinnedRevision};
 use proofread_git::{
     BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
     ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HiddenRefs, HistoryEntry, HistoryScope,
@@ -1099,16 +1099,16 @@ impl LocalGit {
         }
         let host = self.host.clone();
         self.branch_task = Some(cx.spawn(async move |this, cx| {
-            let prepared = cx
+            let review = cx
                 .background_spawn(async move {
-                    let review = host
-                        .read_branch_comparison(&path, &request)
-                        .map_err(|problem| problem.message().to_owned())?;
-                    let presentation =
-                        ComparisonPresentation::prepare(review.comparison(), &tools)?;
-                    Ok::<_, String>((review, presentation))
+                    host.read_branch_comparison(&path, &request)
+                        .map_err(|problem| problem.message().to_owned())
                 })
                 .await;
+            let prepared = match review {
+                Ok(review) => present(review, BranchComparison::comparison, tools, cx).await,
+                Err(message) => Err(message),
+            };
             this.update(cx, |this, cx| {
                 this.finish_branch(read, requested, prepared, cx)
             })
@@ -1602,7 +1602,7 @@ impl LocalGit {
         }
         let host = self.host.clone();
         self.commit_task = Some(cx.spawn(async move |this, cx| {
-            let prepared = cx
+            let read_review = cx
                 .background_spawn(async move {
                     let description = host
                         .describe_commit(&path, &oid)
@@ -1615,11 +1615,15 @@ impl LocalGit {
                                 problem.message().to_owned(),
                             )
                         })?;
-                    let presentation = ComparisonPresentation::prepare(review.comparison(), &tools)
-                        .map_err(|message| (Some(Box::new(description)), message))?;
-                    Ok::<_, PreparationFailure>((review, presentation))
+                    Ok::<_, PreparationFailure>((description, review))
                 })
                 .await;
+            let prepared = match read_review {
+                Ok((description, review)) => present(review, CommitReview::comparison, tools, cx)
+                    .await
+                    .map_err(|message| (Some(Box::new(description)), message)),
+                Err(failure) => Err(failure),
+            };
             this.update(cx, |this, cx| {
                 this.finish_commit(read, requested, prepared, cx)
             })
@@ -1723,6 +1727,21 @@ impl LocalGit {
             }
         }
     }
+}
+
+/// The diff of a review already read. The read and this are two tasks, so a
+/// request that is replaced during its read never costs a diff.
+async fn present<R: Send + 'static>(
+    review: R,
+    comparison: fn(&R) -> &Comparison,
+    tools: Arc<ComparisonTools>,
+    cx: &AsyncApp,
+) -> Result<(R, ComparisonPresentation), String> {
+    cx.background_spawn(async move {
+        let presentation = ComparisonPresentation::prepare(comparison(&review), &tools)?;
+        Ok((review, presentation))
+    })
+    .await
 }
 
 fn read_page(
