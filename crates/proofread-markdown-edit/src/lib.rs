@@ -4,6 +4,8 @@ mod spans;
 
 pub use format::{Mark, on_paste, toggle};
 
+pub use nesting::too_costly;
+
 pub use spans::{Span, Style, spans};
 
 use std::ops::Range;

@@ -2,12 +2,24 @@ use gpui_kit::base::text::MarkdownExtensions;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, ElementId, ImageCacheError, ImageSource, StyleRefinement, Styled as _, Window,
+    AnyElement, App, ElementId, ImageCacheError, ImageSource, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StyleRefinement, Styled as _, Window, div,
 };
 
 /// The words are someone else's and may be anything, so drawing them reaches
 /// nowhere.
-pub fn comment_body(id: impl Into<ElementId>, body: &str) -> TextView {
+///
+/// Words nested deep enough to cost the Markdown parser dearly are shown as
+/// the plain text they were written as.
+pub fn comment_body(id: impl Into<ElementId>, body: &str) -> AnyElement {
+    let id = id.into();
+    if proofread_markdown_edit::too_costly(body) {
+        return div()
+            .id(id)
+            .whitespace_normal()
+            .child(SharedString::from(body.to_owned()))
+            .into_any_element();
+    }
     TextView::markdown(id, line_breaks_kept(body))
         .style(
             TextViewStyle::default()
@@ -23,6 +35,7 @@ pub fn comment_body(id: impl Into<ElementId>, body: &str) -> TextView {
         })
         .link(|link, _| is_web_address(&link.url).then(|| link.clone()))
         .link_tooltip(|address, window, cx| Tooltip::new(address.clone()).build(window, cx))
+        .into_any_element()
 }
 
 fn is_web_address(address: &str) -> bool {
@@ -86,7 +99,29 @@ fn fence_marker(line: &str) -> Option<(char, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_web_address, line_breaks_kept};
+    use super::{comment_body, is_web_address, line_breaks_kept};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn deeply_nested_words_are_shown_as_plain_text_not_parsed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let body = "- ".repeat(2_000) + "deep";
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            gpui_kit::size(
+                gpui_kit::AvailableSpace::Definite(gpui_kit::px(600.)),
+                gpui_kit::AvailableSpace::Definite(gpui_kit::px(400.)),
+            ),
+            |_, _| comment_body("words", &body),
+        );
+        window.update(|window, _| {
+            assert!(
+                gpui_kit::base::test_support::texts(window).is_empty(),
+                "the Markdown path paints text components; the plain path paints none"
+            );
+        });
+    }
 
     #[test]
     fn a_line_break_inside_a_paragraph_is_kept_as_a_break() {

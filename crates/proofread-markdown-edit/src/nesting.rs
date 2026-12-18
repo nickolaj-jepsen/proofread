@@ -10,7 +10,7 @@ const MAX_EMPHASIS_MARKS: usize = 4_000;
 /// than `MAX_DEPTH` quotes and list items (two columns of indent count as one
 /// level), or some paragraph holds more than `MAX_EMPHASIS_MARKS` emphasis
 /// marks. One pass over the text.
-pub(crate) fn too_costly(text: &str) -> bool {
+pub fn too_costly(text: &str) -> bool {
     let mut marks = 0;
     for line in text.split('\n') {
         if depth(line) > MAX_DEPTH {
