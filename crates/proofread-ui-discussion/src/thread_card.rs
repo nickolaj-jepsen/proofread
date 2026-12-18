@@ -12,11 +12,11 @@ use gpui_kit::{
 };
 use proofread_keys::key_text;
 use proofread_review_discussion::ThreadId;
-use proofread_ui_text::MarkdownField;
+use proofread_ui_text::{MarkdownField, comment_body};
 
 use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, ToggleHandler,
-    comment_body, comment_line, epoch_seconds, heading, time_words,
+    comment_line, epoch_seconds, heading, time_words,
 };
 
 pub(crate) const FOLD_AFTER: usize = 3;

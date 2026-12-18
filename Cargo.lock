@@ -6588,8 +6588,11 @@ dependencies = [
 name = "proofread"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "futures",
  "git2",
  "gpui-kit",
+ "gpui_http_client",
  "proofread-atomic-file",
  "proofread-clock",
  "proofread-comparison",
@@ -6872,6 +6875,7 @@ dependencies = [
  "proofread-keys",
  "proofread-review",
  "proofread-theme",
+ "proofread-ui-text",
 ]
 
 [[package]]
@@ -6914,6 +6918,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "proofread-markdown-edit",
+ "proofread-theme",
 ]
 
 [[package]]

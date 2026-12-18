@@ -1,3 +1,7 @@
+mod markdown;
+
+pub use markdown::comment_body;
+
 use gpui_kit::component::input::{Enter, IndentInline, OutdentInline, Textarea, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _,

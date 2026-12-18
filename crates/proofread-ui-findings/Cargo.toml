@@ -13,6 +13,7 @@ proofread-comparison = { path = "../proofread-comparison" }
 proofread-keys = { path = "../proofread-keys" }
 proofread-review = { path = "../proofread-review" }
 proofread-theme = { path = "../proofread-theme" }
+proofread-ui-text = { path = "../proofread-ui-text" }
 
 [lints]
 workspace = true
