@@ -4986,6 +4986,10 @@ impl Proofread {
         let history_max =
             (window.viewport_size().width - taken - finish_taken - floor.to_pixels(rem))
                 .max(HISTORY_MIN_WIDTH.to_pixels(rem));
+        let history_size = self
+            .effective_history_width(window, floor)
+            .to_pixels(rem)
+            .min(history_max);
         if self.files_navigator(cx) && !self.list_column_fits(window) {
             return div()
                 .id("proofread-workspace")
@@ -5057,7 +5061,7 @@ impl Proofread {
                     )
                     .child(
                         resizable_panel()
-                            .size(self.effective_history_width(window, floor).to_pixels(rem))
+                            .size(history_size)
                             // Keep the reviewer's width when the compositor
                             // configures the window after its first frame. Kit
                             // still allows dragging this fixed panel's handle.
@@ -5079,7 +5083,7 @@ impl Proofread {
                                 crate::FINISH_MIN_WIDTH.to_pixels(rem)
                                     ..(window.viewport_size().width
                                         - taken
-                                        - HISTORY_MIN_WIDTH.to_pixels(rem)
+                                        - history_size
                                         - floor.to_pixels(rem))
                                     .max(crate::FINISH_MIN_WIDTH.to_pixels(rem)),
                             )

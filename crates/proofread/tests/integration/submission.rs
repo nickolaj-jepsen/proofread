@@ -3278,6 +3278,58 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
     assert!(github.writes().is_empty());
 }
 
+#[gpui_kit::test]
+fn the_panel_holds_a_long_markdown_finding_inside_a_1000_wide_window(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    let long = format!(
+        "{}[a link with a long label](https://example.com/a/very/long/path/that/goes/on)\n\n- **bold outer item** with `inline code`\n  - nested item with more words than fit on one line, {}\n",
+        "**bold words that keep going** ".repeat(12),
+        "again and again ".repeat(8)
+    );
+    write_line(cx, handle, &long);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(700.)),
+    );
+    cx.run_until_parked();
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let panel = window.find("proofread-finish").bounds();
+        assert!(
+            panel.left() >= gpui_kit::px(0.)
+                && panel.right() <= viewport.width
+                && panel.bottom() <= viewport.height,
+            "the panel is inside the window: {panel:?} in {viewport:?}"
+        );
+        for id in [
+            "proofread-finish-lines",
+            "proofread-finish-send",
+            "proofread-finish-cancel",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                "{id} is inside the panel: {bounds:?} in {panel:?}"
+            );
+        }
+        for input in window.find_all_by_role(Role::MultilineTextInput) {
+            let bounds = input.bounds();
+            assert!(
+                bounds.right() <= panel.right(),
+                "a text field is inside the panel: {bounds:?} in {panel:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// The pull request with a second file that changes in two separate places, so
 /// a reading position can be a particular change.
 fn two_change_pull_request() -> PullRequest {
