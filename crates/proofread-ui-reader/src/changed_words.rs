@@ -2,7 +2,7 @@
 //! it. Whitespace is not compared: a re-indented line, or one whose spacing
 //! alone changed, has no marked words, and no mark starts or ends on a space.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
 
@@ -12,6 +12,101 @@ const MAX_LINE_BYTES: usize = 1000;
 /// Lines sharing less than this proportion of their words are marked as whole
 /// lines only: marking nearly every word adds noise, not signal.
 const MIN_SIMILARITY: f32 = 0.25;
+
+/// A removed and an added line sharing at least this proportion of their words
+/// are taken for one edited line.
+const MIN_LIKENESS: f32 = 0.5;
+
+/// A run with more pairs to choose between than this is paired in order.
+const MAX_PAIRINGS: usize = 10_000;
+
+/// Which removed line of a run each added line is an edit of, rising on both
+/// sides. A line like none on the other side is left out, so a line put in
+/// above an edited one does not set every line after it against the wrong one.
+pub(crate) fn edited_lines(removed: &[&str], added: &[&str]) -> Vec<(usize, usize)> {
+    let pairings = removed.len().saturating_mul(added.len());
+    if pairings <= 1 || pairings > MAX_PAIRINGS {
+        return (0..removed.len().min(added.len()))
+            .map(|ix| (ix, ix))
+            .collect();
+    }
+    let mut numbers = HashMap::new();
+    let mut counted = |lines: &[&'_ str]| -> Vec<Vec<usize>> {
+        lines
+            .iter()
+            .map(|line| {
+                if line.len() > MAX_LINE_BYTES {
+                    return Vec::new();
+                }
+                let mut found: Vec<usize> = words(line)
+                    .into_iter()
+                    .map(|word| {
+                        let next = numbers.len();
+                        *numbers.entry(line[word].to_owned()).or_insert(next)
+                    })
+                    .collect();
+                found.sort_unstable();
+                found
+            })
+            .collect()
+    };
+    let (removed, added) = (counted(removed), counted(added));
+
+    // The best total likeness from each pair of lines to the end of the run.
+    let width = added.len() + 1;
+    let mut best = vec![0f32; (removed.len() + 1) * width];
+    let mut alike = vec![0f32; removed.len() * added.len()];
+    for old in (0..removed.len()).rev() {
+        for new in (0..added.len()).rev() {
+            let likeness = likeness(&removed[old], &added[new]);
+            alike[old * added.len() + new] = likeness;
+            let paired = if likeness >= MIN_LIKENESS {
+                likeness + best[(old + 1) * width + new + 1]
+            } else {
+                0.
+            };
+            best[old * width + new] = paired
+                .max(best[(old + 1) * width + new])
+                .max(best[old * width + new + 1]);
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    while old < removed.len() && new < added.len() {
+        let likeness = alike[old * added.len() + new];
+        let here = best[old * width + new];
+        if likeness >= MIN_LIKENESS && here == likeness + best[(old + 1) * width + new + 1] {
+            pairs.push((old, new));
+            old += 1;
+            new += 1;
+        } else if here == best[(old + 1) * width + new] {
+            old += 1;
+        } else {
+            new += 1;
+        }
+    }
+    pairs
+}
+
+/// The proportion of the words of two lines, each sorted, that both have.
+fn likeness(removed: &[usize], added: &[usize]) -> f32 {
+    if removed.is_empty() || added.is_empty() {
+        return 0.;
+    }
+    let (mut old, mut new, mut shared) = (0, 0, 0usize);
+    while old < removed.len() && new < added.len() {
+        match removed[old].cmp(&added[new]) {
+            std::cmp::Ordering::Less => old += 1,
+            std::cmp::Ordering::Greater => new += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                old += 1;
+                new += 1;
+            }
+        }
+    }
+    (2 * shared) as f32 / (removed.len() + added.len()) as f32
+}
 
 /// Byte ranges of the changed words in each line.
 pub(crate) fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
@@ -92,6 +187,46 @@ mod tests {
         let (old_runs, new_runs) = changed_words(old, new);
         assert_eq!(marked(old, &old_runs), ["price"]);
         assert_eq!(marked(new, &new_runs), ["cost"]);
+    }
+
+    #[test]
+    fn a_line_put_in_above_an_edited_one_does_not_shift_the_pairs_after_it() {
+        assert_eq!(
+            edited_lines(
+                &["let total = price * count;", "print(total);"],
+                &[
+                    "// What the customer pays.",
+                    "let total = cost * count;",
+                    "print(total, currency);",
+                ],
+            ),
+            [(0, 1), (1, 2)]
+        );
+    }
+
+    #[test]
+    fn a_line_like_no_other_in_its_run_is_paired_with_none() {
+        assert_eq!(
+            edited_lines(
+                &["alpha beta gamma", "keep this line"],
+                &["something else entirely", "keep that line"],
+            ),
+            [(1, 1)]
+        );
+    }
+
+    #[test]
+    fn lines_equally_alike_are_paired_in_order() {
+        assert_eq!(
+            edited_lines(&["call(one)", "call(two)"], &["call(three)", "call(four)"]),
+            [(0, 0), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn a_single_line_replaced_by_a_single_line_is_always_a_pair() {
+        assert_eq!(edited_lines(&["alpha"], &["beta"]), [(0, 0)]);
+        assert_eq!(edited_lines(&[], &["beta"]), []);
     }
 
     #[test]

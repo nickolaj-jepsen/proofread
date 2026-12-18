@@ -23,7 +23,7 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-use crate::changed_words::changed_words;
+use crate::changed_words::{changed_words, edited_lines};
 
 /// The syntaxes the diff component's own highlighter uses.
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -135,19 +135,34 @@ impl Hunk {
         at
     }
 
-    /// Pairs the nth removed line of a run with its nth added line, as the
-    /// diff component does.
+    /// Marks the changed words of each removed line and the added line it was
+    /// edited into. Side by side the diff component still draws the nth removed
+    /// line beside the nth added one, so a pair is not always on one row.
     fn pair(&mut self) {
         let line = |text: &str, at: usize| {
             let rest = &text[at..];
             at..at + rest.find('\n').unwrap_or(rest.len())
         };
-        for (&removed, &added) in self.removed.iter().zip(&self.added) {
-            let (old, new) = (line(&self.text[0], removed), line(&self.text[1], added));
-            let (old_runs, new_runs) = changed_words(&self.text[0][old], &self.text[1][new]);
-            let shift = |at: usize| move |run: Range<usize>| run.start + at..run.end + at;
-            self.marks[0].extend(old_runs.into_iter().map(shift(removed)));
-            self.marks[1].extend(new_runs.into_iter().map(shift(added)));
+        let lines = |ix: usize, starts: &[usize]| -> Vec<Range<usize>> {
+            starts.iter().map(|&at| line(&self.text[ix], at)).collect()
+        };
+        let (removed, added) = (lines(0, &self.removed), lines(1, &self.added));
+        let texts = |ix: usize, lines: &[Range<usize>]| -> Vec<&str> {
+            lines
+                .iter()
+                .map(|line| &self.text[ix][line.clone()])
+                .collect()
+        };
+        let (old, new) = (texts(0, &removed), texts(1, &added));
+        let shift = |at: usize| move |run: Range<usize>| run.start + at..run.end + at;
+        let mut marks: [Vec<Range<usize>>; 2] = Default::default();
+        for (old_ix, new_ix) in edited_lines(&old, &new) {
+            let (old_runs, new_runs) = changed_words(old[old_ix], new[new_ix]);
+            marks[0].extend(old_runs.into_iter().map(shift(removed[old_ix].start)));
+            marks[1].extend(new_runs.into_iter().map(shift(added[new_ix].start)));
+        }
+        for (held, found) in self.marks.iter_mut().zip(marks) {
+            held.extend(found);
         }
         self.removed.clear();
         self.added.clear();
@@ -579,6 +594,20 @@ mod tests {
             original,
             modified,
             "@@ -1,4 +1,4 @@\n a\n-let total = price;\n-    keep();\n+let total = cost;\n+        keep();\n z\n",
+        );
+
+        assert_eq!(marked(&highlighter, original), ["price"]);
+        assert_eq!(marked(&highlighter, modified), ["cost"]);
+    }
+
+    #[test]
+    fn a_line_put_in_above_an_edited_one_leaves_the_marks_on_the_edit() {
+        let original = "a\nlet total = price * count;\nz\n";
+        let modified = "a\n// What the customer pays.\nlet total = cost * count;\nz\n";
+        let highlighter = placed(
+            original,
+            modified,
+            "@@ -1,3 +1,4 @@\n a\n-let total = price * count;\n+// What the customer pays.\n+let total = cost * count;\n z\n",
         );
 
         assert_eq!(marked(&highlighter, original), ["price"]);
