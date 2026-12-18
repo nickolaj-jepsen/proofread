@@ -119,6 +119,18 @@ use pull_request::AccountDialog;
 use sidebar::SidebarState;
 use switcher::ReviewsState;
 
+/// The workspace file counts a pane's width in lengths of this many pixels at
+/// normal zoom, whatever the interface's base size has become since.
+const FILE_WIDTH_UNIT: f32 = 12.;
+
+fn width_from_file(width: f32) -> f32 {
+    width * proofread_theme::at_base(FILE_WIDTH_UNIT).0
+}
+
+fn width_for_file(width_rem: f32) -> f32 {
+    width_rem / proofread_theme::at_base(FILE_WIDTH_UNIT).0
+}
+
 const NO_REPOSITORY: &str = "No repository";
 
 const SAMPLE_ACTION: &str = "Open sample review";
@@ -739,12 +751,12 @@ impl Proofread {
         });
         if let Some(width) = saved.history_width_rem() {
             self.saved_history_width_rem = Some(width);
-            self.history_width_rem = width;
+            self.history_width_rem = width_from_file(width);
         }
         self.sidebar.collapsed = saved.sidebar_collapsed();
         if let Some(width) = saved.sidebar_width_rem() {
             self.sidebar.saved_width_rem = Some(width);
-            self.sidebar.width_rem = width;
+            self.sidebar.width_rem = width_from_file(width);
         }
         self.detail.update(cx, |detail, cx| {
             detail.restore_reading_choices(
@@ -814,7 +826,7 @@ impl Proofread {
         if !width_rem.is_finite() || width_rem <= 0. {
             return;
         }
-        self.saved_history_width_rem = Some(width_rem);
+        self.saved_history_width_rem = Some(width_for_file(width_rem));
         self.history_width_rem = width_rem;
         self.persist_workspace(cx);
     }
@@ -3320,7 +3332,7 @@ impl Proofread {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .child(
                                 div()
                                     .flex_1()
@@ -3500,7 +3512,7 @@ impl Proofread {
                             .px_2()
                             .py_6()
                             .text_center()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .text_color(cx.theme().muted_foreground)
                             .child(message)
                     })
@@ -3824,8 +3836,7 @@ impl Proofread {
             .id("proofread-titlebar")
             .test_support()
             .flex_shrink_0()
-            // The boards' 36 px bar.
-            .h(rems(3.))
+            .h(proofread_theme::at_base(40.))
             // Its ends are ghost buttons: their glyphs, not their edges, stand
             // at the inset.
             .px_2()
@@ -3845,7 +3856,7 @@ impl Proofread {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(APP_NAME)
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_semibold()
                         .text_color(theme.foreground)
                         .child(APP_NAME),
@@ -4933,7 +4944,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(metadata.subject().to_owned())
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .font_medium()
                     .text_color(theme.foreground)
                     .child(metadata.subject().to_owned()),
@@ -5187,7 +5198,8 @@ impl Render for Proofread {
             .id("proofread-window")
             .test_support()
             .track_focus(&self.root_focus)
-            .key_context(WORKSPACE_KEY_CONTEXT);
+            .key_context(WORKSPACE_KEY_CONTEXT)
+            .text_size(proofread_theme::BODY);
         let window_element = commands::bind_command_keys(window_element, cx);
         let theme = cx.theme();
         window_element
@@ -5318,7 +5330,7 @@ fn render_forge_metadata(
                             .flex_1()
                             .flex_basis(gpui_kit::Pixels::ZERO)
                             .line_clamp(2)
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .font_medium()
                             .text_color(theme.foreground)
                             .child(title),
@@ -5565,7 +5577,7 @@ fn render_pane(
                     .border_b_1()
                     .border_color(theme.border)
                     .font_family(theme.font_family.clone())
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .map(|this| match spec.heading {
@@ -5841,7 +5853,7 @@ fn render_commit_metadata(
                     .aria_label(body.to_owned())
                     .max_w(rems(60.))
                     .whitespace_normal()
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .text_color(cx.theme().foreground)
                     .child(body.to_owned()),
             ),

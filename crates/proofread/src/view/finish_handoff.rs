@@ -425,7 +425,7 @@ impl FinishPanel {
                 .aria_label(words.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .child(words)
                 .into_any_element(),
         ];
@@ -524,7 +524,7 @@ impl FinishPanel {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .child(text)
         };
         let alert = |id: &'static str, text: String, danger: bool| {
@@ -631,7 +631,7 @@ impl FinishPanel {
 
         parts.push(
             div()
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .font_medium()
                 .child("Requested outcome (optional)")
                 .into_any_element(),
@@ -685,7 +685,7 @@ impl FinishPanel {
                 .role(Role::Label)
                 .test_support()
                 .aria_label(preview_label.clone())
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .font_medium()
                 .child(preview_label)
                 .into_any_element(),
@@ -831,7 +831,7 @@ impl FinishPanel {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .child(row.text.clone()),
                     )
                     .children(notes.into_iter().map(|note| {

@@ -51,8 +51,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::ToggleInspector;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, KeyBinding, Pixels,
-    QuitMode, Rems, Result, Size, Task, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
+    QuitMode, Rems, Result, Size, Task, TitlebarOptions, WindowBounds, WindowOptions, size,
 };
+use proofread_theme::at_base;
 use proofread_ui_discussion::REPLY_CONFIRM_KEY_CONTEXT;
 
 gpui_kit::actions!(
@@ -127,27 +128,29 @@ gpui_kit::actions!(
 
 pub const APP_NAME: &str = "Proofread";
 
-pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(105.), rems(56.25));
+pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(at_base(1260.), at_base(675.));
 
-pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(57.), rems(35.));
+/// Wide enough for the three regions side by side, and too narrow for the list
+/// beside a useful diff, so a review is read here in one pane.
+pub const MIN_WINDOW_SIZE: Size<Rems> = size(at_base(728.), at_base(462.));
 
-/// Comfortable initial width of the repository sidebar: the boards' 232 px.
-pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(19.25);
+/// Comfortable initial width of the repository sidebar.
+pub const SIDEBAR_INITIAL_WIDTH: Rems = at_base(232.);
 
-pub const SIDEBAR_COLLAPSE_WIDTH: Rems = rems(91.5);
+pub const SIDEBAR_COLLAPSE_WIDTH: Rems = at_base(1140.);
 
 /// With the list column's and the main area's minima it is what the minimum
 /// window width is made of, so all three regions fit side by side.
-pub const SIDEBAR_MIN_WIDTH: Rems = rems(11.);
+pub const SIDEBAR_MIN_WIDTH: Rems = at_base(144.);
 
-/// Comfortable initial width of the list column: the boards' 340 px.
-pub const HISTORY_INITIAL_WIDTH: Rems = rems(28.25);
+/// Comfortable initial width of the list column.
+pub const HISTORY_INITIAL_WIDTH: Rems = at_base(340.);
 
-pub const HISTORY_MIN_WIDTH: Rems = rems(22.);
+pub const HISTORY_MIN_WIDTH: Rems = at_base(288.);
 
-pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
+pub const DETAIL_MIN_WIDTH: Rems = at_base(288.);
 
-pub const DETAIL_COMPARISON_MIN_HEIGHT: Rems = rems(8.);
+pub const DETAIL_COMPARISON_MIN_HEIGHT: Rems = at_base(104.);
 
 pub const DETAIL_COMPARISON_SHARE: f32 = 0.5;
 
@@ -161,10 +164,10 @@ const FINISH_SINGLE_KEYS: &str = "ProofreadFinish && !Input";
 
 const WORKSPACE_SINGLE_KEYS: &str = "ProofreadWorkspace && !Input";
 
-pub const FINISH_MIN_WIDTH: Rems = rems(22.);
+pub const FINISH_MIN_WIDTH: Rems = at_base(288.);
 
-/// Comfortable initial width of the Finish review panel: the boards' 540 px.
-pub const FINISH_INITIAL_WIDTH: Rems = rems(45.);
+/// Comfortable initial width of the Finish review panel.
+pub const FINISH_INITIAL_WIDTH: Rems = at_base(540.);
 
 const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 
@@ -175,11 +178,11 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// `Input` is the text field component's own key context.
 const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 
-pub const DIFF_USEFUL_WIDTH: Rems = rems(36.);
+pub const DIFF_USEFUL_WIDTH: Rems = at_base(450.);
 
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
 
-pub const GROUPS_MAX_HEIGHT: Rems = rems(15.);
+pub const GROUPS_MAX_HEIGHT: Rems = at_base(200.);
 
 pub fn min_window_size(cx: &App) -> Size<Pixels> {
     let rem = cx.theme().font_size;

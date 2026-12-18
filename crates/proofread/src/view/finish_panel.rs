@@ -681,7 +681,7 @@ impl FinishPanel {
                 .aria_label(text)
                 .min_w_0()
                 .whitespace_normal()
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .child(visible.clone())
                 .test_text(visible)
                 .test_support()
@@ -734,7 +734,7 @@ impl FinishPanel {
                     .aria_label(words)
                     .min_w_0()
                     .whitespace_normal()
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .child(words)
                     .into_any_element(),
             );
@@ -875,7 +875,7 @@ impl FinishPanel {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_base()
+                                    .text_size(proofread_theme::BODY)
                                     .when(available, |name| name.w(VERDICT_NAME_WIDTH))
                                     .when(chosen, |name| name.font_semibold())
                                     .child(label.clone()),
@@ -947,7 +947,7 @@ impl FinishPanel {
                     .role(Role::Label)
                     .test_support()
                     .aria_label(verdict_label.clone())
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .font_medium()
                     .child("Verdict")
                     .into_any_element(),
@@ -1006,7 +1006,7 @@ impl FinishPanel {
                 .flex_wrap()
                 .items_baseline()
                 .gap_x_2()
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .font_medium()
                 .child("Summary")
                 .child(
@@ -1042,7 +1042,7 @@ impl FinishPanel {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(said.clone())
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .font_medium()
                     .child(said)
             };
@@ -1107,7 +1107,7 @@ impl FinishPanel {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(said.clone())
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_medium()
                         .child(said)
                         .into_any_element(),
@@ -1126,7 +1126,7 @@ impl FinishPanel {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(said.clone())
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_medium()
                         .child(said)
                         .into_any_element(),
@@ -1156,7 +1156,7 @@ impl FinishPanel {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(format!("Cannot be sent · {}", groups.cannot.len()))
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_medium()
                         .child(format!("Cannot be sent · {}", groups.cannot.len()))
                         .into_any_element(),
@@ -1445,7 +1445,7 @@ impl FinishPanel {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .child(comment_body(
                                 ElementId::Name(
                                     format!("proofread-finish-words/{}", row.id.as_str()).into(),
@@ -1497,10 +1497,10 @@ fn verdict_meaning(verdict: Verdict) -> &'static str {
 
 /// In a shorter window the verdict scrolls with the body: in the foot it would
 /// leave the summary and the findings no room.
-const VERDICT_IN_FOOT_MIN_HEIGHT: Rems = rems(40.);
-const VERDICT_LINE: Rems = rems(1.25);
-const VERDICT_NAME_WIDTH: Rems = rems(9.);
-const VERDICT_MEANING_WIDTH: Rems = rems(14.5);
+const VERDICT_IN_FOOT_MIN_HEIGHT: Rems = proofread_theme::at_base(480.);
+const VERDICT_LINE: Rems = proofread_theme::at_base(17.);
+const VERDICT_NAME_WIDTH: Rems = proofread_theme::at_base(118.);
+const VERDICT_MEANING_WIDTH: Rems = proofread_theme::at_base(190.);
 
 /// The circled marks are the publication history's: sent, not submitted and
 /// not confirmed. A plain check would double the radio's own.

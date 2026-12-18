@@ -16,8 +16,8 @@ use crate::identity;
 /// The virtualized list is told this height for every row, and the row is
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.25;
-const INDENT: f32 = 8. / 12.;
+pub(crate) const ROW_HEIGHT_REMS: f32 = proofread_theme::at_base(27.).0;
+const INDENT: f32 = proofread_theme::at_base(8.).0;
 
 const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
 

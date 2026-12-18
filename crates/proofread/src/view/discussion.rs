@@ -1172,8 +1172,10 @@ impl Proofread {
         .w_full()
         // Two lines, where the Kit's button is one line high. Its border stands
         // inside the inset.
-        .h(rems(3.5))
-        .px(rems(proofread_theme::INSET.0 - 1. / 12.))
+        .h(proofread_theme::at_base(46.))
+        .px(rems(
+            proofread_theme::INSET.0 - proofread_theme::at_base(1.).0,
+        ))
         .rounded_none()
         .accessibility_label(said)
         .selected(shown.selected)

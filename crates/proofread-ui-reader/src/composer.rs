@@ -164,7 +164,7 @@ pub fn render(
                 .gap_2()
                 .child(
                     div()
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_semibold()
                         .child(view.heading.clone()),
                 )
@@ -197,7 +197,7 @@ pub fn render(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(banner.clone())
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .font_medium()
                 .text_color(theme.warning)
                 .child(banner)

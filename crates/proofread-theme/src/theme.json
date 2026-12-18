@@ -6,7 +6,6 @@
       "mode": "light",
       "font.family": "Inter",
       "mono_font.family": "JetBrains Mono",
-      "mono_font.size": 16,
       "radius": 4,
       "radius.lg": 6,
       "colors": {
@@ -276,7 +275,6 @@
       "mode": "dark",
       "font.family": "Inter",
       "mono_font.family": "JetBrains Mono",
-      "mono_font.size": 16,
       "radius": 4,
       "radius.lg": 6,
       "colors": {

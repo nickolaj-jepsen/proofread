@@ -21,17 +21,17 @@ use crate::identity;
 
 /// The virtualized list is told this height for every row, so the row itself is
 /// given the same definite height: measured and declared geometry cannot drift.
-pub const ROW_HEIGHT_REMS: f32 = 44. / 12.;
+pub const ROW_HEIGHT_REMS: f32 = proofread_theme::at_base(50.).0;
 
-const LANE_WIDTH_REMS: f32 = 14. / 12.;
+const LANE_WIDTH_REMS: f32 = proofread_theme::at_base(14.).0;
 
-const STROKE_REMS: f32 = 2. / 12.;
+const STROKE_REMS: f32 = proofread_theme::at_base(2.).0;
 
 const REFS_SHARE: f32 = 0.72;
 
-const META_MIN_REMS: f32 = 8.;
+const META_MIN_REMS: f32 = proofread_theme::at_base(104.).0;
 
-const DOT_REMS: f32 = 9. / 12.;
+const DOT_REMS: f32 = proofread_theme::at_base(9.).0;
 
 pub type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
@@ -581,16 +581,16 @@ fn more_pill(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(rems(3. / 12.))
-        .h(rems(16. / 12.))
-        .px(rems(5. / 12.))
+        .gap(proofread_theme::at_base(3.))
+        .h(proofread_theme::at_base(16.))
+        .px(proofread_theme::at_base(5.))
         .rounded(theme.radius)
         .bg(colour.opacity(proofread_theme::REF_TINT))
         .text_size(proofread_theme::SMALL)
         .text_color(theme.foreground)
         .child(
             Icon::new(icon)
-                .size(rems(10. / 12.))
+                .size(proofread_theme::at_base(10.))
                 .flex_shrink_0()
                 .text_color(colour),
         )
@@ -688,7 +688,7 @@ fn ref_pill(
     };
     let symbol = |icon: IconName| {
         Icon::new(icon)
-            .size(rems(10. / 12.))
+            .size(proofread_theme::at_base(10.))
             .flex_shrink_0()
             .text_color(icon_colour)
     };
@@ -708,13 +708,13 @@ fn ref_pill(
                 this.min_w(rems(PILL_MIN_REMS))
             }
         })
-        .max_w(rems(16.))
+        .max_w(proofread_theme::at_base(210.))
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(rems(3. / 12.))
-        .h(rems(16. / 12.))
-        .px(rems(5. / 12.))
+        .gap(proofread_theme::at_base(3.))
+        .h(proofread_theme::at_base(16.))
+        .px(proofread_theme::at_base(5.))
         .rounded(theme.radius)
         .bg(fill)
         .text_size(proofread_theme::SMALL)
@@ -745,19 +745,23 @@ fn subject_is_cut(
     let rem = window.rem_size();
     // The row's padding, the gap after the graph, the gutter, and the scrollbar's lane.
     let around = rem
-        * (4. / 12. + proofread_theme::INSET.0 + 0.5 + 1. + LANE_WIDTH_REMS * gutter_lanes as f32);
+        * (proofread_theme::at_base(4.).0
+            + proofread_theme::INSET.0
+            + 0.5
+            + 1.
+            + LANE_WIDTH_REMS * gutter_lanes as f32);
     let room = hints.column - around;
     let style = window.text_style();
     let text: gpui_kit::SharedString = entry.subject().replace('\n', " ").into();
     let run = style.to_run(text.len());
     let width = window
         .text_system()
-        .shape_line(text, style.font_size.to_pixels(rem), &[run], None)
+        .shape_line(text, proofread_theme::BODY.to_pixels(rem), &[run], None)
         .width;
     width > room
 }
 
-const PILL_MIN_REMS: f32 = 3.5;
+const PILL_MIN_REMS: f32 = proofread_theme::at_base(46.).0;
 
 pub fn unread_row(index: usize, window: &Window) -> AnyElement {
     let row_height = window.rem_size() * ROW_HEIGHT_REMS;
@@ -772,16 +776,20 @@ pub fn unread_row(index: usize, window: &Window) -> AnyElement {
         .flex()
         .flex_col()
         .justify_center()
-        .gap(rems(6. / 12.))
+        .gap(proofread_theme::at_base(6.))
         // A one-lane graph gutter's place, so the bars start where a subject
         // usually does.
-        .pl(rems(37. / 12.))
+        .pl(proofread_theme::at_base(37.))
         .pr(proofread_theme::INSET)
-        .child(Skeleton::new().h(rems(10. / 12.)).w(relative(0.7)))
+        .child(
+            Skeleton::new()
+                .h(proofread_theme::at_base(10.))
+                .w(relative(0.7)),
+        )
         .child(
             Skeleton::new()
                 .secondary()
-                .h(rems(8. / 12.))
+                .h(proofread_theme::at_base(8.))
                 .w(relative(0.4)),
         )
         .into_any_element()
@@ -831,7 +839,7 @@ pub fn uncommitted_row(
         .flex()
         .items_center()
         .gap_2()
-        .pl(rems(4. / 12.))
+        .pl(proofread_theme::at_base(4.))
         .pr(proofread_theme::INSET)
         .relative()
         .text_color(theme.foreground)
@@ -987,7 +995,7 @@ pub fn commit_row(
         .flex()
         .items_center()
         .gap_2()
-        .pl(rems(4. / 12.))
+        .pl(proofread_theme::at_base(4.))
         .pr(proofread_theme::INSET)
         .text_color(theme.foreground)
         .when(selected || menu_target, |this| this.bg(theme.list_active))
@@ -1029,6 +1037,7 @@ pub fn commit_row(
                         .aria_label(entry.subject().to_owned())
                         .min_w_0()
                         .truncate()
+                        .text_size(proofread_theme::BODY)
                         .when(here || selected, |this| this.font_semibold())
                         .child(entry.subject().to_owned()),
                 )

@@ -429,7 +429,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label("Analyzers")
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .font_semibold()
                     .child("Analyzers"),
             )
@@ -518,7 +518,11 @@ impl Proofread {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .child(div().text_base().child(analyzer.title().to_owned()))
+                            .child(
+                                div()
+                                    .text_size(proofread_theme::BODY)
+                                    .child(analyzer.title().to_owned()),
+                            )
                             .child(
                                 div()
                                     .text_size(proofread_theme::SMALL)

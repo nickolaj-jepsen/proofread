@@ -547,7 +547,7 @@ fn alone(
     MenuItem::new(ReviewPreset::Commit, label, action).counted(count)
 }
 
-const MENU_WIDTH_REMS: f32 = 26.;
+const MENU_WIDTH_REMS: f32 = proofread_theme::at_base(340.).0;
 
 fn fill_tracked(
     menu: PopupMenu,

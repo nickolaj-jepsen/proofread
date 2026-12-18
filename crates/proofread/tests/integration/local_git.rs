@@ -1245,13 +1245,13 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     });
     assert_eq!(
         minimum.height,
-        px(35. * 20.),
-        "the minimum window is 35 rem tall at the 20 px font"
+        px(33. * 20.),
+        "the minimum window is 33 rem tall at the 20 px font"
     );
     assert_eq!(
         minimum.width,
-        px(57. * 20.),
-        "the minimum window is 57 rem wide at the 20 px font"
+        px(52. * 20.),
+        "the minimum window is 52 rem wide at the 20 px font"
     );
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
@@ -3917,7 +3917,7 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
             "the name is cut: {chip:?} in {row:?}"
         );
         assert!(
-            meta.size.width >= window.rem_size() * 8.,
+            meta.size.width >= proofread_theme::at_base(104.).to_pixels(window.rem_size()),
             "the author and age keep room: {meta:?}"
         );
         assert!(

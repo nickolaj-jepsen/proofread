@@ -2195,7 +2195,11 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
 ) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    // Tall enough for every heading the diff has laid out: the keyboard also
+    // reaches one that is just below the window's edge.
+    cx.simulate_window_resize(handle, size(px(1260.), px(900.)));
     cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
         window.click("proofread-list-column-header", cx);
         support::show_findings(window, cx);
         let mut buttons = std::collections::BTreeSet::new();
@@ -3820,8 +3824,9 @@ mod narrow_window {
             }
             for base_font in ZOOMS {
                 zoom(cx, base_font);
-                // The column's minimum and the diff's useful width, in rems.
-                let needed = base_font * (22. + 36.);
+                let column = proofread::HISTORY_MIN_WIDTH.0;
+                let useful = proofread::DIFF_USEFUL_WIDTH.0;
+                let needed = base_font * (column + useful);
                 for beyond in [-24., -3., 3., 24., 200.] {
                     let sidebar = if show_sidebar {
                         cx.update_window(handle, |_, window, _| {
@@ -3833,7 +3838,8 @@ mod narrow_window {
                     } else {
                         0.
                     };
-                    let width = (needed + sidebar + beyond).max(57. * base_font);
+                    let width = (needed + sidebar + beyond)
+                        .max(proofread::MIN_WINDOW_SIZE.width.0 * base_font);
                     cx.simulate_window_resize(handle, size(px(width), px(900.)));
                     settle_frames(cx, handle);
                     cx.update_window(handle, |_, window, _| {
@@ -3853,8 +3859,8 @@ mod narrow_window {
                                 })
                                 .bounds();
                             assert!(
-                                list.size.width.as_f32() >= rem * 22. - 1.
-                                    && diff.size.width.as_f32() >= rem * 36. - 1.
+                                list.size.width.as_f32() >= rem * column - 1.
+                                    && diff.size.width.as_f32() >= rem * useful - 1.
                                     && list.right() <= diff.left() + px(1.),
                                 "{when}: both regions fit: {list:?} beside {diff:?}"
                             );

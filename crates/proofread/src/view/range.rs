@@ -413,7 +413,7 @@ impl Proofread {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .text_base()
+                                    .text_size(proofread_theme::BODY)
                                     .font_semibold()
                                     .text_color(look.warning_text)
                                     .child(problem.title.clone()),
@@ -515,7 +515,7 @@ impl Proofread {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .font_semibold()
                             .text_color(theme.foreground)
                             .child(title),

@@ -579,8 +579,8 @@ impl Proofread {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_key =
-            window.viewport_size().width >= gpui_kit::rems(60.).to_pixels(window.rem_size());
+        let show_key = window.viewport_size().width
+            >= proofread_theme::at_base(780.).to_pixels(window.rem_size());
         let key = bound_key(&OpenCommandPalette, cx).filter(|_| show_key);
         Button::new("proofread-commands")
             .ghost()

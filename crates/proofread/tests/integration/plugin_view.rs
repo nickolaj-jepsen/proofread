@@ -584,8 +584,8 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
     });
-    assert_eq!(zoomed_minimum.width, gpui_kit::px(1140.));
-    assert_eq!(zoomed_minimum.height, gpui_kit::px(700.));
+    assert_eq!(zoomed_minimum.width, gpui_kit::px(1040.));
+    assert_eq!(zoomed_minimum.height, gpui_kit::px(660.));
     assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
 }
 

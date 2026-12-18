@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) const TITLE_ROW_HEIGHT: Rems = rems(30. / 12.);
+pub(super) const TITLE_ROW_HEIGHT: Rems = proofread_theme::at_base(32.);
 /// Below this width the facts and the reading controls take a second row.
-const ONE_ROW_WIDTH: Rems = rems(90.);
+const ONE_ROW_WIDTH: Rems = proofread_theme::at_base(1180.);
 
 impl Proofread {
     pub(super) fn render_review_header(
@@ -106,7 +106,7 @@ impl Proofread {
             .flex_shrink_0()
             .flex()
             .px(proofread_theme::INSET)
-            .min_h(rems(40. / 12.))
+            .min_h(proofread_theme::at_base(40.))
             .py_1()
             .overflow_hidden()
             .bg(proofread_theme::look(cx).column)

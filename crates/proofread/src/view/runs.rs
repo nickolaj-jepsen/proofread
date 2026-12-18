@@ -341,7 +341,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label("Runs")
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .font_semibold()
                             .child("Runs"),
                     )
@@ -400,7 +400,7 @@ impl Proofread {
                                     .min_w_0()
                                     .flex_1()
                                     .whitespace_normal()
-                                    .text_base()
+                                    .text_size(proofread_theme::BODY)
                                     .child(row_text),
                             )
                             .child(inspect_button),
@@ -441,7 +441,7 @@ impl Proofread {
                                 .role(Role::Heading)
                                 .test_support()
                                 .aria_label(format!("Undo run {number} of {}?", run.title))
-                                .text_base()
+                                .text_size(proofread_theme::BODY)
                                 .font_semibold()
                                 .child(format!("Undo run {number} of {}?", run.title)),
                         )
@@ -586,7 +586,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label(inspection.heading.clone())
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .font_semibold()
                             .child(inspection.heading.clone()),
                     );
@@ -654,7 +654,7 @@ impl Proofread {
                             .border_color(border)
                             .child(
                                 div()
-                                    .text_base()
+                                    .text_size(proofread_theme::BODY)
                                     .child(format!("{} {}", entry.symbol, entry.what)),
                             );
                         if let Some(wrote) = &entry.wrote {

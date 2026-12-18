@@ -401,7 +401,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         // A set width would keep the diff's margins from widening the card.
         .when(frame != Frame::InDiff, |this| this.w_full())
         .min_w_0()
-        .text_base()
+        .text_size(proofread_theme::BODY)
         .text_color(theme.foreground)
         // It fills the diff's frame around it (the Kit pads an annotation by
         // three quarters of a rem).
@@ -485,7 +485,7 @@ fn reply_area(
             .role(Role::Status)
             .test_support()
             .aria_label(words.clone())
-            .text_base()
+            .text_size(proofread_theme::BODY)
             .text_color(theme.muted_foreground)
             .child(words.clone())
             .into_any_element(),
@@ -582,7 +582,7 @@ fn reply_area(
                         .aria_label(lead.clone())
                         .min_w_0()
                         .whitespace_normal()
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_medium()
                         .child(lead),
                 )
@@ -595,7 +595,7 @@ fn reply_area(
                         .aria_label(warning.clone())
                         .min_w_0()
                         .whitespace_normal()
-                        .text_base()
+                        .text_size(proofread_theme::BODY)
                         .font_medium()
                         .text_color(theme.warning)
                         .child(warning)
@@ -720,7 +720,7 @@ fn reply_area(
                                         .build(window, cx)
                                     }
                                 })
-                                .text_base()
+                                .text_size(proofread_theme::BODY)
                                 .font_semibold()
                                 .child("Reply"),
                         )

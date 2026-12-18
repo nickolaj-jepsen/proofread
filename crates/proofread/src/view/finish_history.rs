@@ -80,7 +80,7 @@ pub(super) fn finish_history(
                 .role(Role::Heading)
                 .test_support()
                 .aria_label(heading.clone())
-                .text_base()
+                .text_size(proofread_theme::BODY)
                 .font_medium()
                 .map(|this| {
                     if view.records.is_empty() {
@@ -158,7 +158,7 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
             .aria_label(text.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_base()
+            .text_size(proofread_theme::BODY)
             .when(strong, |this| this.font_medium())
             .when(!strong, |this| this.text_size(proofread_theme::SMALL))
             .text_color(if warn {

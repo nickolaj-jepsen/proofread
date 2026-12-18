@@ -1221,8 +1221,8 @@ fn the_tool_routes_stay_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppCo
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
     });
-    assert_eq!(zoomed.width, gpui_kit::px(1140.));
-    assert_eq!(zoomed.height, gpui_kit::px(700.));
+    assert_eq!(zoomed.width, gpui_kit::px(1040.));
+    assert_eq!(zoomed.height, gpui_kit::px(660.));
     assert_minimum_tool_surfaces(cx, handle);
 }
 

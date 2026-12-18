@@ -203,8 +203,8 @@ fn minimum_window_size_keeps_every_region_usable_when_zoomed(cx: &mut TestAppCon
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     assert_eq!(
         minimum,
-        // 57 by 35 rem at the 12 px base font.
-        size(px(684.), px(420.)),
+        // 52 by 33 rem at the 14 px base font.
+        size(px(728.), px(462.)),
         "the default minimum window keeps the sidebar, the list column and the main area side by side"
     );
     cx.simulate_window_resize(handle, minimum);

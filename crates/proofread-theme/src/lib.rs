@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeRegistry, try_parse_color};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry, try_parse_color};
 use gpui_kit::{App, Global, Hsla, Rems, Window, px};
 
 const THEMES: &str = include_str!("theme.json");
@@ -9,22 +9,36 @@ const DARK: &str = "Proofread Dark";
 
 /// It is set here and not in the theme file, because a theme file's font size is
 /// applied again on every light or dark change and would undo a zoom.
-pub const BASE_FONT_SIZE: f32 = 12.;
+///
+/// The Kit's controls and their text are fractions of it: at 14 its small
+/// button is 21 high with text of 12. Text is never set to the base itself but
+/// to [`SMALL`], [`BODY`] or [`TITLE`].
+pub const BASE_FONT_SIZE: f32 = 14.;
 
-pub const SMALL: Rems = Rems(11. / 12.);
+/// A length given as the pixels it takes when the interface is not zoomed.
+pub const fn at_base(pixels: f32) -> Rems {
+    Rems(pixels / BASE_FONT_SIZE)
+}
 
-pub const TITLE: Rems = Rems(14. / 12.);
+pub const SMALL: Rems = at_base(12.);
+
+pub const BODY: Rems = at_base(13.);
+
+pub const TITLE: Rems = at_base(15.);
+
+/// The Kit makes a line of code 1.6 times as high as its text: 20 here.
+const CODE: f32 = 12.5;
 
 /// From a pane's edge to the text in it. Everything that starts or ends at a
 /// pane's edge lines up here: headings, rows, fields, notes and commands.
-pub const INSET: Rems = Rems(1.);
+pub const INSET: Rems = at_base(12.);
 
 /// [`INSET`] inside something that already stands a third of it in: a card's
 /// edge of 4, or a row's outer margin and focus border.
-pub const INSET_WITHIN: Rems = Rems(8. / 12.);
+pub const INSET_WITHIN: Rems = at_base(8.);
 
 /// A pane's heading row and a file's heading in the diff.
-pub const BAND: Rems = Rems(2.5);
+pub const BAND: Rems = at_base(32.);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
@@ -110,12 +124,13 @@ pub fn install(cx: &mut App) {
         .load_themes_from_str(THEMES)
         .expect("theme.json is a valid theme file");
     let registry = ThemeRegistry::global(cx);
-    let light = registry
-        .themes()
-        .get(LIGHT)
-        .cloned()
-        .expect("a light theme");
-    let dark = registry.themes().get(DARK).cloned().expect("a dark theme");
+    // The Kit reads the code's size as a share of 16 and scales it with the zoom.
+    let sized = |name: &str| {
+        let mut theme = ThemeConfig::clone(registry.themes().get(name).expect("a bundled theme"));
+        theme.mono_font_size = Some(16. * CODE / BASE_FONT_SIZE);
+        Rc::new(theme)
+    };
+    let (light, dark) = (sized(LIGHT), sized(DARK));
     Theme::update(cx, |theme| {
         theme.light_theme = Rc::clone(&light);
         theme.dark_theme = Rc::clone(&dark);

@@ -6249,10 +6249,9 @@ mod commit_menu {
             window.render_frame(cx);
             let pull = bounds_of(window, "proofread-review-preset/pull").unwrap();
             let commit = bounds_of(window, "proofread-review-preset/commit").unwrap();
-            assert_eq!(
-                pull.size.height,
-                commit.size.height * 2.,
-                "its title on one line, and the line under it"
+            assert!(
+                (pull.size.height - commit.size.height * 2.).abs() <= gpui_kit::px(1.),
+                "its title on one line, and the line under it: {pull:?} beside {commit:?}"
             );
             assert!(
                 f32::from(pull.size.width) < 520.0,

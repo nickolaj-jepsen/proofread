@@ -1791,7 +1791,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label("Preparing this comparison…")
                     .p_4()
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .text_color(theme.muted_foreground)
                     .child("Preparing this comparison…"),
             );
@@ -1804,7 +1804,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label(error.clone())
                     .p_4()
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .text_color(theme.muted_foreground)
                     .child(error.clone()),
             );
@@ -1825,7 +1825,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label("This comparison has no changed files.")
                     .p_4()
-                    .text_base()
+                    .text_size(proofread_theme::BODY)
                     .text_color(theme.muted_foreground)
                     .child("This comparison has no changed files."),
             );
@@ -3430,7 +3430,7 @@ impl ReviewDetail {
             .flex_1()
             .gap_2()
             .p_4()
-            .text_base()
+            .text_size(proofread_theme::BODY)
             .text_color(theme.muted_foreground)
             .children(
                 self.selected()

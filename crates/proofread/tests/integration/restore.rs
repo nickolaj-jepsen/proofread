@@ -649,9 +649,10 @@ fn a_workspace_file_from_before_the_sidebar_still_loads(cx: &mut TestAppContext)
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let rem = window.rem_size().as_f32();
+        // The file counts in lengths of 12 px, the interface's base when it
+        // was written.
         assert!(
-            (pane_width(window, "proofread-list-column").as_f32() - 30. * rem).abs() <= 1.,
+            (pane_width(window, "proofread-list-column").as_f32() - 30. * 12.).abs() <= 1.,
             "the list column's saved width is kept"
         );
         assert!(

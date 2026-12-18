@@ -200,7 +200,7 @@ impl Proofread {
                                 .role(Role::Label)
                                 .test_support()
                                 .aria_label(count.to_string())
-                                .px(gpui_kit::rems(6. / 12.))
+                                .px(proofread_theme::at_base(6.))
                                 .rounded_full()
                                 .bg(cx.theme().secondary)
                                 .text_size(proofread_theme::SMALL)

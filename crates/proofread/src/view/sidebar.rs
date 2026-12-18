@@ -238,7 +238,7 @@ impl Proofread {
         if rem <= 0. || !width_rem.is_finite() || width_rem <= 0. {
             return;
         }
-        self.sidebar.saved_width_rem = Some(width_rem);
+        self.sidebar.saved_width_rem = Some(super::width_for_file(width_rem));
         self.sidebar.width_rem = width_rem;
         self.persist_workspace(cx);
     }
@@ -961,7 +961,7 @@ impl Proofread {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_base()
+                            .text_size(proofread_theme::BODY)
                             .when(selected, |this| this.font_semibold())
                             .child(row.label),
                     )

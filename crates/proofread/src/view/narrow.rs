@@ -26,7 +26,7 @@ impl Proofread {
     }
 }
 
-const NARROW_LIST_WIDTH: Rems = rems(30.);
+const NARROW_LIST_WIDTH: Rems = proofread_theme::at_base(390.);
 
 /// What the Kit's sheet spends on its title row, which the list under it must
 /// leave: a little more than the row, so the sheet itself never scrolls.
