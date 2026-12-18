@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -85,15 +86,19 @@ pub fn set_code_text(family: &str, percent: u16, cx: &mut App) {
 
 /// The family itself where nothing tells the fonts apart, as in a test.
 fn usable(family: &str, fonts: &TextSystem) -> SharedString {
+    let names = LazyCell::new(|| fonts.all_font_names());
     std::iter::once(family)
         .chain(STAND_INS)
-        .find(|candidate| is_installed(candidate, fonts))
+        .find(|candidate| {
+            is_not_the_fallback(candidate, fonts) || names.iter().any(|name| name == candidate)
+        })
         .unwrap_or(family)
         .to_owned()
         .into()
 }
 
-fn is_installed(family: &str, fonts: &TextSystem) -> bool {
+/// Not true of the one installed font that a missing font resolves to.
+fn is_not_the_fallback(family: &str, fonts: &TextSystem) -> bool {
     fonts.resolve_font(&font(family.to_owned())) != fonts.resolve_font(&font(NO_SUCH_FONT))
 }
 
@@ -112,10 +117,7 @@ pub fn fixed_width_fonts(fonts: &Arc<TextSystem>) -> Vec<SharedString> {
     };
     let fixed: Vec<SharedString> = names
         .iter()
-        .filter(|name| {
-            is_installed(name, fonts)
-                && width(name, 'i').is_some_and(|narrow| Some(narrow) == width(name, 'm'))
-        })
+        .filter(|name| width(name, 'i').is_some_and(|narrow| Some(narrow) == width(name, 'm')))
         .cloned()
         .collect();
     if fixed.is_empty() { names } else { fixed }
