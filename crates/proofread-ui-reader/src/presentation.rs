@@ -1,6 +1,7 @@
 use gpui_kit::component::diff::DiffFile;
 use proofread_comparison::{
-    ChangedLines, Comparison, ComparisonTools, FileId, LineSpan, MovedLines, PreparedFile, Side,
+    ChangedLines, Comparison, ComparisonTools, FileId, LineSpan, MovedLines, PreparedFile, Reach,
+    Side,
 };
 
 #[derive(Clone)]
@@ -133,19 +134,25 @@ fn one_sided(lines: &[crate::lines::PatchLine]) -> bool {
 
 #[derive(Clone)]
 pub struct ComparisonPresentation {
-    /// How many unchanged lines it reaches around a change; `None` is all.
-    context: Option<usize>,
+    reach: Reach,
     shown: Vec<ShownFile>,
     placements: crate::syntax::Placements,
 }
 
 impl ComparisonPresentation {
     pub fn prepare(comparison: &Comparison, tools: &ComparisonTools) -> Result<Self, String> {
+        Self::reaching(comparison, tools, Reach::around(tools.context_lines()))
+    }
+
+    pub(crate) fn reaching(
+        comparison: &Comparison,
+        tools: &ComparisonTools,
+        reach: Reach,
+    ) -> Result<Self, String> {
         let Some(tool) = tools.select(comparison) else {
             return Err("No comparison tool can present these changes.".to_owned());
         };
-        let context = tools.context_lines();
-        let prepared = tool.prepare(comparison, context);
+        let prepared = tool.prepare(comparison, &reach);
         let mut order: Vec<_> = prepared.files().iter().collect();
         order.sort_by(|a, b| crate::files::tree_order(a.path(), b.path()));
         let mut documents = Vec::with_capacity(order.len());
@@ -188,14 +195,14 @@ impl ComparisonPresentation {
             })
             .collect::<Result<_, String>>()?;
         Ok(Self {
-            context,
+            reach,
             shown,
             placements,
         })
     }
 
-    pub(crate) fn context(&self) -> Option<usize> {
-        self.context
+    pub(crate) fn reach(&self) -> &Reach {
+        &self.reach
     }
 
     pub fn files(&self) -> Vec<DiffFile> {

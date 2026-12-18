@@ -1,4 +1,5 @@
 use super::*;
+use crate::lines::Spot;
 
 impl ReviewDetail {
     /// Whether a long line takes several rows instead of scrolling sideways.
@@ -11,8 +12,7 @@ impl ReviewDetail {
 
     /// How many unchanged lines are shown around a change; `None` is all.
     ///
-    /// What is shown reaches no further than the old count, so the comparison
-    /// is prepared again, and the old one stays until that is done.
+    /// What is shown stays until the comparison is prepared for the new count.
     pub fn set_context_lines(&mut self, lines: Option<usize>, cx: &mut Context<Self>) {
         if self.tools.context_lines() == lines {
             return;
@@ -21,19 +21,28 @@ impl ReviewDetail {
         self.widen(cx);
     }
 
+    /// Prepares the comparison again where it stops short of a line to be drawn
+    /// or was prepared for another count of unchanged lines. A file is cut a
+    /// little after its last change, and what is on a line past that would not
+    /// be drawn at all.
     pub(super) fn widen(&mut self, cx: &mut Context<Self>) {
         self.widening = None;
-        if self.diff.read(cx).context_lines() == self.tools.context_lines() {
-            return;
-        }
         let Some(comparison) = self.comparison.clone() else {
             return;
         };
+        let reach = self.wanted_reach();
+        let reaches = self.reached.as_ref().is_some_and(|reached| {
+            reached.context() == reach.context()
+                && (reached.includes(&reach) || !self.stops_short())
+        });
+        if self.shown.is_none() || reaches {
+            return;
+        }
         let tools = Arc::clone(&self.tools);
         self.widening = Some(cx.spawn(async move |this, cx| {
             let (comparison, prepared) = cx
                 .background_spawn(async move {
-                    let prepared = ComparisonPresentation::prepare(&comparison, &tools);
+                    let prepared = ComparisonPresentation::reaching(&comparison, &tools, reach);
                     (comparison, prepared)
                 })
                 .await;
@@ -42,16 +51,73 @@ impl ReviewDetail {
                     return;
                 };
                 if this.comparison.as_ref() == Some(&comparison)
-                    && prepared.context() == this.tools.context_lines()
+                    && prepared.reach().context() == this.tools.context_lines()
                 {
                     this.show_widened(prepared, cx);
-                } else {
-                    // A file's text arrived in the meantime.
-                    this.widen(cx);
                 }
+                // A file's text or a card arrived in the meantime.
+                this.widen(cx);
             })
             .ok();
         }));
+    }
+
+    /// The count of unchanged lines, and every line with something on it.
+    pub(super) fn wanted_reach(&self) -> Reach {
+        let mut reach = Reach::around(self.tools.context_lines());
+        for (path, side, line) in self.lines_in_use() {
+            if let Some(file) = self.shown_at(&path) {
+                reach.include(&file.file, side, line);
+            }
+        }
+        reach
+    }
+
+    /// Whether something is on a line that a file with changes is cut before.
+    fn stops_short(&self) -> bool {
+        self.lines_in_use().iter().any(|(path, side, line)| {
+            self.shown_at(path).is_some_and(|file| {
+                !file.changes.is_empty()
+                    && !file.lines.iter().any(|held| held.on(*side) == Some(*line))
+            })
+        })
+    }
+
+    fn shown_at(&self, path: &str) -> Option<&ShownFile> {
+        let index = self.scroll.index_of(path)?;
+        self.shown.as_ref()?.files.get(index)
+    }
+
+    /// The lines with a finding, a thread, a waiting draft or the open composer
+    /// on them.
+    fn lines_in_use(&self) -> Vec<(String, Side, usize)> {
+        let mut lines: Vec<(String, Side, usize)> = self
+            .line_findings()
+            .iter()
+            .filter_map(|finding| match finding.shown() {
+                Shown::Line(file, line) => Some((file.path().to_owned(), line.side(), line.line())),
+                _ => None,
+            })
+            .collect();
+        lines.extend(
+            self.threads
+                .iter()
+                .flatten()
+                .filter_map(|thread| match &thread.placement {
+                    Placement::Line {
+                        path, side, line, ..
+                    } => Some((path.clone(), *side, *line)),
+                    _ => None,
+                }),
+        );
+        lines.extend(self.waiting.iter().filter_map(|place| match place {
+            ComposerPlace::Line { path, side, line } => Some((path.clone(), *side, *line)),
+            _ => None,
+        }));
+        if let Some(Site::Line(pick)) = self.composer.as_ref().map(|view| &view.site) {
+            lines.push((pick.path.clone(), pick.side, pick.line));
+        }
+        lines
     }
 
     /// Only the unchanged lines differ: the reviewer stays at the same line, or
@@ -62,8 +128,9 @@ impl ReviewDetail {
         let hide = self.choices.hide_whitespace;
         self.highlighter.hide_whitespace(hide);
         self.diff.update(cx, |diff, cx| {
-            diff.set_context_lines(prepared.context(), cx);
+            diff.set_context_lines(prepared.reach().context(), cx);
         });
+        self.reached = Some(prepared.reach().clone());
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
@@ -90,29 +157,56 @@ impl ReviewDetail {
         cx: &App,
     ) -> Option<DiffLinePosition> {
         let path = line.path().to_string();
-        let file = self
-            .shown
-            .as_ref()?
-            .files
-            .get(self.scroll.index_of(&path)?)?;
+        let index = self.scroll.index_of(&path)?;
+        let file = self.shown.as_ref()?.files.get(index)?;
         if self.scroll.is_collapsed(&path) {
             return None;
         }
-        let on_show = crate::lines::shown(&file.lines, Folding::of(self.diff.read(cx)));
+        let folding = Folding::of(self.diff.read(cx));
+        let drawn = self.drawn.file(index, file, folding);
         let from = Spot {
             side: side_of(line.side()),
             line: line.line(),
         };
-        let spot = crate::lines::nearest_shown(&file.lines, &on_show, from)?;
+        let spot = crate::lines::nearest_shown(&file.lines, &drawn.shown, from)?;
         Some(DiffLinePosition::new(path, diff_side(spot.side), spot.line))
     }
 
-    /// The folded lines with a card or the open composer on them.
+    /// The lines in use that the diff folds by default: what is on a folded line
+    /// is not drawn, so its fold is opened.
     pub(super) fn lines_to_keep_open(&self, cx: &App) -> Vec<DiffLinePosition> {
-        let mut lines = self.folded_cards(cx);
-        if let Some(Site::Line(pick)) = self.composer.as_ref().map(|view| &view.site) {
-            lines.extend(self.folded_among(&[(pick.path.clone(), pick.side, pick.line)], cx));
+        let on_lines = self.lines_in_use();
+        let Some(shown) = self.shown.as_ref().filter(|_| !on_lines.is_empty()) else {
+            return Vec::new();
+        };
+        let folding = Folding::of(self.diff.read(cx));
+        let mut folded = Vec::new();
+        for (index, file) in shown.files.iter().enumerate() {
+            let here: Vec<_> = on_lines
+                .iter()
+                .filter(|(path, ..)| *path == file.path)
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let drawn = self.drawn.file(index, file, folding);
+            for (path, side, line) in here {
+                let at = file
+                    .lines
+                    .iter()
+                    .position(|patch_line| patch_line.on(*side) == Some(*line));
+                if at.is_some_and(|at| !drawn.shown[at]) {
+                    folded.push(DiffLinePosition::new(path.clone(), diff_side(*side), *line));
+                }
+            }
         }
-        lines
+        folded
+    }
+
+    /// Called whenever a line came into use or stopped being.
+    pub(super) fn keep_lines_in_use_drawn(&mut self, cx: &mut Context<Self>) {
+        let folded = self.lines_to_keep_open(cx);
+        self.scroll.keep_open(folded, cx);
+        self.widen(cx);
     }
 }

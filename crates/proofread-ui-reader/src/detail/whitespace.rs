@@ -1,5 +1,4 @@
 use super::*;
-use crate::lines::Spot;
 
 impl ReviewDetail {
     /// Every file is handed to the diff in both versions beforehand, so this

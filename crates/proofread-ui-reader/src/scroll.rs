@@ -613,6 +613,10 @@ impl ReadingScroll {
         self.kept_open = lines;
     }
 
+    pub(crate) fn kept_open(&self) -> &[DiffLinePosition] {
+        &self.kept_open
+    }
+
     /// As [`Self::set_kept_open`], and opens the new ones now, keeping the
     /// line at the top of the view where it is.
     pub(crate) fn keep_open<T: 'static>(

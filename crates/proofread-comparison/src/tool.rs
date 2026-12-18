@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{Comparison, FileId};
+use crate::{Comparison, FileId, Side};
 
 /// How many unchanged lines are kept around a change unless another count is
 /// chosen.
@@ -9,10 +10,64 @@ pub const CONTEXT_LINES: usize = 3;
 pub trait ComparisonTool {
     fn supports(&self, comparison: &Comparison) -> bool;
 
-    /// Only called after [`ComparisonTool::supports`] returned `true`. What is
-    /// prepared reaches at least `context` unchanged lines past every change,
-    /// or with `None` to the ends of the file.
-    fn prepare(&self, comparison: &Comparison, context: Option<usize>) -> PreparedComparison;
+    /// Only called after [`ComparisonTool::supports`] returned `true`.
+    fn prepare(&self, comparison: &Comparison, reach: &Reach) -> PreparedComparison;
+}
+
+/// How much of what did not change is prepared with the changes, at the least.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    context: Option<usize>,
+    furthest: HashMap<FileId, Furthest>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Furthest {
+    original: usize,
+    modified: usize,
+}
+
+impl Reach {
+    /// So many unchanged lines past every change, or with `None` to the ends of
+    /// the file.
+    pub fn around(context: Option<usize>) -> Self {
+        Self {
+            context,
+            furthest: HashMap::new(),
+        }
+    }
+
+    /// Reaches this line of a file that changed too, however far from a change.
+    pub fn include(&mut self, file: &FileId, side: Side, line: usize) {
+        let furthest = self.furthest.entry(file.clone()).or_default();
+        let held = match side {
+            Side::Original => &mut furthest.original,
+            Side::Modified => &mut furthest.modified,
+        };
+        *held = line.max(*held);
+    }
+
+    pub fn context(&self) -> Option<usize> {
+        self.context
+    }
+
+    /// The furthest line included of a file, counted from one.
+    pub fn furthest(&self, file: &FileId, side: Side) -> Option<usize> {
+        let furthest = self.furthest.get(file)?;
+        let line = match side {
+            Side::Original => furthest.original,
+            Side::Modified => furthest.modified,
+        };
+        (line > 0).then_some(line)
+    }
+
+    /// Whether what `other` includes is included here.
+    pub fn includes(&self, other: &Self) -> bool {
+        other.furthest.iter().all(|(file, wanted)| {
+            let held = self.furthest.get(file).copied().unwrap_or_default();
+            held.original >= wanted.original && held.modified >= wanted.modified
+        })
+    }
 }
 
 /// Stands for every line.
@@ -268,7 +323,7 @@ mod tests {
             self.supports
         }
 
-        fn prepare(&self, _: &Comparison, _: Option<usize>) -> PreparedComparison {
+        fn prepare(&self, _: &Comparison, _: &Reach) -> PreparedComparison {
             PreparedComparison::new([PreparedFile::new(FileId::new("fixture"), self.name, "", [])])
         }
     }
@@ -305,7 +360,10 @@ mod tests {
             .select(&comparison())
             .expect("a supporting tool is selected");
         assert_eq!(
-            selected.prepare(&comparison(), None).files()[0].path(),
+            selected
+                .prepare(&comparison(), &Reach::around(None))
+                .files()[0]
+                .path(),
             "selected"
         );
     }

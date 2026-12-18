@@ -224,15 +224,20 @@ pub(crate) fn last(lines: &[PatchLine], shown: &[bool]) -> Option<Spot> {
     lines[index].spot()
 }
 
-/// The line on show that is closest to this one, which may be itself.
+/// The line on show that is closest to this one, which may be itself. A patch
+/// that ends before the line has the last ones on show closest.
 pub(crate) fn nearest_shown(lines: &[PatchLine], shown: &[bool], from: Spot) -> Option<Spot> {
-    let index = index_of(lines, from)?;
+    let on_show = (0..lines.len()).filter(|&ix| shown.get(ix).copied().unwrap_or(true));
+    let Some(index) = index_of(lines, from) else {
+        return on_show
+            .filter_map(|ix| Some((lines[ix].on(from.side)?, ix)))
+            .min_by_key(|(line, _)| line.abs_diff(from.line))
+            .and_then(|(_, ix)| lines[ix].spot());
+    };
     if shown.get(index).copied().unwrap_or(true) {
         return Some(from);
     }
-    let nearest = (0..lines.len())
-        .filter(|&ix| shown[ix])
-        .min_by_key(|ix| ix.abs_diff(index))?;
+    let nearest = on_show.min_by_key(|ix| ix.abs_diff(index))?;
     lines[nearest].spot()
 }
 
@@ -245,6 +250,22 @@ mod tests {
 
     fn spot(side: Side, line: usize) -> Spot {
         Spot { side, line }
+    }
+
+    #[test]
+    fn a_line_a_shorter_patch_ends_before_is_closest_to_its_last_one() {
+        let lines = patch_lines(PATCH);
+        let mut shown = vec![true; lines.len()];
+        let nearest =
+            |shown: &[bool], line| nearest_shown(&lines, shown, spot(Side::Modified, line));
+        assert_eq!(nearest(&shown, 40), Some(spot(Side::Modified, 12)));
+        shown[7] = false;
+        assert_eq!(nearest(&shown, 40), Some(spot(Side::Modified, 11)));
+        assert_eq!(
+            nearest(&shown, 7),
+            Some(spot(Side::Modified, 4)),
+            "between two hunks"
+        );
     }
 
     #[test]

@@ -23,5 +23,5 @@ pub use shape::{ReviewFacts, ReviewPreset, ReviewShape};
 pub use side::Side;
 pub use tool::{
     CONTEXT_LINES, ChangedLines, ComparisonTool, ComparisonTools, LineSpan, MovedLines,
-    PreparedComparison, PreparedFile,
+    PreparedComparison, PreparedFile, Reach,
 };

@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, rems,
 };
-use proofread_comparison::Side;
+use proofread_comparison::{Reach, Side};
 use proofread_coverage::{ChangeIdentity, CoverageMode};
 use proofread_review::{
     ChangedLines, Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding,
@@ -334,7 +334,9 @@ pub struct ReviewDetail {
     near_view: Vec<FileId>,
     tools: Arc<ComparisonTools>,
     wrap: bool,
-    /// Reads the comparison again for another count of unchanged lines.
+    /// How far what is shown was prepared.
+    reached: Option<Reach>,
+    /// Prepares the comparison again to reach further.
     widening: Option<Task<()>>,
     tool_choices: ToolChoices,
     plugin_intents: PluginIntents,
@@ -480,6 +482,7 @@ impl ReviewDetail {
             near_view: Vec::new(),
             tools,
             wrap: true,
+            reached: None,
             widening: None,
             tool_choices: ToolChoices::default(),
             plugin_intents,
@@ -549,7 +552,7 @@ impl ReviewDetail {
     pub fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
         if self.findings != findings {
             self.findings = findings;
-            self.keep_cards_open(cx);
+            self.keep_lines_in_use_drawn(cx);
             cx.notify();
         }
     }
@@ -567,6 +570,7 @@ impl ReviewDetail {
         self.composer = composer;
         if !same {
             self.composer_drawn = Drawn::default();
+            self.widen(cx);
         }
         cx.notify();
     }
@@ -574,6 +578,7 @@ impl ReviewDetail {
     pub fn set_waiting(&mut self, waiting: Vec<ComposerPlace>, cx: &mut Context<Self>) {
         if self.waiting != waiting {
             self.waiting = waiting;
+            self.widen(cx);
             cx.notify();
         }
     }
@@ -613,7 +618,7 @@ impl ReviewDetail {
             self.fold_the_newly_resolved(threads.as_deref().unwrap_or_default());
             self.threads = threads;
             self.thread_provider = provider;
-            self.keep_cards_open(cx);
+            self.keep_lines_in_use_drawn(cx);
             cx.notify();
         }
     }
@@ -1180,7 +1185,9 @@ impl ReviewDetail {
             updated.modified().clone(),
             vec![changed.clone()],
         );
-        let Ok(presentation) = ComparisonPresentation::prepare(&one, &self.tools) else {
+        let Ok(presentation) =
+            ComparisonPresentation::reaching(&one, &self.tools, self.wanted_reach())
+        else {
             return false;
         };
         let Some(mut prepared) = presentation.shown().into_iter().next() else {
@@ -1200,7 +1207,7 @@ impl ReviewDetail {
             FileEntry::of(changed, prepared.unsupported.is_some()).with_lines(added, removed);
         shown.files[index] = prepared;
         self.comparison = Some(updated.clone());
-        let folded = self.folded_cards(cx);
+        let folded = self.lines_to_keep_open(cx);
         self.scroll.set_kept_open(folded);
         self.scroll.replace_file(index, read, cx);
         cx.notify();
@@ -1299,10 +1306,9 @@ impl ReviewDetail {
     ) {
         self.comparison = Some(comparison.clone());
         self.diff.update(cx, |diff, cx| {
-            diff.set_context_lines(presentation.context(), cx);
+            diff.set_context_lines(presentation.reach().context(), cx);
         });
-        // The count was changed while this was prepared.
-        self.widen(cx);
+        self.reached = Some(presentation.reach().clone());
         if self
             .listed
             .as_ref()
@@ -1367,6 +1373,9 @@ impl ReviewDetail {
         self.observe_current_file(cx);
         self.settle_visit(Leaving::Selection, cx);
         self.restoring = true;
+        // It was prepared without knowing what is on its lines, and the count
+        // of unchanged lines may have changed since.
+        self.widen(cx);
         cx.notify();
     }
 
@@ -1678,67 +1687,12 @@ impl ReviewDetail {
 
     fn sync_diff(&mut self, cx: &mut Context<Self>) {
         let layout = self.layout();
-        let folded = self.folded_cards(cx);
+        let folded = self.lines_to_keep_open(cx);
         self.scroll.set_kept_open(folded);
         self.scroll.show(layout, cx);
         self.one_sided = self.holds_one_side();
         let split = self.drawn_split();
         self.scroll.set_split(split, cx);
-    }
-
-    /// The lines with a finding or a thread on them that the diff folds by
-    /// default: a card on a folded line is not drawn, so its fold is opened.
-    fn folded_cards(&self, cx: &App) -> Vec<DiffLinePosition> {
-        let mut on_lines: Vec<(String, Side, usize)> = self
-            .line_findings()
-            .iter()
-            .filter_map(|finding| match finding.shown() {
-                Shown::Line(file, line) => Some((file.path().to_owned(), line.side(), line.line())),
-                _ => None,
-            })
-            .collect();
-        on_lines.extend(self.threads.iter().flatten().filter_map(
-            |thread| match &thread.placement {
-                Placement::Line {
-                    path, side, line, ..
-                } => Some((path.clone(), *side, *line)),
-                _ => None,
-            },
-        ));
-        self.folded_among(&on_lines, cx)
-    }
-
-    fn folded_among(&self, on_lines: &[(String, Side, usize)], cx: &App) -> Vec<DiffLinePosition> {
-        let Some(shown) = self.shown.as_ref().filter(|_| !on_lines.is_empty()) else {
-            return Vec::new();
-        };
-        let folding = Folding::of(self.diff.read(cx));
-        let mut folded = Vec::new();
-        for (index, file) in shown.files.iter().enumerate() {
-            let here: Vec<_> = on_lines
-                .iter()
-                .filter(|(path, ..)| *path == file.path)
-                .collect();
-            if here.is_empty() {
-                continue;
-            }
-            let drawn = self.drawn.file(index, file, folding);
-            for (path, side, line) in here {
-                let at = file
-                    .lines
-                    .iter()
-                    .position(|patch_line| patch_line.on(*side) == Some(*line));
-                if at.is_some_and(|at| !drawn.shown[at]) {
-                    folded.push(DiffLinePosition::new(path.clone(), diff_side(*side), *line));
-                }
-            }
-        }
-        folded
-    }
-
-    fn keep_cards_open(&mut self, cx: &mut Context<Self>) {
-        let folded = self.folded_cards(cx);
-        self.scroll.keep_open(folded, cx);
     }
 
     fn layout(&self) -> Layout {
@@ -2887,7 +2841,7 @@ impl ReviewDetail {
     }
 
     /// Where each held file's diff ends: its last line the diff shows unless
-    /// it is expanded.
+    /// the reviewer expands it.
     fn ends_of_diff(&self, cx: &App) -> Vec<(String, DiffLinePosition)> {
         if !self.follows_scroll() {
             return Vec::new();
@@ -2906,7 +2860,8 @@ impl ReviewDetail {
         held.map(|index| (index, &shown.files[index]))
             .filter(|(_, file)| file.unsupported.is_none())
             .filter_map(|(index, file)| {
-                let end = self.drawn.file(index, file, folding).end.clone()?;
+                let drawn = self.drawn.file(index, file, folding);
+                let end = drawn.end_with_open(self.scroll.kept_open())?;
                 Some((file.path.clone(), end))
             })
             .collect()

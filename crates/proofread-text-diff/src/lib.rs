@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use proofread_comparison::{
-    ChangedFile, ChangedLines, Comparison, ComparisonTool, FileSide, LineSpan, PreparedComparison,
-    PreparedFile,
+    ChangedFile, ChangedLines, Comparison, ComparisonTool, FileId, FileSide, LineSpan,
+    PreparedComparison, PreparedFile, Reach, Side,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -25,24 +25,21 @@ impl ComparisonTool for TextComparisonTool {
         true
     }
 
-    fn prepare(&self, comparison: &Comparison, context: Option<usize>) -> PreparedComparison {
-        PreparedComparison::new(prepare_files(comparison.files(), context))
+    fn prepare(&self, comparison: &Comparison, reach: &Reach) -> PreparedComparison {
+        PreparedComparison::new(prepare_files(comparison.files(), reach))
     }
 }
 
 /// Each worker can hold one table of [`MAX_LCS_CELLS`], so they are few.
 const MAX_WORKERS: usize = 4;
 
-fn prepare_files(files: &[ChangedFile], context: Option<usize>) -> Vec<PreparedFile> {
+fn prepare_files(files: &[ChangedFile], reach: &Reach) -> Vec<PreparedFile> {
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_WORKERS)
         .min(files.len());
     if workers < 2 {
-        return files
-            .iter()
-            .map(|file| prepare_file(file, context))
-            .collect();
+        return files.iter().map(|file| prepare_file(file, reach)).collect();
     }
     let next = AtomicUsize::new(0);
     let work = || {
@@ -52,7 +49,7 @@ fn prepare_files(files: &[ChangedFile], context: Option<usize>) -> Vec<PreparedF
             let Some(file) = files.get(ix) else {
                 return prepared;
             };
-            prepared.push((ix, prepare_file(file, context)));
+            prepared.push((ix, prepare_file(file, reach)));
         }
     };
     let mut prepared = thread::scope(|scope| {
@@ -77,7 +74,7 @@ fn prepare_files(files: &[ChangedFile], context: Option<usize>) -> Vec<PreparedF
 /// table of every pair, which keeps the built-in tool's memory bounded.
 const MAX_LCS_CELLS: usize = 4_000_000;
 
-fn prepare_file(file: &ChangedFile, context: Option<usize>) -> PreparedFile {
+fn prepare_file(file: &ChangedFile, reach: &Reach) -> PreparedFile {
     if !side_is_text(file.original()) || !side_is_text(file.modified()) {
         return PreparedFile::unsupported(
             file.id().clone(),
@@ -88,7 +85,7 @@ fn prepare_file(file: &ChangedFile, context: Option<usize>) -> PreparedFile {
     let original_lines = split_lines(side_text(file.original()));
     let modified_lines = split_lines(side_text(file.modified()));
     let steps = diff_script(&original_lines, &modified_lines);
-    let steps = &steps[..steps.len() - lines_past_the_last_change(&steps, context)];
+    let steps = &steps[..steps_to_show(&steps, file.id(), reach)];
     let hidden = whitespace::hidden(&original_lines, &modified_lines, steps);
     // Looked for among the lines that differ in more than whitespace, as a
     // block that was only indented anew is where it was.
@@ -463,20 +460,35 @@ struct Hunk {
     changed: Vec<ChangedLines>,
 }
 
-/// How many of the last steps a patch leaves out: all of them where nothing
-/// changed. No more than `context` lines are kept after the last change, as
-/// many as the diff view shows around a change, so the file never ends in a
-/// fold: the end of the diff is marked under its last line, which a fold would
-/// hide.
-fn lines_past_the_last_change(steps: &[Step<'_>], context: Option<usize>) -> usize {
-    steps
-        .iter()
-        .rposition(Step::is_change)
-        .map_or(steps.len(), |last| {
-            context.map_or(0, |context| {
-                (steps.len() - last - 1).saturating_sub(context)
-            })
-        })
+/// How many steps a patch is made of: none where nothing changed. No more than
+/// the context is kept after the last change, as many lines as the diff view
+/// shows around a change, so the file never ends in a fold: the end of the diff
+/// is marked under its last line, which a fold would hide. A line asked for by
+/// itself is kept however far it is, with what stands before it.
+fn steps_to_show(steps: &[Step<'_>], file: &FileId, reach: &Reach) -> usize {
+    let Some(last) = steps.iter().rposition(Step::is_change) else {
+        return 0;
+    };
+    let around = reach.context().map_or(steps.len(), |context| {
+        (last + 1).saturating_add(context).min(steps.len())
+    });
+    let furthest = |side| reach.furthest(file, side);
+    let (original, modified) = (furthest(Side::Original), furthest(Side::Modified));
+    if original.is_none() && modified.is_none() {
+        return around;
+    }
+    let (mut old, mut new) = (0, 0);
+    let mut kept = around;
+    for (at, step) in steps.iter().enumerate() {
+        let on_original = !matches!(step, Step::Insert(_));
+        let on_modified = !matches!(step, Step::Delete(_));
+        old += usize::from(on_original);
+        new += usize::from(on_modified);
+        if (on_original && Some(old) == original) || (on_modified && Some(new) == modified) {
+            kept = kept.max(at + 1);
+        }
+    }
+    kept
 }
 
 /// One hunk of all the steps, from the first line of the file, so the diff
@@ -544,7 +556,7 @@ mod tests {
     use proofread_comparison::CONTEXT_LINES;
 
     fn prepare(comparison: &Comparison) -> PreparedComparison {
-        TextComparisonTool.prepare(comparison, Some(CONTEXT_LINES))
+        TextComparisonTool.prepare(comparison, &Reach::around(Some(CONTEXT_LINES)))
     }
 
     /// The whole table compared as text: what [`diff_script`] must agree with.
@@ -653,7 +665,7 @@ mod tests {
             .collect();
         let alone: Vec<PreparedFile> = files
             .iter()
-            .map(|file| prepare_file(file, Some(CONTEXT_LINES)))
+            .map(|file| prepare_file(file, &Reach::around(Some(CONTEXT_LINES))))
             .collect();
         let comparison = Comparison::new(
             ComparisonId::new("test/many"),
@@ -875,7 +887,27 @@ mod tests {
             (Some(25), "@@ -1,40 +1,40 @@"),
             (None, "@@ -1,40 +1,40 @@"),
         ] {
-            let prepared = TextComparisonTool.prepare(&comparison, context);
+            let prepared = TextComparisonTool.prepare(&comparison, &Reach::around(context));
+            assert_eq!(hunk_headers(prepared.files()[0].patch()), [header]);
+        }
+    }
+
+    #[test]
+    fn a_patch_reaches_a_line_asked_for_however_far_it_is() {
+        // One line more from line 20 on, so the sides number the rest apart.
+        let original = numbered(40, None);
+        let modified = numbered(40, None).replacen("line 20\n", "line 20\nnew\n", 1);
+        let comparison = comparison(Some(&original), Some(&modified));
+        let file = comparison.files()[0].id().clone();
+        for (side, line, header) in [
+            (Side::Modified, 36, "@@ -1,35 +1,36 @@"),
+            (Side::Original, 36, "@@ -1,36 +1,37 @@"),
+            (Side::Modified, 22, "@@ -1,23 +1,24 @@"),
+            (Side::Modified, 400, "@@ -1,23 +1,24 @@"),
+        ] {
+            let mut reach = Reach::around(Some(CONTEXT_LINES));
+            reach.include(&file, side, line);
+            let prepared = TextComparisonTool.prepare(&comparison, &reach);
             assert_eq!(hunk_headers(prepared.files()[0].patch()), [header]);
         }
     }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::diff::{DiffGutterMarker, DiffLinePosition, DiffSide};
 use gpui_kit::{ElementId, SharedString};
 
-use super::{ANCHOR, ANCHOR_EVERY, ANCHORS_PER_FILE, diff_side};
+use super::{ANCHOR, ANCHOR_EVERY, ANCHORS_PER_FILE, diff_side, side_of};
 use crate::lines::{self, Folding, PatchLine};
 use crate::presentation::ShownFile;
 
@@ -18,7 +18,7 @@ pub(super) struct DrawnFile {
     folding: Folding,
     pub(super) shown: Vec<bool>,
     pub(super) anchors: Vec<DiffGutterMarker>,
-    pub(super) end: Option<DiffLinePosition>,
+    end: Option<DiffLinePosition>,
 }
 
 impl DrawnFile {
@@ -58,6 +58,29 @@ impl DrawnFile {
             anchors,
             end,
         }
+    }
+
+    /// The last line on show when the folds these lines are in are open too. A
+    /// fold opens whole, so only one in the last fold moves the end.
+    pub(super) fn end_with_open(&self, open: &[DiffLinePosition]) -> Option<DiffLinePosition> {
+        let end = self.end.as_ref()?;
+        let after = self.shown.iter().rposition(|shown| *shown)? + 1;
+        let opened = open.iter().any(|line| {
+            let side = side_of(line.side());
+            line.path().as_str() == self.path
+                && self.lines[after..]
+                    .iter()
+                    .any(|held| held.on(side) == Some(line.line()))
+        });
+        if !opened {
+            return Some(end.clone());
+        }
+        let last = lines::last(&self.lines, &[])?;
+        Some(DiffLinePosition::new(
+            self.path.clone(),
+            diff_side(last.side),
+            last.line,
+        ))
     }
 
     /// The lines are never changed in place, and holding them keeps their
@@ -211,5 +234,19 @@ mod tests {
             other.end.as_ref().map(|end| end.path().to_string()),
             Some("b.rs".to_owned())
         );
+    }
+
+    #[test]
+    fn the_end_moves_only_for_an_open_line_in_the_last_fold() {
+        let drawn = DrawnFiles::default();
+        let held = drawn.file(0, &file("a.rs", 20, 40), FOLDING);
+        let end = |path: &str, line| {
+            let open = DiffLinePosition::new(path.to_owned(), DiffSide::Modified, line);
+            held.end_with_open(&[open]).map(|end| end.line())
+        };
+        assert_eq!(held.end_with_open(&[]).map(|end| end.line()), Some(23));
+        assert_eq!(end("a.rs", 5), Some(23), "a fold before the change");
+        assert_eq!(end("a.rs", 30), Some(40), "the last fold opens whole");
+        assert_eq!(end("b.rs", 30), Some(23), "another file's line");
     }
 }
