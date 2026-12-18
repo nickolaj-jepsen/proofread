@@ -478,7 +478,7 @@ fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         window.try_find("proofread-finish-ready").is_some()
             || window.try_find("proofread-finish-outcome").is_some()
             || window.try_find("proofread-finish-problem").is_some()
-            || window.try_find("proofread-finish-no-account").is_some()
+            || window.try_find("proofread-finish-no-account-text").is_some()
     });
 }
 
@@ -1049,6 +1049,11 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
             "{account}"
         );
         assert!(account.contains(HEAD_SHA), "{account}");
+        assert_eq!(
+            account,
+            format!("Posts to octo/proofread#12 as grace, at {HEAD_SHA}"),
+            "the label names the full revision"
+        );
         assert!(
             label_of(window, "proofread-finish-ready").is_some(),
             "the request is prepared"
@@ -2044,12 +2049,16 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
     prepare(cx, handle, "comment", Some("Anonymous so far."));
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let problem = label_of(window, "proofread-finish-no-account").unwrap();
+        let problem = label_of(window, "proofread-finish-no-account-text").unwrap();
         assert!(
             problem.contains("Not signed in to") && problem.contains("ticks are kept"),
             "{problem}"
         );
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+        assert_eq!(
+            label_of(window, "proofread-finish-connect").as_deref(),
+            Some("Connect your GitHub account")
+        );
         assert!(window.try_find("proofread-finish-connect").is_some());
         assert_eq!(summary_of(window), "Anonymous so far.");
     })
@@ -2439,9 +2448,16 @@ fn a_history_with_no_attempts_says_nothing_was_sent_yet(cx: &mut TestAppContext)
             label_of(window, "proofread-finish-history-heading").as_deref(),
             Some("Publication history \u{b7} 0")
         );
+        assert_eq!(
+            label_of(window, "proofread-finish-history-empty").as_deref(),
+            Some(
+                "Nothing sent yet. What was sent, exactly as it was sent. Editing or \
+                 removing a finding never changes it, and nothing here changes GitHub."
+            )
+        );
         assert!(
-            label_of(window, "proofread-finish-history-empty")
-                .is_some_and(|words| words.starts_with("Nothing sent yet.")),
+            window.try_find("proofread-finish-history-note").is_none(),
+            "the explanation is the tooltip's, not a second line"
         );
         assert!(
             window
@@ -3177,6 +3193,9 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
                 "proofread-finish-cancel",
                 "proofread-finish-send",
                 "proofread-finish-lines",
+                "proofread-finish-verdict/comment",
+                "proofread-finish-verdict/approve",
+                "proofread-finish-verdict/request-changes",
             ] {
                 let bounds = window.find(id).bounds();
                 assert!(

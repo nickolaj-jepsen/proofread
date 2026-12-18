@@ -698,9 +698,6 @@ impl FinishPanel {
             body.push(
                 div()
                     .id("proofread-finish-no-account")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(aria)
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -708,7 +705,14 @@ impl FinishPanel {
                     .min_w_0()
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
-                    .child(format!("Not signed in to {provider_title} \u{b7}"))
+                    .child(
+                        div()
+                            .id("proofread-finish-no-account-text")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(aria)
+                            .child(format!("Not signed in to {provider_title} \u{b7}")),
+                    )
                     .child(
                         Button::new("proofread-finish-connect")
                             .small()
@@ -833,11 +837,14 @@ impl FinishPanel {
                     .test_support()
                     .aria_label("Verdict")
                     .flex()
+                    .min_w_0()
                     .child(
                         ToggleGroup::new("proofread-finish-verdict-switch")
                             .single()
                             .outline()
                             .small()
+                            .flex_wrap()
+                            .min_w_0()
                             .children(choices)
                             .on_click(choose_verdict),
                     )
