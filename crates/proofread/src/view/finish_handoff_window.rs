@@ -355,16 +355,14 @@ impl Proofread {
             .findings
             .draft()
             .map(|draft| {
+                let held = self.review.findings.held();
                 draft
                     .findings()
                     .iter()
                     .map(|finding| {
                         let id = finding.id().clone();
-                        let ticked = self
-                            .review
-                            .findings
-                            .inclusion(Destination::Handoff, &id)
-                            .is_some_and(|state| state == Inclusion::In);
+                        let ticked = draft.inclusion(Destination::Handoff, &id, &held)
+                            == Some(Inclusion::In);
                         let mut notes = Vec::new();
                         if let Some((record, _)) = self.review.findings.standing(&id).sent.last() {
                             notes.push(format!(

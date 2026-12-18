@@ -503,14 +503,13 @@ impl Proofread {
     }
 
     fn send_blocker(&self, cx: &App) -> Option<String> {
-        self.send_hold(cx).map(|(why, _)| why)
+        self.send_hold(&self.stage(cx), cx).map(|(why, _)| why)
     }
 
     /// What go-to button the held-back foot shows: only when the open writing
     /// is what holds the review back, named by what is open.
-    fn open_writing_button(&self, cx: &App) -> Option<&'static str> {
-        let (_, writing) = self.send_hold(cx)?;
-        writing.then(|| {
+    fn open_writing_button(&self, held_by_writing: bool) -> Option<&'static str> {
+        held_by_writing.then(|| {
             if self.composer_open() {
                 "Go to open finding"
             } else {
@@ -520,8 +519,8 @@ impl Proofread {
     }
 
     /// Why the review cannot be sent, and whether that is the open writing.
-    fn send_hold(&self, cx: &App) -> Option<(String, bool)> {
-        self.send_blocker_text(cx).map(|why| {
+    fn send_hold(&self, stage: &Stage, cx: &App) -> Option<(String, bool)> {
+        self.send_blocker_text(stage, cx).map(|why| {
             let writing = self.writing_is_open()
                 && self.review.finish.read(cx).destination() == FinishDestination::GitHub
                 && self.review.findings.ledger().problem().is_none();
@@ -529,7 +528,7 @@ impl Proofread {
         })
     }
 
-    fn send_blocker_text(&self, cx: &App) -> Option<String> {
+    fn send_blocker_text(&self, stage: &Stage, cx: &App) -> Option<String> {
         if self.review.finish.read(cx).destination() != FinishDestination::GitHub {
             return Some("Choose the GitHub review to send one.".to_owned());
         }
@@ -541,7 +540,7 @@ impl Proofread {
         if self.writing_is_open() {
             return Some("Save or close the open finding or reply first.".to_owned());
         }
-        match self.stage(cx) {
+        match stage {
             Stage::NoAccount => Some(format!(
                 "Connect your {} account to send.",
                 self.opened_provider_title(cx)
@@ -551,7 +550,7 @@ impl Proofread {
                 Ok(_) => "The request has not been prepared yet.".to_owned(),
             }),
             Stage::Working(words) => Some(format!("{words} Nothing has been sent.")),
-            Stage::Sending(words) => Some(words.to_owned()),
+            Stage::Sending(words) => Some((*words).to_owned()),
             Stage::Ready { current: false, .. } => Some(
                 "The request is out of date; it is prepared again when you stop typing.".to_owned(),
             ),
@@ -939,13 +938,15 @@ impl Proofread {
             return groups;
         };
         let provider = self.opened_provider_title(cx);
+        let held = self.review.findings.held();
         for finding in draft.findings() {
             let id = finding.id().clone();
-            let Some(state) = self.review.findings.inclusion(Destination::Forge, &id) else {
+            let Some(state) = draft.inclusion(Destination::Forge, &id, &held) else {
                 continue;
             };
+            let standing = self.review.findings.standing(&id);
             let warning = (state == Inclusion::In)
-                .then(|| self.review.findings.standing(&id).resend_warning())
+                .then(|| standing.resend_warning())
                 .flatten();
             let row = |ticked| Row {
                 id: id.clone(),
@@ -955,7 +956,6 @@ impl Proofread {
                 warning: warning.clone(),
                 again: None,
             };
-            let standing = self.review.findings.standing(&id);
             let sent = standing.sent.last().map(|(record, _)| {
                 format!(
                     "sent {} with {}",
@@ -1110,6 +1110,7 @@ impl Proofread {
             _ => None,
         };
         let groups = self.finish_groups(prepared_current, cx);
+        let hold = self.send_hold(&stage, cx);
         let ledger = self.review.findings.ledger();
         let handoff = if self.review.finish.read(cx).destination() == FinishDestination::Handoff {
             self.handoff_inputs(cx)
@@ -1132,8 +1133,9 @@ impl Proofread {
             groups,
             records: ledger.records().to_vec(),
             history_problem: ledger.problem().map(str::to_owned),
-            blocker: self.send_blocker(cx),
-            open_writing_button: self.open_writing_button(cx),
+            open_writing_button: self
+                .open_writing_button(hold.as_ref().is_some_and(|(_, writing)| *writing)),
+            blocker: hold.map(|(why, _)| why),
             paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
             stage,
             handoff,

@@ -407,13 +407,23 @@ impl Findings {
 
     pub(crate) fn held(&self) -> Delivered {
         let mut held = Delivered::none();
-        for finding in self.draft.iter().flat_map(|draft| draft.findings()) {
-            let standing = self.ledger.standing(finding.id());
-            if standing.was_sent() {
-                held.hold(finding.id().clone(), Delivery::Sent);
-            }
-            if !standing.uncertain.is_empty() {
-                held.hold(finding.id().clone(), Delivery::NotConfirmed);
+        let Some(draft) = &self.draft else {
+            return held;
+        };
+        let drafted: std::collections::BTreeSet<&FindingId> =
+            draft.findings().iter().map(Finding::id).collect();
+        for record in self.ledger.records() {
+            let delivery = if record.is_sent() {
+                Delivery::Sent
+            } else if record.is_uncertain() {
+                Delivery::NotConfirmed
+            } else {
+                continue;
+            };
+            for copy in &record.findings {
+                if drafted.contains(&copy.finding) {
+                    held.hold(copy.finding.clone(), delivery);
+                }
             }
         }
         held
@@ -1168,6 +1178,68 @@ mod tests {
                 not_done: Vec::new(),
             }),
         }
+    }
+
+    #[test]
+    fn what_is_held_is_what_each_findings_standing_says() {
+        use crate::publications::tests::record;
+        use proofread_review_store::{PublishedCopy, State};
+
+        const STATES: [State; 3] = [State::Confirmed, State::NotConfirmed, State::NotSubmitted];
+        let key = scope().key;
+        let mut seed = 5_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let mut seen = [0; 3];
+        for round in 0..200 {
+            let mut findings = open();
+            let items: Vec<ContributedFinding> = (0..6)
+                .map(|number| item(&format!("k{number}"), "one"))
+                .collect();
+            findings.contribute(&items, &[], &context(), &who(1));
+            let mut ids: Vec<FindingId> = findings
+                .draft()
+                .unwrap()
+                .findings()
+                .iter()
+                .map(|finding| finding.id().clone())
+                .collect();
+            assert_eq!(ids.len(), 6);
+            // Sent once, and removed from the draft since.
+            ids.push(FindingId::new("gone"));
+            let records = (0..next(5))
+                .map(|number| {
+                    let mut record = record(&format!("r{number}"), STATES[next(3)]);
+                    record.findings = ids
+                        .iter()
+                        .filter(|_| next(3) == 0)
+                        .map(|id| PublishedCopy {
+                            finding: id.clone(),
+                            ..record.findings[0].clone()
+                        })
+                        .collect();
+                    record
+                })
+                .collect();
+            findings.ledger_mut().adopt(&key, records);
+            let mut expected = Delivered::none();
+            for finding in findings.draft().unwrap().findings() {
+                let standing = findings.standing(finding.id());
+                if standing.was_sent() {
+                    expected.hold(finding.id().clone(), Delivery::Sent);
+                    seen[0] += 1;
+                }
+                if !standing.uncertain.is_empty() {
+                    expected.hold(finding.id().clone(), Delivery::NotConfirmed);
+                    seen[1] += 1;
+                }
+                seen[2] += usize::from(standing.was_sent() && !standing.uncertain.is_empty());
+            }
+            assert_eq!(findings.held(), expected, "round {round}");
+        }
+        assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     }
 
     #[test]

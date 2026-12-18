@@ -309,12 +309,12 @@ impl Ledger {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use proofread_review::{ReviewId, ReviewSourceId, Verdict};
 
     use super::*;
 
-    pub(super) fn record(id: &str, state: State) -> SubmissionAttempt {
+    pub(crate) fn record(id: &str, state: State) -> SubmissionAttempt {
         SubmissionAttempt {
             id: id.to_owned(),
             state,
