@@ -193,6 +193,7 @@ pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     proofread_theme::install(cx);
     proofread_extensions::init(cx);
+    proofread_ui_text::init(cx);
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
     let detail_single_keys = format!("{DETAIL_KEY_CONTEXT} && !Input");

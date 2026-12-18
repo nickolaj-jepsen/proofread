@@ -3,11 +3,35 @@ mod styled;
 
 pub use markdown::comment_body;
 
-use gpui_kit::component::input::{Enter, IndentInline, OutdentInline, Textarea, TextareaState};
-use gpui_kit::{
-    App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Window, div,
+use gpui_kit::component::input::{
+    Enter, IndentInline, OutdentInline, Paste, Textarea, TextareaState,
 };
+use gpui_kit::{
+    App, AppContext as _, Entity, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, RenderOnce, SharedString, Window, div,
+};
+use proofread_markdown_edit::Mark;
+
+/// The key context of a Markdown field, deeper than any window's, so its keys
+/// win over the same keys of the window around it.
+pub const KEY_CONTEXT: &str = "ProofreadMarkdownField";
+
+gpui_kit::actions!(proofread_ui_text, [ToggleBold, ToggleItalic, ToggleCode]);
+
+/// Binds the keys of Markdown fields. Call once, with the app's other bindings.
+pub fn init(cx: &mut App) {
+    // The platform's primary modifier; the Kit binds Ctrl+B/E to cursor moves on macOS.
+    let (bold, italic, code) = if cfg!(target_os = "macos") {
+        ("cmd-b", "cmd-i", "cmd-e")
+    } else {
+        ("ctrl-b", "ctrl-i", "ctrl-e")
+    };
+    cx.bind_keys([
+        KeyBinding::new(bold, ToggleBold, Some(KEY_CONTEXT)),
+        KeyBinding::new(italic, ToggleItalic, Some(KEY_CONTEXT)),
+        KeyBinding::new(code, ToggleCode, Some(KEY_CONTEXT)),
+    ]);
+}
 
 pub const MIN_ROWS: usize = 3;
 pub const MAX_ROWS: usize = 15;
@@ -76,9 +100,26 @@ impl RenderOnce for MarkdownField {
         let state = self.state;
         let tab_moves_focus = self.tab_moves_focus;
         let (indent_state, outdent_state) = (state.clone(), state.clone());
+        let (paste_state, bold, italic, code) =
+            (state.clone(), state.clone(), state.clone(), state.clone());
         // Ahead of the Textarea's own Enter, which would insert a bare line break.
         // Ctrl+Enter and Shift+Enter pass through untouched.
         div()
+            .key_context(KEY_CONTEXT)
+            .on_action(move |_: &ToggleBold, window, cx| {
+                edit_mark(&bold, Mark::Bold, window, cx);
+            })
+            .on_action(move |_: &ToggleItalic, window, cx| {
+                edit_mark(&italic, Mark::Italic, window, cx);
+            })
+            .on_action(move |_: &ToggleCode, window, cx| {
+                edit_mark(&code, Mark::Code, window, cx);
+            })
+            .capture_action(move |_: &Paste, window, cx| {
+                if link_on_paste(&paste_state, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
             .capture_action(move |enter: &Enter, window, cx| {
                 if !enter.secondary && !enter.shift && edit_on_enter(&state, window, cx) {
                     cx.stop_propagation();
@@ -102,6 +143,40 @@ impl RenderOnce for MarkdownField {
             })
             .child(self.textarea)
     }
+}
+
+/// Wraps the selection, or the word at the cursor, in `mark`, or takes it off.
+fn edit_mark(state: &Entity<TextareaState>, mark: Mark, window: &mut Window, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        if !state.is_editable() || state.is_composing() || state.selections().len() > 1 {
+            return;
+        }
+        let Some(edit) =
+            proofread_markdown_edit::toggle(&state.value(), state.selected_range(), mark)
+        else {
+            return;
+        };
+        apply(state, edit, window, cx);
+    });
+}
+
+/// Pastes a web address over selected words as a link made of them.
+fn link_on_paste(state: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> bool {
+    let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        return false;
+    };
+    state.update(cx, |state, cx| {
+        if !state.is_editable() || state.is_composing() || state.selections().len() > 1 {
+            return false;
+        }
+        let Some(edit) =
+            proofread_markdown_edit::on_paste(&state.value(), state.selected_range(), &pasted)
+        else {
+            return false;
+        };
+        apply(state, edit, window, cx);
+        true
+    })
 }
 
 /// Indents or outdents the list items under the selection, if they are.

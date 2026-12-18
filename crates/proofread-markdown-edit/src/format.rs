@@ -25,7 +25,10 @@ impl Mark {
 /// pair is written and the cursor put between. `None` when the selection is
 /// not on character boundaries or runs past the text.
 pub fn toggle(text: &str, selection: Range<usize>, mark: Mark) -> Option<Edit> {
-    let (start, end) = (selection.start.min(selection.end), selection.start.max(selection.end));
+    let (start, end) = (
+        selection.start.min(selection.end),
+        selection.start.max(selection.end),
+    );
     if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return None;
     }
@@ -46,7 +49,11 @@ pub fn toggle(text: &str, selection: Range<usize>, mark: Mark) -> Option<Edit> {
         return Some(selecting(start..end, inner.to_owned(), start));
     }
     if text[..start].ends_with(marker) && text[end..].starts_with(marker) {
-        return Some(selecting(start - m..end + m, selected.to_owned(), start - m));
+        return Some(selecting(
+            start - m..end + m,
+            selected.to_owned(),
+            start - m,
+        ));
     }
     let mut edit = selecting(start..end, format!("{marker}{selected}{marker}"), start + m);
     edit.cursor = start + m + selected.len();
@@ -57,7 +64,10 @@ pub fn toggle(text: &str, selection: Range<usize>, mark: Mark) -> Option<Edit> {
 /// link made of the selected words, when `pasted` is one web address and
 /// something on one line is selected. `None` leaves the paste to the field.
 pub fn on_paste(text: &str, selection: Range<usize>, pasted: &str) -> Option<Edit> {
-    let (start, end) = (selection.start.min(selection.end), selection.start.max(selection.end));
+    let (start, end) = (
+        selection.start.min(selection.end),
+        selection.start.max(selection.end),
+    );
     if start == end
         || end > text.len()
         || !text.is_char_boundary(start)
@@ -69,7 +79,11 @@ pub fn on_paste(text: &str, selection: Range<usize>, pasted: &str) -> Option<Edi
     let address = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    if address.is_empty() || url.chars().any(|c| c.is_whitespace() || c == '(' || c == ')') {
+    if address.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c == '(' || c == ')')
+    {
         return None;
     }
     let words = &text[start..end];
@@ -129,19 +143,34 @@ mod tests {
 
     #[test]
     fn a_selection_is_wrapped_and_stays_selected_without_the_marks() {
-        assert_eq!(toggled("a word", 2..6, Mark::Bold), ("a **word**".into(), "word".into()));
-        assert_eq!(toggled("a word", 2..6, Mark::Italic), ("a _word_".into(), "word".into()));
-        assert_eq!(toggled("a word", 2..6, Mark::Code), ("a `word`".into(), "word".into()));
+        assert_eq!(
+            toggled("a word", 2..6, Mark::Bold),
+            ("a **word**".into(), "word".into())
+        );
+        assert_eq!(
+            toggled("a word", 2..6, Mark::Italic),
+            ("a _word_".into(), "word".into())
+        );
+        assert_eq!(
+            toggled("a word", 2..6, Mark::Code),
+            ("a `word`".into(), "word".into())
+        );
     }
 
     #[test]
     fn the_marks_just_outside_the_selection_are_taken_off() {
-        assert_eq!(toggled("a **word**", 4..8, Mark::Bold), ("a word".into(), "word".into()));
+        assert_eq!(
+            toggled("a **word**", 4..8, Mark::Bold),
+            ("a word".into(), "word".into())
+        );
     }
 
     #[test]
     fn the_marks_inside_the_selection_are_taken_off() {
-        assert_eq!(toggled("a **word**", 2..10, Mark::Bold), ("a word".into(), "word".into()));
+        assert_eq!(
+            toggled("a **word**", 2..10, Mark::Bold),
+            ("a word".into(), "word".into())
+        );
     }
 
     #[test]

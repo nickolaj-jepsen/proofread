@@ -2682,6 +2682,81 @@ mod composer {
         assert_eq!(text_after("- b", &["tab", "shift-tab"], "", cx), "- b");
     }
 
+    const WORD_SELECTED: [&str; 4] = ["shift-left"; 4];
+
+    #[gpui_kit::test]
+    fn ctrl_b_wraps_the_selected_word_in_bold_and_again_takes_it_off(cx: &mut TestAppContext) {
+        assert_eq!(
+            text_after(
+                "a word",
+                &[WORD_SELECTED.as_slice(), &["ctrl-b"]].concat(),
+                "",
+                cx
+            ),
+            "a **word**"
+        );
+        assert_eq!(
+            text_after(
+                "a word",
+                &[WORD_SELECTED.as_slice(), &["ctrl-b", "ctrl-b"]].concat(),
+                "",
+                cx
+            ),
+            "a word"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_i_and_ctrl_e_wrap_the_selected_word_in_italics_and_code(cx: &mut TestAppContext) {
+        assert_eq!(
+            text_after(
+                "a word",
+                &[WORD_SELECTED.as_slice(), &["ctrl-i"]].concat(),
+                "",
+                cx
+            ),
+            "a _word_"
+        );
+        assert_eq!(
+            text_after(
+                "a word",
+                &[WORD_SELECTED.as_slice(), &["ctrl-e"]].concat(),
+                "",
+                cx
+            ),
+            "a `word`"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_b_with_no_selection_wraps_the_word_at_the_cursor(cx: &mut TestAppContext) {
+        assert_eq!(text_after("a word", &["ctrl-b"], "", cx), "a **word**");
+    }
+
+    #[gpui_kit::test]
+    fn pasting_a_url_over_a_selection_makes_it_a_link_and_over_none_inserts_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "https://example.com".into(),
+            ))
+        });
+        assert_eq!(
+            text_after(
+                "a word",
+                &[WORD_SELECTED.as_slice(), &["ctrl-v"]].concat(),
+                "",
+                cx
+            ),
+            "a [word](https://example.com)"
+        );
+        assert_eq!(
+            text_after("a word", &["ctrl-v"], "", cx),
+            "a wordhttps://example.com"
+        );
+    }
+
     #[gpui_kit::test]
     fn tab_off_a_list_line_still_leaves_the_field(cx: &mut TestAppContext) {
         assert_eq!(text_after("b", &["tab"], "", cx), "b");
