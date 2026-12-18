@@ -1,5 +1,7 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -8,8 +10,9 @@ use gpui_kit::component::menu::{ContextMenuExt as _, ShowContextMenu};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list,
+    prelude::FluentBuilder as _, px,
 };
 use proofread_git::{HeadState, HiddenRefs, RefKind, RefTip};
 
@@ -33,6 +36,106 @@ pub(super) struct SidebarState {
     menu_focus: FocusHandle,
     opened_remotes: BTreeSet<String>,
     pub(super) closed_folders: BTreeMap<String, BTreeSet<String>>,
+    list: ListState,
+    listed: RefCell<Listed>,
+    /// A menu asked for from the keyboard while its row was out of view: it
+    /// opens from the row, so it waits until the row is drawn.
+    menu_waits: Rc<Cell<bool>>,
+}
+
+/// What the list was last told it holds. The list draws only the entries in
+/// view and keeps the heights of the others, so it has to hear of every change.
+#[derive(Default)]
+struct Listed {
+    entries: Vec<EntryKey>,
+    cursor: Option<usize>,
+    rem: Pixels,
+}
+
+/// Which entry it is, and whether it has a second line, which makes it taller.
+#[derive(Clone, PartialEq, Eq)]
+struct EntryKey {
+    id: String,
+    two_lines: bool,
+}
+
+/// How far past the edges of the view entries are measured.
+const LIST_OVERDRAW: Pixels = px(128.);
+
+/// Scrolls no further than it takes to show the entry. Entries that were never
+/// near the view have no height yet, so past those the list cannot tell how far
+/// that is: the entry goes to the top, or as near it as the end allows.
+fn reveal(list: &ListState, ix: usize) {
+    let above = ix <= list.logical_scroll_top().item_ix;
+    let near = list
+        .bounds_for_item(ix)
+        .is_some_and(|entry| entry.bottom() <= list.viewport_bounds().bottom() + LIST_OVERDRAW);
+    if above || near {
+        list.scroll_to_reveal_item(ix);
+    } else {
+        list.scroll_to(ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        });
+    }
+}
+
+impl Listed {
+    /// Tells `list` of what changed since the last frame, keeping the entry at
+    /// the top of the view where it is. The entry under the keyboard's cursor
+    /// carries the focus its menu opens from, so the list draws it out of view
+    /// too while it has that focus.
+    fn follow(
+        &mut self,
+        list: &ListState,
+        entries: Vec<EntryKey>,
+        cursor: Option<usize>,
+        menu_focus: &FocusHandle,
+        rem: Pixels,
+    ) {
+        if self.entries != entries {
+            let top = list.logical_scroll_top();
+            let top_id = self.entries.get(top.item_ix).map(|key| key.id.clone());
+            let same = |(old, new): &(&EntryKey, &EntryKey)| old == new;
+            let head = self.entries.iter().zip(&entries).take_while(same).count();
+            let tail = self.entries[head..]
+                .iter()
+                .rev()
+                .zip(entries[head..].iter().rev())
+                .take_while(same)
+                .count();
+            let handles = (head..entries.len() - tail)
+                .map(|ix| (Some(ix) == cursor).then(|| menu_focus.clone()));
+            list.splice_focusable(head..self.entries.len() - tail, handles);
+            // The cursor's entry moves with the splice; below, both the entry
+            // it was on and the one it is on are told again.
+            self.cursor = self.cursor.and_then(|was| {
+                let id = &self.entries.get(was)?.id;
+                entries.iter().position(|key| &key.id == id)
+            });
+            self.entries = entries;
+            if let Some(item_ix) =
+                top_id.and_then(|id| self.entries.iter().position(|key| key.id == id))
+            {
+                list.scroll_to(ListOffset { item_ix, ..top });
+            }
+        }
+        if self.cursor != cursor {
+            let top = list.logical_scroll_top();
+            for ix in [self.cursor, cursor].into_iter().flatten() {
+                list.splice_focusable(
+                    ix..ix + 1,
+                    [(Some(ix) == cursor).then(|| menu_focus.clone())],
+                );
+            }
+            list.scroll_to(top);
+            self.cursor = cursor;
+        }
+        if self.rem != rem {
+            list.remeasure();
+            self.rem = rem;
+        }
+    }
 }
 
 impl SidebarState {
@@ -50,6 +153,9 @@ impl SidebarState {
             menu_focus,
             opened_remotes: BTreeSet::new(),
             closed_folders: BTreeMap::new(),
+            list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
+            listed: RefCell::default(),
+            menu_waits: Rc::default(),
         }
     }
 }
@@ -173,6 +279,21 @@ pub(super) enum Entry {
     Row(Row),
     Note(&'static str, String),
     Busy(&'static str, String),
+}
+
+impl Entry {
+    fn key(&self) -> EntryKey {
+        let (id, two_lines) = match self {
+            Self::Heading(title, ..) => (heading_id(title), false),
+            Self::Row(row) => (row.id.clone(), row.second_line.is_some()),
+            Self::Note(id, _) | Self::Busy(id, _) => ((*id).to_owned(), false),
+        };
+        EntryKey { id, two_lines }
+    }
+}
+
+fn heading_id(title: &str) -> String {
+    format!("proofread-sidebar-section/{}", title.to_lowercase())
 }
 
 impl Proofread {
@@ -651,122 +772,157 @@ impl Proofread {
         entries
     }
 
+    fn sidebar_head(&self, cx: &gpui_kit::App) -> Option<String> {
+        let label = local_git::head_label(self.local.read(cx).summary()?.head());
+        Some(if self.review.branch.is_some() {
+            format!("checked out {label}")
+        } else {
+            label
+        })
+    }
+
+    fn render_sidebar_entry(
+        &self,
+        entry: &Entry,
+        is_cursor: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        match entry {
+            Entry::Heading(title, count, eye) => {
+                let (title, count) = (*title, *count);
+                let is_repository = title == "Repository";
+                let section_id = heading_id(title);
+                let drawn = eye.as_ref().is_some_and(|eye| {
+                    eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
+                });
+                let eye = eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
+                let branches_new = (title == "Branches")
+                    .then(|| self.updated_total(cx))
+                    .filter(|total| *total > 0)
+                    .map(|total| format!("{total} new"));
+                let hover_id = section_id.clone();
+                div()
+                    .id(section_id)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_sidebar_hover(&hover_id, *hovered, cx)
+                    }))
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(match (count, &branches_new) {
+                        (Some(count), Some(new)) => format!("{title} · {count} · {new}"),
+                        (Some(count), None) => format!("{title} · {count}"),
+                        (None, _) => title.to_owned(),
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mx_1()
+                    .px(proofread_theme::INSET_WITHIN)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .pt_3()
+                    .pb_1()
+                    .text_size(proofread_theme::SMALL)
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .child(div().child(title))
+                    .when_some(count, |this, count| {
+                        this.child(div().font_normal().child(count.to_string()))
+                    })
+                    .when_some(branches_new, |this, new| {
+                        this.child(div().font_normal().child(new))
+                    })
+                    .when(is_repository, |this| {
+                        this.when_some(self.sidebar_head(cx), |this, head| {
+                            this.child(
+                                div()
+                                    .id("proofread-repository-head")
+                                    .role(Role::Status)
+                                    .test_support()
+                                    .aria_label(head.clone())
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_normal()
+                                    .child(head.replacen("branch ", "", 1)),
+                            )
+                        })
+                    })
+                    .when_some(eye, |this, eye| this.child(div().flex_1()).child(eye))
+                    .into_any_element()
+            }
+            Entry::Note(id, text) => div()
+                .id(*id)
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .px(proofread_theme::INSET)
+                .py_1()
+                .text_size(proofread_theme::SMALL)
+                .text_color(theme.muted_foreground)
+                .child(text.clone())
+                .into_any_element(),
+            Entry::Busy(id, text) => super::loading::busy_line(*id, text.clone(), cx)
+                .px(proofread_theme::INSET)
+                .py_1()
+                .into_any_element(),
+            Entry::Row(row) => self.render_sidebar_row(row.clone(), is_cursor, cx),
+        }
+    }
+
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let entries = self.sidebar_entries(cx);
-        let has_keyboard = self.sidebar.focus.contains_focused(window, cx);
+        let entries = Rc::new(self.sidebar_entries(cx));
+        // A row's menu focus is the sidebar's too, also while the row is out of
+        // view and so not drawn inside it.
+        let has_keyboard = self.sidebar.focus.contains_focused(window, cx)
+            || self.sidebar.menu_focus.is_focused(window);
         let cursor = self.sidebar_cursor_id(&entries, cx);
-        let head = self
-            .local
-            .read(cx)
-            .summary()
-            .map(|summary| local_git::head_label(summary.head()));
-        let head = head.map(|label| {
-            if self.review.branch.is_some() {
-                format!("checked out {label}")
-            } else {
-                label
-            }
+        let cursor = cursor.and_then(|id| {
+            entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Row(row) if row.id == id))
         });
-
-        let mut list = div()
+        self.sidebar.listed.borrow_mut().follow(
+            &self.sidebar.list,
+            entries.iter().map(Entry::key).collect(),
+            cursor,
+            &self.sidebar.menu_focus,
+            window.rem_size(),
+        );
+        let view = cx.entity();
+        let menu_waits = self.sidebar.menu_waits.clone();
+        let rows = list(self.sidebar.list.clone(), move |ix, window, cx| {
+            let Some(entry) = entries.get(ix) else {
+                return div().into_any_element();
+            };
+            let is_cursor = has_keyboard && cursor == Some(ix);
+            if is_cursor && menu_waits.take() {
+                window.defer(cx, |window, cx| {
+                    window.dispatch_action(Box::new(ShowContextMenu), cx);
+                });
+            }
+            // The list gives an entry its own root, which is only as wide as
+            // its content unless it is told to fill the list.
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(view.update(cx, |this, cx| {
+                    this.render_sidebar_entry(entry, is_cursor, cx)
+                }))
+                .into_any_element()
+        })
+        .size_full()
+        .py_1();
+        let list = div()
             .id("proofread-sidebar-list")
             .role(Role::Tree)
             .test_support()
             .aria_label("Repository history")
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .py_1();
-        for entry in entries {
-            list = match entry {
-                Entry::Heading(title, count, eye) => {
-                    let is_repository = title == "Repository";
-                    let section_id = format!("proofread-sidebar-section/{}", title.to_lowercase());
-                    let drawn = eye.as_ref().is_some_and(|eye| {
-                        eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
-                    });
-                    let eye = eye.map(|eye| self.render_eye(eye, drawn, cx));
-                    let branches_new = (title == "Branches")
-                        .then(|| self.updated_total(cx))
-                        .filter(|total| *total > 0)
-                        .map(|total| format!("{total} new"));
-                    let hover_id = section_id.clone();
-                    list.child(
-                        div()
-                            .id(section_id)
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                this.set_sidebar_hover(&hover_id, *hovered, cx)
-                            }))
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label(match (count, &branches_new) {
-                                (Some(count), Some(new)) => format!("{title} · {count} · {new}"),
-                                (Some(count), None) => format!("{title} · {count}"),
-                                (None, _) => title.to_owned(),
-                            })
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .mx_1()
-                            .px(proofread_theme::INSET_WITHIN)
-                            .border_1()
-                            .border_color(gpui_kit::transparent_black())
-                            .pt_3()
-                            .pb_1()
-                            .text_size(proofread_theme::SMALL)
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(div().child(title))
-                            .when_some(count, |this, count| {
-                                this.child(div().font_normal().child(count.to_string()))
-                            })
-                            .when_some(branches_new, |this, new| {
-                                this.child(div().font_normal().child(new))
-                            })
-                            .when(is_repository, |this| {
-                                this.when_some(head.clone(), |this, head| {
-                                    this.child(
-                                        div()
-                                            .id("proofread-repository-head")
-                                            .role(Role::Status)
-                                            .test_support()
-                                            .aria_label(head.clone())
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_normal()
-                                            .child(head.replacen("branch ", "", 1)),
-                                    )
-                                })
-                            })
-                            .when_some(eye, |this, eye| this.child(div().flex_1()).child(eye)),
-                    )
-                }
-                Entry::Note(id, text) => list.child(
-                    div()
-                        .id(id)
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(text.clone())
-                        .px(proofread_theme::INSET)
-                        .py_1()
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(text),
-                ),
-                Entry::Busy(id, text) => list.child(
-                    super::loading::busy_line(id, text, cx)
-                        .px(proofread_theme::INSET)
-                        .py_1(),
-                ),
-                Entry::Row(row) => {
-                    let is_cursor = has_keyboard && cursor.as_deref() == Some(row.id.as_str());
-                    list.child(self.render_sidebar_row(row, is_cursor, cx))
-                }
-            };
-        }
+            .child(rows);
 
         div()
             .id(SIDEBAR_ID)
@@ -1175,7 +1331,17 @@ impl Proofread {
             delta => current.saturating_add_signed(delta).min(rows.len() - 1),
         };
         self.sidebar.cursor = Some(rows[next].id.clone());
+        self.reveal_sidebar_cursor(&entries);
         cx.notify();
+    }
+
+    fn reveal_sidebar_cursor(&self, entries: &[Entry]) {
+        let at = entries.iter().position(|entry| {
+            matches!(entry, Entry::Row(row) if Some(&row.id) == self.sidebar.cursor.as_ref())
+        });
+        if let Some(at) = at {
+            reveal(&self.sidebar.list, at);
+        }
     }
 
     fn choose_sidebar_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1214,7 +1380,24 @@ impl Proofread {
         });
         if has_menu {
             self.sidebar.menu_focus.focus(window, cx);
-            window.dispatch_action(Box::new(ShowContextMenu), cx);
+            let at = entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Row(row) if row.id == id));
+            let list = &self.sidebar.list;
+            let drawn = at.is_some_and(|at| {
+                list.item_is_above_viewport(at) == Some(false)
+                    && list.item_is_below_viewport(at) == Some(false)
+            });
+            if drawn {
+                window.dispatch_action(Box::new(ShowContextMenu), cx);
+                return;
+            }
+            // The menu opens from the row, which is drawn once it is in view.
+            if let Some(at) = at {
+                reveal(list, at);
+            }
+            self.sidebar.menu_waits.set(true);
+            cx.notify();
         }
     }
 

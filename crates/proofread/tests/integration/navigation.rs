@@ -557,6 +557,78 @@ fn the_keyboard_reaches_the_sidebar_and_reveals_a_tip(cx: &mut TestAppContext) {
     .expect("open and close a remote by keyboard");
 }
 
+/// The sidebar draws the rows in view and no others, so the keyboard has to
+/// bring the row it is on into view, and a menu has to bring its row back.
+#[gpui_kit::test]
+fn the_keyboard_reaches_every_row_of_a_sidebar_longer_than_the_window(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let head = fixture.head(fixture.path());
+    {
+        let commit = fixture.repository.find_commit(head).expect("the head");
+        for index in 0..120 {
+            fixture
+                .repository
+                .branch(&format!("many-{index:03}"), &commit, false)
+                .expect("one of many branches");
+        }
+    }
+    let row = |index: usize| format!("proofread-sidebar-ref/refs/heads/many-{index:03}");
+    let in_view = |window: &gpui_kit::Window, id: &str| {
+        let list = window.find("proofread-sidebar-list").bounds();
+        window.try_find(id.to_owned()).is_some_and(|row| {
+            row.bounds().top() >= list.top() && row.bounds().bottom() <= list.bottom()
+        })
+    };
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    // The worktrees are below the branches, out of view.
+    settle_until(cx, handle, |window| {
+        row_count(window) == 3 && window.try_find(row(0)).is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(in_view(window, &row(0)));
+        assert!(
+            window.try_find(row(119)).is_none(),
+            "a row out of view is not drawn"
+        );
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        // main is first, then many-000.
+        for _ in 0..100 {
+            window.press("down", cx);
+            window.render_frame(cx);
+        }
+        assert!(in_view(window, &row(99)), "the list follows the cursor");
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert!(in_view(window, "proofread-sidebar-ref/refs/heads/main"));
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(in_view(window, "proofread-sidebar-worktree/side"));
+        // Back on a branch, which has a menu, and out of its sight.
+        window.press("home", cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "proofread-sidebar-list",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(!in_view(window, &row(0)), "scrolled away from the cursor");
+        window.press("shift-f10", cx);
+        window.render_frame(cx);
+    })
+    .expect("walk the sidebar by keyboard");
+    settle_until(cx, handle, |window| {
+        in_view(window, &row(0)) && !window.find_all_by_role(Role::MenuItem).is_empty()
+    });
+}
+
 #[gpui_kit::test]
 fn ctrl_k_opens_the_command_palette_and_escape_gives_the_keyboard_back(cx: &mut TestAppContext) {
     let (fixture, _keep, _linked) = sidebar_fixture();
