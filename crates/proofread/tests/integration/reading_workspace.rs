@@ -2012,6 +2012,36 @@ fn a_finding_on_a_line_whose_change_is_hidden_is_still_drawn(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_block_that_moved_says_where_to_and_where_from(cx: &mut TestAppContext) {
+    const SAID: &str = "proofread-file-moved/src/shop.rs";
+    let fixture = quiet_repo();
+    let handle = review_quiet_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, SAID).as_deref(),
+            Some("4 lines moved to line 37")
+        );
+        assert!(
+            visible_by_label(window, "4 lines moved from line 1").is_some(),
+            "the block's new place is marked in the diff as well"
+        );
+        window.press("n", cx);
+        window.render_frame(cx);
+        assert_eq!(label_of(window, SAID), None, "line 8 moved nowhere");
+        for _ in 0..3 {
+            window.press("n", cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, SAID).as_deref(),
+            Some("4 lines moved from line 1")
+        );
+    })
+    .expect("read the moved block");
+}
+
+#[gpui_kit::test]
 fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remains(
     cx: &mut TestAppContext,
 ) {

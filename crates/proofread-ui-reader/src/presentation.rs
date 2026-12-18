@@ -1,6 +1,6 @@
 use gpui_kit::component::diff::DiffFile;
 use proofread_comparison::{
-    ChangedLines, Comparison, ComparisonTools, FileId, LineSpan, PreparedFile, Side,
+    ChangedLines, Comparison, ComparisonTools, FileId, LineSpan, MovedLines, PreparedFile, Side,
 };
 
 #[derive(Clone)]
@@ -9,6 +9,7 @@ pub(crate) struct ShownFile {
     pub path: String,
     pub document: DiffFile,
     pub changes: Vec<ChangedLines>,
+    pub moved: Vec<MovedLines>,
     /// What each change is inside, in the order of `changes`.
     pub scopes: Vec<Option<String>>,
     pub unsupported: Option<String>,
@@ -25,6 +26,7 @@ pub(crate) struct ShownFile {
 pub(crate) struct OtherVersion {
     document: DiffFile,
     changes: Vec<ChangedLines>,
+    moved: Vec<MovedLines>,
     scopes: Vec<Option<String>>,
     lines: std::sync::Arc<[crate::lines::PatchLine]>,
     whitespace_hidden: usize,
@@ -38,6 +40,7 @@ impl OtherVersion {
         Ok(Some(Self {
             document: parse_for_display(hidden.path(), hidden.patch())?,
             changes: hidden.changes().to_vec(),
+            moved: hidden.moved().to_vec(),
             scopes: crate::scope::scopes(hidden.path(), hidden.patch(), hidden.changes()),
             lines: crate::lines::patch_lines(hidden.patch()),
             whitespace_hidden: line_counts(file.changes())
@@ -115,6 +118,7 @@ impl ShownFile {
         };
         std::mem::swap(&mut self.document, &mut other.document);
         std::mem::swap(&mut self.changes, &mut other.changes);
+        std::mem::swap(&mut self.moved, &mut other.moved);
         std::mem::swap(&mut self.scopes, &mut other.scopes);
         std::mem::swap(&mut self.lines, &mut other.lines);
         std::mem::swap(&mut self.whitespace_hidden, &mut other.whitespace_hidden);
@@ -169,6 +173,7 @@ impl ComparisonPresentation {
                     path: file.path().to_owned(),
                     document,
                     changes: file.changes().to_vec(),
+                    moved: file.moved().to_vec(),
                     scopes: crate::scope::scopes(file.path(), file.patch(), file.changes()),
                     unsupported: file.unsupported_summary().map(str::to_owned),
                     summary: file.change_summary().map(str::to_owned),

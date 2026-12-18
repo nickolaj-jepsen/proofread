@@ -22,5 +22,6 @@ pub use revision::short_revision;
 pub use shape::{ReviewFacts, ReviewPreset, ReviewShape};
 pub use side::Side;
 pub use tool::{
-    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
+    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, MovedLines, PreparedComparison,
+    PreparedFile,
 };

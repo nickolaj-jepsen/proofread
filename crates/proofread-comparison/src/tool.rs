@@ -101,12 +101,35 @@ impl ChangedLines {
     }
 }
 
+/// Lines taken out in one place of a file and put in at another. The two spans
+/// are as long as each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovedLines {
+    original: LineSpan,
+    modified: LineSpan,
+}
+
+impl MovedLines {
+    pub fn new(original: LineSpan, modified: LineSpan) -> Self {
+        Self { original, modified }
+    }
+
+    pub fn original(&self) -> LineSpan {
+        self.original
+    }
+
+    pub fn modified(&self) -> LineSpan {
+        self.modified
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedFile {
     file: FileId,
     path: String,
     patch: String,
     changes: Vec<ChangedLines>,
+    moved: Vec<MovedLines>,
     whitespace_hidden: Option<Box<PreparedFile>>,
     unsupported: Option<String>,
     change_summary: Option<String>,
@@ -124,6 +147,7 @@ impl PreparedFile {
             path: path.into(),
             patch: patch.into(),
             changes: changes.into_iter().collect(),
+            moved: Vec::new(),
             whitespace_hidden: None,
             unsupported: None,
             change_summary: None,
@@ -132,6 +156,11 @@ impl PreparedFile {
 
     pub fn with_change_summary(mut self, summary: impl Into<String>) -> Self {
         self.change_summary = Some(summary.into());
+        self
+    }
+
+    pub fn with_moved(mut self, moved: impl IntoIterator<Item = MovedLines>) -> Self {
+        self.moved = moved.into_iter().collect();
         self
     }
 
@@ -149,6 +178,7 @@ impl PreparedFile {
             path: path.into(),
             patch: String::new(),
             changes: Vec::new(),
+            moved: Vec::new(),
             whitespace_hidden: None,
             unsupported: Some(summary.into()),
             change_summary: None,
@@ -169,6 +199,10 @@ impl PreparedFile {
 
     pub fn changes(&self) -> &[ChangedLines] {
         &self.changes
+    }
+
+    pub fn moved(&self) -> &[MovedLines] {
+        &self.moved
     }
 
     pub fn whitespace_hidden(&self) -> Option<&PreparedFile> {

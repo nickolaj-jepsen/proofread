@@ -32,7 +32,8 @@ pub use proofread_comparison::{
     ReadLater, SideFacts, Snapshot, UnloadedContent,
 };
 pub use proofread_comparison::{
-    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
+    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, MovedLines, PreparedComparison,
+    PreparedFile,
 };
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use run::{

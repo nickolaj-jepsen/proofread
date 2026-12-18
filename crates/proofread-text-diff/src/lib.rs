@@ -1,4 +1,5 @@
 mod matching;
+mod moved;
 mod whitespace;
 
 use std::collections::HashMap;
@@ -86,9 +87,14 @@ fn prepare_file(file: &ChangedFile) -> PreparedFile {
     let steps = diff_script(&original_lines, &modified_lines);
     let steps = &steps[..steps.len() - lines_past_the_last_change(&steps)];
     let hidden = whitespace::hidden(&original_lines, &modified_lines, steps);
+    // Looked for among the lines that differ in more than whitespace, as a
+    // block that was only indented anew is where it was.
+    let moved = moved::moved(hidden.as_deref().unwrap_or(steps));
     let patched = |steps: &[Step<'_>]| {
         let (patch, changes) = unified_patch(file, steps);
+        let moved = moved::among(&moved, &changes);
         PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes)
+            .with_moved(moved)
     };
     let mut prepared = patched(steps);
     if let Some(summary) = change_summary(file, prepared.changes()) {
@@ -647,7 +653,7 @@ mod tests {
         assert_eq!(TextComparisonTool.prepare(&comparison).files(), alone);
     }
     use proofread_comparison::{
-        ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
+        ChangedFile, ComparisonId, Content, FileId, MovedLines, SideFacts, Snapshot, SnapshotId,
     };
 
     fn comparison_with(original: Option<&str>, modified: Option<&str>) -> PreparedComparison {
@@ -905,6 +911,8 @@ mod tests {
             "only the lines of the wrapping are new: {}",
             hidden.patch()
         );
+        assert_eq!(file.moved(), [], "wrapping a function does not move it");
+        assert_eq!(hidden.moved(), []);
     }
 
     #[test]
@@ -920,6 +928,41 @@ mod tests {
         for (original, modified) in [("a\n", "b\n"), ("a\n", "a\n\n"), ("a", "a\n")] {
             let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
             assert_eq!(prepared.files()[0].whitespace_hidden(), None);
+        }
+    }
+
+    const BLOCK: &str =
+        "fn price(count: usize) -> usize {\n    let total = count * 3;\n\n    total + 1\n}\n";
+
+    #[test]
+    fn a_block_put_in_elsewhere_is_moved_even_when_it_is_indented_anew() {
+        let rest = numbered(9, None);
+        let original = format!("{BLOCK}{rest}");
+        let indented = BLOCK.replace("fn", "  fn").replace("    ", "      ");
+        let prepared = TextComparisonTool.prepare(&comparison(
+            Some(&original),
+            Some(&format!("{rest}{indented}")),
+        ));
+
+        assert_eq!(
+            prepared.files()[0].moved(),
+            [MovedLines::new(LineSpan::new(1, 5), LineSpan::new(10, 5))]
+        );
+    }
+
+    #[test]
+    fn a_block_put_in_twice_or_edited_in_place_is_not_called_moved() {
+        let rest = numbered(9, None);
+        let twice = format!("{rest}{BLOCK}x\n{BLOCK}");
+        let indented = BLOCK.replace("\n", "\n  ");
+        for (original, modified) in [
+            (format!("{BLOCK}{rest}"), twice),
+            (format!("{BLOCK}{rest}"), format!("  {indented}\n{rest}")),
+            (format!("}}\n}}\n}}\n{rest}"), format!("{rest}}}\n}}\n}}\n")),
+        ] {
+            let prepared =
+                TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+            assert_eq!(prepared.files()[0].moved(), [], "{modified}");
         }
     }
 

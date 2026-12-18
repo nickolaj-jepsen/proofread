@@ -18,13 +18,14 @@ use gpui_kit::{
 use proofread_comparison::Side;
 use proofread_coverage::{ChangeIdentity, CoverageMode};
 use proofread_review::{
-    Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding, FindingId,
-    ReviewKey, Shown,
+    ChangedLines, Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding,
+    FindingId, LineSpan, MovedLines, ReviewKey, Shown,
 };
 use proofread_review_discussion::{Placement, ThreadId};
 
 mod bar;
 mod cards;
+mod moved;
 mod narrow;
 mod selection;
 pub mod threads;
@@ -2016,6 +2017,8 @@ struct HeaderInfo {
     current: usize,
     /// What the current change is inside, such as `fn load`.
     scope: Option<String>,
+    /// Where the current change moved to or from.
+    moved: Option<String>,
     whitespace: Option<String>,
     /// The lines selected in this file, in words, while a finding can be
     /// written on them.
@@ -2188,6 +2191,16 @@ fn file_header(
                         .text_color(theme.muted_foreground)
                         .children(note),
                 )
+                .children(info.and_then(|info| info.moved.clone()).map(|words| {
+                    div()
+                        .id(format!("proofread-file-moved/{path}"))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(words.clone())
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.foreground)
+                        .child(words)
+                }))
                 .children(info.and_then(|info| info.whitespace.clone()).map(|words| {
                     div()
                         .id(format!("proofread-file-whitespace/{path}"))
@@ -2605,9 +2618,12 @@ impl ReviewDetail {
         // reviewer is doing comes before what orients them.
         let mut markers: Vec<DiffGutterMarker> = self.cursor_marker(cx).into_iter().collect();
         markers.extend(self.waiting_markers());
+        markers.extend(self.moved_markers());
         markers.extend(self.current_change_markers());
+        markers.extend(self.moved_bars());
         markers.extend(self.anchor_markers(cx));
         let cursor_sentinels = sentinels.clone();
+        let anchoring = self.anchors_lines();
         let header_detail = cx.entity();
         let owner = self.owner.clone();
         let header_owner = owner.clone();
@@ -2644,6 +2660,10 @@ impl ReviewDetail {
                         .size_full()
                         .child(cursor_sentinels.cursor_sentinel())
                         .into_any_element();
+                }
+                if let Some((shape, path)) = moved::shape_of(marker.id()) {
+                    let anchor = anchoring.then(|| anchors.anchor_sentinel(path));
+                    return moved::render_marker(marker, shape, anchor, cx);
                 }
                 div()
                     .id(marker.id().clone())
@@ -2912,6 +2932,10 @@ impl ReviewDetail {
                     changes: file.changes.len(),
                     current,
                     scope: file.scopes.get(current).cloned().flatten(),
+                    moved: file
+                        .changes
+                        .get(current)
+                        .and_then(|change| moved::change_words(change, &file.moved)),
                     whitespace: whitespace::hidden_words(file.whitespace_hidden),
                     selection: selection
                         .as_ref()
@@ -3516,7 +3540,6 @@ impl ReviewDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ChangedLines, LineSpan};
 
     fn comparison(index: usize) -> ComparisonId {
         ComparisonId::new(format!("git/{index:040}"))
@@ -3546,6 +3569,7 @@ mod tests {
             lines: Arc::from(Vec::new()),
             one_sided: false,
             document: DiffFile::unchanged(path, ""),
+            moved: Vec::new(),
             whitespace_hidden: 0,
             other: None,
         }

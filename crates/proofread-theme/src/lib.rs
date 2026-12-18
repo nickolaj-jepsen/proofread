@@ -416,6 +416,23 @@ mod tests {
     }
 
     #[test]
+    fn the_mark_of_a_moved_line_stands_out_on_added_and_removed_lines() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            for line in ["success.background", "danger.background"] {
+                let fill = over(colour(line), 0.12, colour("background"));
+                let ratio = contrast(colour("info.background"), fill);
+                assert!(
+                    ratio >= MIN_MARKED_CONTRAST,
+                    "{name}: info on {line} has contrast {ratio:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn words_read_on_a_success_or_warning_fill_and_the_fill_stands_out() {
         let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
         for theme in file["themes"].as_array().unwrap() {
