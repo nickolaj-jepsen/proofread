@@ -223,6 +223,12 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | WINDOW_COMPOSITION
         | {"proofread-review", "proofread-workspace-store", "proofread-review-store"},
     },
+    "proofread-preferences": leaf_rule(
+        "proofread-atomic-file",
+        "proofread-comparison",
+        "proofread-coverage",
+        "proofread-review-id",
+    ),
     "proofread-workspace-store": {
         "forbidden": HEAVY_PACKAGES
         | TOKEN_HOLDER
@@ -936,6 +942,7 @@ def self_test() -> list[str]:
         "proofread-git",
         "proofread-keys",
         "proofread-markdown-edit",
+        "proofread-preferences",
         "proofread-repository-session",
         "proofread-review",
         "proofread-review-discussion",
@@ -992,6 +999,7 @@ def self_test() -> list[str]:
         "proofread-review-discussion",
         "proofread-review-files",
         "proofread-atomic-file",
+        "proofread-preferences",
         "proofread-workspace-store",
         "proofread-review-store",
         "proofread-review-index",

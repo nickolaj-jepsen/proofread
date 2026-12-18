@@ -6734,6 +6734,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofread-preferences"
+version = "0.1.0"
+dependencies = [
+ "proofread-atomic-file",
+ "proofread-coverage",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "proofread-remote"
 version = "0.1.0"
 dependencies = [

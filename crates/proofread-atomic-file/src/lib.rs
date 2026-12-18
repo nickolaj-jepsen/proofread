@@ -43,10 +43,22 @@ pub const DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The read is bounded before allocating: a file that grew past the cap is
 /// refused even if it looked small a moment ago.
 pub fn read_bounded(path: &Path, limit: usize) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    read_text(path, limit).ok().flatten()
+}
+
+/// As [`read_bounded`], and says why not. A file that does not exist is `None`.
+pub fn read_text(path: &Path, limit: usize) -> std::io::Result<Option<String>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut text = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
-    (text.len() <= limit).then_some(text)
+    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]
@@ -88,5 +100,17 @@ mod tests {
         assert_eq!(read_bounded(&file, 5).as_deref(), Some("12345"));
         std::fs::write(&file, "123456").unwrap();
         assert_eq!(read_bounded(&file, 5), None);
+    }
+
+    #[test]
+    fn a_missing_file_is_told_from_one_that_cannot_be_read() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let file = directory.path().join("document.json");
+        assert_eq!(read_text(&file, 5).unwrap(), None);
+        std::fs::write(&file, "123456").unwrap();
+        assert!(read_text(&file, 5).is_err());
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(read_text(&file, 5).is_err());
+        assert!(read_text(directory.path(), 5).is_err());
     }
 }

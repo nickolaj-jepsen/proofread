@@ -1,0 +1,20 @@
+[package]
+name = "proofread-preferences"
+description = "Proofread's settings: what the reviewer chose, what another tool declared, and which of them runs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-atomic-file = { path = "../proofread-atomic-file" }
+proofread-coverage = { path = "../proofread-coverage" }
+# The order of a document somebody wrote by hand survives a save.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true
