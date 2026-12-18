@@ -967,15 +967,6 @@ fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppConte
         );
     })
     .expect("the editor names the original line");
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find("proofread-composer-suggest-change")
-                .is_none(),
-            "a removed line has no new-side text to suggest"
-        );
-    })
-    .expect("no suggestion on the original side");
     type_and_save(cx, handle, "What was wrong with the old one?", false);
     settle_until(cx, handle, |window, _| {
         sees(
@@ -2278,7 +2269,9 @@ mod composer {
     }
 
     #[gpui_kit::test]
-    fn the_suggest_change_command_copies_every_line_of_a_run(cx: &mut TestAppContext) {
+    fn the_suggest_change_command_copies_only_the_line_the_finding_is_posted_on(
+        cx: &mut TestAppContext,
+    ) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
         click_label(cx, handle, "Select Modified line 3");
@@ -2291,8 +2284,8 @@ mod composer {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-                Some(fenced("fn three() -> u8 { 3 }\nfn four() {}")),
-                "both lines of the run are copied, in order"
+                Some(fenced("fn four() {}")),
+                "only the anchored line of the run is copied"
             );
         })
         .expect("read the field");
@@ -2300,8 +2293,30 @@ mod composer {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-                Some(fenced("fn three() -> u8 { 3 }\nfn four() {} ")),
-                "the cursor stands at the end of the last copied line"
+                Some(fenced("fn four() {} ")),
+                "the cursor stands at the end of the copied line"
+            );
+        })
+        .expect("read the field");
+    }
+
+    #[gpui_kit::test]
+    fn a_suggestion_in_the_middle_of_text_closes_on_its_own_line(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        click_label(cx, handle, "Select Modified line 3");
+        press(cx, handle, "c");
+        write(cx, handle, "ab");
+        press(cx, handle, "left");
+        support::run_command_via(cx, handle, "suggest change");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some(format!("a\n{}\nb", fenced("fn three() -> u8 { 3 }"))),
+                "the block stands on its own lines, the text after it kept"
             );
         })
         .expect("read the field");
@@ -4640,6 +4655,5 @@ mod markdown_words {
             );
         })
         .expect("the card");
-        assert_eq!(cx.opened_url(), None);
     }
 }

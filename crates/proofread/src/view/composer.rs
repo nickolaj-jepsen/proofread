@@ -218,32 +218,26 @@ impl Proofread {
         );
     }
 
-    /// The code a suggestion replaces: the selected run when the open composer
-    /// is on the run's last line, else the composer's own line. Empty when the
-    /// composer is not on a line of this review.
+    /// The code a suggestion replaces: the composer's own line, the one the
+    /// finding is posted on (a finding posts as a one-line comment, so a run's
+    /// other lines are not copied). Empty when the composer is not on a line of
+    /// this review.
     pub(super) fn suggestion_lines(&self, cx: &App) -> Vec<String> {
         let Some(Site::Line(pick)) = self.composer_site(cx) else {
             return Vec::new();
         };
-        let run = self.detail.read(cx).selected_run(cx);
-        let picks = if run.last() == Some(&pick) {
-            run
-        } else {
-            vec![pick]
-        };
-        picks
-            .iter()
+        Some(pick)
             .filter(|pick| pick.side == Side::Modified)
-            .filter_map(|pick| match self.line_target(pick, cx)? {
+            .and_then(|pick| match self.line_target(&pick, cx)? {
                 FindingTarget::Line(_, context) => Some(context.text().to_owned()),
                 _ => None,
             })
+            .into_iter()
             .collect()
     }
 
-    /// Put a `suggestion` block holding the code of the line, or of every line
-    /// of the run, into the finding, with the cursor at the end of its last
-    /// line so the reviewer edits the code in place.
+    /// Put a `suggestion` block holding the code of the line into the finding,
+    /// with the cursor at the end of it so the reviewer edits the code in place.
     pub(super) fn suggest_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.suggestion_lines(cx);
         let Some(composer) = &self.review.composer else {
@@ -256,15 +250,23 @@ impl Proofread {
         let code = lines.join("\n");
         input.update(cx, |state, cx| {
             let range = state.selected_range();
-            let before = &state.value()[..range.start];
+            let value = state.value();
+            let before = &value[..range.start];
             let lead = if before.is_empty() || before.ends_with('\n') {
                 ""
             } else {
                 "\n"
             };
-            let head = format!("{lead}```suggestion\n");
+            let after = &value[range.end..];
+            let tail = if after.is_empty() || after.starts_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let fence = fence_for(&code);
+            let head = format!("{lead}{fence}suggestion\n");
             let cursor = range.start + head.len() + code.len();
-            state.replace(format!("{head}{code}\n```"), window, cx);
+            state.replace(format!("{head}{code}\n{fence}{tail}"), window, cx);
             state.set_selected_range(cursor..cursor, cx);
         });
         self.focus_composer(window, cx);
@@ -769,4 +771,24 @@ fn put_words(
         state.set_value(words, window, cx);
         state.set_selected_range(end..end, cx);
     });
+}
+
+/// The fence of a code block holding `code`: three backticks, or one more than
+/// the longest run of them in the code so it never closes early.
+fn fence_for(code: &str) -> String {
+    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::fence_for;
+
+    #[test]
+    fn the_fence_is_longer_than_any_backtick_run_in_the_code() {
+        assert_eq!(fence_for("let a = 1;"), "```");
+        assert_eq!(fence_for("`x` and ``y``"), "```");
+        assert_eq!(fence_for("```"), "````");
+        assert_eq!(fence_for("a\n`````\nb"), "``````");
+    }
 }
