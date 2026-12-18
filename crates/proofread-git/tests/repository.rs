@@ -2,8 +2,9 @@ mod support;
 
 use proofread_comparison::{ComparisonId, Content, FileStatus, SnapshotId};
 use proofread_git::{
-    ComparisonBase, ComparisonParent, HeadState, MAX_FILE_COUNTS, Nearby, RepositoryOpen,
-    count_files, describe_commit, nearby, open, read_commit, read_commit_based, read_history,
+    ComparisonBase, ComparisonParent, HeadState, HiddenRefs, HistoryScope, MAX_FILE_COUNTS, Nearby,
+    RepositoryOpen, count_files, describe_commit, nearby, open, read_commit, read_commit_based,
+    read_history, read_history_at,
 };
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
@@ -185,6 +186,121 @@ fn history_is_read_newest_first_and_one_page_at_a_time() {
         again.entries()[0].comparison_id().as_str(),
         format!("git/{}", again.entries()[0].oid())
     );
+}
+
+/// The order a fresh walk gives, whatever an earlier read kept.
+fn walked(fixture: &Fixture, tips: &[git2::Oid]) -> Vec<String> {
+    let repository = git2::Repository::open(fixture.path()).expect("the repository");
+    let mut walk = repository.revwalk().expect("a walk");
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .expect("a sorted walk");
+    for tip in tips {
+        walk.push(*tip).expect("a tip");
+    }
+    walk.map(|oid| oid.expect("a commit").to_string()).collect()
+}
+
+fn paged(fixture: &Fixture, scope: HistoryScope<'_>, limit: usize) -> Vec<String> {
+    let mut oids: Vec<String> = Vec::new();
+    let mut total = None;
+    loop {
+        let page = read_history_at(
+            fixture.path(),
+            scope,
+            oids.last().map(String::as_str),
+            limit,
+        )
+        .expect("a page");
+        oids.extend(page.entries().iter().map(|entry| entry.oid().to_owned()));
+        assert_eq!(*total.get_or_insert(page.total()), page.total());
+        assert_eq!(page.has_more(), oids.len() < page.total());
+        if !page.has_more() {
+            return oids;
+        }
+    }
+}
+
+#[test]
+fn pages_follow_the_order_of_a_fresh_walk_as_the_refs_and_the_scope_change() {
+    let fixture = Fixture::empty();
+    let tree = fixture.tree(&[("app.txt", "one\n")]);
+    let root = fixture.commit_tree("Root", tree, &[], Some("refs/heads/main"));
+    let (mut main, mut topic) = (root, root);
+    for round in 0..6 {
+        topic = fixture.commit_tree(&format!("Topic {round}"), tree, &[topic], None);
+        fixture
+            .repository()
+            .reference("refs/heads/topic", topic, true, "move topic")
+            .expect("move the topic branch");
+        let parents = if round % 2 == 0 {
+            vec![main]
+        } else {
+            vec![main, topic]
+        };
+        main = fixture.commit_tree(
+            &format!("Main {round}"),
+            tree,
+            &parents,
+            Some("refs/heads/main"),
+        );
+        let hidden = HiddenRefs::from_parts(["refs/heads/main".to_owned()], []);
+        for limit in [1, 3, 50] {
+            assert_eq!(
+                paged(
+                    &fixture,
+                    HistoryScope::Visible {
+                        hidden: &HiddenRefs::new()
+                    },
+                    limit
+                ),
+                walked(&fixture, &[main, topic])
+            );
+            assert_eq!(
+                paged(&fixture, HistoryScope::Visible { hidden: &hidden }, limit),
+                walked(&fixture, &[topic])
+            );
+            assert_eq!(
+                paged(&fixture, HistoryScope::Ref("refs/heads/main"), limit),
+                walked(&fixture, &[main])
+            );
+        }
+    }
+
+    // The tip goes back, so the commit the page ended on is in no history.
+    let gone = main.to_string();
+    for name in ["refs/heads/main", "refs/heads/topic"] {
+        fixture
+            .repository()
+            .reference(name, root, true, "go back")
+            .expect("move the branch back");
+    }
+    let problem = read_history(fixture.path(), Some(&gone), 50).expect_err("a lost cursor");
+    assert!(problem.message().contains("The history changed"));
+    assert_eq!(
+        read_history(fixture.path(), None, 50)
+            .expect("the history")
+            .total(),
+        1
+    );
+    let short = &root.to_string()[..10];
+    assert!(read_history(fixture.path(), Some(short), 50).is_err());
+}
+
+#[test]
+fn a_shallow_boundary_or_a_graft_that_appears_is_seen_though_the_tips_stay() {
+    for file in ["shallow", "info/grafts"] {
+        let fixture = linear();
+        let whole = read_history(fixture.path(), None, 50).expect("the whole history");
+        assert_eq!(whole.total(), 3);
+        let path = fixture.path().join(".git").join(file);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+        std::fs::write(&path, format!("{}\n", whole.entries()[1].oid())).expect("the boundary");
+        let cut = read_history(fixture.path(), None, 50).expect("the cut history");
+        assert_eq!(cut.total(), 2, "{file} ends the history at its commit");
+        std::fs::remove_file(&path).expect("remove the boundary");
+        let again = read_history(fixture.path(), None, 50).expect("the history again");
+        assert_eq!(again.total(), 3, "{file} is gone");
+    }
 }
 
 #[test]

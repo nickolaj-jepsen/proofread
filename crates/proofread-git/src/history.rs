@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use proofread_comparison::ComparisonId;
 
@@ -224,9 +225,9 @@ impl HistoryPage {
         self.has_more
     }
 
-    /// The sorted walk visits every reachable commit before it yields the
-    /// first, so the count costs no commit reads; it is what lets a list be as
-    /// long as the history before every row has been read.
+    /// The order of every reachable commit is known before the first is read,
+    /// so the count costs no commit reads; it is what lets a list be as long
+    /// as the history before every row has been read.
     pub fn total(&self) -> usize {
         self.total
     }
@@ -445,17 +446,12 @@ pub fn read_history_at(
     let repository = open_repository(path.as_ref())?;
     let limit = limit.clamp(1, MAX_PAGE);
     let ref_tips = read_ref_tips(&repository)?;
-    let mut walk = repository
-        .revwalk()
-        .map_err(|error| Problem::new(format!("The history could not be walked: {error}")))?;
-    // Newest first, with parents kept after their children so a page boundary
-    // never lands inside one commit's own chain out of order.
-    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
-        .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
-    match scope {
+    let order = match scope {
         HistoryScope::Ref(name) => {
-            walk.push_ref(name)
-                .map_err(|error| Problem::new(format!("`{name}` could not be read: {error}")))?;
+            let unread =
+                |error: git2::Error| Problem::new(format!("`{name}` could not be read: {error}"));
+            let tip = repository.refname_to_id(name).map_err(unread)?;
+            walk_order(&repository, vec![tip], unread)?
         }
         // The walk is decided by the tips, not by `HEAD`: a checkout whose
         // `HEAD` names a branch that does not exist yet (unborn, or orphaned
@@ -481,48 +477,44 @@ pub fn read_history_at(
                     ref_tips,
                 });
             }
-            for oid in &pushed {
-                walk.push(*oid).map_err(|error| {
-                    Problem::new(format!(
-                        "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
-                    ))
-                })?;
-            }
+            walk_order(&repository, pushed, |error| {
+                Problem::new(format!(
+                    "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
+                ))
+            })?
         }
+    };
+    let start = match after {
+        None => 0,
+        Some(after) => git2::Oid::from_str(after)
+            .ok()
+            // A shortened id would be read as another one.
+            .filter(|oid| oid.to_string() == after)
+            .and_then(|after| order.iter().position(|oid| *oid == after))
+            .map(|cursor| cursor + 1)
+            .ok_or_else(|| {
+                Problem::new(
+                    "The history changed since this page was read; reopen the repository to continue.",
+                )
+            })?,
+    };
+    let end = start.saturating_add(limit).min(order.len());
+    let mut tips_at: HashMap<&str, Vec<&RefTip>> = HashMap::new();
+    for tip in &ref_tips {
+        tips_at.entry(tip.oid()).or_default().push(tip);
     }
-    let mut entries = Vec::with_capacity(limit.min(HISTORY_PAGE_SIZE));
-    let mut passed_cursor = after.is_none();
-    let mut cursor_seen = after.is_none();
-    let mut has_more = false;
-    let mut total = 0;
-    for next in walk {
-        let oid =
-            next.map_err(|error| Problem::new(format!("A commit could not be read: {error}")))?;
-        total += 1;
-        // Below the page only the count is wanted: no commit is looked up.
-        if has_more {
-            continue;
-        }
+    let mut entries = Vec::with_capacity(end - start);
+    for &oid in &order[start..end] {
         let id = oid.to_string();
-        if !passed_cursor {
-            if after == Some(id.as_str()) {
-                passed_cursor = true;
-                cursor_seen = true;
-            }
-            continue;
-        }
-        if entries.len() == limit {
-            has_more = true;
-            continue;
-        }
         let commit = repository
             .find_commit(oid)
             .map_err(|error| Problem::new(format!("Commit {id} could not be read: {error}")))?;
         let author = commit.author();
-        let mut refs: Vec<CommitRef> = ref_tips
-            .iter()
-            .filter(|tip| tip.oid() == id)
-            .map(RefTip::commit_ref)
+        let mut refs: Vec<CommitRef> = tips_at
+            .get(id.as_str())
+            .into_iter()
+            .flatten()
+            .map(|tip| tip.commit_ref())
             .collect();
         refs.sort();
         entries.push(HistoryEntry {
@@ -542,17 +534,81 @@ pub fn read_history_at(
             refs,
         });
     }
-    if !cursor_seen {
-        return Err(Problem::new(
-            "The history changed since this page was read; reopen the repository to continue.",
-        ));
-    }
     Ok(HistoryPage {
         entries,
-        has_more,
-        total,
+        has_more: end < order.len(),
+        total: order.len(),
         ref_tips,
     })
+}
+
+/// The whole order below some tips, kept because libgit2 sorts every reachable
+/// commit before it yields the first: without it each page costs the history.
+struct KeptOrder {
+    repository: PathBuf,
+    /// As pushed: the order of equally old commits follows it.
+    tips: Vec<git2::Oid>,
+    order: Arc<[git2::Oid]>,
+}
+
+/// The whole graph, and the one ref a reader may be looking at instead.
+const KEPT_ORDERS: usize = 2;
+
+static ORDERS: Mutex<Vec<KeptOrder>> = Mutex::new(Vec::new());
+
+fn walk_order(
+    repository: &git2::Repository,
+    tips: Vec<git2::Oid>,
+    unread: impl Fn(git2::Error) -> Problem,
+) -> Result<Arc<[git2::Oid]>, Problem> {
+    let keeps = !parents_can_change(repository);
+    if keeps {
+        let mut kept = ORDERS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = kept
+            .iter()
+            .position(|held| held.repository == repository.commondir() && held.tips == tips)
+        {
+            let held = kept.remove(at);
+            let order = Arc::clone(&held.order);
+            kept.push(held);
+            return Ok(order);
+        }
+    }
+    let mut walk = repository
+        .revwalk()
+        .map_err(|error| Problem::new(format!("The history could not be walked: {error}")))?;
+    // Newest first, with parents kept after their children so a page boundary
+    // never lands inside one commit's own chain out of order.
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
+    for tip in &tips {
+        walk.push(*tip).map_err(&unread)?;
+    }
+    let order: Arc<[git2::Oid]> = walk
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| Problem::new(format!("A commit could not be read: {error}")))?
+        .into();
+    if keeps {
+        let mut kept = ORDERS.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= KEPT_ORDERS {
+            kept.remove(0);
+        }
+        kept.push(KeptOrder {
+            repository: repository.commondir().to_path_buf(),
+            tips,
+            order: Arc::clone(&order),
+        });
+    }
+    Ok(order)
+}
+
+/// A commit never changes, but a shallow boundary or a graft replaces its
+/// parents, and either can move while the tips stay.
+fn parents_can_change(repository: &git2::Repository) -> bool {
+    let common = repository.commondir();
+    repository.is_shallow()
+        || common.join("shallow").exists()
+        || common.join("info/grafts").exists()
 }
 
 /// How many commits one [`count_files`] takes.
