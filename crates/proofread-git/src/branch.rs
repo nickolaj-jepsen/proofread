@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use std::hash::{Hash, Hasher};
@@ -216,21 +218,42 @@ pub fn read_commit_holding(
     let repository = open_repository(path.as_ref())?;
     let id = git2::Oid::from_str(commit)
         .map_err(|error| Problem::new(format!("`{commit}` is not a commit id: {error}")))?;
-    let first_parent = repository
+    let commit = repository
         .find_commit(id)
-        .map_err(|error| Problem::new(format!("`{commit}` is not a commit here: {error}")))?
-        .parent_ids()
-        .next()
-        .map(|parent| parent.to_string());
+        .map_err(|error| Problem::new(format!("`{commit}` is not a commit here: {error}")))?;
+    let parent = commit.parent_ids().next();
+    let tips = branches
+        .iter()
+        .chain(default)
+        .filter_map(|tip| git2::Oid::from_str(tip.oid()).ok());
+    // One unreadable branch fails the shared walk, and must not hide the rest.
+    let descendants = descendants_of(path.as_ref(), id, tips);
     let holds = |tip: &str| {
-        git2::Oid::from_str(tip)
-            .is_ok_and(|tip| tip == id || repository.graph_descendant_of(tip, id).unwrap_or(false))
+        git2::Oid::from_str(tip).is_ok_and(|tip| {
+            tip == id
+                || descendants.as_ref().map_or_else(
+                    || repository.graph_descendant_of(tip, id).unwrap_or(false),
+                    |found| found.contains(&tip),
+                )
+        })
     };
     let default_oid = default.and_then(|tip| git2::Oid::from_str(tip.oid()).ok());
-    let parent = repository
-        .find_commit(id)
-        .ok()
-        .and_then(|commit| commit.parent_ids().next());
+    // Branches often share a tip or the place they left the default branch.
+    let merge_bases: RefCell<HashMap<git2::Oid, Option<git2::Oid>>> = RefCell::default();
+    let merge_base_of = |default: git2::Oid, tip: git2::Oid| {
+        *merge_bases
+            .borrow_mut()
+            .entry(tip)
+            .or_insert_with(|| repository.merge_base(default, tip).ok())
+    };
+    let counts: RefCell<HashMap<(git2::Oid, git2::Oid), Option<usize>>> = RefCell::default();
+    let count = |base: Option<git2::Oid>, head: Option<git2::Oid>| {
+        let (base, head) = (base?, head?);
+        *counts
+            .borrow_mut()
+            .entry((base, head))
+            .or_insert_with(|| commits_only_in(&repository, head, base))
+    };
     let holders = branches
         .iter()
         .filter(|branch| holds(branch.oid()))
@@ -240,10 +263,7 @@ pub fn read_commit_holding(
                 .filter(|default| default.name() != branch.name())
                 .and(default_oid)
                 .zip(tip)
-                .and_then(|(default, tip)| repository.merge_base(default, tip).ok());
-            let count = |base: Option<git2::Oid>, head: Option<git2::Oid>| {
-                commits_only_in(&repository, head?, base?)
-            };
+                .and_then(|(default, tip)| merge_base_of(default, tip));
             BranchHolding {
                 name: branch.name().to_owned(),
                 to_tip: count(parent, tip),
@@ -254,10 +274,41 @@ pub fn read_commit_holding(
         })
         .collect();
     Ok(CommitHolding {
-        first_parent,
+        first_parent: parent.map(|parent| parent.to_string()),
         on_default: default.is_some_and(|default| holds(default.oid())),
         holders,
     })
+}
+
+/// The commits that descend from `commit` among those the tips reach, in one
+/// walk: asking for each tip on its own walks the history once per branch.
+/// It opens the repository for itself, because a commit looked up leaves a
+/// parsed object in libgit2's cache, where the counting walks need the raw one
+/// and would read the pack again each time.
+fn descendants_of(
+    path: &Path,
+    commit: git2::Oid,
+    tips: impl Iterator<Item = git2::Oid>,
+) -> Option<HashSet<git2::Oid>> {
+    let repository = open_repository(path).ok()?;
+    let mut walk = repository.revwalk().ok()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
+        .ok()?;
+    for tip in tips {
+        walk.push(tip).ok()?;
+    }
+    for parent in repository.find_commit(commit).ok()?.parent_ids() {
+        walk.hide(parent).ok()?;
+    }
+    let mut found = HashSet::from([commit]);
+    for oid in walk {
+        let oid = oid.ok()?;
+        let commit = repository.find_commit(oid).ok()?;
+        if commit.parent_ids().any(|parent| found.contains(&parent)) {
+            found.insert(oid);
+        }
+    }
+    Some(found)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -578,10 +629,148 @@ mod tests {
     }
 
     fn tip(name: &str) -> crate::RefTip {
+        tip_at(name, &"a".repeat(40))
+    }
+
+    fn tip_at(name: &str, oid: &str) -> crate::RefTip {
         serde_json::from_value(serde_json::json!({
-            "name": name, "kind": "LocalBranch", "oid": "a".repeat(40),
+            "name": name, "kind": "LocalBranch", "oid": oid,
         }))
         .expect("a branch tip")
+    }
+
+    /// Each branch asked on its own: what [`read_commit_holding`] must answer.
+    fn plain_commit_holding(
+        path: &Path,
+        commit: &str,
+        branches: &[crate::RefTip],
+        default: Option<&crate::RefTip>,
+    ) -> Result<CommitHolding, Problem> {
+        let repository = open_repository(path)?;
+        let id = git2::Oid::from_str(commit)
+            .map_err(|error| Problem::new(format!("`{commit}` is not a commit id: {error}")))?;
+        let first_parent = repository
+            .find_commit(id)
+            .map_err(|error| Problem::new(format!("`{commit}` is not a commit here: {error}")))?
+            .parent_ids()
+            .next()
+            .map(|parent| parent.to_string());
+        let holds = |tip: &str| {
+            git2::Oid::from_str(tip).is_ok_and(|tip| {
+                tip == id || repository.graph_descendant_of(tip, id).unwrap_or(false)
+            })
+        };
+        let default_oid = default.and_then(|tip| git2::Oid::from_str(tip.oid()).ok());
+        let parent = repository
+            .find_commit(id)
+            .ok()
+            .and_then(|commit| commit.parent_ids().next());
+        let holders = branches
+            .iter()
+            .filter(|branch| holds(branch.oid()))
+            .map(|branch| {
+                let tip = git2::Oid::from_str(branch.oid()).ok();
+                let merge_base = default
+                    .filter(|default| default.name() != branch.name())
+                    .and(default_oid)
+                    .zip(tip)
+                    .and_then(|(default, tip)| repository.merge_base(default, tip).ok());
+                let count = |base: Option<git2::Oid>, head: Option<git2::Oid>| {
+                    commits_only_in(&repository, head?, base?)
+                };
+                BranchHolding {
+                    name: branch.name().to_owned(),
+                    to_tip: count(parent, tip),
+                    up_to_here: count(merge_base, Some(id)),
+                    whole: count(merge_base, tip),
+                    merge_base: merge_base.map(|base| base.to_string()),
+                }
+            })
+            .collect();
+        Ok(CommitHolding {
+            first_parent,
+            on_default: default.is_some_and(|default| holds(default.oid())),
+            holders,
+        })
+    }
+
+    #[test]
+    fn a_holding_read_in_one_walk_matches_asking_each_branch_on_its_own() {
+        // Xorshift: the same graphs on every run.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % bound as u64).unwrap()
+        };
+        let (mut holders, mut compared) = (0, 0);
+        for round in 0..60 {
+            let dir = tempfile::TempDir::new().unwrap();
+            let repository = git2::Repository::init_bare(dir.path()).unwrap();
+            let tree = repository.treebuilder(None).unwrap().write().unwrap();
+            let tree = repository.find_tree(tree).unwrap();
+            // Every third graph has clocks that disagree with the order.
+            let skew = if round % 3 == 0 { 400 } else { 1 };
+            let mut commits: Vec<git2::Oid> = Vec::new();
+            for number in 0..2 + below(30) {
+                let mut parents: Vec<git2::Oid> = Vec::new();
+                // One in fifteen starts a history of its own.
+                if !commits.is_empty() && below(15) != 0 {
+                    for _ in 0..1 + below(3) {
+                        let recent = 1 + below(commits.len().min(8));
+                        let parent = commits[commits.len() - recent];
+                        if !parents.contains(&parent) {
+                            parents.push(parent);
+                        }
+                    }
+                }
+                let parents: Vec<git2::Commit<'_>> = parents
+                    .iter()
+                    .map(|oid| repository.find_commit(*oid).unwrap())
+                    .collect();
+                let seconds = 1_700_000_000 + i64::try_from(number * 10 + below(skew)).unwrap();
+                let time = git2::Time::new(seconds, 0);
+                let author = git2::Signature::new("Ada", "ada@example.com", &time).unwrap();
+                let message = format!("{round} {number}");
+                let parents: Vec<_> = parents.iter().collect();
+                commits.push(
+                    repository
+                        .commit(None, &author, &author, &message, &tree, &parents)
+                        .unwrap(),
+                );
+            }
+            let mut branches: Vec<crate::RefTip> = (0..1 + below(8))
+                .map(|ix| {
+                    tip_at(
+                        &format!("b{ix}"),
+                        &commits[below(commits.len())].to_string(),
+                    )
+                })
+                .collect();
+            // A tip that is not here, or is no id at all, holds nothing.
+            if round % 5 == 0 {
+                branches.insert(below(branches.len()), tip_at("gone", &"a".repeat(40)));
+            }
+            if round % 7 == 0 {
+                branches.push(tip_at("broken", "not an id"));
+            }
+            let elsewhere = tip_at("elsewhere", &commits[below(commits.len())].to_string());
+            let one_of_them = branches[below(branches.len())].clone();
+            for commit in &commits {
+                for default in [None, Some(&elsewhere), Some(&one_of_them)] {
+                    let commit = commit.to_string();
+                    let found =
+                        read_commit_holding(dir.path(), &commit, &branches, default).unwrap();
+                    let plain =
+                        plain_commit_holding(dir.path(), &commit, &branches, default).unwrap();
+                    assert_eq!(found, plain, "round {round}, commit {commit}");
+                    holders += found.holders().len();
+                    compared += branches.len();
+                }
+            }
+        }
+        assert!(0 < holders && holders < compared, "both answers occur");
     }
 
     fn holding() -> CommitHolding {
