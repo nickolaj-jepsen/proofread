@@ -75,6 +75,7 @@ pub enum DetailEvent {
     Edit(FindingId),
     ComposerScope(Scope),
     ComposerSave,
+    ComposerSuggest,
     ComposerDiscard,
     ComposerClose,
     Remove(FindingId),
@@ -125,6 +126,7 @@ impl DetailEvent {
             | DetailEvent::AllowAnalyzers(_)
             | DetailEvent::ComposerScope(_)
             | DetailEvent::ComposerSave
+            | DetailEvent::ComposerSuggest
             | DetailEvent::ComposerDiscard
             | DetailEvent::ComposerClose
             | DetailEvent::ReplyTo(_)
@@ -1010,6 +1012,30 @@ impl ReviewDetail {
             }),
             None => self.picked.clone(),
         }
+    }
+
+    /// The lines of the selected run in order, on the side the run ends on. A
+    /// run that starts on the other side is just its last line.
+    pub fn selected_run(&self, cx: &App) -> Vec<LinePick> {
+        let Some(range) = self.diff.read(cx).selected_lines() else {
+            return self.picked.iter().cloned().collect();
+        };
+        let side = side_of(range.end_side());
+        let (from, to) = if range.side() == range.end_side() {
+            (
+                range.start().min(range.end()),
+                range.start().max(range.end()),
+            )
+        } else {
+            (range.end(), range.end())
+        };
+        (from..=to)
+            .map(|line| LinePick {
+                path: range.path().to_string(),
+                side,
+                line,
+            })
+            .collect()
     }
 
     fn clear_line_selection(&mut self, cx: &mut Context<Self>) {
@@ -3210,8 +3236,9 @@ impl ReviewDetail {
                 })
             }
         };
-        let (save, discard, close) = (
+        let (save, suggest, discard, close) = (
             emit(DetailEvent::ComposerSave),
+            emit(DetailEvent::ComposerSuggest),
             emit(DetailEvent::ComposerDiscard),
             emit(DetailEvent::ComposerClose),
         );
@@ -3228,6 +3255,7 @@ impl ReviewDetail {
                 })
             }),
             save: std::rc::Rc::new(move |_, cx| save(cx)),
+            suggest: std::rc::Rc::new(move |_, cx| suggest(cx)),
             discard: std::rc::Rc::new(move |_, cx| discard(cx)),
             close: std::rc::Rc::new(move |_, cx| close(cx)),
         }

@@ -7,8 +7,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, rems,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use gpui_kit::base::StyledExt as _;
@@ -43,8 +43,8 @@ pub struct ComposerView {
     pub site: Site,
     pub switch: Option<Switch>,
     pub place: Option<String>,
-    pub quoted: Option<String>,
     pub suggestion: Option<String>,
+    pub can_suggest: bool,
     pub problem: Option<String>,
     pub waiting: Vec<Scope>,
 }
@@ -57,6 +57,7 @@ pub(crate) type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
 pub struct Handlers {
     pub scope: ScopeHandler,
     pub save: Handler,
+    pub suggest: Handler,
     pub discard: Handler,
     pub close: Handler,
 }
@@ -120,9 +121,17 @@ pub fn render(
                     )),
             )
     });
+    let on_a_line = matches!(view.site, Site::Line(_));
+    let can_suggest = view.can_suggest;
+    let footer = format!("Markdown · {} saves", proofread_keys::save_text(cx));
+    let keep = SharedString::from(format!(
+        "{} closes and keeps this text",
+        proofread_keys::escape_text(cx)
+    ));
     let save_key = proofread_keys::save_cap(cx);
-    let (save, discard, close) = (
+    let (save, suggest, discard, close) = (
         handlers.save.clone(),
+        handlers.suggest.clone(),
         handlers.discard.clone(),
         handlers.close.clone(),
     );
@@ -137,6 +146,13 @@ pub fn render(
         .gap_2()
         .min_w_0()
         .max_w(rems(48.))
+        .when(on_a_line, |composer| {
+            composer
+                .ml_2()
+                .pl_3()
+                .border_l_2()
+                .border_color(theme.primary)
+        })
         // The text field's Escape reaches here when it has nothing of its own
         // to dismiss.
         .on_action(move |_: &Escape, window, cx| close(window, cx))
@@ -154,6 +170,17 @@ pub fn render(
                         .child(view.heading.clone()),
                 )
                 .children(scope_buttons)
+                .when(can_suggest, |row| {
+                    row.child(
+                        Button::new("proofread-composer-suggest-change")
+                            .xsmall()
+                            .ghost()
+                            .label("Suggest change")
+                            .accessibility_label("Suggest change")
+                            .tooltip("Copy the line into a suggestion block to edit")
+                            .on_click(move |_: &ClickEvent, window, cx| suggest(window, cx)),
+                    )
+                })
                 .children(view.place.clone().map(|place| {
                     div()
                         .id("proofread-composer-place")
@@ -175,21 +202,6 @@ pub fn render(
                 .font_medium()
                 .text_color(theme.warning)
                 .child(banner)
-        }))
-        .children(view.quoted.clone().map(|quoted| {
-            div()
-                .id("proofread-composer-line")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(format!("The line says: {quoted}"))
-                .px_2()
-                .py_1()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .text_size(proofread_theme::SMALL)
-                .font_family(theme.mono_font_family.clone())
-                .truncate()
-                .child(quoted)
         }))
         // A finding has no use for a tab character, so off a list line Tab and
         // Shift+Tab leave the field for the next and the previous control.
@@ -220,14 +232,14 @@ pub fn render(
                         .id("proofread-composer-keep")
                         .role(Role::Label)
                         .test_support()
-                        .aria_label("Esc closes and keeps this text")
-                        .flex()
-                        .items_center()
-                        .gap_1()
+                        .aria_label(footer.clone())
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
-                        .children(proofread_keys::escape_cap(cx))
-                        .child("closes and keeps this text"),
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(keep.clone())
+                                .build(window, cx)
+                        })
+                        .child(footer),
                 )
                 .child(div().flex_1())
                 .child(

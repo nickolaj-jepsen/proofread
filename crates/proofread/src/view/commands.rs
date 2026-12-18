@@ -149,6 +149,13 @@ fn needs_a_draft(this: &Proofread, _: &App) -> Option<String> {
     })
 }
 
+fn needs_a_line_finding_open(this: &Proofread, cx: &App) -> Option<String> {
+    this.suggestion_lines(cx).is_empty().then(|| {
+        "A suggestion needs a finding open on a line of the new side: select one and press c."
+            .to_owned()
+    })
+}
+
 fn there_is_a_discussion(this: &Proofread, cx: &App) -> Option<String> {
     this.threads_state(cx).is_none().then(|| {
         "A branch review and a commit have no threads: they come from a pull request.".to_owned()
@@ -455,6 +462,8 @@ commands! {
         |this, window, cx| this.edit_finding_under_cursor(window, cx);
     "write-comparison-finding", "Write a finding on the whole change", [], needs_a_draft,
         |this, window, cx| this.write_on_comparison(window, cx);
+    "suggest-change", "Suggest change: copy the line into the finding", [], needs_a_line_finding_open,
+        |this, window, cx| this.suggest_change(window, cx);
     "next-finding", "Go to the next finding", [ShowNextFinding], needs_a_draft,
         |this, window, cx| this.step_finding(window, cx);
     "finding-action", "Run a plugin's action on a finding…", [], finding_actions,

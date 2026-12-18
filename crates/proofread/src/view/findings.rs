@@ -106,6 +106,7 @@ impl Proofread {
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
             DetailEvent::ComposerScope(scope) => self.switch_composer_scope(*scope, window, cx),
             DetailEvent::ComposerSave => self.save_composer(window, cx),
+            DetailEvent::ComposerSuggest => self.suggest_change(window, cx),
             DetailEvent::ComposerDiscard => self.discard_composer(window, cx),
             DetailEvent::ComposerClose => {
                 let _ = self.close_composer(window, cx);

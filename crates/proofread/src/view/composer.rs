@@ -7,6 +7,7 @@ use proofread_ui_findings::words as finding_words;
 
 use super::*;
 use crate::findings::SaveFindingError;
+use proofread_comparison::Side;
 use proofread_ui_reader::composer::{ComposerView, Scope, Site, Switch};
 use proofread_ui_reader::pick::LinePick;
 use proofread_ui_text::MarkdownField;
@@ -217,6 +218,58 @@ impl Proofread {
         );
     }
 
+    /// The code a suggestion replaces: the selected run when the open composer
+    /// is on the run's last line, else the composer's own line. Empty when the
+    /// composer is not on a line of this review.
+    pub(super) fn suggestion_lines(&self, cx: &App) -> Vec<String> {
+        let Some(Site::Line(pick)) = self.composer_site(cx) else {
+            return Vec::new();
+        };
+        let run = self.detail.read(cx).selected_run(cx);
+        let picks = if run.last() == Some(&pick) {
+            run
+        } else {
+            vec![pick]
+        };
+        picks
+            .iter()
+            .filter(|pick| pick.side == Side::Modified)
+            .filter_map(|pick| match self.line_target(pick, cx)? {
+                FindingTarget::Line(_, context) => Some(context.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Put a `suggestion` block holding the code of the line, or of every line
+    /// of the run, into the finding, with the cursor at the end of its last
+    /// line so the reviewer edits the code in place.
+    pub(super) fn suggest_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.suggestion_lines(cx);
+        let Some(composer) = &self.review.composer else {
+            return;
+        };
+        if lines.is_empty() {
+            return;
+        }
+        let input = composer.input.clone();
+        let code = lines.join("\n");
+        input.update(cx, |state, cx| {
+            let range = state.selected_range();
+            let before = &state.value()[..range.start];
+            let lead = if before.is_empty() || before.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let head = format!("{lead}```suggestion\n");
+            let cursor = range.start + head.len() + code.len();
+            state.replace(format!("{head}{code}\n```"), window, cx);
+            state.set_selected_range(cursor..cursor, cx);
+        });
+        self.focus_composer(window, cx);
+    }
+
     pub(super) fn has_waiting_words(&self, id: &FindingId) -> bool {
         self.review
             .findings
@@ -347,7 +400,7 @@ impl Proofread {
         let waiting_at = |place: ComposerPlace| {
             Some(&place) != own.as_ref() && self.review.findings.unsaved(&place).is_some()
         };
-        let (heading, switch, place, quoted, suggestion) = match &composer.purpose {
+        let (heading, switch, place, suggestion) = match &composer.purpose {
             Purpose::New { scope, line, file } => {
                 let mut waiting = Vec::new();
                 if let Some(pick) = line
@@ -366,15 +419,6 @@ impl Proofread {
                 let line_name = self
                     .line_choice(line.as_ref(), cx)
                     .map(|pick| format!("Line {}", pick.line));
-                let quoted = (*scope == Scope::Line)
-                    .then(|| {
-                        let pick = line.as_ref()?;
-                        match self.line_target(pick, cx)? {
-                            FindingTarget::Line(_, context) => Some(context.text().to_owned()),
-                            _ => None,
-                        }
-                    })
-                    .flatten();
                 (
                     "New finding".to_owned(),
                     Some((
@@ -385,21 +429,15 @@ impl Proofread {
                         waiting,
                     )),
                     None,
-                    quoted,
                     None,
                 )
             }
             Purpose::Rewrite { id, suggestion } => {
                 let finding = self.review.findings.draft()?.finding(id)?;
-                let quoted = match finding.shown() {
-                    Shown::Line(_, line) => Some(line.text().to_owned()),
-                    _ => None,
-                };
                 (
                     "Edit finding".to_owned(),
                     None,
                     Some(finding_words::place(finding)),
-                    quoted,
                     suggestion.clone(),
                 )
             }
@@ -414,8 +452,8 @@ impl Proofread {
             site,
             switch,
             place,
-            quoted,
             suggestion,
+            can_suggest: !self.suggestion_lines(cx).is_empty(),
             problem: composer.problem.clone(),
             waiting,
         })

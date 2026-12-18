@@ -355,10 +355,14 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
             label_of(window, "proofread-composer-scope-line").as_deref(),
             Some("Line 4")
         );
-        assert_eq!(
-            label_of(window, "proofread-composer-line").as_deref(),
-            Some("The line says: fn four() {}")
-        );
+    })
+    .expect("the composer names the line");
+    assert_eq!(
+        suggestion_of(cx, handle),
+        Some(fenced("fn four() {}")),
+        "Suggest change copies the line"
+    );
+    cx.update_window(handle, |_, window, cx| {
         window.input("Why does this return a number?", cx);
         window.press("ctrl-enter", cx);
     })
@@ -821,6 +825,28 @@ fn each_kind_of_finding_is_edited_and_removed_from_its_card_with_the_keyboard(
     .expect("empty");
 }
 
+/// Click Suggest change and return the field's text, then empty the field so
+/// the words a test types next stand alone.
+fn suggestion_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+    click(cx, handle, "proofread-composer-suggest-change");
+    let text = cx
+        .update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-composer-line").is_none(),
+                "the composer no longer quotes the line"
+            );
+            finding_input(window).and_then(|input| input.value().map(str::to_owned))
+        })
+        .expect("read the field");
+    press(cx, handle, "ctrl-a");
+    press(cx, handle, "backspace");
+    text
+}
+
+fn fenced(lines: &str) -> String {
+    format!("```suggestion\n{lines}\n```")
+}
+
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| window.click(id.to_owned(), cx))
         .expect("click");
@@ -880,12 +906,12 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
             label_of(window, "proofread-composer-scope-line").as_deref(),
             Some("Line 3")
         );
-        assert_eq!(
-            label_of(window, "proofread-composer-line").as_deref(),
-            Some("The line says: fn three() -> u8 { 3 }")
-        );
     })
     .expect("the editor names the line");
+    assert_eq!(
+        suggestion_of(cx, handle),
+        Some(fenced("fn three() -> u8 { 3 }"))
+    );
     type_and_save(cx, handle, "Please justify the new signature.", false);
     let card =
         "Your finding on line 3 of src/lib.rs (modified side): Please justify the new signature.";
@@ -939,12 +965,17 @@ fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppConte
             label_of(window, "proofread-composer-scope-line").as_deref(),
             Some("Line 3")
         );
-        assert_eq!(
-            label_of(window, "proofread-composer-line").as_deref(),
-            Some("The line says: fn three() {}")
-        );
     })
     .expect("the editor names the original line");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-composer-suggest-change")
+                .is_none(),
+            "a removed line has no new-side text to suggest"
+        );
+    })
+    .expect("no suggestion on the original side");
     type_and_save(cx, handle, "What was wrong with the old one?", false);
     settle_until(cx, handle, |window, _| {
         sees(
@@ -2206,10 +2237,6 @@ mod composer {
                 label_of(window, "proofread-composer-scope-line").as_deref(),
                 Some("Line 5")
             );
-            assert_eq!(
-                label_of(window, "proofread-composer-line").as_deref(),
-                Some("The line says: fn five() {}")
-            );
         })
         .expect("the composer names the run's last line");
         write(cx, handle, "About the run");
@@ -2220,6 +2247,64 @@ mod composer {
                 "Your finding on line 5 of src/lib.rs (modified side): About the run",
             )
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_removed_line_offers_no_suggestion(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        click_label(cx, handle, "Select Original line 3");
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .try_find("proofread-composer-suggest-change")
+                    .is_none(),
+                "a removed line has no new-side text to suggest"
+            );
+        })
+        .expect("look for the button");
+        support::run_command_via(cx, handle, "suggest change");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some(String::new()),
+                "the command does nothing there"
+            );
+        })
+        .expect("read the field");
+    }
+
+    #[gpui_kit::test]
+    fn the_suggest_change_command_copies_every_line_of_a_run(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        click_label(cx, handle, "Select Modified line 3");
+        press(cx, handle, "shift-down");
+        press(cx, handle, "c");
+        support::run_command_via(cx, handle, "suggest change");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some(fenced("fn three() -> u8 { 3 }\nfn four() {}")),
+                "both lines of the run are copied, in order"
+            );
+        })
+        .expect("read the field");
+        write(cx, handle, " ");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some(fenced("fn three() -> u8 { 3 }\nfn four() {} ")),
+                "the cursor stands at the end of the last copied line"
+            );
+        })
+        .expect("read the field");
     }
 
     /// Press and let go `count` times on the code of the line reading `text`, as
@@ -2276,14 +2361,11 @@ mod composer {
             "a click on the code selects its line"
         );
         press(cx, handle, "c");
-        cx.update_window(handle, |_, window, _| {
-            assert_eq!(
-                label_of(window, "proofread-composer-line").as_deref(),
-                Some("The line says: fn five() {}"),
-                "and the finding is written there, not on the change's first line"
-            );
-        })
-        .expect("the composer names the clicked line");
+        assert_eq!(
+            suggestion_of(cx, handle),
+            Some(fenced("fn five() {}")),
+            "and the finding is written there, not on the change's first line"
+        );
     }
 
     #[gpui_kit::test]
