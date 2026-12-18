@@ -335,6 +335,18 @@ impl DiffHighlighter {
     }
 }
 
+/// Code outside a diff, in the colours it has in one.
+pub fn code_styles(
+    language: &str,
+    text: &str,
+    theme: &gpui_kit::component::Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    names(language, text, None)
+        .into_iter()
+        .filter_map(|(range, name)| Some((range, theme.highlight_theme.style(name)?)))
+        .collect()
+}
+
 fn names(language: &str, text: &str, hunk: Option<&HunkSide>) -> Names {
     let Some(syntax) = find_syntax(language) else {
         return Names::new();

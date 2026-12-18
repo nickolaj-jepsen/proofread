@@ -2,10 +2,13 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, VisualTestContext, Window,
+};
 use proofread_extensions::ExtensionSources;
 
 use crate::support;
+use crate::support::plugins::{bundled_plugins, copy_directory};
 
 use proofread_github_standin::{GitHub, PrFile, PullRequest};
 
@@ -59,23 +62,6 @@ fn pull_request() -> PullRequest {
                 new: Some(library(true)),
             })
             .into(),
-    }
-}
-
-fn bundled_plugins() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
-}
-
-fn copy_directory(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("create a fixture directory");
-    for entry in std::fs::read_dir(from).expect("read the fixture directory") {
-        let entry = entry.expect("fixture entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("fixture entry type").is_dir() {
-            copy_directory(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).expect("copy a fixture file");
-        }
     }
 }
 
@@ -134,19 +120,12 @@ impl Reviewer {
             host.update(cx, |host, _| host.connect_forge_account("github", TOKEN))
         })
         .expect("keep the account");
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.press("ctrl-shift-p", cx);
-            window.render_frame(cx);
-            window.input(PR_URL, cx);
-            window.press("enter", cx);
-        })
-        .expect("open the pull request");
         let reviewer = Self {
             github,
             root,
             handle,
         };
+        reviewer.open_pull_request(cx);
         reviewer.until(cx, "the review", |window| {
             shows(window, "proofread-file-indicator") && shows(window, "proofread-finding-menu")
         });
@@ -204,6 +183,42 @@ impl Reviewer {
             .expect("type");
         cx.run_until_parked();
         self.frame(cx, |_| ());
+    }
+
+    /// Begins a finding on a line of the new side below the first change.
+    fn compose_on(&self, cx: &mut TestAppContext, line: usize) {
+        self.press(cx, "n");
+        for _ in 0..40 {
+            let on = cx
+                .update_window(self.handle, |_, window, cx| {
+                    window.press("c", cx);
+                    window.render_frame(cx);
+                    label_of(window, "proofread-composer-scope-line")
+                })
+                .expect("write a finding");
+            if on.is_some_and(|scope| scope.contains(&line.to_string())) {
+                return;
+            }
+            self.press(cx, "escape");
+            self.press(cx, "down");
+        }
+        panic!("line {line} was not reached");
+    }
+
+    fn open_pull_request(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-shift-p", cx);
+            window.render_frame(cx);
+            window.input(PR_URL, cx);
+            window.press("enter", cx);
+        })
+        .expect("open the pull request");
+    }
+
+    fn keyboard_is_in(&self, cx: &mut TestAppContext, id: &str) -> bool {
+        self.frame(cx, focus_of)
+            .is_some_and(|focused| focused.contains(id))
     }
 
     fn click(&self, cx: &mut TestAppContext, id: &str) {
@@ -350,9 +365,7 @@ fn the_settings_open_by_key_button_and_command_once_and_give_the_keyboard_back(
         reviewer.until(cx, "the review alone", |window| {
             !is_open(window) && dialogs(window) == 0
         });
-        if way == "key" {
-            assert_eq!(reviewer.frame(cx, focus_of), before);
-        }
+        assert_eq!(reviewer.frame(cx, focus_of), before, "{way}");
     }
 
     reviewer.press(cx, "ctrl-,");
@@ -378,7 +391,9 @@ fn a_command_opens_the_settings_at_its_setting_and_the_search_finds_one(cx: &mut
         assert!(row_is_seen(window, "handoff-format"));
         assert!(!row_is_seen(window, "theme"));
     });
+    assert!(reviewer.keyboard_is_in(cx, "proofread-setting/handoff-format"));
 
+    reviewer.press(cx, "ctrl-,");
     reviewer.write(cx, "wrap");
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
@@ -391,6 +406,37 @@ fn a_command_opens_the_settings_at_its_setting_and_the_search_finds_one(cx: &mut
     assert!(reviewer.frame(cx, is_open), "Esc clears the search first");
     reviewer.press(cx, "escape");
     reviewer.until(cx, "the review", |window| !is_open(window));
+}
+
+#[gpui_kit::test]
+fn a_command_gives_the_keyboard_to_the_control_of_its_setting(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::preferring(cx, r#""coverage": "off", "wrap_lines": false"#);
+    for (command, control) in [
+        ("theme", "proofread-setting-theme"),
+        ("code font", "proofread-setting-code-font"),
+        // Changed, so a button to reset it stands by the control.
+        ("wrap long lines", "proofread-setting/wrap-lines"),
+        ("mark files Reviewed", "proofread-setting-coverage"),
+        (
+            "folder for saved handoffs",
+            "proofread-setting-handoff-folder",
+        ),
+    ] {
+        reviewer.settings_at(cx, command);
+        assert!(
+            reviewer.keyboard_is_in(cx, control),
+            "{command}: {:?}",
+            reviewer.frame(cx, focus_of)
+        );
+    }
+    reviewer.settings_at(cx, "wrap long lines");
+    reviewer.press(cx, "space");
+    reviewer.frame(cx, |window| {
+        assert_eq!(
+            window.find("proofread-setting/wrap-lines").checked(),
+            Some(true)
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -445,11 +491,18 @@ fn an_answer_that_arrives_behind_the_settings_leaves_them_the_keyboard(cx: &mut 
     reviewer.ready_to_send(cx);
     let hold = reviewer.github.hold_next_review();
     reviewer.press(cx, "ctrl-shift-enter");
+    let github = &reviewer.github;
+    reviewer.until(cx, "the review at GitHub", |_| {
+        github.review_posts().len() == 1
+    });
     reviewer.press(cx, "ctrl-,");
     let keyboard = reviewer.frame(cx, focus_of);
+    reviewer.frame(cx, |window| {
+        assert!(!shows(window, "proofread-finish-accepted"));
+    });
     hold.release();
     reviewer.until(cx, "the sent review", |window| {
-        shows(window, "proofread-finish-accepted") || !shows(window, "proofread-finish-ready")
+        shows(window, "proofread-finish-accepted")
     });
     for _ in 0..5 {
         cx.run_until_parked();
@@ -484,6 +537,32 @@ fn a_repository_chosen_before_the_settings_opened_waits_until_they_close(cx: &mu
     reviewer.until(cx, "the repository", |window| {
         !is_open(window) && !shows(window, "proofread-finding-menu")
     });
+}
+
+#[gpui_kit::test]
+fn what_waits_for_the_settings_waits_for_the_palette_that_replaced_them(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::new(cx);
+    let empty = reviewer.root.path().join("empty");
+    std::fs::create_dir(&empty).expect("a folder that is no repository");
+    reviewer.press(cx, "ctrl-o");
+    reviewer.press(cx, "ctrl-,");
+    cx.simulate_path_prompt_response(|_| Some(vec![empty]));
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let problem = |window: &Window| shows(window, "proofread-repository-problem");
+    reviewer.press(cx, "ctrl-k");
+    for _ in 0..5 {
+        cx.run_until_parked();
+        reviewer.frame(cx, |window| {
+            assert!(shows(window, "proofread-picker") && !problem(window));
+            assert_eq!(dialogs(window), 1);
+        });
+    }
+    reviewer.press(cx, "escape");
+    reviewer.until(cx, "why the folder did not open", problem);
+    assert_eq!(reviewer.frame(cx, dialogs), 1);
 }
 
 #[gpui_kit::test]
@@ -629,23 +708,7 @@ fn a_finding_stays_under_its_line_unwrapped_scrolled_sideways_and_among_more_lin
         );
         (under.left(), line.left())
     };
-    // To the change, then past the two lines of it to the long one.
-    reviewer.press(cx, "n");
-    for _ in 0..4 {
-        let is_there = cx
-            .update_window(reviewer.handle, |_, window, cx| {
-                window.press("c", cx);
-                window.render_frame(cx);
-                label_of(window, "proofread-composer-scope-line")
-                    .is_some_and(|scope| scope.contains("31"))
-            })
-            .expect("write a finding");
-        if is_there {
-            break;
-        }
-        reviewer.press(cx, "escape");
-        reviewer.press(cx, "down");
-    }
+    reviewer.compose_on(cx, CHANGED + 1);
     reviewer.frame(cx, |window| place(window, "proofread-composer"));
     reviewer.write(cx, "Too long a line");
     reviewer.press(cx, "ctrl-enter");
@@ -676,6 +739,78 @@ fn a_finding_stays_under_its_line_unwrapped_scrolled_sideways_and_among_more_lin
             if last == CHANGED + 3 {
                 assert!(!has_line(window, &line(CHANGED + 4)));
             }
+        });
+    }
+}
+
+/// The new side is one line longer from the change on.
+fn line_at(number: usize) -> String {
+    line(number - 1)
+}
+
+#[gpui_kit::test]
+fn what_is_written_far_past_the_last_change_stays_among_fewer_lines(cx: &mut TestAppContext) {
+    const FOUND: usize = CHANGED + 14;
+    const WRITING: usize = CHANGED + 20;
+    let [first, second] = ["proofread-finding/finding-1", "proofread-finding/finding-2"];
+    let composer = "proofread-composer";
+    for (wide, option) in [("25", 2), (r#""whole_file""#, 3)] {
+        let cx = &mut cx.new_app();
+        let reviewer = Reviewer::preferring(cx, &format!(r#""unchanged_lines": {wide}"#));
+        reviewer.compose_on(cx, FOUND);
+        reviewer.write(cx, "Why is this here?");
+        reviewer.press(cx, "ctrl-enter");
+        reviewer.compose_on(cx, WRITING);
+        reviewer.write(cx, "Half a thought");
+        reviewer.settings_at(cx, "unchanged lines");
+        reviewer.choose(cx, "unchanged-lines", 0);
+        reviewer.until(cx, "fewer lines, up to the one in use", |window| {
+            has_line(window, &line_at(WRITING)) && !has_line(window, &line_at(WRITING + 1))
+        });
+        reviewer.press(cx, "escape");
+        cx.run_until_parked();
+        reviewer.frame(cx, |window| {
+            assert!(shows(window, composer), "{wide}");
+        });
+        assert!(reviewer.keyboard_is_in(cx, composer), "{wide}");
+        reviewer.write(cx, ", and the rest");
+        reviewer.press(cx, "ctrl-enter");
+        reviewer.until(cx, "the second finding", |window| shows(window, second));
+        let both_are_under_their_lines = |cx: &mut TestAppContext| {
+            for (card, line) in [(second, WRITING), (first, FOUND)] {
+                let is_there =
+                    |window: &Window| shows(window, card) && has_line(window, &line_at(line));
+                for _ in 0..10 {
+                    if reviewer.frame(cx, is_there) {
+                        break;
+                    }
+                    wheel(cx, &reviewer, 0., -80.);
+                }
+                assert!(reviewer.frame(cx, is_there), "{wide}: {card}");
+            }
+        };
+        both_are_under_their_lines(cx);
+
+        // As fewer lines were set when the review was opened.
+        support::run_command_via(cx, reviewer.handle, "Open sample review");
+        reviewer.until(cx, "the sample", |window| {
+            shows(window, "proofread-sample-notice")
+        });
+        reviewer.open_pull_request(cx);
+        reviewer.until(cx, "the review", |window| {
+            shows(window, "proofread-finding-menu") && !shows(window, "proofread-sample-notice")
+        });
+        for _ in 0..20 {
+            wheel(cx, &reviewer, 0., 400.);
+        }
+        reviewer.until(cx, "the lines up to the last finding", |window| {
+            has_line(window, &line_at(WRITING)) && !has_line(window, &line_at(WRITING + 1))
+        });
+        both_are_under_their_lines(cx);
+        reviewer.settings_at(cx, "unchanged lines");
+        reviewer.choose(cx, "unchanged-lines", option);
+        reviewer.until(cx, "more lines again", |window| {
+            has_line(window, &line_at(WRITING + 1))
         });
     }
 }
@@ -795,6 +930,49 @@ fn finish_review_starts_where_it_was_set_to_with_the_format_that_was_chosen(
 }
 
 #[gpui_kit::test]
+fn a_format_set_after_one_was_chosen_in_the_panel_is_used(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::opening(cx, |root| {
+        support::write_preferences(
+            &root.join("state/workspace.json"),
+            r#""finish_on": "handoff""#,
+        );
+        Some(plugins_with_two_formats(root))
+    });
+    let is_plain = |window: &Window| {
+        label_of(window, "proofread-finish-handoff-format")
+            .map(|format| format.contains("Plain Markdown"))
+    };
+    reviewer.press(cx, "s");
+    reviewer.until(cx, "the first format", |window| {
+        is_plain(window) == Some(false)
+    });
+    reviewer.click(cx, "proofread-finish-handoff-change-format");
+    reviewer.until(cx, "the second", |window| is_plain(window) == Some(true));
+    reviewer.settings_at(cx, "handoff format");
+    reviewer.choose(cx, "handoff-format", 0);
+    reviewer.press(cx, "escape");
+    reviewer.until(cx, "the one that was set", |window| {
+        is_plain(window) == Some(false)
+    });
+}
+
+#[gpui_kit::test]
+fn finish_review_leaves_an_open_panel_where_the_reviewer_moved_it(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::preferring(cx, r#""finish_on": "handoff""#);
+    reviewer.press(cx, "s");
+    reviewer.until(cx, "the agent handoff", |window| {
+        shows(window, "proofread-finish-handoff-format")
+    });
+    support::choose_finish_destination(cx, reviewer.handle, 0);
+    let on_github = |window: &Window| shows(window, "proofread-finish-verdict/approve");
+    assert!(reviewer.frame(cx, on_github));
+    support::run_command_via(cx, reviewer.handle, "Finish review…");
+    cx.run_until_parked();
+    assert!(reviewer.frame(cx, on_github));
+    assert!(reviewer.keyboard_is_in(cx, "proofread-finish"));
+}
+
+#[gpui_kit::test]
 fn a_saved_format_whose_plugin_is_gone_is_kept_and_another_is_used(cx: &mut TestAppContext) {
     let reviewer = Reviewer::preferring(
         cx,
@@ -906,6 +1084,53 @@ fn the_folder_for_handoffs_is_typed_or_chosen_and_a_missing_one_is_said(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_folder_that_is_made_or_removed_meanwhile_is_looked_for_again(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::new(cx);
+    let folder = reviewer.root.path().join("later");
+    let is_missing =
+        |window: &Window| about(window, "handoff-folder").starts_with("There is no folder");
+    reviewer.settings_at(cx, "folder for saved handoffs");
+    reviewer.press(cx, "ctrl-a");
+    reviewer.write(cx, folder.to_str().expect("a path in words"));
+    reviewer.press(cx, "enter");
+    reviewer.until(cx, "that it is missing", is_missing);
+    std::fs::create_dir(&folder).expect("the folder");
+    support::refocus(cx, reviewer.handle);
+    reviewer.until(cx, "that it is there", |window| !is_missing(window));
+    std::fs::remove_dir(&folder).expect("remove it");
+    reviewer.press(cx, "enter");
+    reviewer.until(cx, "that it is missing again", is_missing);
+}
+
+#[gpui_kit::test]
+fn a_folder_still_being_typed_is_kept_when_the_window_closes(cx: &mut TestAppContext) {
+    for way in ["close", "quit"] {
+        let mut cx = cx.new_app();
+        let reviewer = Reviewer::new(&mut cx);
+        reviewer.settings_at(&mut cx, "folder for saved handoffs");
+        reviewer.press(&mut cx, "ctrl-a");
+        reviewer.write(&mut cx, "/srv/handoffs");
+        if way == "close" {
+            let mut visual = VisualTestContext::from_window(reviewer.handle, &cx);
+            assert!(!visual.simulate_close(), "the folder is on its way to disk");
+        } else {
+            cx.update_window(reviewer.handle, |_, window, cx| window.press("ctrl-q", cx))
+                .expect("quit");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !cx.windows().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "{way}: still open");
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            reviewer.saved(&mut cx)["handoff_folder"],
+            "/srv/handoffs",
+            "{way}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn a_managed_setting_can_be_changed_until_restart_and_undone(cx: &mut TestAppContext) {
     let reviewer = Reviewer::opening(cx, |root| {
         support::write_settings(
@@ -972,55 +1197,98 @@ fn a_change_that_cannot_be_saved_is_undone_and_said(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_settings_fit_the_smallest_window_and_the_largest_interface(cx: &mut TestAppContext) {
-    let reviewer = Reviewer::new(cx);
-    let (width, height) = (640., 480.);
-    cx.simulate_window_resize(
-        reviewer.handle,
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-    );
-    for zoomed in [false, true] {
+fn a_zoom_that_cannot_be_saved_is_said_without_the_settings(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::preferring(cx, r#""wrap_lines": false"#);
+    let said = "proofread-setting-not-saved";
+    std::fs::write(reviewer.preferences(), "{ not finished").expect("break the file");
+    reviewer.press(cx, "ctrl-=");
+    reviewer.until(cx, "that it was not saved", |window| {
+        label_of(window, said).is_some_and(|words| words.contains("preferences.json"))
+    });
+    reviewer.click(cx, said);
+    reviewer.frame(cx, |window| {
+        assert!(is_open(window) && !shows(window, said));
+        assert!(
+            label_of(window, "proofread-settings-problem")
+                .is_some_and(|problem| problem.contains("The change was undone."))
+        );
+    });
+    reviewer.press(cx, "escape");
+    reviewer.until(cx, "the review", |window| {
+        !is_open(window) && !shows(window, said)
+    });
+}
+
+#[gpui_kit::test]
+fn the_settings_fit_small_windows_and_the_largest_interface(cx: &mut TestAppContext) {
+    for (width, height, zoomed) in [(640., 480., false), (728., 462., false), (640., 480., true)] {
+        let mut cx = cx.new_app();
+        let cx = &mut cx;
+        // Every row changed, with a note, and one of the fonts and the folder
+        // missing.
+        let reviewer = Reviewer::preferring(
+            cx,
+            r#""handoff_folder": "/no/such/folder/for/handoffs", "code_size": 110,
+               "coverage": "automatic", "unchanged_lines": 10, "wrap_lines": false,
+               "finish_on": "handoff", "check_pull_requests": false"#,
+        );
+        cx.simulate_window_resize(
+            reviewer.handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
         if zoomed {
             for _ in 0..10 {
                 reviewer.press(cx, "ctrl-=");
             }
         }
+        let case = format!("{width} by {height}, zoomed {zoomed}");
         let gear = reviewer.frame(cx, |window| window.find("proofread-settings").bounds());
-        assert!(gear.right().as_f32() <= width, "zoomed {zoomed}: {gear:?}");
+        assert!(gear.right().as_f32() <= width, "{case}: {gear:?}");
         reviewer.settings_at(cx, "folder for saved handoffs");
-        let dialog = reviewer.frame(cx, |window| {
+        let pages = reviewer.frame(cx, |window| {
             window.find("proofread-settings-pages").bounds()
         });
         assert!(
-            dialog.left().as_f32() > 0.
-                && dialog.top().as_f32() > 0.
-                && dialog.right().as_f32() < width
-                && dialog.bottom().as_f32() < height,
-            "zoomed {zoomed}: {dialog:?}"
+            pages.left().as_f32() > 0.
+                && pages.top().as_f32() > 0.
+                && pages.right().as_f32() < width
+                && pages.bottom().as_f32() < height,
+            "{case}: {pages:?}"
         );
         // A row out of view is not drawn, so each is asked for.
-        for (setting, command) in [
-            ("handoff-folder", "folder for saved handoffs"),
-            ("code-font", "code font"),
-            ("coverage", "mark files Reviewed"),
-            ("unchanged-lines", "unchanged lines"),
+        for (setting, command, control) in [
+            (
+                "handoff-folder",
+                "folder for saved handoffs",
+                "proofread-setting-handoff-folder",
+            ),
+            ("code-font", "code font", "proofread-setting-code-font"),
+            (
+                "coverage",
+                "mark files Reviewed",
+                "proofread-setting-coverage/manual",
+            ),
+            (
+                "unchanged-lines",
+                "unchanged lines",
+                "proofread-setting/unchanged-lines",
+            ),
         ] {
             reviewer.settings_at(cx, command);
-            let field = reviewer.frame(cx, |window| {
-                window
+            reviewer.frame(cx, |window| {
+                let field = window
                     .find(format!("proofread-setting-field/{setting}"))
-                    .bounds()
+                    .bounds();
+                assert!(
+                    field.left() > pages.left() && field.right() < pages.right(),
+                    "{case}, {setting}: {field:?} in {pages:?}"
+                );
+                let control = window.find(control).bounds();
+                assert!(
+                    control.top() > pages.top() && control.bottom() < pages.bottom(),
+                    "{case}, {setting}: {control:?} in {pages:?}"
+                );
             });
-            assert!(
-                field.left() > dialog.left() && field.right() < dialog.right(),
-                "zoomed {zoomed}, {setting}: {field:?} in {dialog:?}"
-            );
-            assert!(
-                reviewer.frame(cx, |window| row_is_seen(window, setting)),
-                "zoomed {zoomed}: {setting} is in view"
-            );
         }
-        reviewer.press(cx, "escape");
-        reviewer.until(cx, "the review", |window| !is_open(window));
     }
 }

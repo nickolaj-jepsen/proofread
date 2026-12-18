@@ -681,4 +681,44 @@ mod review {
             shows(window, "second edit") && shows(window, "Findings · 1")
         });
     }
+    #[gpui_kit::test]
+    fn a_review_that_is_ready_behind_the_settings_waits_until_they_close(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.write("notes.txt", "alpha\nbeta\nfirst edit\n");
+        let root = tempfile::tempdir().expect("a state directory");
+        let handle = open_with_state(cx, root.path());
+        open_repository(cx, handle, fixture.path());
+        settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
+        cx.update_window(handle, |_, window, cx| {
+            support::run_command(window, cx, "Review uncommitted changes");
+            window.press("ctrl-,", cx);
+        })
+        .expect("open the settings at once");
+        let focused = |window: &Window| {
+            window
+                .elements()
+                .into_iter()
+                .rfind(|element| element.focused() == Some(true))
+                .map(|element| format!("{:?}", element.path()))
+        };
+        let is_open = |window: &Window| window.try_find("proofread-settings-pages").is_some();
+        let mut keyboard = None;
+        for _ in 0..50 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(is_open(window) && window.try_find(TITLE).is_none());
+                let now = focused(window);
+                assert!(now.is_some());
+                assert_eq!(*keyboard.get_or_insert_with(|| now.clone()), now);
+            })
+            .expect("the settings");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close the settings");
+        settle_until(cx, handle, "the review", |window| {
+            !is_open(window) && label_of(window, TITLE).as_deref() == Some("Uncommitted changes")
+        });
+    }
 }

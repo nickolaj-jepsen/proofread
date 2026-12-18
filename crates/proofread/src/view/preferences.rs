@@ -10,10 +10,8 @@ impl Proofread {
         let text = preferences.text();
         let mode = preferences.get(&COVERAGE);
         proofread_theme::set_appearance(theme, window, cx);
-        if self.text != text {
-            text.apply(cx);
-            self.text = text;
-        }
+        text.apply(cx);
+        self.follow_handoff_format(cx);
         if self.review.coverage.set_mode(mode) {
             self.sync_coverage(cx);
         }

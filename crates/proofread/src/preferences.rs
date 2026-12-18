@@ -22,7 +22,6 @@ pub(crate) fn appearance(theme: Theme) -> Appearance {
 }
 
 /// How large the interface is, and what its code is set in.
-#[derive(Clone, PartialEq)]
 pub(crate) struct TextChoices {
     interface_size: u16,
     code_font: String,
@@ -91,6 +90,13 @@ impl AppPreferences {
     /// Why the last change was undone, if it could not be saved.
     pub fn save_problem(&self) -> Option<&Problem> {
         self.save_problem.as_ref()
+    }
+
+    /// The reviewer was told of it.
+    pub(crate) fn forget_save_problem(&mut self, cx: &mut Context<Self>) {
+        if self.save_problem.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn set<T>(&mut self, key: &Key<T>, value: &T, cx: &mut Context<Self>) {

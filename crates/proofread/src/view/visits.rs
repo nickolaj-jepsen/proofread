@@ -99,6 +99,7 @@ impl Proofread {
             .clone()
             .or_else(|| self.selected.clone());
         self.keep_composer_words_for_navigation(cx)?;
+        self.close_settings(window, cx);
         self.reset_visit(cx);
         self.show_branch_since(request, since, cx);
         self.review.before_branch = before;

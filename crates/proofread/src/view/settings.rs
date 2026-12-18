@@ -1,4 +1,5 @@
 use gpui_kit::component::dialog::{DialogEntrance, DialogId};
+use gpui_kit::component::window_paddings;
 use proofread_keys::key_text;
 use proofread_theme::at_base;
 
@@ -6,23 +7,41 @@ use super::settings_pages::SettingsPages;
 use super::*;
 use crate::OpenSettings;
 
-pub(super) const WIDTH: Rems = at_base(880.);
+const WIDTH: Rems = at_base(880.);
 
 const HEIGHT: Rems = at_base(580.);
 
-/// What the dialog spends above its pages and around itself, which they must
-/// leave: the dialog would otherwise scroll the pages and their list as one.
-const AROUND_PAGES: Rems = at_base(84.);
-
 const PADDING: Rems = at_base(14.);
 
-type Held = Box<dyn FnOnce(&mut Proofread, &mut Window, &mut Context<Proofread>)>;
+/// Where the Kit puts the close button at the least, half of the button, half
+/// of the title's line, and the gap under the title.
+const CLOSE_TOP: Pixels = gpui_kit::px(8.); // house-lint: allow raw-px the Kit's own distance
+const HALF_CLOSE: Rems = Rems(0.75);
+const HALF_TITLE: Rems = Rems(0.625);
+const UNDER_TITLE: Rems = Rems(0.5);
+
+/// What the Kit lets a dialog take: the window without the margins.
+fn room(window: &Window, cx: &App) -> gpui_kit::Size<Pixels> {
+    let edges = window_paddings(window);
+    let margins = cx.theme().spacing_tokens().lg * 2.;
+    let window = window.viewport_size();
+    gpui_kit::size(
+        (window.width - edges.left - edges.right - margins).max(Pixels::ZERO),
+        (window.height - edges.top - edges.bottom - margins).max(Pixels::ZERO),
+    )
+}
+
+pub(super) fn width(window: &Window, cx: &App) -> Pixels {
+    WIDTH
+        .to_pixels(window.rem_size())
+        .min(room(window, cx).width)
+}
+
+pub(super) type Held = Box<dyn FnOnce(&mut Proofread, &mut Window, &mut Context<Proofread>)>;
 
 pub(super) struct SettingsModal {
     dialog: DialogId,
     pages: Entity<SettingsPages>,
-    /// What finished behind the settings and waits for them to close.
-    held: Vec<Held>,
 }
 
 impl Proofread {
@@ -59,8 +78,14 @@ impl Proofread {
         let shown = pages.clone();
         let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let rem = window.rem_size();
-            let room = window.viewport_size().height - AROUND_PAGES.to_pixels(rem);
-            let height = HEIGHT.to_pixels(rem).min(room).max(Pixels::ZERO);
+            // The title's middle level with the close button's.
+            let top = CLOSE_TOP + HALF_CLOSE.to_pixels(rem) - HALF_TITLE.to_pixels(rem);
+            let border = window.pixel_snap(gpui_kit::px(1.)) * 2.; // house-lint: allow raw-px the dialog's border
+            let above = top + (HALF_TITLE.to_pixels(rem) * 2.) + UNDER_TITLE.to_pixels(rem);
+            // No more than there is, or the dialog scrolls the pages and their
+            // list as one.
+            let height = HEIGHT.to_pixels(rem).min(room(window, cx).height) - above - border;
+            let height = height.max(Pixels::ZERO);
             let padding = PADDING.to_pixels(rem);
             let this = this.clone();
             let closed = shown.entity_id();
@@ -70,7 +95,7 @@ impl Proofread {
                 .centered()
                 // At once, as the palette, which can take its place.
                 .entrance(DialogEntrance::None)
-                .pt(padding)
+                .pt(top)
                 .px(padding)
                 .pb_0()
                 .child(
@@ -83,14 +108,13 @@ impl Proofread {
                 )
                 // Enter in a field enters what is typed there.
                 .on_ok(|_, _, _| false)
-                .on_close(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.settings_closed(closed, window, cx));
+                .on_close(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.settings_closed(closed, cx));
                 })
         });
         self.settings = Some(SettingsModal {
             dialog,
             pages: pages.clone(),
-            held: Vec::new(),
         });
         pages.update(cx, |pages, cx| pages.show(at, window, cx));
         cx.notify();
@@ -100,16 +124,11 @@ impl Proofread {
         if let Some(open) = &self.settings {
             let pages = open.pages.entity_id();
             window.close_dialog_by_id(open.dialog, cx);
-            self.settings_closed(pages, window, cx);
+            self.settings_closed(pages, cx);
         }
     }
 
-    fn settings_closed(
-        &mut self,
-        pages: gpui_kit::EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn settings_closed(&mut self, pages: gpui_kit::EntityId, cx: &mut Context<Self>) {
         let Some(closed) = self
             .settings
             .take_if(|open| open.pages.entity_id() == pages)
@@ -117,9 +136,8 @@ impl Proofread {
             return;
         };
         closed.pages.update(cx, |pages, cx| pages.keep_typed(cx));
-        for held in closed.held {
-            cx.defer_in(window, held);
-        }
+        self.preferences
+            .update(cx, |preferences, cx| preferences.forget_save_problem(cx));
         cx.notify();
     }
 
@@ -131,10 +149,57 @@ impl Proofread {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        match &mut self.settings {
-            Some(open) => open.held.push(Box::new(run)),
-            None => run(self, window, cx),
+        if self.settings.is_some() || !self.held.is_empty() {
+            self.held.push_back(Box::new(run));
+            cx.notify();
+        } else {
+            run(self, window, cx);
         }
+    }
+
+    /// One at a time, and not over the palette that took the settings' place:
+    /// each can open a dialog of its own.
+    pub(super) fn run_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        if let Some(held) = self.held.pop_front() {
+            cx.defer_in(window, move |this, window, cx| {
+                held(this, window, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The window closes: what is typed counts as it does when they close.
+    pub(super) fn keep_typed_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.settings {
+            open.pages.update(cx, |pages, cx| pages.keep_typed(cx));
+        }
+    }
+
+    /// The zoom keys change a setting too, with no settings open to say that
+    /// it could not be saved.
+    pub(super) fn unsaved_setting(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.settings.is_some() {
+            return None;
+        }
+        let problem = self.preferences.read(cx).save_problem()?.to_string();
+        Some(
+            Button::new("proofread-setting-not-saved")
+                .ghost()
+                .small()
+                .min_w_0()
+                .flex_shrink(1.)
+                .label("Setting not saved")
+                .text_color(cx.theme().danger)
+                .accessibility_label(format!("Setting not saved. {problem}"))
+                .tooltip(format!("{problem}. The change was undone."))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_settings(None, window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// An answer that arrives in the background moves the keyboard to what it

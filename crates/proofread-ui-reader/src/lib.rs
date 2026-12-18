@@ -12,6 +12,8 @@ mod scope;
 pub mod scroll;
 mod syntax;
 
+pub use syntax::code_styles;
+
 gpui_kit::actions!(
     proofread,
     [

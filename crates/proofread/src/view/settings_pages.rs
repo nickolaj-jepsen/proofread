@@ -1,3 +1,4 @@
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -7,7 +8,7 @@ use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings, SettingsState,
 };
 use gpui_kit::component::switch::Switch;
-use gpui_kit::{Axis, ElementId, Focusable as _, SharedString};
+use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, StyleRefinement};
 use proofread_coverage::CoverageMode;
 use proofread_extensions::HandoffFormat;
 use proofread_keys::key_text;
@@ -54,15 +55,18 @@ pub(super) const SETTINGS: [(&str, &str, &str); 11] = [
 
 const LIST_WIDTH: Rems = at_base(184.);
 
-const NARROW_LIST_WIDTH: Rems = at_base(144.);
+const NARROW_LIST_WIDTH: Rems = at_base(112.);
 
 /// Under this a page stands its controls below their names.
-const ROW_WIDTH: Rems = at_base(480.);
+const ROW_WIDTH: Rems = at_base(600.);
 
 const FOLDER_WIDTH: Rems = at_base(220.);
 
 const CHOOSER_UNAVAILABLE: &str = "Choosing a folder needs your desktop's file chooser, and it \
      could not be opened here. Type the folder instead.";
+
+/// Draws the button that puts a changed setting back.
+type Reset = Rc<dyn Fn(&App) -> AnyElement>;
 
 type Fonts = SelectState<SearchableVec<SharedString>>;
 
@@ -81,6 +85,9 @@ pub(super) struct SettingsPages {
     /// Whether a page is too narrow for a control beside its name.
     is_stacked: bool,
     folder_look: Option<Task<()>>,
+    /// The setting whose control gets the keyboard once it is drawn.
+    wanted: Option<&'static str>,
+    wanted_focus: FocusHandle,
     _fonts_read: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -124,6 +131,12 @@ impl SettingsPages {
                     this.keep_typed(cx);
                 }
             }),
+            // The folder can have been made or removed meanwhile.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.look_for_folder(cx);
+                }
+            }),
         ];
         let mut this = Self {
             this: cx.weak_entity(),
@@ -137,6 +150,8 @@ impl SettingsPages {
             chooser_failed: false,
             is_stacked: false,
             folder_look: None,
+            wanted: None,
+            wanted_focus: cx.focus_handle(),
             _fonts_read: fonts_read,
             _subscriptions: subscriptions,
         };
@@ -150,17 +165,34 @@ impl SettingsPages {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.wanted = at;
         if let Some(id) = at {
             self.state
                 .update(cx, |state, cx| state.reveal_item(row_id(id), cx));
         }
         self.state.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// From the row to the first control in it, or back to the search where
+    /// none can be used.
+    fn focus_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wanted.take().is_none() {
+            return;
+        }
+        self.wanted_focus.focus(window, cx);
+        window.focus_next(cx);
+        if self.wanted_focus.is_focused(window) || !self.wanted_focus.contains_focused(window, cx) {
+            self.state.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// Text counts once it is entered or the field is left.
     pub(super) fn keep_typed(&mut self, cx: &mut Context<Self>) {
         let typed = self.folder.read(cx).value().trim().to_owned();
         if typed == self.folder_set {
+            self.look_for_folder(cx);
             return;
         }
         if typed.is_empty() {
@@ -251,6 +283,7 @@ impl SettingsPages {
                 };
                 if let Some(folder) = folder.as_deref().and_then(|folder| folder.to_str()) {
                     this.set(&HANDOFF_FOLDER, &folder.to_owned(), cx);
+                    this.look_for_folder(cx);
                 }
                 cx.notify();
             })
@@ -259,37 +292,27 @@ impl SettingsPages {
         .detach();
     }
 
-    fn row<T: PartialEq + 'static>(
+    /// What is said of a value that is not simply saved, and the way back from
+    /// a changed one.
+    fn standing<T: PartialEq + 'static>(
         &self,
         id: &'static str,
         key: &'static Key<T>,
-        about: impl Into<String>,
         words: impl Fn(&T) -> String,
-        control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &App,
-    ) -> SettingItem {
+    ) -> (Option<String>, Option<Reset>) {
         let title = title_of(id);
         let preferences = self.preferences.read(cx);
         let standing = preferences.layers().standing(key);
         let note = standing_note(&standing, preferences.layers().managed_by(), words);
-        let about = [Some(about.into()), note]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let undo = standing.changed.then(|| {
-            if standing.keeping == Keeping::Saved {
-                "Reset"
-            } else {
-                "Undo"
-            }
-        });
+        let undo = if standing.keeping == Keeping::Saved {
+            "Reset"
+        } else {
+            "Undo"
+        };
         let preferences = self.preferences.clone();
-        let described = about.clone();
-        let field = SettingField::render(move |options, window, cx| {
-            let stacked = options.layout() == Axis::Vertical;
-            let reset = undo.map(|undo| {
+        let reset = standing.changed.then(|| -> Reset {
+            Rc::new(move |cx| {
                 let preferences = preferences.clone();
                 Button::new(element_id("proofread-setting-reset", id))
                     .ghost()
@@ -301,45 +324,147 @@ impl SettingsPages {
                     .on_click(move |_, _, cx| {
                         preferences.update(cx, |preferences, cx| preferences.reset(key, cx));
                     })
-            });
-            div()
-                .id(element_id("proofread-setting-field", id))
+                    .into_any_element()
+            })
+        });
+        (note, reset)
+    }
+
+    /// What holds the control of a setting, for a reader of the screen and for
+    /// the keyboard.
+    fn field(&self, id: &'static str, about: String) -> impl Fn(Div) -> AnyElement + 'static {
+        let wanted =
+            (self.wanted == Some(id)).then(|| (self.this.clone(), self.wanted_focus.clone()));
+        move |body| {
+            body.id(element_id("proofread-setting-field", id))
                 .role(Role::Group)
+                .aria_label(title_of(id))
+                .aria_description(about.clone())
+                .when_some(wanted.clone(), |field, (pages, focus)| {
+                    field.track_focus(&focus).on_prepaint(move |_, window, cx| {
+                        let pages = pages.clone();
+                        // Its controls can be focused once the frame is drawn.
+                        window.defer(cx, move |window, cx| {
+                            pages
+                                .update(cx, |pages, cx| pages.focus_wanted(window, cx))
+                                .ok();
+                        });
+                    })
+                })
                 .test_support()
-                .aria_label(title)
-                .aria_description(described.clone())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                // Read from the left where the control stands under its name,
-                // so the control keeps its place when the button comes and goes.
-                .when(!stacked, |field| field.justify_end().flex_row_reverse())
-                .child(control(stacked, window, cx))
-                .children(reset)
+                .into_any_element()
+        }
+    }
+
+    fn row<T: PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        key: &'static Key<T>,
+        about: impl Into<String>,
+        words: impl Fn(&T) -> String,
+        control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
+        cx: &App,
+    ) -> SettingItem {
+        let (note, reset) = self.standing(id, key, words, cx);
+        let about = [Some(about.into()), note]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let field = self.field(id, about.clone());
+        let field = SettingField::render(move |options, window, cx| {
+            let stacked = options.layout() == Axis::Vertical;
+            field(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    // Read from the left where the control stands under its
+                    // name, so the control keeps its place when the button
+                    // comes and goes.
+                    .when(!stacked, |field| field.justify_end().flex_row_reverse())
+                    .child(control(stacked, window, cx))
+                    .children(reset.as_ref().map(|reset| reset(cx))),
+            )
         });
         let layout = if self.is_stacked {
             Axis::Vertical
         } else {
             Axis::Horizontal
         };
-        let item = SettingItem::new(title, field).id(row_id(id)).layout(layout);
+        let item = SettingItem::new(title_of(id), field)
+            .id(row_id(id))
+            .layout(layout);
         if about.is_empty() {
             item
         } else {
-            item.description(about)
+            item.description(about.clone()).keywords([about])
         }
+    }
+
+    /// The choices are read in full under their name, which is their heading.
+    fn marking(&self, cx: &App) -> SettingItem {
+        const ID: &str = "coverage";
+        let running = self.preferences.read(cx).get(&COVERAGE);
+        let words = |mode: &CoverageMode| coverage_words(*mode).to_owned();
+        let (note, reset) = self.standing(ID, &COVERAGE, words, cx);
+        let field = self.field(ID, note.clone().unwrap_or_default());
+        let preferences = self.preferences.clone();
+        let keywords = std::iter::once(title_of(ID).to_owned())
+            .chain(note.clone())
+            .chain(
+                COVERAGE_MODES
+                    .map(|mode| format!("{} {}", coverage_words(mode), coverage_about(mode, cx))),
+            );
+        let item = SettingItem::render(move |_, _, cx| {
+            let heading = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_h(at_base(24.))
+                .child(heading(title_of(ID), cx))
+                .children(reset.as_ref().map(|reset| reset(cx)));
+            field(
+                div()
+                    .flex()
+                    // The keyboard comes to the choices first, as in the rows.
+                    .flex_col_reverse()
+                    .gap_3()
+                    .child(coverage_choice(running, preferences.clone(), cx))
+                    .child(div().flex().flex_col().child(heading).when_some(
+                        note.clone(),
+                        |named, note| {
+                            named.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(note),
+                            )
+                        },
+                    )),
+            )
+        });
+        item.id(row_id(ID)).keywords(keywords)
     }
 }
 
 impl SettingsPages {
     fn page(&self, title: &'static str, icon: IconName) -> SettingPage {
         let page = SettingPage::new(title).resettable(false);
-        // The narrow list has room for the names alone.
+        // The narrow list has room for the names alone, and the one it marks
+        // stands in for the title.
         if self.is_stacked {
-            page
+            page.header_style(&StyleRefinement::default().hidden())
         } else {
-            page.icon(icon)
+            page.icon(icon).header_style(
+                &StyleRefinement::default()
+                    .font_semibold()
+                    .text_size(proofread_theme::TITLE),
+            )
         }
     }
 
@@ -472,48 +597,25 @@ impl SettingsPages {
             cx,
         );
         self.page("Appearance", IconName::Palette)
+            .group(headed("Interface", vec![themes, interface]))
             .group(
-                SettingGroup::new()
-                    .title("Interface")
-                    .items([themes, interface]),
-            )
-            .group(
-                SettingGroup::new()
-                    .title("Code")
-                    .items([code_font, code_sizes, wrapping])
-                    .footer(move |_, cx| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(code_preview(cx))
-                            .child(foot(remembered.clone()))
-                    }),
+                headed("Code", vec![code_font, code_sizes, wrapping]).footer(move |_, cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(code_preview(wrap, cx))
+                        .child(foot(remembered.clone()))
+                }),
             )
     }
 
     fn reviewing(&self, cx: &App) -> SettingPage {
         let preferences = self.preferences.read(cx);
-        let coverage = preferences.get(&COVERAGE);
         let lines = preferences.get(&UNCHANGED_LINES);
         let checks = preferences.get(&CHECK_PULL_REQUESTS);
-        let handle = self.preferences.clone();
-        let marking = self
-            .row(
-                "coverage",
-                &COVERAGE,
-                "",
-                |mode| coverage_words(*mode).to_owned(),
-                move |_, _, cx| coverage_choice(coverage, handle.clone(), cx),
-                cx,
-            )
-            .layout(Axis::Vertical)
-            .keywords(
-                COVERAGE_MODES
-                    .map(|mode| format!("{} {}", coverage_words(mode), coverage_about(mode, cx))),
-            );
-        let context = self
-            .row(
+        let context = also(
+            self.row(
                 "unchanged-lines",
                 &UNCHANGED_LINES,
                 "",
@@ -528,22 +630,23 @@ impl SettingsPages {
                         .collect(),
                 ),
                 cx,
-            )
-            .keywords(["context"]);
-        let updates = self
-            .row(
+            ),
+            "context",
+        );
+        let updates = also(
+            self.row(
                 "check-pull-requests",
                 &CHECK_PULL_REQUESTS,
                 "Once a minute. Nothing moves until you update the review.",
                 on_or_off,
                 self.switch("check-pull-requests", &CHECK_PULL_REQUESTS, checks),
                 cx,
-            )
-            .keywords(["update"]);
+            ),
+            "update",
+        );
         self.page("Reviewing", IconName::ListChecks)
-            .group(SettingGroup::new().title("Reviewed marks").item(marking))
-            .group(SettingGroup::new().title("Changes").item(context))
-            .group(SettingGroup::new().title("Updates").item(updates))
+            .group(SettingGroup::new().item(self.marking(cx)))
+            .group(headed("Changes", vec![context, updates]))
     }
 
     fn finishing(&self, cx: &App) -> SettingPage {
@@ -634,18 +737,15 @@ impl SettingsPages {
             cx,
         );
         self.page("Finishing", IconName::Send)
-            .group(SettingGroup::new().title("Finish review").item(starting))
+            .group(headed("Finish review", vec![starting]))
             .group(
-                SettingGroup::new()
-                    .title("Agent handoff")
-                    .items([format, folder])
-                    .footer(|_, _| {
-                        foot(
-                            "A finished review is always confirmed before it is sent. That is \
+                headed("Agent handoff", vec![format, folder]).footer(|_, _| {
+                    foot(
+                        "A finished review is always confirmed before it is sent. That is \
                              not a setting."
-                                .to_owned(),
-                        )
-                    }),
+                            .to_owned(),
+                    )
+                }),
             )
     }
 
@@ -727,11 +827,8 @@ impl SettingsPages {
 impl Render for SettingsPages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
-        let room = window
-            .viewport_size()
-            .width
-            .min(super::settings::WIDTH.to_pixels(rem));
-        self.is_stacked = room < (LIST_WIDTH + ROW_WIDTH).to_pixels(rem);
+        self.is_stacked =
+            super::settings::width(window, cx) < (LIST_WIDTH + ROW_WIDTH).to_pixels(rem);
         let list = if self.is_stacked {
             NARROW_LIST_WIDTH
         } else {
@@ -788,6 +885,45 @@ fn row_id(id: &str) -> ElementId {
     element_id("proofread-setting-row", id)
 }
 
+/// The Kit writes a group's own title small and muted, under its rows in rank.
+fn heading(title: &'static str, cx: &App) -> AnyElement {
+    div()
+        .id(element_id("proofread-settings-heading", title))
+        .role(Role::Heading)
+        .test_support()
+        .aria_label(title)
+        .text_size(proofread_theme::BODY)
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(title)
+        .into_any_element()
+}
+
+/// The heading is an item too, so it is found with whichever row is.
+fn headed(title: &'static str, rows: Vec<SettingItem>) -> SettingGroup {
+    let mut found_by = Vec::new();
+    for row in &rows {
+        if let SettingItem::Item {
+            title, keywords, ..
+        } = row
+        {
+            found_by.push(title.clone());
+            found_by.extend(keywords.iter().cloned());
+        }
+    }
+    SettingGroup::new()
+        .item(SettingItem::render(move |_, _, cx| heading(title, cx)).keywords(found_by))
+        .items(rows)
+}
+
+/// Found by this word too.
+fn also(mut row: SettingItem, word: &'static str) -> SettingItem {
+    if let SettingItem::Item { keywords, .. } = &mut row {
+        keywords.push(word.into());
+    }
+    row
+}
+
 fn title_of(id: &str) -> &'static str {
     SETTINGS
         .iter()
@@ -840,29 +976,42 @@ fn foot(text: String) -> AnyElement {
     div().text_size(SMALL).child(text).into_any_element()
 }
 
-fn code_preview(cx: &App) -> AnyElement {
+/// One line is too long, to show what becomes of those.
+const SAMPLE_CODE: &str = "\
+/// Waits longer after every failure, up to a limit, so that a service that is down is not asked again and again while it starts.
+fn delay(attempt: u32) -> Duration {
+    BASE * 2_u32.pow(attempt.min(6))
+}";
+
+fn code_preview(wrap: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let lines = [
-        "/// Waits longer after every failure.",
-        "fn delay(attempt: u32) -> Duration {",
-        "    BASE * 2_u32.pow(attempt.min(6))",
-        "}",
-    ];
+    let code = gpui_kit::StyledText::new(SAMPLE_CODE)
+        .with_highlights(proofread_ui_reader::code_styles("rust", SAMPLE_CODE, theme));
     div()
         .id("proofread-settings-code-preview")
         .role(Role::Label)
         .test_support()
         .aria_label(format!("Code in {}", theme.mono_font_family))
-        .overflow_hidden()
+        .w_full()
         .px(proofread_theme::INSET)
         .py_2()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
+        .bg(theme.background)
         .font_family(theme.mono_font_family.clone())
         .text_size(rems(theme.mono_font_size.as_f32() / 16.))
         .text_color(theme.foreground)
-        .children(lines.map(|line| div().whitespace_nowrap().child(line)))
+        .map(|sample| {
+            if wrap {
+                sample.child(code)
+            } else {
+                sample
+                    .flex()
+                    .overflow_x_scroll()
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(code))
+            }
+        })
         .into_any_element()
 }
 
@@ -892,6 +1041,7 @@ fn stepper<S: Fn(&mut App) + 'static>(
         .border_1()
         .border_color(cx.theme().input)
         .rounded(cx.theme().radius)
+        .bg(cx.theme().input_background())
         .child(step("Decrease", IconName::Minus, smaller))
         .child(
             div()

@@ -52,7 +52,7 @@ use crate::host::RepositoryLocation;
 use crate::identity;
 use crate::local_git::uncommitted::HistoryRow;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
-use crate::preferences::{AppPreferences, TextChoices};
+use crate::preferences::AppPreferences;
 use crate::review_source::{self, ActiveSource};
 use crate::state::StateStore;
 use crate::tools;
@@ -399,6 +399,8 @@ pub struct Proofread {
     account: Option<AccountDialog>,
     remote: Option<open_remote::RemoteForm>,
     settings: Option<settings::SettingsModal>,
+    /// What finished behind the settings and waits for them to close.
+    held: std::collections::VecDeque<settings::Held>,
     history_scroll: VirtualListScrollHandle,
     history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     files_scroll: VirtualListScrollHandle,
@@ -464,9 +466,6 @@ pub struct Proofread {
     _activation: Subscription,
     preferences: Entity<AppPreferences>,
     _preferences_observer: Subscription,
-    /// As last applied: a zoom or font set any other way stands until the
-    /// setting changes.
-    text: TextChoices,
 }
 
 impl Proofread {
@@ -527,6 +526,7 @@ impl Proofread {
         let local = cx.new(|cx| LocalGit::with_remote_hosts(tools, remote_hosts, cx));
         let closing_local = local.downgrade();
         let state_owner = cx.entity().downgrade();
+        let settings_owner = cx.entity().downgrade();
         let saved_preferences = preferences.downgrade();
         let editor_owner = cx.entity().downgrade();
         let close_guard = crate::close_guard::install(
@@ -541,6 +541,13 @@ impl Proofread {
                     !state_owner
                         .update(cx, |view, cx| view.state_flushed(cx))
                         .unwrap_or(true)
+                }),
+                // Before the next one, which waits for what this begins to save.
+                Box::new(move |cx: &mut App| {
+                    settings_owner
+                        .update(cx, |view, cx| view.keep_typed_settings(cx))
+                        .ok();
+                    false
                 }),
                 Box::new(move |cx: &mut App| {
                     saved_preferences
@@ -635,7 +642,6 @@ impl Proofread {
                 this.preferences.update(cx, AppPreferences::reload);
             }
         });
-        let text = preferences.read(cx).text();
         let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
             this.apply_preferences(window, cx);
             this.complete_deferred_close(cx);
@@ -678,6 +684,7 @@ impl Proofread {
             account: None,
             remote: None,
             settings: None,
+            held: std::collections::VecDeque::new(),
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
@@ -736,7 +743,6 @@ impl Proofread {
             _activation: activation,
             preferences,
             _preferences_observer: preferences_observer,
-            text,
         };
         this.apply_preferences(window, cx);
         // Applied before the first frame, so a saved width can never arrive late
@@ -3047,6 +3053,9 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.close_settings(window, cx);
+        if self.picker.take().is_some() {
+            window.close_dialog(cx);
+        }
         if kind == PickerKind::BranchTarget {
             self.local.update(cx, |local, cx| local.refresh_catalog(cx));
         }
@@ -3855,7 +3864,8 @@ impl Proofread {
             .entrance(DialogEntrance::None)
             .child(content.child(footer))
             .on_close(move |_, _, cx| {
-                this.update(cx, |view, _| {
+                this.update(cx, |view, cx| {
+                    cx.notify();
                     if view
                         .picker
                         .as_ref()
@@ -4019,6 +4029,7 @@ impl Proofread {
                 )
             })
             .child(div().flex_1().min_w_0())
+            .children(self.unsaved_setting(cx))
             .child(
                 div()
                     .flex()
@@ -5293,6 +5304,7 @@ impl Render for Proofread {
         self.follow_window_width(window, cx);
         self.sync_narrow_list(window, cx);
         self.take_back_stray_keyboard(window, cx);
+        self.run_held(window, cx);
         if self.sidebar_shown() {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.prepare_since(cx)));
@@ -6555,6 +6567,24 @@ mod stale_reads {
                 .as_ref()
                 .is_some_and(|branch| branch.shown_request() == *request && branch.is_current())
         })
+    }
+
+    #[gpui_kit::test]
+    fn another_review_closes_the_settings(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| view.open_settings(None, window, cx));
+            assert!(window.has_active_dialog(cx));
+        })
+        .expect("open the settings");
+        change_to_branch(cx, handle, &view, repository.request("main", "topic"));
+        cx.update_window(handle, |_, window, cx| {
+            assert!(view.read(cx).settings.is_none());
+            assert!(!window.has_active_dialog(cx));
+        })
+        .expect("the review alone");
     }
 
     #[gpui_kit::test]

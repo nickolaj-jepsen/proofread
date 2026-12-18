@@ -14,7 +14,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct HandoffUi {
-    format: Option<String>,
+    format: Option<SwitchedFormat>,
     subject: Option<Result<Subject, String>>,
     revisions: Option<HandoffRevisions>,
     /// The format and the request the host was last asked about. It is asked
@@ -23,7 +23,22 @@ pub(super) struct HandoffUi {
     asked: Option<(String, HandoffRequest)>,
 }
 
+/// Chosen in the panel for this review, over the setting as it was then.
+struct SwitchedFormat {
+    id: String,
+    over: Option<String>,
+}
+
 impl Proofread {
+    /// A format set in the settings after one was chosen in the panel counts.
+    pub(super) fn follow_handoff_format(&mut self, cx: &App) {
+        let set = self.preferences.read(cx).get(&HANDOFF_FORMAT);
+        self.review
+            .handoff
+            .format
+            .take_if(|switched| switched.over != set);
+    }
+
     fn selected_for_handoff(&self) -> usize {
         self.review.findings.selected(Destination::Handoff).len()
     }
@@ -195,7 +210,8 @@ impl Proofread {
     fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {
         let formats = self.extensions.read(cx).handoff_formats();
         let preferred = self.preferences.read(cx).get(&HANDOFF_FORMAT);
-        [self.review.handoff.format.as_ref(), preferred.as_ref()]
+        let switched = self.review.handoff.format.as_ref();
+        [switched.map(|format| &format.id), preferred.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|chosen| formats.iter().find(|format| format.id() == chosen))
@@ -341,7 +357,10 @@ impl Proofread {
             .iter()
             .position(|format| Some(format.id()) == current.as_deref())
             .unwrap_or(0);
-        self.review.handoff.format = Some(formats[(at + 1) % formats.len()].id().to_owned());
+        self.review.handoff.format = Some(SwitchedFormat {
+            id: formats[(at + 1) % formats.len()].id().to_owned(),
+            over: self.preferences.read(cx).get(&HANDOFF_FORMAT),
+        });
         self.review
             .finish
             .update(cx, |panel, _| panel.clear_handoff_note());

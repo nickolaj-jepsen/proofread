@@ -245,25 +245,27 @@ impl Proofread {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.keeping_uncommitted = None;
-                if this.visit != visit || this.selected != asked_from {
-                    cx.notify();
-                    return;
-                }
-                match kept {
-                    Ok(request) => this.open_uncommitted_review(request, window, cx),
-                    Err(message) => {
-                        // Said in the header only when the header on screen is
-                        // of the checkout that was asked for.
-                        let shown = this
-                            .shown_uncommitted()
-                            .is_some_and(|view| view.id == asked_of);
-                        match &mut this.uncommitted {
-                            Some(view) if shown => view.refused = Some(message),
-                            _ => this.history_notice = Some(message),
-                        }
-                        cx.notify();
+                cx.notify();
+                this.after_settings(window, cx, move |this, window, cx| {
+                    if this.visit != visit || this.selected != asked_from {
+                        return;
                     }
-                }
+                    match kept {
+                        Ok(request) => this.open_uncommitted_review(request, window, cx),
+                        Err(message) => {
+                            // Said in the header only when the header on screen
+                            // is of the checkout that was asked for.
+                            let shown = this
+                                .shown_uncommitted()
+                                .is_some_and(|view| view.id == asked_of);
+                            match &mut this.uncommitted {
+                                Some(view) if shown => view.refused = Some(message),
+                                _ => this.history_notice = Some(message),
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
             })
             .ok();
         }));
