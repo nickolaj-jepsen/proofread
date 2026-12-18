@@ -5263,11 +5263,7 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
     review_and_mark(cx, handle, "topic", NOW - 3_600);
     review_and_mark(cx, handle, "extra", NOW - 600);
 
-    std::fs::write(
-        root.dir.path().join("state/preferences.json"),
-        "{\"version\": 1, \"coverage\": \"off\"}",
-    )
-    .expect("write the preferences document");
+    support::prefer(root.dir.path(), "off");
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {

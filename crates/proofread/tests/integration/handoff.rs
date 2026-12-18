@@ -2005,12 +2005,7 @@ fn all_files_reviewed_with_a_paused_finding_is_not_called_finished(cx: &mut Test
 fn a_local_review_with_no_findings_and_coverage_off_claims_no_completion(cx: &mut TestAppContext) {
     let local = local_repository();
     let state = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(state.path().join("state")).unwrap();
-    std::fs::write(
-        state.path().join("state/preferences.json"),
-        "{\"version\": 1, \"coverage\": \"off\"}",
-    )
-    .unwrap();
+    support::prefer(state.path(), "off");
     let handle = open_local_review(cx, state.path(), &local);
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {

@@ -99,7 +99,7 @@ impl OpenReview {
         let journal = self.findings.ledger().journal().clone();
         let mut next = Self::new(Findings::with_store(self.findings.store(), journal), cx);
         next.discussion = DiscussionState::with_store(self.discussion.store());
-        next.coverage = Coverage::with_store(self.coverage.store());
+        next.coverage = Coverage::with_store(self.coverage.store(), self.coverage.mode());
         next.committed_review = self.committed_review.clone();
         next.analyzers.carry_runs_from(&mut self.analyzers);
         *self = next;

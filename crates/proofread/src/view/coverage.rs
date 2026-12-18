@@ -35,6 +35,16 @@ impl Proofread {
         cx.notify();
     }
 
+    pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
+        let mode = self
+            .preferences
+            .read(cx)
+            .get(&proofread_preferences::COVERAGE);
+        if self.review.coverage.set_mode(mode) {
+            self.sync_coverage(cx);
+        }
+    }
+
     pub(super) fn mark_left_file(
         &mut self,
         review: &proofread_review::ReviewKey,

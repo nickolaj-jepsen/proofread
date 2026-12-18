@@ -6593,7 +6593,6 @@ dependencies = [
  "git2",
  "gpui-kit",
  "gpui_http_client",
- "proofread-atomic-file",
  "proofread-clock",
  "proofread-comparison",
  "proofread-coverage",
@@ -6601,6 +6600,7 @@ dependencies = [
  "proofread-git",
  "proofread-github-standin",
  "proofread-keys",
+ "proofread-preferences",
  "proofread-remote",
  "proofread-remote-client",
  "proofread-repository-session",
@@ -6619,7 +6619,6 @@ dependencies = [
  "proofread-ui-repositories",
  "proofread-ui-text",
  "proofread-workspace-store",
- "serde",
  "serde_json",
  "tempfile",
 ]

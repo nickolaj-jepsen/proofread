@@ -32,6 +32,29 @@ pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Enti
     settle_opening(cx, opening)
 }
 
+/// Writes the preferences of a window whose state is in `<root>/state`.
+pub fn prefer(root: &std::path::Path, mode: &str) {
+    declare(root, "preferences.json", mode);
+}
+
+pub fn declare(root: &std::path::Path, document: &str, mode: &str) {
+    let directory = root.join("state/config");
+    std::fs::create_dir_all(&directory).expect("the config directory");
+    std::fs::write(
+        directory.join(document),
+        format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
+    )
+    .expect("write the document");
+}
+
+/// The reviewer goes to another program and comes back.
+pub fn refocus(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+}
+
 pub fn settle_opening(
     cx: &mut TestAppContext,
     opening: proofread::Opening,

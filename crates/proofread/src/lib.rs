@@ -11,6 +11,7 @@ mod groups;
 mod host;
 pub mod identity;
 mod local_git;
+mod preferences;
 mod publications;
 mod replies;
 mod review_files;
@@ -30,7 +31,9 @@ mod view;
 mod words;
 
 pub use host::RepositoryLocation;
+pub use preferences::AppPreferences;
 pub use proofread_extensions::ExtensionSources;
+use proofread_extensions::{DirectoryKind, current_app_directory};
 pub use proofread_remote_client::{Connector, RemoteLocation};
 use proofread_ui_discussion::{BackToReply, PostReply};
 use proofread_ui_findings::EditFinding;
@@ -425,11 +428,17 @@ pub fn launch(repository: Option<RepositoryLocation>, cx: &mut App) {
     })
     .detach();
 
-    let sources = ExtensionSources::from_environment();
-    let opening = match StateStore::from_environment() {
-        Some(store) => open_window(sources, Some(store), false, repository, ssh_connector(), cx),
-        None => open_window(sources, None, true, repository, ssh_connector(), cx),
-    };
+    let state = StateStore::from_environment();
+    let state_unavailable = state.is_none();
+    let opening = open_window_with_preferences(
+        current_app_directory(DirectoryKind::Config),
+        ExtensionSources::from_environment(),
+        state,
+        state_unavailable,
+        repository,
+        ssh_connector(),
+        cx,
+    );
     cx.spawn(async move |_| {
         opening.await.expect("failed to open the Proofread window");
     })
@@ -444,6 +453,8 @@ pub(crate) fn ssh_connector() -> Arc<dyn Connector> {
     Arc::new(SshConnector::from_environment())
 }
 
+/// Only [`launch`] uses the reviewer's own preferences; every other window's
+/// are kept with its state, or nowhere.
 fn open_window(
     sources: ExtensionSources,
     state: Option<StateStore>,
@@ -452,6 +463,30 @@ fn open_window(
     connector: Arc<dyn Connector>,
     cx: &mut App,
 ) -> Opening {
+    let preferences = state
+        .as_ref()
+        .and_then(|state| Some(state.path().parent()?.join("config")));
+    open_window_with_preferences(
+        preferences,
+        sources,
+        state,
+        state_unavailable,
+        repository,
+        connector,
+        cx,
+    )
+}
+
+fn open_window_with_preferences(
+    preferences: Option<PathBuf>,
+    sources: ExtensionSources,
+    state: Option<StateStore>,
+    state_unavailable: bool,
+    repository: Option<RepositoryLocation>,
+    connector: Arc<dyn Connector>,
+    cx: &mut App,
+) -> Opening {
+    let preferences = AppPreferences::shared(preferences, cx);
     let options = window_options(cx);
     let remote_hosts = Arc::new(RemoteHosts::new(connector));
     gpui_kit::open_window(options, cx, move |window, cx| {
@@ -460,6 +495,7 @@ fn open_window(
             let mut view = Proofread::with_sources_and_state(
                 sources,
                 state,
+                preferences,
                 repository,
                 remote_hosts,
                 window,

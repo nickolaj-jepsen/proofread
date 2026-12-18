@@ -25,20 +25,19 @@ Inside `nix develop`, `just dev [repository]` launches the checkout the same way
 
 ## Where your files are kept
 
-| Platform | State directory | Data directory |
-| --- | --- | --- |
-| Linux and other Unix | `$XDG_STATE_HOME/proofread`, else `~/.local/state/proofread` | `$XDG_DATA_HOME/proofread`, else `~/.local/share/proofread` |
-| macOS | `~/Library/Application Support/proofread/state` | `~/Library/Application Support/proofread/data` |
-| Windows | `%LOCALAPPDATA%\proofread\state` (else `%APPDATA%`, else `%USERPROFILE%\AppData\Local`) | `...\proofread\data` |
+| Platform | State directory | Data directory | Config directory |
+| --- | --- | --- | --- |
+| Linux and other Unix | `$XDG_STATE_HOME/proofread`, else `~/.local/state/proofread` | `$XDG_DATA_HOME/proofread`, else `~/.local/share/proofread` | `$XDG_CONFIG_HOME/proofread`, else `~/.config/proofread` |
+| macOS | `~/Library/Application Support/proofread/state` | `~/Library/Application Support/proofread/data` | `~/Library/Application Support/proofread/config` |
+| Windows | `%LOCALAPPDATA%\proofread\state` (else `%APPDATA%`, else `%USERPROFILE%\AppData\Local`) | `...\proofread\data` | `...\proofread\config` |
 
-An absolute `XDG_STATE_HOME` or `XDG_DATA_HOME` is honoured on every platform; a relative or empty one is ignored. If no directory can be determined, nothing is written and connecting an account is refused. The macOS and Windows rules are tested but have never been run on those systems.
+An absolute `XDG_STATE_HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is honoured on every platform; a relative or empty one is ignored. If no directory can be determined, nothing is written and connecting an account is refused. The macOS and Windows rules are tested but have never been run on those systems.
 
 In the state directory:
 
 | File | Holds |
 | --- | --- |
 | `workspace.json` | Recent repositories, layout and zoom, the open review and your place in it |
-| `preferences.json` | The coverage mode. You write it by hand; Proofread never does |
 | `drafts/<digest>.json` | A review's findings and its plugin runs (the newest 50) |
 | `drafts/<digest>.choices.json` | What you left out of each destination, the verdict and summary, unfinished text, what was handed off |
 | `drafts/<digest>.replies.json` | Unsent replies, and a reply that was sent with no answer |
@@ -52,6 +51,13 @@ In the data directory:
 | --- | --- |
 | `accounts/<provider id>.token` | Two lines: the origin the account was connected for, then the token. Mode `0600` in a `0700` directory |
 | `plugins/<name>/` | Plugins you installed. Each needs approval in **Plugins…** before any of it runs |
+
+In the config directory:
+
+| File | Holds |
+| --- | --- |
+| `preferences.json` | Your [preferences](#preferences) |
+| `managed.json` | Preferences declared by another tool. Proofread never writes it |
 
 In each repository's Git directory, `proofread/snapshots` holds the copies that reviews of uncommitted changes are read from.
 
@@ -69,9 +75,13 @@ Things to know:
 { "version": 1, "coverage": "manual" }
 ```
 
-`coverage` is read when a window opens:
+Both files are read when Proofread starts and again when its window gets the focus. A key that is missing or has an unknown value uses its default. A file that cannot be read is never overwritten, and its last good values stay in use.
 
-- `"manual"` (the default, and the fallback for a missing or unreadable file): a file is marked Reviewed only by `r` or its checkbox.
+`managed.json` takes the same keys, and `"managed_by"` may name the tool that writes it. Its values win over `preferences.json`. A value changed in Proofread over a managed one, or while `preferences.json` is read-only, lasts until restart, or until the file says something else.
+
+`coverage`:
+
+- `"manual"` (the default): a file is marked Reviewed only by `r` or its checkbox.
 - `"automatic"`: a file is also marked once its end has been on screen and it has scrolled out of the top.
 - `"off"`: no marks, totals or collapsing. Nothing is collected and nothing is erased.
 
@@ -170,7 +180,7 @@ A plugin is trusted with the review data it is given: the contracts are not a sa
 data="$(mktemp -d)"
 mkdir -p "$data/proofread/plugins"
 cp -r fixtures/text-viewer-plugin "$data/proofread/plugins/"
-XDG_DATA_HOME="$data" PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
+XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$data/config" PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
 ```
 
 Then open **Plugins…** from the palette and choose **Approve and load**.

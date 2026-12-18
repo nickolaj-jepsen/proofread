@@ -1,6 +1,3 @@
-use std::path::PathBuf;
-
-use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_bounded};
 use proofread_coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
     ReviewCoverage, Reviewed,
@@ -8,27 +5,20 @@ use proofread_coverage::{
 use proofread_review::{ComparisonId, FileId, ReviewKey};
 use proofread_review_store::CoverageStore as MarkStore;
 use proofread_ui_reader::coverage::{CoverageNotice, CoverageView, FileMark, Progress};
-use serde::Deserialize;
 
 use crate::review_files;
 use crate::scope::ReviewScope;
 use crate::state::StateStore;
 
-const PREFERENCES_VERSION: u32 = 1;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CoverageStore {
     marks: MarkStore,
-    preferences: PathBuf,
 }
 
 impl CoverageStore {
     pub(crate) fn beside(state: &StateStore) -> Self {
-        let parent = state.path().parent();
-        let sibling = |name: &str| parent.map_or_else(|| PathBuf::from(name), |p| p.join(name));
         Self {
             marks: MarkStore::new(review_files::beside(state, MarkStore::DIRECTORY)),
-            preferences: sibling("preferences.json"),
         }
     }
 
@@ -39,22 +29,6 @@ impl CoverageStore {
     pub(crate) fn save(&self, record: &ReviewCoverage) -> std::io::Result<()> {
         self.marks.save(record)
     }
-
-    pub(crate) fn load_mode(&self) -> CoverageMode {
-        read_bounded(&self.preferences, DOCUMENT_MAX_BYTES)
-            .and_then(|text| serde_json::from_str::<Preferences>(&text).ok())
-            .filter(|saved| saved.version == PREFERENCES_VERSION)
-            .and_then(|saved| CoverageMode::from_token(&saved.coverage))
-            .unwrap_or_default()
-    }
-}
-
-/// The reviewer's preferences document, written by hand: unknown keys are
-/// ignored so a later build's keys do not blank this one's.
-#[derive(Debug, Deserialize)]
-struct Preferences {
-    version: u32,
-    coverage: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,7 +56,7 @@ pub(crate) struct Coverage {
 
 impl Default for Coverage {
     fn default() -> Self {
-        Self::with_store(None)
+        Self::with_store(None, CoverageMode::default())
     }
 }
 
@@ -91,11 +65,7 @@ impl Coverage {
         self.store.clone()
     }
 
-    pub(crate) fn with_store(store: Option<CoverageStore>) -> Self {
-        let mode = store
-            .as_ref()
-            .map(CoverageStore::load_mode)
-            .unwrap_or_default();
+    pub(crate) fn with_store(store: Option<CoverageStore>, mode: CoverageMode) -> Self {
         Self {
             store,
             mode,
@@ -109,6 +79,11 @@ impl Coverage {
 
     pub(crate) fn mode(&self) -> CoverageMode {
         self.mode
+    }
+
+    /// Returns whether the mode is another one now.
+    pub(crate) fn set_mode(&mut self, mode: CoverageMode) -> bool {
+        std::mem::replace(&mut self.mode, mode) != mode
     }
 
     pub(crate) fn say_about(&mut self, file: FileId, notice: impl Into<String>) {
@@ -533,20 +508,5 @@ mod tests {
                     .join("coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
             ]
         );
-    }
-
-    #[test]
-    fn the_mode_is_manual_until_chosen_and_then_what_was_chosen() {
-        let dir = TempDir::new().unwrap();
-        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
-        let write = |text: &str| std::fs::write(dir.path().join("preferences.json"), text).unwrap();
-        write(r#"{"version": 1, "coverage": "off"}"#);
-        assert_eq!(store(&dir).load_mode(), CoverageMode::Off);
-        write(r#"{"version": 1, "coverage": "automatic", "later": true}"#);
-        assert_eq!(store(&dir).load_mode(), CoverageMode::Automatic);
-        write(r#"{"version": 1, "coverage": "sometimes"}"#);
-        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
-        std::fs::write(dir.path().join("preferences.json"), "{ garbage").unwrap();
-        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
     }
 }

@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    Action as _, AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window,
+    Action as _, AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext,
+    VisualTestContext, Window,
 };
-use proofread::{ExtensionSources, StateStore};
+use proofread::{ExtensionSources, Proofread, StateStore};
+use proofread_coverage::CoverageMode;
+use proofread_preferences::COVERAGE;
 use tempfile::TempDir;
 
 macro_rules! in_both_scrolls {
@@ -168,29 +171,35 @@ impl Data {
     }
 
     fn prefer(&self, mode: &str) {
-        let directory = self.dir.path().join("state");
-        std::fs::create_dir_all(&directory).expect("the state directory");
-        std::fs::write(
-            directory.join("preferences.json"),
-            format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
-        )
-        .expect("write the preferences document");
+        support::prefer(self.dir.path(), mode);
     }
 
     fn open(&self, cx: &mut TestAppContext) -> AnyWindowHandle {
-        let root = self.dir.path();
-        self.open_with(
-            ExtensionSources::at(root.join("plugins"), root.join("data")),
-            cx,
-        )
+        self.open_with(self.sources(), cx)
     }
 
     fn open_with(&self, sources: ExtensionSources, cx: &mut TestAppContext) -> AnyWindowHandle {
+        self.open_view(sources, cx).0
+    }
+
+    fn open_view(
+        &self,
+        sources: ExtensionSources,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Proofread>) {
         cx.update(proofread::init);
         let root = self.dir.path();
         let store = StateStore::at(root.join("state").join("workspace.json"));
-        let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
-        handle
+        support::open_app(cx, support::Entry::State(sources, Some(store)))
+    }
+
+    fn sources(&self) -> ExtensionSources {
+        let root = self.dir.path();
+        ExtensionSources::at(root.join("plugins"), root.join("data"))
+    }
+
+    fn saved_preferences(&self) -> PathBuf {
+        self.dir.path().join("state/config/preferences.json")
     }
 
     fn coverage_files(&self) -> Vec<PathBuf> {
@@ -3540,4 +3549,188 @@ fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_fil
         before,
         "the file and the change the reviewer was at are where they were"
     );
+}
+
+fn choose(cx: &mut TestAppContext, view: &Entity<Proofread>, mode: CoverageMode) {
+    cx.update(|cx| {
+        let preferences = view.read(cx).preferences().clone();
+        preferences.update(cx, |preferences, cx| preferences.set(&COVERAGE, &mode, cx));
+    });
+}
+
+fn running(cx: &mut TestAppContext, view: &Entity<Proofread>) -> CoverageMode {
+    cx.update(|cx| view.read(cx).preferences().read(cx).get(&COVERAGE))
+}
+
+#[gpui_kit::test]
+fn an_edit_made_outside_applies_to_the_open_review_when_the_window_has_the_focus_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    mark_row(cx, handle, LIB);
+    let marks = coverage_text(&data);
+
+    data.prefer("off");
+    support::refocus(cx, handle);
+    settle_until(cx, handle, |window, _| {
+        total(window).is_none() && is_open(window, "src/lib.rs")
+    });
+
+    std::fs::write(data.saved_preferences(), "{ half an ed").expect("a file being edited");
+    support::refocus(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(total(window).is_none(), "the last good value stays");
+    })
+    .expect("a document that does not parse");
+
+    data.prefer("manual");
+    support::refocus(cx, handle);
+    settle_until(cx, handle, |window, _| {
+        total(window).as_deref() == Some("1 of 3 reviewed · 1 by you")
+            && is_collapsed(window, "src/lib.rs")
+    });
+    assert_eq!(coverage_text(&data), marks, "no mark was touched");
+}
+
+#[gpui_kit::test]
+fn a_managed_mode_wins_and_a_change_over_it_stands_until_the_declaration_changes(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::preferring("automatic");
+    support::declare(data.dir.path(), "managed.json", "off");
+    let saved = std::fs::read_to_string(data.saved_preferences()).expect("the document");
+    let (handle, view) = data.open_view(data.sources(), cx);
+    review_topic(cx, handle, &fixture);
+    let counts = |window: &Window| sees_part(window, "Not reviewed");
+    cx.update_window(handle, |_, window, _| assert!(!counts(window)))
+        .expect("the managed mode");
+
+    choose(cx, &view, CoverageMode::Manual);
+    settle_until(cx, handle, |window, _| counts(window));
+    support::refocus(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(counts(window), "the declaration is the same");
+    })
+    .expect("the focus is back");
+    compare(cx, handle, "main", "extra");
+    settle_until(cx, handle, |window, _| counts(window));
+
+    support::declare(data.dir.path(), "managed.json", "automatic");
+    support::refocus(cx, handle);
+    assert_eq!(running(cx, &view), CoverageMode::Automatic);
+    assert_eq!(
+        std::fs::read_to_string(data.saved_preferences()).expect("the document"),
+        saved,
+        "nothing managed is saved"
+    );
+}
+
+#[gpui_kit::test]
+fn a_close_waits_for_a_changed_preference_to_be_saved(cx: &mut TestAppContext) {
+    let data = Data::new();
+    let (handle, view) = data.open_view(data.sources(), cx);
+    cx.run_until_parked();
+    choose(cx, &view, CoverageMode::Off);
+    drop(view);
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    assert!(!visual.simulate_close(), "the save is on its way to disk");
+    assert!(!data.saved_preferences().exists());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !visual.windows().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the window did not close"
+        );
+        visual.run_until_parked();
+    }
+    let mut restarted = cx.new_app();
+    let (_, view) = data.open_view(data.sources(), &mut restarted);
+    assert_eq!(running(&mut restarted, &view), CoverageMode::Off);
+}
+
+#[gpui_kit::test]
+fn a_preferences_document_beside_the_state_file_is_not_read(cx: &mut TestAppContext) {
+    let data = Data::new();
+    std::fs::create_dir_all(data.dir.path().join("state")).expect("the state directory");
+    std::fs::write(
+        data.dir.path().join("state/preferences.json"),
+        "{\"version\": 1, \"coverage\": \"off\"}",
+    )
+    .expect("the document of an earlier build");
+    let (_, view) = data.open_view(data.sources(), cx);
+    assert_eq!(running(cx, &view), CoverageMode::Manual);
+}
+
+const OWN_CONFIG: &str = "PROOFREAD_TEST_OWN_CONFIG";
+
+/// The test runs itself again in an environment whose config directory must
+/// stay as it is, since a test cannot change its own environment.
+#[gpui_kit::test]
+fn no_window_but_the_launched_one_touches_the_reviewers_own_preferences(cx: &mut TestAppContext) {
+    if std::env::var_os(OWN_CONFIG).is_some() {
+        every_entry_point_changes_the_mode(cx);
+        return;
+    }
+    let home = TempDir::new().expect("a home");
+    let own = home.path().join(".config/proofread");
+    std::fs::create_dir_all(&own).expect("the config directory");
+    let text = "{\"version\": 1, \"coverage\": \"off\"}";
+    std::fs::write(own.join("preferences.json"), text).expect("the reviewer's preferences");
+    let name = std::thread::current().name().expect("a name").to_owned();
+    let output = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", &name])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env(OWN_CONFIG, "1")
+        .output()
+        .expect("run this test again");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let held: Vec<_> = std::fs::read_dir(&own)
+        .expect("the config directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(held, ["preferences.json"]);
+    assert_eq!(
+        std::fs::read_to_string(own.join("preferences.json")).expect("the document"),
+        text
+    );
+}
+
+fn every_entry_point_changes_the_mode(cx: &mut TestAppContext) {
+    use support::Entry;
+    let data = Data::new();
+    let fixture = fixture();
+    let store = || Some(StateStore::at(data.dir.path().join("state/workspace.json")));
+    for (entry, saves) in [
+        (Entry::Default, false),
+        (Entry::Sources(data.sources()), false),
+        (Entry::NoStateDirectory(data.sources()), false),
+        (Entry::State(data.sources(), None), false),
+        (Entry::State(data.sources(), store()), true),
+        (
+            Entry::Repository(data.sources(), store(), fixture.path().to_path_buf()),
+            true,
+        ),
+    ] {
+        let _ = std::fs::remove_file(data.saved_preferences());
+        let mut app = cx.new_app();
+        app.update(proofread::init);
+        let (_, view) = support::open_app(&mut app, entry);
+        assert_eq!(running(&mut app, &view), CoverageMode::Manual);
+        choose(&mut app, &view, CoverageMode::Automatic);
+        app.run_until_parked();
+        assert_eq!(running(&mut app, &view), CoverageMode::Automatic);
+        assert_eq!(data.saved_preferences().exists(), saves);
+    }
 }

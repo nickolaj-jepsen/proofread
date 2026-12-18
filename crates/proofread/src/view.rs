@@ -50,6 +50,7 @@ use crate::host::RepositoryLocation;
 use crate::identity;
 use crate::local_git::uncommitted::HistoryRow;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
+use crate::preferences::AppPreferences;
 use crate::review_source::{self, ActiveSource};
 use crate::state::StateStore;
 use crate::tools;
@@ -426,6 +427,8 @@ pub struct Proofread {
     revision_ticks: u32,
     _revision_clock: Task<()>,
     _activation: Subscription,
+    preferences: Entity<AppPreferences>,
+    _preferences_observer: Subscription,
 }
 
 impl Proofread {
@@ -441,12 +444,14 @@ impl Proofread {
         let remote_hosts = std::sync::Arc::new(proofread_remote_client::RemoteHosts::new(
             crate::ssh_connector(),
         ));
-        Self::with_sources_and_state(sources, None, None, remote_hosts, window, cx)
+        let preferences = AppPreferences::shared(None, cx);
+        Self::with_sources_and_state(sources, None, preferences, None, remote_hosts, window, cx)
     }
 
     pub(crate) fn with_sources_and_state(
         sources: ExtensionSources,
         state: Option<StateStore>,
+        preferences: Entity<AppPreferences>,
         start: Option<crate::host::RepositoryLocation>,
         remote_hosts: std::sync::Arc<proofread_remote_client::RemoteHosts>,
         window: &mut Window,
@@ -484,6 +489,7 @@ impl Proofread {
         let local = cx.new(|cx| LocalGit::with_remote_hosts(tools, remote_hosts, cx));
         let closing_local = local.downgrade();
         let state_owner = cx.entity().downgrade();
+        let saved_preferences = preferences.downgrade();
         let editor_owner = cx.entity().downgrade();
         let close_guard = crate::close_guard::install(
             window,
@@ -497,6 +503,11 @@ impl Proofread {
                     !state_owner
                         .update(cx, |view, cx| view.state_flushed(cx))
                         .unwrap_or(true)
+                }),
+                Box::new(move |cx: &mut App| {
+                    saved_preferences
+                        .upgrade()
+                        .is_some_and(|preferences| preferences.read(cx).layers().is_saving())
                 }),
                 // Words still being typed in the composer are written down with
                 // the draft, so a close has nothing to wait for and nothing to
@@ -583,7 +594,12 @@ impl Proofread {
                 this.refresh_waiting(cx);
                 this.local
                     .update(cx, |local, cx| local.count_uncommitted(cx));
+                this.preferences.update(cx, AppPreferences::reload);
             }
+        });
+        let preferences_observer = cx.observe(&preferences, |this, _, cx| {
+            this.apply_preferences(cx);
+            this.complete_deferred_close(cx);
         });
         let journal = crate::publications::Journal::default();
         extensions.update(cx, |host, _| {
@@ -678,7 +694,10 @@ impl Proofread {
             revision_ticks: 0,
             _revision_clock: revision_clock,
             _activation: activation,
+            preferences,
+            _preferences_observer: preferences_observer,
         };
+        this.apply_preferences(cx);
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
         this.resume(state, start.is_none(), cx);
@@ -704,7 +723,10 @@ impl Proofread {
             Findings::with_store(Some(crate::review_files::drafts(&store)), journal);
         self.review.discussion =
             DiscussionState::with_store(Some(crate::review_files::drafts(&store)));
-        self.review.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
+        self.review.coverage = Coverage::with_store(
+            Some(CoverageStore::beside(&store)),
+            self.review.coverage.mode(),
+        );
         self.open_review_records(&store);
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
@@ -1023,6 +1045,10 @@ impl Proofread {
         // Completed after this update releases the view, so the guard can ask
         // every participant (this workspace included) in full.
         cx.defer(move |cx| guard.complete(cx));
+    }
+
+    pub fn preferences(&self) -> &Entity<AppPreferences> {
+        &self.preferences
     }
 
     pub fn extensions(&self) -> &Entity<ExtensionHost> {

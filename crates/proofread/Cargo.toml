@@ -9,13 +9,13 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
-proofread-atomic-file = { path = "../proofread-atomic-file" }
 proofread-clock = { path = "../proofread-clock" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
 proofread-extensions = { path = "../proofread-extensions" }
 proofread-git = { path = "../proofread-git" }
 proofread-keys = { path = "../proofread-keys" }
+proofread-preferences = { path = "../proofread-preferences" }
 proofread-remote-client = { path = "../proofread-remote-client" }
 proofread-repository-session = { path = "../proofread-repository-session" }
 proofread-review = { path = "../proofread-review" }
@@ -33,8 +33,6 @@ proofread-ui-reader = { path = "../proofread-ui-reader" }
 proofread-ui-repositories = { path = "../proofread-ui-repositories" }
 proofread-ui-text = { path = "../proofread-ui-text" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 [dev-dependencies]
 anyhow = "1"
@@ -45,6 +43,7 @@ git2 = { workspace = true }
 proofread-github-standin = { path = "../proofread-github-standin" }
 proofread-remote = { path = "../proofread-remote" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
+serde_json = "1"
 tempfile = "3.27"
 
 [lints]

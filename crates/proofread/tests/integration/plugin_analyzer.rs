@@ -296,13 +296,7 @@ impl World {
     }
 
     fn prefer(&self, mode: &str) {
-        let directory = self.dir.path().join("state");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join("preferences.json"),
-            format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
-        )
-        .unwrap();
+        support::prefer(self.dir.path(), mode);
     }
 
     fn restart(&self, cx: &mut TestAppContext) -> (TestAppContext, AnyWindowHandle) {
