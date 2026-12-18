@@ -5,6 +5,34 @@ use gpui_kit::{
     AnyElement, App, ElementId, ImageCacheError, ImageSource, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StyleRefinement, Styled as _, Window, div,
 };
+use proofread_markdown_edit::Part;
+
+/// A comment's words, with each change it suggests shown against `replaced`, the
+/// lines the comment is about, where those are known.
+pub fn comment_with_suggestions(
+    key: &str,
+    body: &str,
+    replaced: Option<&[String]>,
+    cx: &App,
+) -> AnyElement {
+    let parts = proofread_markdown_edit::parts(body);
+    if let [Part::Words(words)] = parts.as_slice() {
+        return comment_body(ElementId::Name(key.to_owned().into()), words);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .min_w_0()
+        .children(parts.iter().enumerate().map(|(index, part)| {
+            let key = format!("{key}/{index}");
+            match part {
+                Part::Words(words) => comment_body(ElementId::Name(key.into()), words),
+                Part::Suggestion(lines) => crate::suggestion::render(&key, replaced, lines, cx),
+            }
+        }))
+        .into_any_element()
+}
 
 /// The words are someone else's and may be anything, so drawing them reaches
 /// nowhere.
@@ -55,7 +83,7 @@ fn line_breaks_kept(body: &str) -> String {
     while let Some(line) = lines.next() {
         let text = line.strip_suffix('\r').unwrap_or(line);
         let was_fenced = fence.is_some();
-        let marker = fence_marker(text);
+        let marker = proofread_markdown_edit::fence(text);
         match (fence, marker) {
             (None, Some(opened)) => fence = Some(opened),
             (Some((mark, length)), Some((closing, run)))
@@ -81,20 +109,6 @@ fn line_breaks_kept(body: &str) -> String {
         }
     }
     kept
-}
-
-fn fence_marker(line: &str) -> Option<(char, usize)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let mark = rest
-        .chars()
-        .next()
-        .filter(|mark| matches!(mark, '`' | '~'))?;
-    let run = rest.chars().take_while(|c| *c == mark).count();
-    (run >= 3).then_some((mark, run))
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
+mod excerpt;
 mod format;
 mod nesting;
 mod spans;
 
+pub use excerpt::{Part, excerpt, fence, parts};
 pub use format::{Mark, on_paste, toggle};
 
 pub use nesting::too_costly;

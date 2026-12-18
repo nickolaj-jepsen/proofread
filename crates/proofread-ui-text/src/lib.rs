@@ -1,7 +1,10 @@
+pub mod card;
 mod markdown;
 mod styled;
+mod suggestion;
 
-pub use markdown::comment_body;
+pub use markdown::{comment_body, comment_with_suggestions};
+pub use proofread_markdown_edit::excerpt;
 
 use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Paste, Textarea, TextareaState,
