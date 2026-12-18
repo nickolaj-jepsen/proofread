@@ -4,6 +4,7 @@ use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, Wait
 use proofread_git::{RemoteAddress, web_address};
 use proofread_remote_client::Alias;
 
+use super::switcher::ReviewEntry;
 use super::*;
 
 #[derive(Default)]
@@ -298,15 +299,14 @@ impl Proofread {
         }
     }
 
-    pub(super) fn waiting_reviews(&self, cx: &App) -> Vec<WaitingReview> {
+    pub(super) fn waiting_reviews(&self, entries: &[ReviewEntry], cx: &App) -> Vec<WaitingReview> {
         let read = self.extensions.read(cx).forge_waiting();
         let Some(ForgeWaiting::Loaded(list)) = read.as_ref().map(|read| read.state()) else {
             return Vec::new();
         };
-        let started: Vec<String> = self
-            .review_entries(cx)
-            .into_iter()
-            .filter_map(|entry| entry.pull_request_address())
+        let started: Vec<String> = entries
+            .iter()
+            .filter_map(ReviewEntry::pull_request_address)
             .collect();
         list.reviews()
             .iter()
@@ -320,7 +320,7 @@ impl Proofread {
     }
 
     pub(super) fn waiting_rows(&self, cx: &App) -> Vec<PickerRow> {
-        self.waiting_reviews(cx)
+        self.waiting_reviews(&self.review_entries(cx), cx)
             .into_iter()
             .map(|review| PickerRow {
                 id: format!("proofread-waiting-choice/{}", review.number()),

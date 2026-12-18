@@ -160,14 +160,6 @@ impl Proofread {
             .collect()
     }
 
-    fn needs_you_count(&self, cx: &App) -> usize {
-        self.review_entries(cx)
-            .iter()
-            .filter(|entry| entry.state.is_some_and(ReviewState::asks_for_you))
-            .count()
-            + self.waiting_reviews(cx).len()
-    }
-
     fn moved_on(&self, known: &KnownReview, cx: &App) -> bool {
         let SavedSubject::Branch(branch) = known.review.subject() else {
             return false;
@@ -180,10 +172,7 @@ impl Proofread {
             return false;
         }
         local.catalog().is_some_and(|catalog| {
-            catalog
-                .refs()
-                .iter()
-                .find(|tip| tip.display() == branch.feature.name())
+            tip_displayed_as(catalog.refs(), branch.feature.name())
                 .is_some_and(|tip| tip.oid() != branch.feature.id())
         })
     }
@@ -479,11 +468,7 @@ impl Proofread {
         if local.summary()?.id().as_str() != saved.repository {
             return None;
         }
-        let tip = local
-            .catalog()?
-            .refs()
-            .iter()
-            .find(|tip| tip.display() == saved.feature.name())?;
+        let tip = tip_displayed_as(local.catalog()?.refs(), saved.feature.name())?;
         let since = self.since_of(tip.name(), cx)?;
         (since.head == saved.feature.id()
             && since.tip == tip.oid()
@@ -570,7 +555,7 @@ impl Proofread {
             }
         }
         needs.extend(
-            self.waiting_reviews(cx)
+            self.waiting_reviews(&entries, cx)
                 .into_iter()
                 .map(|review| PickerRow {
                     id: format!("proofread-waiting-choice/{}", review.number()),
@@ -718,12 +703,17 @@ impl Proofread {
 
     pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let named = self.named_review().map(review_index::short_name);
-        let waiting = self.needs_you_count(cx);
+        let entries = self.review_entries(cx);
+        let waiting = self.waiting_reviews(&entries, cx).len();
+        let asking = entries
+            .iter()
+            .filter(|entry| entry.state.is_some_and(ReviewState::asks_for_you))
+            .count();
         let updated = self.updated_total(cx);
-        let status = if self.waiting_reviews(cx).is_empty() && updated > 0 {
+        let status = if waiting == 0 && updated > 0 {
             Some(format!("{updated} updated"))
-        } else if waiting > 0 {
-            Some(needs_you(waiting))
+        } else if asking + waiting > 0 {
+            Some(needs_you(asking + waiting))
         } else {
             None
         };
@@ -768,6 +758,16 @@ impl Proofread {
             }));
         place_control("proofread-review-switcher", "Review", go, choose, 2., cx)
     }
+}
+
+/// The first of `refs` shown as `name`. What a ref is shown as ends its full
+/// name, so only the few that end so are put into words.
+fn tip_displayed_as<'a>(
+    refs: &'a [proofread_git::RefTip],
+    name: &str,
+) -> Option<&'a proofread_git::RefTip> {
+    refs.iter()
+        .find(|tip| tip.name().ends_with(name) && tip.display() == name)
 }
 
 /// Whether `oid` is `from` or one of its ancestors, among the commits held. A
