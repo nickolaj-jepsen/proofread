@@ -589,7 +589,8 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
         assert!(visible(window, "proofread-finish-handoff-format"));
         assert_eq!(
             window
-                .find("proofread-finish-destination/github")
+                .within("proofread-finish-destinations")
+                .find(0usize)
                 .disabled(),
             Some(true)
         );
@@ -956,7 +957,8 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
         assert!(!words.contains("GitHub"), "{words}");
         assert_eq!(
             window
-                .find("proofread-finish-destination/github")
+                .within("proofread-finish-destinations")
+                .find(0usize)
                 .label()
                 .map(|label| label.contains(RETITLED_PROVIDER)),
             Some(true),

@@ -289,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn words_read_on_a_success_or_warning_fill_and_the_fill_stands_out() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            for status in ["success", "warning"] {
+                let fill = colour(&format!("{status}.background"));
+                for (what, other) in [
+                    ("its words", colour(&format!("{status}.foreground"))),
+                    ("the surface", colour("background")),
+                ] {
+                    let ratio = contrast(fill, other);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {status} and {what} have contrast {ratio:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn graph_lane_colours_read_on_plain_and_selected_rows_and_behind_pill_text() {
         let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
         for theme in file["themes"].as_array().unwrap() {

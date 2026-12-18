@@ -235,6 +235,23 @@ pub fn no_ref_marked(window: &Window) -> bool {
             .any(|row| row.selected() == Some(true) && !in_sidebar(row, worktree))
 }
 
+/// Choose a tab of the Finish review panel: 0 is the forge's review, 1 the
+/// agent handoff.
+#[allow(dead_code)]
+pub fn choose_finish_destination(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("proofread-finish-destinations")
+            .click(index, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose a tab of the Finish review panel");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 /// Choose an entry of the Finding menu as a reviewer does: 0 writes
 /// on the selected line, 1 on the file, 2 on the whole change (which has no key).
 #[allow(dead_code)]

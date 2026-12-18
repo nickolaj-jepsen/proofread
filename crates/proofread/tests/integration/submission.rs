@@ -2185,7 +2185,8 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
         assert!(window.try_find("proofread-finish-send").is_none());
         assert_eq!(
             window
-                .find("proofread-finish-destination/github")
+                .within("proofread-finish-destinations")
+                .find(0usize)
                 .disabled(),
             Some(true)
         );
@@ -2597,6 +2598,50 @@ fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit
                 body.size.height >= window.viewport_size().height / 4.,
                 "the body keeps room to read at {width}x{height}: {body:?}"
             );
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+    }
+}
+
+#[gpui_kit::test]
+fn the_verdicts_share_the_width_until_a_narrow_panel_gives_the_longest_its_own(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        handle,
+        github: _github,
+        environment: _environment,
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    for (width, shares) in [(1260., true), (900., false)] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(675.)),
+        );
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("proofread-finish").bounds();
+            let bounds = |verdict: &str| {
+                window
+                    .find(format!("proofread-finish-verdict/{verdict}"))
+                    .bounds()
+            };
+            let (comment, changes) = (bounds("comment"), bounds("request-changes"));
+            assert!(changes.right() <= panel.right(), "{changes:?} in {panel:?}");
+            let wider = changes.size.width - comment.size.width;
+            if shares {
+                assert!(
+                    wider.abs() <= gpui_kit::px(1.),
+                    "equal at {width}: {wider:?}"
+                );
+            } else {
+                assert!(
+                    wider > gpui_kit::px(10.),
+                    "a button is never narrower than its words at {width}: \
+                     {comment:?}, {changes:?}"
+                );
+            }
         })
         .unwrap();
         close_dialog(cx, handle);

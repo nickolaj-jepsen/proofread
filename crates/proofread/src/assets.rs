@@ -9,6 +9,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/cloud.svg"),
     ),
     (
+        "icons/file-diff.svg",
+        include_bytes!("../assets/icons/file-diff.svg"),
+    ),
+    (
         "icons/git-branch.svg",
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
@@ -51,13 +55,14 @@ mod tests {
     use gpui_kit::assets::IconName;
 
     #[test]
-    fn the_icons_the_rows_draw_all_load() {
+    fn the_icons_the_app_adds_all_load() {
         for icon in [
             IconName::GitBranch,
             IconName::Tag,
             IconName::Cloud,
             IconName::MessageSquare,
             IconName::MessageCircle,
+            IconName::FileDiff,
         ] {
             let path = icon.path();
             let bytes = Assets.load(&path).ok().flatten();

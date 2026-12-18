@@ -8,13 +8,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     checkbox::Checkbox,
     input::{InputEvent, TextareaState},
     kbd::Kbd,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
+    tab::{Tab, TabBar},
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
@@ -454,25 +455,12 @@ impl FinishPanel {
         let destinations = !(destination == FinishDestination::Handoff
             && self.inputs.handoff.local
             && self.inputs.handoff.nothing_to_hand_off());
-        let choice = |id: &'static str, words: String, chosen: FinishDestination| {
-            let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
-            proofread_ui_reader::chosen::option(
-                Toggle::new(id).label(words),
-                destination == chosen,
-                &theme,
-            )
-            .disabled(unavailable)
-            .when(unavailable, |toggle| {
-                toggle.tooltip("Not available: the reason is shown below")
-            })
-        };
+        const DESTINATIONS: [FinishDestination; 2] =
+            [FinishDestination::GitHub, FinishDestination::Handoff];
         let choose_destination = {
             let intents = self.intents.clone();
-            move |checks: &Vec<bool>, window: &mut Window, cx: &mut App| {
-                let destinations = [FinishDestination::GitHub, FinishDestination::Handoff];
-                if let Some(chosen) =
-                    proofread_ui_reader::chosen::pressed(checks).and_then(|at| destinations.get(at))
-                {
+            move |index: &usize, window: &mut Window, cx: &mut App| {
+                if let Some(chosen) = DESTINATIONS.get(*index) {
                     intents(FinishEvent::Destination(*chosen), window, cx);
                 }
             }
@@ -501,8 +489,10 @@ impl FinishPanel {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .border_b_1()
-                        .border_color(theme.border)
+                        // The tab strip draws the line below itself.
+                        .when(!destinations, |header| {
+                            header.border_b_1().border_color(theme.border)
+                        })
                         .child(
                             div()
                                 .id("proofread-finish-heading")
@@ -540,24 +530,22 @@ impl FinishPanel {
                         .role(Role::Group)
                         .test_support()
                         .aria_label("Destination")
-                        .flex()
-                        .px_3()
-                        .py_2()
                         .child(
-                            ToggleGroup::new("proofread-finish-destination-switch")
-                                .single()
-                                .outline()
+                            TabBar::new("proofread-finish-destination-tabs")
                                 .small()
-                                .child(choice(
-                                    "proofread-finish-destination/github",
-                                    format!("{provider} review"),
-                                    FinishDestination::GitHub,
-                                ))
-                                .child(choice(
-                                    "proofread-finish-destination/handoff",
-                                    "Agent handoff".to_owned(),
-                                    FinishDestination::Handoff,
-                                ))
+                                .px_3()
+                                .selected_index(
+                                    DESTINATIONS
+                                        .iter()
+                                        .position(|at| *at == destination)
+                                        .unwrap_or_default(),
+                                )
+                                .child(
+                                    Tab::new()
+                                        .label(format!("{provider} review"))
+                                        .disabled(github_unavailable.is_some()),
+                                )
+                                .child(Tab::new().label("Agent handoff"))
                                 .on_click(choose_destination),
                         ),
                     )
@@ -573,7 +561,7 @@ impl FinishPanel {
                                 .test_support()
                                 .aria_label(why.clone())
                                 .px_3()
-                                .pb_2()
+                                .pt_3()
                                 .min_w_0()
                                 .whitespace_normal()
                                 .text_size(proofread_theme::SMALL)
@@ -595,8 +583,7 @@ impl FinishPanel {
                                 .flex_col()
                                 .gap_4()
                                 .min_w_0()
-                                .px_3()
-                                .pb_3()
+                                .p_3()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
                                 .children(body),
@@ -841,19 +828,37 @@ impl FinishPanel {
                         None => words.to_owned(),
                     }
                 };
-                proofread_ui_reader::chosen::option(
+                let chosen = verdict == Some(choice);
+                let option = proofread_ui_reader::chosen::option(
                     Toggle::new(ElementId::Name(
                         format!("proofread-finish-verdict/{}", choice.token()).into(),
                     ))
+                    .icon(Icon::new(verdict_icon(choice)).xsmall())
                     .label(if available {
                         choice.words().to_owned()
                     } else {
                         format!("{} (not offered)", choice.words())
                     }),
-                    verdict == Some(choice),
+                    chosen,
                     &theme,
-                )
+                );
+                // Only the chosen verdict is coloured: before a choice, colour
+                // would recommend one.
+                match choice {
+                    Verdict::Approve if chosen => option
+                        .bg(theme.success)
+                        .border_color(theme.success)
+                        .text_color(theme.success_foreground),
+                    Verdict::RequestChanges if chosen => option
+                        .bg(theme.warning)
+                        .border_color(theme.warning)
+                        .text_color(theme.warning_foreground),
+                    _ => option,
+                }
                 .flex_1()
+                // The Kit's own minimum is narrower than the words.
+                .min_w_auto()
+                .gap_1()
                 .disabled(!available || sending)
                 .tooltip(tooltip)
             });
@@ -1392,6 +1397,16 @@ impl FinishPanel {
                     })),
             )
             .into_any_element()
+    }
+}
+
+/// The circled marks are the publication history's: sent, not submitted and
+/// not confirmed.
+fn verdict_icon(verdict: Verdict) -> IconName {
+    match verdict {
+        Verdict::Comment => IconName::MessageSquare,
+        Verdict::Approve => IconName::Check,
+        Verdict::RequestChanges => IconName::FileDiff,
     }
 }
 

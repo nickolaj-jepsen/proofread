@@ -416,7 +416,7 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         window.try_find("proofread-finish").is_some()
     });
     click(cx, handle, "proofread-finish-tick/finding-2");
-    click(cx, handle, "proofread-finish-destination/handoff");
+    support::choose_finish_destination(cx, handle, 1);
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
@@ -430,7 +430,7 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     })
     .unwrap();
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
-    click(cx, handle, "proofread-finish-destination/github");
+    support::choose_finish_destination(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(github_tick(window, "finding-1"), Some(true));
         assert_eq!(
@@ -447,7 +447,7 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     .unwrap();
     type_text(cx, handle, GITHUB_SUMMARY);
 
-    click(cx, handle, "proofread-finish-destination/handoff");
+    support::choose_finish_destination(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(handoff_tick(window, "finding-1"), Some(false));
         assert_eq!(handoff_tick(window, "finding-2"), Some(true));
@@ -868,7 +868,7 @@ fn a_finding_already_sent_to_github_can_be_ticked_for_the_handoff(cx: &mut TestA
     });
     assert_eq!(reviewer.github.review_posts().len(), 1);
 
-    click(cx, handle, "proofread-finish-destination/handoff");
+    support::choose_finish_destination(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             handoff_tick(window, "finding-1"),
@@ -1619,7 +1619,7 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
         assert!(row.contains("cannot go to GitHub"), "{row}");
     })
     .unwrap();
-    click(cx, handle, "proofread-finish-destination/github");
+    support::choose_finish_destination(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("proofread-finish-tick/finding-1").is_none(),
@@ -1628,7 +1628,7 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
         assert!(window.try_find("proofread-finish-cannot").is_some());
     })
     .unwrap();
-    click(cx, handle, "proofread-finish-destination/handoff");
+    support::choose_finish_destination(cx, handle, 1);
     preview_holds(cx, handle, "was not found in the revisions");
     let text = preview(cx, handle);
     for wanted in [
@@ -1790,14 +1790,15 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
         window.try_find("proofread-finish-handoff-format").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let github = window.find("proofread-finish-destination/github");
+        let github = window.within("proofread-finish-destinations").find(0usize);
         assert_eq!(github.disabled(), Some(true), "GitHub is shown, disabled");
         let why = label_of(window, "proofread-finish-destination-reason").unwrap();
         assert!(why.contains("no pull request"), "{why}");
         assert_eq!(
             window
-                .find("proofread-finish-destination/handoff")
-                .checked(),
+                .within("proofread-finish-destinations")
+                .find(1usize)
+                .selected(),
             Some(true),
             "the handoff side is chosen"
         );
@@ -1805,7 +1806,7 @@ fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_gi
     })
     .unwrap();
     preview_holds(cx, handle, "The local finding.");
-    click(cx, handle, "proofread-finish-destination/github");
+    support::choose_finish_destination(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish-send").is_none());
         assert!(window.try_find("proofread-finish-handoff-copy").is_some());
@@ -2239,7 +2240,7 @@ fn the_outcome_continues_a_list(cx: &mut TestAppContext) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
     });
-    click(cx, handle, "proofread-finish-destination/handoff");
+    support::choose_finish_destination(cx, handle, 1);
     cx.update_window(handle, |_, window, cx| focus_outcome(window, cx))
         .unwrap();
     type_text(cx, handle, "- a");

@@ -710,7 +710,8 @@ fn a_local_branch_review_has_no_forge_to_submit_to_and_the_tab_offers_no_selecti
         assert!(window.try_find("proofread-finish").is_some());
         assert_eq!(
             window
-                .find("proofread-finish-destination/github")
+                .within("proofread-finish-destinations")
+                .find(0usize)
                 .disabled(),
             Some(true)
         );
