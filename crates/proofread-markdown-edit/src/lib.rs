@@ -1,4 +1,5 @@
 mod format;
+mod nesting;
 mod spans;
 
 pub use format::{Mark, on_paste, toggle};

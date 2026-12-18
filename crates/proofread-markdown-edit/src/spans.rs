@@ -23,8 +23,12 @@ pub struct Style {
 }
 
 /// How `text` is drawn as Markdown source: sorted runs that do not overlap,
-/// leaving out plain text.
+/// leaving out plain text. Text too costly to parse in a keystroke (nested deep, or thick with
+/// `*` and `_`) has none.
 pub fn spans(text: &str) -> Vec<Span> {
+    if crate::nesting::too_costly(text) {
+        return Vec::new();
+    }
     let Ok(tree) = markdown::to_mdast(text, &markdown::ParseOptions::gfm()) else {
         return Vec::new();
     };
@@ -441,11 +445,62 @@ mod tests {
 
     #[test]
     fn quotes_nested_deep_are_marked_once_each() {
-        let text = ">".repeat(1_500) + " x";
+        let text = ">".repeat(30) + " x";
         let spans = spans(&text);
         assert_eq!(spans.len(), 2, "{spans:?}");
-        let took = time_to_style(&text);
-        assert!(took < Duration::from_millis(100), "took {took:?}");
+    }
+
+    fn fastest(text: &str) -> Duration {
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                let _ = spans(text);
+                started.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    }
+
+    #[test]
+    fn deeply_nested_quotes_and_lists_are_left_unstyled_at_once() {
+        let quotes = ">".repeat(8_000);
+        let inline_items = "- ".repeat(4_000);
+        let indented: String = (0..89)
+            .map(|i| format!("{}- x\n", "  ".repeat(i)))
+            .collect();
+        let mixed = "> - ".repeat(2_000);
+        for text in [quotes, inline_items, indented, mixed] {
+            assert!(spans(&text).is_empty());
+            let took = fastest(&text);
+            assert!(took < Duration::from_millis(50), "took {took:?}");
+        }
+    }
+
+    #[test]
+    fn interleaved_emphasis_marks_are_left_unstyled_at_once() {
+        for text in ["*_".repeat(4_000), "*_*_*_*_*_*_*_*_\n".repeat(500)] {
+            assert!(spans(&text).is_empty());
+            let took = fastest(&text);
+            assert!(took < Duration::from_millis(50), "took {took:?}");
+        }
+        let under = "*_".repeat(1_900);
+        assert!(!spans(&under).is_empty());
+        let took = fastest(&under);
+        assert!(took < Duration::from_millis(50), "took {took:?}");
+    }
+
+    #[test]
+    fn nesting_just_under_the_bound_is_still_styled_and_cheap() {
+        let quotes = ">".repeat(32) + " x";
+        assert!(!spans(&quotes).is_empty());
+        let items: String = (0..32)
+            .map(|i| format!("{}- x\n", "  ".repeat(i)))
+            .collect();
+        assert!(!spans(&items).is_empty());
+        for text in [quotes, items] {
+            let took = fastest(&text);
+            assert!(took < Duration::from_millis(50), "took {took:?}");
+        }
     }
 
     #[test]
