@@ -3671,6 +3671,28 @@ mod panel {
     }
 
     #[gpui_kit::test]
+    fn tab_on_a_list_line_in_the_summary_indents_it_and_shift_tab_outdents_it(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let reviewer = reviewer(cx, github, None);
+        let handle = reviewer.handle();
+        begin_submission(cx, handle);
+
+        write_summary(cx, handle, "- a");
+        press(cx, handle, "tab");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "  - a");
+        })
+        .unwrap();
+        press(cx, handle, "shift-tab");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "- a");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn the_single_keys_type_in_the_summary_and_choose_a_verdict_only_while_the_panel_is_open(
         cx: &mut TestAppContext,
     ) {

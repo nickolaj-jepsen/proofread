@@ -31,22 +31,22 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<Edit> {
         return None;
     }
     let lines = Line::all(text);
-    let line = lines.iter().find(|line| line.start <= cursor && cursor <= line.end)?;
+    let line = lines
+        .iter()
+        .find(|line| line.start <= cursor && cursor <= line.end)?;
     if line.inside_fence {
         return None;
     }
     let text_of_line = &text[line.start..line.end];
     if let Some(fence) = line.opens {
-        let unclosed = lines.last().is_some_and(|last| last.fence_open_after == Some(line.start));
+        let unclosed = lines
+            .last()
+            .is_some_and(|last| last.fence_open_after == Some(line.start));
         if cursor == line.end && unclosed {
             let indent = &text_of_line[..fence.indent];
             let closing = fence.character.to_string().repeat(fence.length);
             let insert = format!("\n{indent}\n{indent}{closing}");
-            return Some(Edit::new(
-                cursor..cursor,
-                insert,
-                cursor + 1 + indent.len(),
-            ));
+            return Some(Edit::new(cursor..cursor, insert, cursor + 1 + indent.len()));
         }
         return None;
     }
@@ -114,8 +114,8 @@ pub fn on_indent(text: &str, selection: Range<usize>) -> Option<Edit> {
 }
 
 /// The edit Shift+Tab makes with `selection` in `text` when it covers list
-/// items: each is outdented one level. It changes nothing for items already at
-/// the margin. `None` when a line is not a list item.
+/// items: each is outdented one level. `None` when a line is not a list item or
+/// no item has an indent to remove.
 pub fn on_outdent(text: &str, selection: Range<usize>) -> Option<Edit> {
     reindent(text, selection, false)
 }
@@ -174,7 +174,10 @@ fn reindent(text: &str, selection: Range<usize>, deeper: bool) -> Option<Edit> {
         }
     }
     let moved = |offset: usize| -> usize {
-        let at = amounts.partition_point(|(start, _)| *start <= offset).max(1) - 1;
+        let at = amounts
+            .partition_point(|(start, _)| *start <= offset)
+            .max(1)
+            - 1;
         let before: usize = amounts[..at].iter().map(|(_, amount)| amount).sum();
         let (start, amount) = amounts[at];
         if deeper {
@@ -185,9 +188,7 @@ fn reindent(text: &str, selection: Range<usize>, deeper: bool) -> Option<Edit> {
     };
     let (anchor, cursor) = (moved(selection.start), moved(selection.end));
     if changed == text[first..last] {
-        let mut edit = Edit::new(first..first, String::new(), selection.end);
-        edit.anchor = selection.start;
-        return Some(edit);
+        return None;
     }
     let mut edit = Edit::new(first..last, changed, cursor);
     edit.anchor = anchor;
@@ -464,7 +465,9 @@ mod tests {
 
     #[test]
     fn a_thematic_break_is_not_a_list_item() {
-        for line in ["* * *|", "- - -|", "- ---|", "***|", "_ _ _|", "  - - -|", "- --|"] {
+        for line in [
+            "* * *|", "- - -|", "- ---|", "***|", "_ _ _|", "  - - -|", "- --|",
+        ] {
             assert_eq!(enter(line), None, "{line:?}");
         }
         assert_eq!(enter("- --a|").as_deref(), Some("- --a\n- |"));
@@ -483,10 +486,7 @@ mod tests {
             enter("1. a|\n   - sub\n2. b\n\n3. c\nafter\n4. d").as_deref(),
             Some("1. a\n2. |\n   - sub\n3. b\n\n4. c\nafter\n4. d")
         );
-        assert_eq!(
-            enter("9. a|\n10. b").as_deref(),
-            Some("9. a\n10. |\n11. b")
-        );
+        assert_eq!(enter("9. a|\n10. b").as_deref(), Some("9. a\n10. |\n11. b"));
         assert_eq!(enter("1. æ|\n2. ø").as_deref(), Some("1. æ\n2. |\n3. ø"));
     }
 
@@ -507,8 +507,11 @@ mod tests {
         assert_eq!(enter("```\n- x|"), None);
         assert_eq!(enter("~~~\n1. x|\n~~~"), None);
         assert_eq!(enter("```\n```|"), None);
-        assert_eq!(enter("```\n- x\n```\n- y|").as_deref(), Some("```\n- x\n```\n- y\n- |"));
-        assert_eq!(enter("```\n- x|\n````\n- y").is_none(), true);
+        assert_eq!(
+            enter("```\n- x\n```\n- y|").as_deref(),
+            Some("```\n- x\n```\n- y\n- |")
+        );
+        assert!(enter("```\n- x|\n````\n- y").is_none());
     }
 
     #[test]
@@ -556,19 +559,28 @@ mod tests {
     #[test]
     fn tab_indents_a_list_line_and_shift_tab_outdents_it() {
         assert_eq!(reindent_marked("- b|", true).as_deref(), Some("  - b|"));
-        assert_eq!(reindent_marked("a\n- |b", true).as_deref(), Some("a\n  - |b"));
+        assert_eq!(
+            reindent_marked("a\n- |b", true).as_deref(),
+            Some("a\n  - |b")
+        );
         assert_eq!(reindent_marked("  - b|", false).as_deref(), Some("- b|"));
         assert_eq!(reindent_marked("\t- b|", false).as_deref(), Some("- b|"));
-        assert_eq!(reindent_marked("    - b|", false).as_deref(), Some("  - b|"));
+        assert_eq!(
+            reindent_marked("    - b|", false).as_deref(),
+            Some("  - b|")
+        );
         assert_eq!(reindent_marked(" - b|", false).as_deref(), Some("- b|"));
         assert_eq!(reindent_marked(" |- b", false).as_deref(), Some("|- b"));
-        assert_eq!(reindent_marked("1. æ🙂|", true).as_deref(), Some("  1. æ🙂|"));
+        assert_eq!(
+            reindent_marked("1. æ🙂|", true).as_deref(),
+            Some("  1. æ🙂|")
+        );
     }
 
     #[test]
-    fn shift_tab_on_an_item_at_the_margin_is_handled_and_changes_nothing() {
-        let edit = on_outdent("- b", 3..3).unwrap();
-        assert_eq!((edit.range, edit.insert.as_str(), edit.cursor), (0..0, "", 3));
+    fn shift_tab_on_an_item_at_the_margin_is_left_to_the_field() {
+        assert_eq!(on_outdent("- b", 3..3), None);
+        assert!(on_outdent("- a\n  - b", 0..9).is_some());
     }
 
     #[test]

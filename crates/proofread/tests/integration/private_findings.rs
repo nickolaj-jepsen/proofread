@@ -2522,7 +2522,6 @@ mod composer {
         press(cx, handle, "c");
         write(cx, handle, "- one");
         press(cx, handle, "enter");
-        write(cx, handle, "two");
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-composer").is_none(), "closed");
@@ -2530,9 +2529,72 @@ mod composer {
         .expect("closed");
         press(cx, handle, "c");
         cx.update_window(handle, |_, window, _| {
-            assert_eq!(input_of(window).as_deref(), Some("- one\n- two"));
+            assert_eq!(input_of(window).as_deref(), Some("- one\n- "));
         })
         .expect("offered again");
+    }
+
+    /// The composer's text after typing `typed`, pressing each key of `keys`
+    /// in turn, and typing `after`.
+    fn text_after(typed: &str, keys: &[&str], after: &str, cx: &mut TestAppContext) -> String {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, typed);
+        for key in keys {
+            press(cx, handle, key);
+        }
+        write(cx, handle, after);
+        cx.update_window(handle, |_, window, _| input_of(window))
+            .expect("the composer")
+            .expect("its text")
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_an_empty_item_ends_the_list(cx: &mut TestAppContext) {
+        assert_eq!(text_after("- one", &["enter", "enter"], "", cx), "- one\n");
+    }
+
+    #[gpui_kit::test]
+    fn shift_enter_on_a_list_line_adds_no_marker(cx: &mut TestAppContext) {
+        assert_eq!(
+            text_after("- one", &["shift-enter"], "two", cx),
+            "- one\ntwo"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn tab_on_a_list_line_indents_it_and_shift_tab_outdents_it(cx: &mut TestAppContext) {
+        assert_eq!(text_after("- b", &["tab"], "", cx), "  - b");
+        assert_eq!(text_after("- b", &["tab", "shift-tab"], "", cx), "- b");
+    }
+
+    #[gpui_kit::test]
+    fn tab_off_a_list_line_still_leaves_the_field(cx: &mut TestAppContext) {
+        assert_eq!(text_after("b", &["tab"], "", cx), "b");
+    }
+
+    #[gpui_kit::test]
+    fn undo_after_a_continuation_restores_the_text_before_enter(cx: &mut TestAppContext) {
+        assert_eq!(text_after("- one", &["enter", "ctrl-z"], "", cx), "- one");
+    }
+
+    #[gpui_kit::test]
+    fn a_numbered_list_is_renumbered_after_an_inserted_item(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "1. a\n2. b\n3. c");
+        for _ in 0..2 {
+            press(cx, handle, "up");
+        }
+        press(cx, handle, "end");
+        press(cx, handle, "enter");
+        write(cx, handle, "x");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some("1. a\n2. x\n3. b\n4. c"));
+        })
+        .expect("the composer");
     }
 
     #[gpui_kit::test]

@@ -191,8 +191,8 @@ pub fn render(
                 .truncate()
                 .child(quoted)
         }))
-        // A finding has no use for a tab character, so Tab and Shift+Tab leave
-        // the field for the next and the previous control.
+        // A finding has no use for a tab character, so off a list line Tab and
+        // Shift+Tab leave the field for the next and the previous control.
         .child(
             MarkdownField::new(&view.input)
                 .accessibility_id("proofread-composer-text")
