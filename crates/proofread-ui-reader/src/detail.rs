@@ -25,6 +25,7 @@ use proofread_review_discussion::{Placement, ThreadId};
 
 mod bar;
 mod cards;
+mod drawn;
 mod moved;
 mod narrow;
 mod selection;
@@ -39,7 +40,7 @@ pub use tool_controls::{FollowControl, ToolChoice};
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
-use crate::lines::{Folding, Spot};
+use crate::lines::Folding;
 use crate::pick::LinePick;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
@@ -335,6 +336,7 @@ pub struct ReviewDetail {
     comparison: Option<Comparison>,
     observed_file: Option<FileId>,
     shown: Option<ShownComparison>,
+    drawn: drawn::DrawnFiles,
     positions: PositionMemory,
     landing: Option<Landing>,
     pending: Option<ComparisonId>,
@@ -473,6 +475,7 @@ impl ReviewDetail {
             comparison: None,
             observed_file: None,
             shown: None,
+            drawn: Default::default(),
             positions: PositionMemory::default(),
             landing: None,
             pending: None,
@@ -1248,6 +1251,7 @@ impl ReviewDetail {
         self.clear_line_selection(cx);
         self.crossed = None;
         self.shown = None;
+        self.drawn.clear();
         self.comparison = None;
         self.end_words = None;
         self.observed_file = None;
@@ -1318,6 +1322,7 @@ impl ReviewDetail {
                 self.ends_seen.insert(file, change);
             }
         }
+        self.drawn.clear();
         self.shown = Some(ShownComparison {
             files: shown,
             entries,
@@ -1684,7 +1689,7 @@ impl ReviewDetail {
         };
         let folding = Folding::of(self.diff.read(cx));
         let mut folded = Vec::new();
-        for file in &shown.files {
+        for (index, file) in shown.files.iter().enumerate() {
             let here: Vec<_> = on_lines
                 .iter()
                 .filter(|(path, ..)| *path == file.path)
@@ -1692,13 +1697,13 @@ impl ReviewDetail {
             if here.is_empty() {
                 continue;
             }
-            let on_show = crate::lines::shown(&file.lines, folding);
+            let drawn = self.drawn.file(index, file, folding);
             for (path, side, line) in here {
                 let at = file
                     .lines
                     .iter()
                     .position(|patch_line| patch_line.on(*side) == Some(*line));
-                if at.is_some_and(|at| !on_show[at]) {
+                if at.is_some_and(|at| !drawn.shown[at]) {
                     folded.push(DiffLinePosition::new(path.clone(), diff_side(*side), *line));
                 }
             }
@@ -2624,7 +2629,6 @@ fn change_controls(
 
 impl ReviewDetail {
     fn render_diff(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let headers = std::rc::Rc::new(self.header_infos(cx));
         let sentinels = self.scroll.sentinels();
         let anchors = sentinels.clone();
         // The diff keeps one marker for a line, the first it is given: what the
@@ -2632,12 +2636,18 @@ impl ReviewDetail {
         let mut markers: Vec<DiffGutterMarker> = self.cursor_marker(cx).into_iter().collect();
         markers.extend(self.waiting_markers());
         markers.extend(self.moved_markers());
-        markers.extend(self.current_change_markers());
+        if let Some(file) = self.selected() {
+            let change = self.drawn.current_change(file, self.scroll.change());
+            markers.extend_from_slice(&change);
+        }
         markers.extend(self.moved_bars());
         markers.extend(self.anchor_markers(cx));
         let cursor_sentinels = sentinels.clone();
         let anchoring = self.anchors_lines();
         let header_detail = cx.entity();
+        let selection = (self.findings.is_some() && self.composer.is_none())
+            .then(|| self.diff.read(cx).selected_lines())
+            .flatten();
         let owner = self.owner.clone();
         let header_owner = owner.clone();
         let diff = Diff::new(&self.diff)
@@ -2645,9 +2655,12 @@ impl ReviewDetail {
             .hunk_separator(DiffHunkSeparator::Simple)
             .sticky_header(true)
             .render_header(move |file, _, cx| {
+                let info = header_detail
+                    .read(cx)
+                    .header_info(file.path().as_ref(), selection.as_ref());
                 file_header(
                     file,
-                    headers.get(file.path().as_ref()),
+                    info.as_ref(),
                     &sentinels,
                     &header_detail,
                     header_owner.clone(),
@@ -2715,7 +2728,7 @@ impl ReviewDetail {
         annotations.extend(self.thread_annotations(&shown_threads));
         // A collapsed file has no last line on show: its end is not drawn, and
         // the room under the last file hangs on that file's header instead.
-        let mut ends = self.ends_of_diff(Some(Folding::of(self.diff.read(cx))));
+        let mut ends = self.ends_of_diff(cx);
         ends.retain(|(path, _)| !self.scroll.is_collapsed(path));
         let last_file = self.scroll.files().last().map(|file| file.path.clone());
         let space = (self.layout() == Layout::Continuous && self.follows_scroll())
@@ -2851,47 +2864,45 @@ impl ReviewDetail {
     }
 
     /// Where each held file's diff ends: its last line the diff shows unless
-    /// it is expanded. With no `folding`, every line counts as shown.
-    fn ends_of_diff(&self, folding: Option<Folding>) -> Vec<(String, DiffLinePosition)> {
+    /// it is expanded.
+    fn ends_of_diff(&self, cx: &App) -> Vec<(String, DiffLinePosition)> {
         if !self.follows_scroll() {
             return Vec::new();
         }
         let Some(shown) = self.shown.as_ref() else {
             return Vec::new();
         };
-        let held: Vec<&ShownFile> = match self.layout() {
-            Layout::Continuous => shown.files.iter().collect(),
-            Layout::Single => self.selected().into_iter().collect(),
+        let held = match self.layout() {
+            Layout::Continuous => 0..shown.files.len(),
+            Layout::Single => {
+                let at = self.scroll.file().min(shown.files.len());
+                at..(at + 1).min(shown.files.len())
+            }
         };
-        held.into_iter()
-            .filter(|file| file.unsupported.is_none())
-            // With no change left the whole file is one fold, which has no line
-            // to mark the end under.
-            .filter(|file| file.lines.iter().any(|line| line.is_changed()))
-            .filter_map(|file| {
-                let shown = folding.map_or_else(Vec::new, |folding| {
-                    crate::lines::shown(&file.lines, folding)
-                });
-                let end = crate::lines::last(&file.lines, &shown)?;
-                Some((
-                    file.path.clone(),
-                    DiffLinePosition::new(file.path.clone(), diff_side(end.side), end.line),
-                ))
+        let folding = Folding::of(self.diff.read(cx));
+        held.map(|index| (index, &shown.files[index]))
+            .filter(|(_, file)| file.unsupported.is_none())
+            .filter_map(|(index, file)| {
+                let end = self.drawn.file(index, file, folding).end.clone()?;
+                Some((file.path.clone(), end))
             })
             .collect()
     }
 
     fn has_end_of_diff(&self) -> bool {
-        let Some(path) = self.selected_file_path() else {
-            return false;
-        };
-        self.ends_of_diff(None).iter().any(|(end, _)| *end == path)
+        self.follows_scroll()
+            && self.selected().is_some_and(|file| {
+                file.unsupported.is_none() && file.lines.iter().any(|line| line.is_changed())
+            })
     }
 
-    fn header_infos(&self, cx: &App) -> std::collections::HashMap<String, HeaderInfo> {
-        let Some(shown) = self.shown.as_ref() else {
-            return Default::default();
-        };
+    /// Asked for while a header is drawn, so only the files in view cost it.
+    /// The diff may be drawing it from inside its own update: nothing here may
+    /// read the diff, and `selection` is what it had selected before.
+    fn header_info(&self, path: &str, selection: Option<&DiffLineRange>) -> Option<HeaderInfo> {
+        let index = self.scroll.index_of(path)?;
+        let shown = self.shown.as_ref()?;
+        let (file, entry) = (shown.files.get(index)?, shown.entries.get(index)?);
         let selected = self.scroll.file();
         let file_note = |file: &FileId| -> Option<&FileNote> {
             let comparison = self.comparison.as_ref()?;
@@ -2904,81 +2915,68 @@ impl ReviewDetail {
                 FileNote::BeingRead => Some("Reading this file\u{2026}".to_owned()),
             }
         };
-        let selection = (self.findings.is_some() && self.composer.is_none())
-            .then(|| self.diff.read(cx).selected_lines())
-            .flatten();
-        shown
-            .files
-            .iter()
-            .zip(&shown.entries)
-            .enumerate()
-            .map(|(index, (file, entry))| {
-                let current = if index == selected {
-                    self.scroll.change()
-                } else {
-                    0
-                };
-                let plain = entry.change().is_plain();
-                let note = entry.change().header_note().map(str::to_owned).or_else(|| {
-                    // A file can be in the change with no line changed and no
-                    // other change the source could name. Where no mode was
-                    // declared that looks exactly like a mode-only change, so
-                    // the header does not claim that nothing changed.
-                    let unexplained = plain
-                        && file.changes.is_empty()
-                        && file.whitespace_hidden == 0
-                        && file.unsupported.is_none();
-                    unexplained.then(|| match &file.summary {
-                        Some(summary) => summary.clone(),
-                        None if self.comparison.as_ref().is_some_and(|c| !c.modes_known()) => {
-                            "No lines changed · file modes not known".to_owned()
-                        }
-                        None => "No lines changed".to_owned(),
-                    })
-                });
-                let info = HeaderInfo {
-                    old_path: entry.old_path().map(str::to_owned),
-                    kind: (!plain).then(|| entry.label()),
-                    reason: entry.change().reason().map(str::to_owned),
-                    note,
-                    brief: entry.change().brief().to_owned(),
-                    changes: file.changes.len(),
-                    current,
-                    scope: file.scopes.get(current).cloned().flatten(),
-                    moved: file
-                        .changes
-                        .get(current)
-                        .and_then(|change| moved::change_words(change, &file.moved)),
-                    whitespace: whitespace::hidden_words(file.whitespace_hidden),
-                    selection: selection
-                        .as_ref()
-                        .filter(|range| range.path().as_ref() == file.path)
-                        .map(selection::words),
-                    selected: index == selected,
-                    file_before: self.listed_neighbour(index, false).is_some(),
-                    file_after: self.listed_neighbour(index, true).is_some(),
-                    reading: file
-                        .unsupported
-                        .is_some()
-                        .then(|| reading(&file.file))
-                        .flatten(),
-                    retry: (file.unsupported.is_some()
-                        && matches!(file_note(&file.file), Some(FileNote::Failed(_))))
-                    .then(|| file.file.clone()),
-                    coverage: self.header_coverage(index, file),
-                    findings: self.findings_in(&file.path),
-                    threads: self.thread_count(&file.path),
-                    collapsed: self.scroll.is_collapsed(&file.path),
-                    draft_waiting: self.waiting_on(&ComposerPlace::File {
-                        path: file.path.clone(),
-                    }) && !self
-                        .composer
-                        .as_ref()
-                        .is_some_and(|view| view.site == Site::File(file.path.clone())),
-                };
-                (file.path.clone(), info)
+        let current = if index == selected {
+            self.scroll.change()
+        } else {
+            0
+        };
+        let plain = entry.change().is_plain();
+        let note = entry.change().header_note().map(str::to_owned).or_else(|| {
+            // A file can be in the change with no line changed and no
+            // other change the source could name. Where no mode was
+            // declared that looks exactly like a mode-only change, so
+            // the header does not claim that nothing changed.
+            let unexplained = plain
+                && file.changes.is_empty()
+                && file.whitespace_hidden == 0
+                && file.unsupported.is_none();
+            unexplained.then(|| match &file.summary {
+                Some(summary) => summary.clone(),
+                None if self.comparison.as_ref().is_some_and(|c| !c.modes_known()) => {
+                    "No lines changed · file modes not known".to_owned()
+                }
+                None => "No lines changed".to_owned(),
             })
-            .collect()
+        });
+        Some(HeaderInfo {
+            old_path: entry.old_path().map(str::to_owned),
+            kind: (!plain).then(|| entry.label()),
+            reason: entry.change().reason().map(str::to_owned),
+            note,
+            brief: entry.change().brief().to_owned(),
+            changes: file.changes.len(),
+            current,
+            scope: file.scopes.get(current).cloned().flatten(),
+            moved: file
+                .changes
+                .get(current)
+                .and_then(|change| moved::change_words(change, &file.moved)),
+            whitespace: whitespace::hidden_words(file.whitespace_hidden),
+            selection: selection
+                .filter(|range| range.path().as_ref() == file.path)
+                .map(selection::words),
+            selected: index == selected,
+            file_before: self.listed_neighbour(index, false).is_some(),
+            file_after: self.listed_neighbour(index, true).is_some(),
+            reading: file
+                .unsupported
+                .is_some()
+                .then(|| reading(&file.file))
+                .flatten(),
+            retry: (file.unsupported.is_some()
+                && matches!(file_note(&file.file), Some(FileNote::Failed(_))))
+            .then(|| file.file.clone()),
+            coverage: self.header_coverage(index, file),
+            findings: self.findings_in(&file.path),
+            threads: self.thread_count(&file.path),
+            collapsed: self.scroll.is_collapsed(&file.path),
+            draft_waiting: self.waiting_on(&ComposerPlace::File {
+                path: file.path.clone(),
+            }) && !self
+                .composer
+                .as_ref()
+                .is_some_and(|view| view.site == Site::File(file.path.clone())),
+        })
     }
 
     fn header_coverage(&self, index: usize, file: &ShownFile) -> Option<HeaderCoverage> {
@@ -3207,21 +3205,8 @@ impl ReviewDetail {
         };
         let folding = Folding::of(self.diff.read(cx));
         let mut markers = Vec::new();
-        for file in &shown.files {
-            let on_show: Vec<(usize, Spot)> = crate::lines::shown(&file.lines, folding)
-                .into_iter()
-                .zip(file.lines.iter())
-                .enumerate()
-                .filter(|(_, (shown, _))| *shown)
-                .filter_map(|(ix, (_, line))| Some((ix, line.spot()?)))
-                .collect();
-            let step = (on_show.len() / ANCHORS_PER_FILE).max(ANCHOR_EVERY);
-            for (ix, spot) in on_show.into_iter().step_by(step) {
-                markers.push(DiffGutterMarker::new(
-                    ElementId::Name(format!("{ANCHOR}{ix}/{}", file.path).into()),
-                    DiffLinePosition::new(file.path.clone(), diff_side(spot.side), spot.line),
-                ));
-            }
+        for (index, file) in shown.files.iter().enumerate() {
+            markers.extend_from_slice(&self.drawn.file(index, file, folding).anchors);
         }
         markers
     }
@@ -3256,32 +3241,6 @@ impl ReviewDetail {
                 _ => None,
             })
             .collect()
-    }
-
-    fn current_change_markers(&self) -> Vec<DiffGutterMarker> {
-        let Some(file) = self.selected() else {
-            return Vec::new();
-        };
-        let Some(change) = file.changes.get(self.scroll.change()) else {
-            return Vec::new();
-        };
-        let mut markers = Vec::new();
-        for (side, span) in [
-            (DiffSide::Original, change.original()),
-            (DiffSide::Modified, change.modified()),
-        ] {
-            for line in span.start()..span.start() + span.len() {
-                let id = format!("proofread-current-change/{side:?}/{line}");
-                markers.push(
-                    DiffGutterMarker::new(
-                        ElementId::Name(id.into()),
-                        DiffLinePosition::new(file.path.clone(), side, line),
-                    )
-                    .with_label("Current change"),
-                );
-            }
-        }
-        markers
     }
 
     fn automatic_rule_note(&self) -> Option<&'static str> {
