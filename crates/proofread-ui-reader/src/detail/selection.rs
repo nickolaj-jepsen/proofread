@@ -1,5 +1,6 @@
 use super::*;
 use crate::lines::{self, Spot};
+use gpui_kit::component::WindowExt as _;
 
 pub(super) const CURSOR: &str = "proofread-cursor";
 
@@ -237,7 +238,8 @@ impl ReviewDetail {
             return;
         };
         let handle = view.input.read(cx).focus_handle(cx);
-        if !drawn_before && held {
+        // Behind a dialog, the keyboard is the dialog's.
+        if !drawn_before && held && !window.has_active_dialog(cx) {
             handle.focus(window, cx);
         }
         self.composer_drawn = Drawn {

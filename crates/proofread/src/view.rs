@@ -100,6 +100,8 @@ mod review_since;
 mod revision_read;
 mod revisions;
 mod runs;
+mod settings;
+mod settings_pages;
 mod sidebar;
 mod switcher;
 mod uncommitted;
@@ -115,7 +117,9 @@ use crate::{
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
-pub(crate) use commands::{open_palette_in_active_window, zoom_active_window};
+pub(crate) use commands::{
+    open_palette_in_active_window, open_settings_in_active_window, zoom_active_window,
+};
 use discussion::DiscussionState;
 use open_review::OpenReview;
 use proofread_ui_reader::{DETAIL_KEY_CONTEXT, WORKSPACE_KEY_CONTEXT};
@@ -394,6 +398,7 @@ pub struct Proofread {
     opening_repository: Option<open_repository::OpeningRepository>,
     account: Option<AccountDialog>,
     remote: Option<open_remote::RemoteForm>,
+    settings: Option<settings::SettingsModal>,
     history_scroll: VirtualListScrollHandle,
     history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     files_scroll: VirtualListScrollHandle,
@@ -573,16 +578,16 @@ impl Proofread {
             cx.notify();
         });
         let reply_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
-            this.advance_reply(window, cx);
+            this.take_answer(window, cx, Self::advance_reply);
         });
         let submit_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
-            this.advance_submission(window, cx);
+            this.take_answer(window, cx, Self::advance_submission);
         });
         let handoff_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_handoff(window, cx);
         });
         let action_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
-            this.advance_finding_action(window, cx);
+            this.take_answer(window, cx, Self::advance_finding_action);
         });
         let filter_observer = cx.observe(&extensions, |this, _, cx| {
             this.advance_file_filter(cx);
@@ -672,6 +677,7 @@ impl Proofread {
             opening_repository: None,
             account: None,
             remote: None,
+            settings: None,
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
@@ -3040,6 +3046,7 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_settings(window, cx);
         if kind == PickerKind::BranchTarget {
             self.local.update(cx, |local, cx| local.refresh_catalog(cx));
         }
@@ -3304,6 +3311,9 @@ impl Proofread {
                     }
                     commands::CommandTarget::Source(SourceKind::Forge(provider)) => {
                         format!("proofread-command/source/{provider}")
+                    }
+                    commands::CommandTarget::Setting(id) => {
+                        format!("proofread-command/setting/{id}")
                     }
                     commands::CommandTarget::ConnectAccount(provider) => {
                         format!("proofread-command/connect-account/{provider}")
@@ -3913,6 +3923,7 @@ impl Proofread {
         let show_title = !is_local;
         let sidebar_toggle = self.render_sidebar_toggle(cx);
         let commands = self.render_commands_control(window, cx);
+        let settings = self.render_settings_control(cx);
         let switcher = self.render_review_switcher(cx);
         let visited_switch = (self.active.is_none()
             && opening.is_none()
@@ -4008,7 +4019,14 @@ impl Proofread {
                 )
             })
             .child(div().flex_1().min_w_0())
-            .child(commands)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(commands)
+                    .child(settings),
+            )
     }
 
     fn history_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

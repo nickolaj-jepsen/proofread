@@ -114,16 +114,15 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.press("ctrl-k", cx);
         window.render_frame(cx);
 
+        window.input("check out", cx);
+        window.render_frame(cx);
         let row = window.find("proofread-command/check-out-branch");
         assert_eq!(
             row.label(),
             Some("Check out branch… · Unavailable: Open a repository first.")
         );
-
-        window.input("check out", cx);
-        window.render_frame(cx);
         assert!(
-            window.find("proofread-command/check-out-branch").visible(),
+            row.visible(),
             "an unavailable command is listed, not hidden"
         );
         window.press("enter", cx);

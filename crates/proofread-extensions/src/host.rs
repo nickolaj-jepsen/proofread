@@ -606,6 +606,11 @@ impl ExtensionHost {
         self.bridge.borrow().handoff_formats()
     }
 
+    /// What a plugin that has been loaded calls itself, else its id.
+    pub fn plugin_name(&self, plugin: &str) -> String {
+        self.bridge.borrow().plugin_name(plugin)
+    }
+
     pub fn handoff_state(&self) -> HandoffState {
         self.bridge.borrow().handoff_state()
     }

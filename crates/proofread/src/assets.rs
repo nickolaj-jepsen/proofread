@@ -21,6 +21,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
     (
+        "icons/list-checks.svg",
+        include_bytes!("../assets/icons/list-checks.svg"),
+    ),
+    (
         "icons/message-circle.svg",
         include_bytes!("../assets/icons/message-circle.svg"),
     ),
@@ -28,6 +32,7 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         "icons/message-square.svg",
         include_bytes!("../assets/icons/message-square.svg"),
     ),
+    ("icons/send.svg", include_bytes!("../assets/icons/send.svg")),
     ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
     (
         "icons/thumbs-up.svg",
@@ -112,6 +117,8 @@ mod tests {
             IconName::FileDiff,
             IconName::ThumbsUp,
             IconName::FaceSlightlySmilingPlus,
+            IconName::ListChecks,
+            IconName::Send,
         ] {
             let path = icon.path();
             let bytes = Assets.load(&path).ok().flatten();

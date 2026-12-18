@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::WindowExt as _;
 use proofread_clock::Clock;
 use proofread_ui_discussion::thread_card::{self, Card, Handlers};
 
@@ -411,7 +412,8 @@ impl ReviewDetail {
             thread_card::ReplyStage::Confirm(_) => view.focus.clone(),
             _ => field.clone(),
         };
-        if held && (!drawn_before || changed) {
+        // Behind a dialog, the keyboard is the dialog's.
+        if held && (!drawn_before || changed) && !window.has_active_dialog(cx) {
             wanted.focus(window, cx);
         }
         self.reply_drawn = Drawn {

@@ -66,6 +66,7 @@ gpui_kit::actions!(
         QuitProofread,
         ToggleSidebar,
         OpenCommandPalette,
+        OpenSettings,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -206,6 +207,7 @@ pub fn init(cx: &mut App) {
     proofread_ui_text::init(cx);
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
+    cx.on_action(|_: &OpenSettings, cx| view::open_settings_in_active_window(cx));
     cx.on_action(|_: &ZoomIn, cx| view::zoom_active_window(Zoom::In, cx));
     cx.on_action(|_: &ZoomOut, cx| view::zoom_active_window(Zoom::Out, cx));
     cx.on_action(|_: &ResetZoom, cx| view::zoom_active_window(Zoom::Reset, cx));
@@ -223,6 +225,7 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-k", OpenCommandPalette, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         // A plus is a key of its own on some layouts and a shifted one on
         // others. The last is the one the palette shows.
         KeyBinding::new("ctrl-shift-=", ZoomIn, None),

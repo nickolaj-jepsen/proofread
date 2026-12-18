@@ -8,6 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use super::settings_pages::SETTINGS;
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::OpenCommandPalette;
 use crate::close_guard;
@@ -29,6 +30,7 @@ pub(super) enum CommandTarget {
     Registered(&'static str),
     Source(SourceKind),
     ConnectAccount(String),
+    Setting(&'static str),
     ComparisonTool(proofread_extensions::ComparisonToolSelection),
 }
 
@@ -416,6 +418,8 @@ commands! {
         |this, window, cx| this.open_sample(window, cx);
     "plugins", "Plugins…", [], ready,
         |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
+    "settings", "Settings…", [OpenSettings external], ready,
+        |this, window, cx| this.open_settings(None, window, cx);
     "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
         |this, _, cx| this.refresh_waiting(cx);
     "switch-review", "Switch review…", [], ready,
@@ -603,6 +607,10 @@ pub(crate) fn open_palette_in_active_window(cx: &mut App) {
     in_active_view(cx, Proofread::open_command_palette);
 }
 
+pub(crate) fn open_settings_in_active_window(cx: &mut App) {
+    in_active_view(cx, |view, window, cx| view.open_settings(None, window, cx));
+}
+
 pub(crate) fn zoom_active_window(zoom: Zoom, cx: &mut App) {
     in_active_view(cx, move |view, _, cx| view.zoom(zoom, cx));
 }
@@ -621,14 +629,18 @@ impl Proofread {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_key = window.viewport_size().width
-            >= proofread_theme::at_base(780.).to_pixels(window.rem_size());
+        let room = |least: f32| {
+            window.viewport_size().width
+                >= proofread_theme::at_base(least).to_pixels(window.rem_size())
+        };
+        let show_key = room(780.);
         let key = bound_key(&OpenCommandPalette, cx).filter(|_| show_key);
         Button::new("proofread-commands")
             .ghost()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Search))
-            .label("Commands")
+            .accessibility_label("Commands")
+            .when(room(420.), |button| button.label("Commands"))
             .when_some(key, |button, key| {
                 button.child(div().ml_1().child(Kbd::new(key)))
             })
@@ -749,6 +761,18 @@ impl Proofread {
                 },
             ));
         }
+        // Last, so that they do not stand before the commands of the review.
+        for (id, _, name) in SETTINGS {
+            choices.push((
+                format!("Settings: {name}…"),
+                CommandChoice {
+                    target: CommandTarget::Setting(id),
+                    key: None,
+                    unavailable: None,
+                    current: false,
+                },
+            ));
+        }
         choices
     }
 
@@ -761,6 +785,7 @@ impl Proofread {
         match target {
             CommandTarget::Registered(id) => self.run_command(id, window, cx),
             CommandTarget::Source(kind) => self.choose_source(kind, window, cx),
+            CommandTarget::Setting(id) => self.open_settings(Some(id), window, cx),
             CommandTarget::ConnectAccount(provider) => {
                 self.open_account_dialog(provider, window, cx)
             }
@@ -912,6 +937,7 @@ mod tests {
             ("zoom-in", "Ctrl++"),
             ("zoom-out", "Ctrl+-"),
             ("reset-zoom", "Ctrl+0"),
+            ("settings", "Ctrl+,"),
             ("send-review", "Ctrl+Shift+Enter"),
             ("update-review", "Ctrl+Shift+U"),
             ("review-selected-commit", "Enter"),

@@ -93,8 +93,9 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 "Open sample review".to_owned(),
                 "Remote repository…".to_owned(),
                 "Reviews".to_owned(),
+                "Settings (Ctrl+,)".to_owned(),
             ],
-            "the empty workspace offers a repository, the review picker, the sample review in its empty state, and the palette"
+            "the empty workspace offers a repository, the review picker, the sample review in its empty state, the palette and the settings"
         );
 
         for role in [

@@ -44,13 +44,13 @@ impl Proofread {
                     }
                 }
                 Ok(None) => {}
-                Err(_) => {
+                Err(_) => this.after_settings(window, cx, |this, window, cx| {
                     this.open_picker(PickerKind::Repository, window, cx);
                     if let Some(picker) = &mut this.picker {
                         picker.problem = Some(FOLDER_CHOOSER_UNAVAILABLE.to_owned());
                     }
                     cx.notify();
-                }
+                }),
             })
             .ok();
         })
@@ -273,7 +273,9 @@ impl Proofread {
                     .await;
                 let Some(opened) = opened else { return };
                 this.update_in(cx, |this, window, cx| {
-                    this.finish_opening_repository(opened, None, origin, window, cx);
+                    this.after_settings(window, cx, |this, window, cx| {
+                        this.finish_opening_repository(opened, None, origin, window, cx);
+                    });
                 })
                 .ok();
             });
@@ -296,7 +298,9 @@ impl Proofread {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.finish_opening_repository(opened, nearby, origin, window, cx);
+                this.after_settings(window, cx, |this, window, cx| {
+                    this.finish_opening_repository(opened, nearby, origin, window, cx);
+                });
             })
             .ok();
         });
