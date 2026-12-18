@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 use proofread_comparison::Side;
 use proofread_review_discussion::{
-    ConversationItem, ConversationKind, Placement, SharedThread, ThreadComment, ThreadId,
-    ThreadLocation,
+    ConversationItem, ConversationKind, Placement, SharedThread, ThreadComment, ThreadCount,
+    ThreadId, ThreadLocation,
 };
 use proofread_ui_text::comment_body;
 
@@ -18,15 +18,36 @@ pub fn thread_note(provider: &str) -> String {
     format!("{provider} thread")
 }
 
-pub fn heading(shown: &ShownThread) -> String {
-    format!(
-        "Thread on {} · {}",
-        shown.provider,
-        match shown.thread.comments().len() {
-            1 => "1 comment".to_owned(),
-            count => format!("{count} comments"),
+pub fn comment_count(thread: &SharedThread) -> String {
+    match thread.comments().len() {
+        1 => "1 comment".to_owned(),
+        count => format!("{count} comments"),
+    }
+}
+
+/// The lines a thread about several of them is on, in this review or where it
+/// was written.
+fn line_range(shown: &ShownThread) -> Option<(usize, usize)> {
+    match (&shown.placement, shown.thread.location()) {
+        (Placement::Line { start, line, .. }, _) => start.map(|start| (start, *line)),
+        (Placement::Outdated, ThreadLocation::Line { original, .. }) => {
+            original.start().map(|start| (start, original.line()))
         }
-    )
+        _ => None,
+    }
+}
+
+pub fn heading(shown: &ShownThread) -> String {
+    let mut words = String::new();
+    if let Some(by) = shown.resolved_words() {
+        words.push_str(&format!("{by} · "));
+    }
+    words.push_str(&format!("Thread on {}", shown.provider));
+    if let Some((start, end)) = line_range(shown) {
+        words.push_str(&format!(" · lines {start}–{end}"));
+    }
+    words.push_str(&format!(" · {}", comment_count(&shown.thread)));
+    words
 }
 
 pub(crate) fn epoch_seconds(time: &str) -> Option<i64> {
@@ -73,6 +94,40 @@ impl ReplyOutcome {
     }
 }
 
+/// A reaction the forge takes: its own name for it, the sign that is drawn and
+/// what it is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionOffer {
+    pub key: String,
+    pub sign: String,
+    pub name: String,
+}
+
+/// A change the reviewer asked for that the forge did not make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub why: String,
+    /// What to say when it is dismissed.
+    pub about: ThreadAsk,
+}
+
+/// What a card asks for about its thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadAsk {
+    Resolve(bool),
+    React {
+        comment: String,
+        key: String,
+        add: bool,
+    },
+    /// Begin a reply with this comment's words quoted.
+    Quote(String),
+    /// Whether posting the reply resolves the thread too.
+    AlsoResolve(bool),
+    Dismiss(Box<ThreadAsk>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownThread {
     pub thread: SharedThread,
@@ -84,6 +139,19 @@ pub struct ShownThread {
     pub reply_unsupported: Option<String>,
     pub provider: String,
     pub unconfirmed: Option<UnconfirmedReply>,
+    /// Who opened the review.
+    pub author: Option<String>,
+    /// Whether the thread can be resolved, or unresolved, from here.
+    pub may_resolve: bool,
+    /// Asked for and not answered yet: whether it will be resolved.
+    pub resolving: Option<bool>,
+    pub reactions: Rc<Vec<ReactionOffer>>,
+    /// Reactions asked for and not answered yet, by comment and key.
+    pub reacting: Vec<(String, String)>,
+    pub notices: Vec<Notice>,
+    /// The lines the thread is about, as they are in the review: what a
+    /// suggestion in it would replace.
+    pub lines: Option<Rc<Vec<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +204,25 @@ pub enum ReplySettle {
 }
 
 impl ShownThread {
+    fn resolved_words(&self) -> Option<String> {
+        let state = self.thread.state().filter(|state| state.resolved)?;
+        Some(match &state.by {
+            Some(by) => format!("Resolved by {by}"),
+            None => "Resolved".to_owned(),
+        })
+    }
+
+    /// Whether the thread holds something the reviewer must not lose sight of,
+    /// so it is never folded away.
+    pub fn needs_eyes(&self) -> bool {
+        self.unconfirmed.is_some()
+            || !self.notices.is_empty()
+            || self
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| *outcome != ReplyOutcome::Sent)
+    }
+
     pub fn place(&self) -> String {
         place_words(&self.thread, &self.placement)
     }
@@ -148,20 +235,32 @@ impl ShownThread {
     }
 }
 
+fn lines_words(start: Option<usize>, line: usize) -> String {
+    match start {
+        Some(start) => format!("lines {start}–{line}"),
+        None => format!("line {line}"),
+    }
+}
+
 pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     match (placement, thread.location()) {
         (
             Placement::Line {
-                path, side, line, ..
+                path,
+                side,
+                start,
+                line,
             },
             _,
-        ) => {
-            format!("line {line} of {path} ({} side)", side_word(*side))
-        }
+        ) => format!(
+            "{} of {path} ({} side)",
+            lines_words(*start, *line),
+            side_word(*side)
+        ),
         (Placement::File { path }, _) => format!("file {path} (file-level)"),
         (Placement::Outdated, ThreadLocation::Line { path, original, .. }) => format!(
-            "outdated: line {} of {path} ({} side), made on revision {}",
-            original.line(),
+            "outdated: {} of {path} ({} side), made on revision {}",
+            lines_words(original.start(), original.line()),
             side_word(original.side()),
             short_revision(original.revision())
         ),
@@ -202,29 +301,21 @@ pub(crate) fn time_words(time: &str) -> String {
     }
 }
 
-pub fn count_phrase(count: usize, provider: &str) -> String {
-    match count {
-        1 => format!("1 {provider} thread"),
-        count => format!("{count} {provider} threads"),
-    }
+pub fn count_phrase(count: ThreadCount, provider: &str) -> String {
+    count.words(&format!("{provider} "))
 }
 
+/// What a comment says, shortened to one line.
 pub fn first_words(text: &str, limit: usize) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = flat.chars();
-    let head: String = chars.by_ref().take(limit).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
+    proofread_ui_text::excerpt(text, limit)
 }
 
 pub(crate) fn comment_line(comment: &ThreadComment) -> String {
     format!(
-        "{} ({}): {}",
+        "{} ({}{}): {}",
         comment.author(),
         time_words(comment.created_at()),
+        if comment.is_edited() { ", edited" } else { "" },
         comment.body()
     )
 }
@@ -238,6 +329,9 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
     if let Some(outcome) = &shown.outcome {
         label.push_str(" | ");
         label.push_str(&outcome.words(&shown.provider));
+    }
+    for notice in &shown.notices {
+        label.push_str(&format!(" | {}: {}", notice.title, notice.why));
     }
     if shown.selected {
         label.push_str(" | Selected thread: t moves to the next one");
@@ -258,6 +352,8 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
     }
     label
 }
+
+pub type AskHandler = Rc<dyn Fn(&ThreadId, ThreadAsk, &mut Window, &mut App)>;
 
 pub type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
 
@@ -350,8 +446,8 @@ mod tests {
                 &Placement::Line {
                     path: "src/reader.rs".to_owned(),
                     side: Side::Modified,
-                    line: 4,
                     start: None,
+                    line: 4,
                 },
             ),
             "src/reader.rs:4"

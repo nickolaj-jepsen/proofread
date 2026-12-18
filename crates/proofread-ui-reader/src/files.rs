@@ -10,6 +10,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, rems,
 };
 use proofread_comparison::{ChangedFile, Content, FileId, FileSide, FileStatus};
+use proofread_review_discussion::ThreadCount;
 
 use crate::coverage::FileMark;
 use crate::identity;
@@ -370,7 +371,7 @@ pub fn tree_order(a: &str, b: &str) -> std::cmp::Ordering {
 pub struct RowState<'a> {
     pub findings: usize,
     pub sent: usize,
-    pub threads: usize,
+    pub threads: ThreadCount,
     pub provider: &'a str,
     pub mark: Option<&'a FileMark>,
     pub updated: bool,
@@ -389,13 +390,6 @@ fn findings_words(count: usize) -> String {
     }
 }
 
-fn threads_words(count: usize) -> String {
-    match count {
-        1 => "1 thread".to_owned(),
-        count => format!("{count} threads"),
-    }
-}
-
 impl RowState<'_> {
     pub fn note(&self, entry: &FileEntry) -> Option<String> {
         let mut parts = Vec::new();
@@ -409,8 +403,8 @@ impl RowState<'_> {
         if self.sent > 0 {
             parts.push(format!("{} sent", self.sent));
         }
-        if self.threads > 0 {
-            parts.push(threads_words(self.threads));
+        if self.threads.total > 0 {
+            parts.push(self.threads.words(""));
         }
         match self.mark {
             Some(FileMark::Reviewed {
@@ -650,7 +644,7 @@ pub fn file_row(
             if findings > 0 {
                 label = format!("{label}, {}", findings_words(findings));
             }
-            if threads > 0 {
+            if threads.total > 0 {
                 label = format!(
                     "{label}, {}",
                     proofread_ui_discussion::discussion::count_phrase(threads, provider)
@@ -838,12 +832,12 @@ pub fn file_row(
                 theme.muted_foreground,
             ))
         })
-        .when(threads > 0, |this| {
+        .when(threads.left() > 0, |this| {
             this.child(count_chip(
                 format!("proofread-row-threads/{}", entry.id.as_str()),
                 IconName::MessageCircle,
-                threads,
-                threads_words(threads),
+                threads.left(),
+                threads.words(""),
                 theme.muted_foreground,
             ))
         })

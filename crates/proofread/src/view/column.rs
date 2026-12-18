@@ -120,7 +120,9 @@ impl Proofread {
                     .map_or(0, |draft| draft.findings().len()),
             ),
             ColumnTab::Threads => match self.threads_state(cx) {
-                Some(proofread_extensions::ForgeThreads::Loaded(set)) => Some(set.threads().len()),
+                Some(proofread_extensions::ForgeThreads::Loaded(set)) => {
+                    Some(proofread_review_discussion::ThreadCount::of(set.threads()).left())
+                }
                 Some(_) => None,
                 None => Some(0),
             },

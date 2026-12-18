@@ -120,8 +120,13 @@ impl Proofread {
             return dialog;
         };
         let owner = state.input.entity_id();
-        let (title, explanation, sign_in) = {
+        let (title, explanation, note, sign_in) = {
             let host = self.extensions.read(cx);
+            let note = host
+                .forge_providers()
+                .iter()
+                .find(|entry| entry.id() == state.provider)
+                .and_then(|entry| entry.token_note().map(str::to_owned));
             let title = host
                 .forge_providers()
                 .iter()
@@ -144,7 +149,7 @@ impl Proofread {
             let sign_in = host
                 .forge_offers_sign_in(&state.provider)
                 .then(|| host.forge_sign_in(&state.provider).cloned());
-            (title, explanation, sign_in)
+            (title, explanation, note, sign_in)
         };
         let mut content = div()
             .id("proofread-account")
@@ -177,7 +182,17 @@ impl Proofread {
                 Input::new(&state.input)
                     .id("proofread-account-token")
                     .aria_label("Access token"),
-            );
+            )
+            .children(note.map(|note| {
+                div()
+                    .id("proofread-account-token-note")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(note.clone())
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            }));
         if let Some(problem) = &state.problem {
             content = content.child(
                 div()
@@ -281,12 +296,17 @@ impl Proofread {
         window.close_dialog(cx);
         if for_waiting {
             self.refresh_waiting(cx);
+            self.reread_threads_with_the_account(cx);
             cx.notify();
             return;
         }
         match self.review.discussion.after_account.take() {
-            Some(thread) => self.reply_to_thread(Some(thread), window, cx),
+            Some(thread) => {
+                self.reread_threads_with_the_account(cx);
+                self.reply_to_thread(Some(thread), window, cx)
+            }
             None if std::mem::take(&mut self.review.submission.returning_after_account) => {
+                self.reread_threads_with_the_account(cx);
                 self.open_submission(window, cx)
             }
             None => self
@@ -294,6 +314,14 @@ impl Proofread {
                 .update(cx, |host, cx| host.retry_forge_open(cx)),
         }
         cx.notify();
+    }
+
+    /// Only with an account does the provider say what is resolved.
+    fn reread_threads_with_the_account(&mut self, cx: &mut Context<Self>) {
+        if self.is_forge_review() {
+            self.extensions
+                .update(cx, |host, cx| host.reread_forge_threads(cx));
+        }
     }
 
     fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {

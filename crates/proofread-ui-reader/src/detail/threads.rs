@@ -2,6 +2,10 @@ use super::*;
 use proofread_clock::Clock;
 use proofread_ui_discussion::thread_card::{self, Card, Handlers};
 
+/// The diff draws a card one frame after the reply changed what it shows, and a
+/// field has its height a frame after that.
+const REVEAL_FRAMES: u8 = 3;
+
 pub(super) fn card_id(id: &ThreadId) -> ElementId {
     ElementId::Name(format!("proofread-thread/{}", id.as_str()).into())
 }
@@ -48,7 +52,35 @@ pub fn handlers(detail: &Entity<ReviewDetail>, owner: Option<ReviewKey>) -> Hand
             });
         })
     };
+    let collapse: ThreadHandler = {
+        let detail = detail.clone();
+        let fold_owner = owner.clone();
+        std::rc::Rc::new(move |id, _, cx| {
+            let (id, owner) = (id.clone(), fold_owner.clone());
+            detail.update(cx, |this, cx| {
+                if this.drawn_for(owner.as_ref()) {
+                    let folded = this.is_folded(&id);
+                    this.fold_thread(&id, !folded, cx);
+                }
+            });
+        })
+    };
+    let ask: discussion::AskHandler = {
+        let detail = detail.clone();
+        let ask_owner = owner.clone();
+        std::rc::Rc::new(move |id, ask, _, cx| {
+            let (id, owner) = (id.clone(), ask_owner.clone());
+            detail.update(cx, |_, cx| {
+                cx.emit(DetailAsk {
+                    review: owner,
+                    event: DetailEvent::AskedOfThread(id, ask),
+                })
+            });
+        })
+    };
     Handlers {
+        collapse,
+        ask,
         reply: by_thread(DetailEvent::ReplyTo),
         select: by_thread(DetailEvent::SelectThread),
         settle,
@@ -73,8 +105,15 @@ pub(super) fn card_focus(
         }
         let handle = cx.focus_handle();
         let thread = id.clone();
-        let subscription = cx.on_focus_in(&handle, window, move |this, _, cx| {
-            this.bring_thread_into_view(&thread, cx);
+        let subscription = cx.on_focus_in(&handle, window, move |this, window, cx| {
+            // What was clicked is on screen, and a reply shows itself.
+            let replying = this
+                .reply
+                .as_ref()
+                .is_some_and(|reply| reply.thread == thread);
+            if window.last_input_was_keyboard() && !replying {
+                this.bring_thread_into_view(&thread, cx);
+            }
         });
         this.card_focus
             .insert(id.as_str().to_owned(), (handle.clone(), subscription));
@@ -87,6 +126,7 @@ pub(super) struct InDiff {
     pub(super) handlers: Handlers,
     pub(super) reply: Option<ReplyView>,
     pub(super) unfolded: std::collections::HashSet<String>,
+    pub(super) folds: std::collections::HashMap<String, bool>,
     pub(super) sentinels: scroll::Sentinels,
 }
 
@@ -102,7 +142,10 @@ impl InDiff {
             .reply
             .as_ref()
             .filter(|reply| &reply.thread == shown.thread.id());
+        let folded = is_folded(&self.folds, &shown.thread);
+        let drawn_folded = folded && replying.is_none() && !shown.needs_eyes();
         div()
+            .relative()
             .id(ElementId::Name(
                 format!("proofread-thread-focus/{}", shown.thread.id().as_str()).into(),
             ))
@@ -113,6 +156,7 @@ impl InDiff {
                     shown,
                     frame: thread_card::Frame::InDiff,
                     now: Clock::now(cx),
+                    folded,
                     unfolded: self.unfolded.contains(shown.thread.id().as_str()),
                     reply: replying,
                     sentinel: replying.map(|_| self.sentinels.reply_sentinel()),
@@ -120,22 +164,94 @@ impl InDiff {
                 &self.handlers,
                 cx,
             ))
+            .children(
+                drawn_folded.then(|| self.sentinels.folded_sentinel(shown.thread.id().as_str())),
+            )
             .into_any_element()
     }
 }
 
+/// A resolved thread is folded until the reviewer opens it.
+fn is_folded(
+    folds: &std::collections::HashMap<String, bool>,
+    thread: &proofread_review_discussion::SharedThread,
+) -> bool {
+    folds
+        .get(thread.id().as_str())
+        .copied()
+        .unwrap_or_else(|| thread.is_resolved())
+}
+
 impl ReviewDetail {
+    pub fn is_folded(&self, id: &ThreadId) -> bool {
+        self.threads
+            .iter()
+            .flatten()
+            .find(|shown| shown.thread.id() == id)
+            .is_some_and(|shown| is_folded(&self.folds, &shown.thread))
+    }
+
+    /// Moves the keyboard from the thread's card, whose buttons go when it
+    /// folds, to the diff around it.
+    pub fn take_keyboard_from_card(
+        &self,
+        id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((card, _)) = self.card_focus.get(id.as_str())
+            && card.contains_focused(window, cx)
+        {
+            self.focus_diff(window, cx);
+        }
+    }
+
+    pub fn fold_thread(&mut self, id: &ThreadId, folded: bool, cx: &mut Context<Self>) {
+        if self.is_folded(id) != folded {
+            self.folds.insert(id.as_str().to_owned(), folded);
+            if folded {
+                self.keep_folded_in_view(id);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A thread that is resolved now is done with, also one the reviewer had
+    /// opened.
+    pub(super) fn fold_the_newly_resolved(&mut self, threads: &[ShownThread]) {
+        for shown in threads.iter().filter(|shown| shown.thread.is_resolved()) {
+            let was_open = self.threads.iter().flatten().any(|held| {
+                held.thread.id() == shown.thread.id()
+                    && held.thread.state().is_some_and(|state| !state.resolved)
+            });
+            if was_open {
+                self.folds.remove(shown.thread.id().as_str());
+                self.keep_folded_in_view(shown.thread.id());
+            }
+        }
+    }
+
+    /// A card scrolled halfway is a line tall once folded, which leaves the
+    /// scroll past it and what follows.
+    fn keep_folded_in_view(&self, id: &ThreadId) {
+        self.scroll
+            .want(scroll::Wanted::Folded(id.as_str().to_owned()));
+    }
+
     pub fn set_reply(&mut self, reply: Option<ReplyView>, cx: &mut Context<Self>) {
         let same = self
             .reply
             .as_ref()
             .zip(reply.as_ref())
             .is_some_and(|(held, new)| held.input.entity_id() == new.input.entity_id());
-        self.reply_reveal |= match (&self.reply, &reply) {
+        let changed = match (&self.reply, &reply) {
             (_, None) => false,
             (None, Some(_)) => true,
             (Some(held), Some(new)) => !same || held.look() != new.look(),
         };
+        if changed {
+            self.reply_reveal = REVEAL_FRAMES;
+        }
         self.reply = reply;
         if !same {
             self.reply_drawn = Drawn::default();
@@ -234,6 +350,7 @@ impl ReviewDetail {
                             shown,
                             frame: thread_card::Frame::Column,
                             now,
+                            folded: is_folded(&self.folds, &shown.thread),
                             unfolded: self.is_unfolded(shown.thread.id()),
                             reply: replying,
                             sentinel: replying.map(|_| self.scroll.sentinels().reply_sentinel()),
@@ -305,13 +422,24 @@ impl ReviewDetail {
         };
     }
 
-    pub(super) fn reveal_reply(&mut self, visible: Option<bool>, cx: &mut Context<Self>) {
-        let Some(visible) = visible.filter(|_| self.reply_reveal) else {
+    pub(super) fn reveal_reply(&mut self, seen: Option<scroll::Seen>, cx: &mut Context<Self>) {
+        let Some(seen) = seen.filter(|_| self.reply_reveal > 0) else {
             return;
         };
-        self.reply_reveal = false;
-        if !visible && let Some(thread) = self.reply.as_ref().map(|reply| reply.thread.clone()) {
-            self.bring_thread_into_view(&thread, cx);
+        self.reply_reveal -= 1;
+        match seen {
+            scroll::Seen::Whole => {}
+            scroll::Seen::CutBelow => self.scroll.want(scroll::Wanted::Reply),
+            scroll::Seen::CutAbove => {
+                if let Some(thread) = self.reply.as_ref().map(|reply| reply.thread.clone()) {
+                    self.bring_thread_into_view(&thread, cx);
+                }
+            }
+        }
+        if seen != scroll::Seen::Whole || self.reply_reveal > 0 {
+            // A view that changes while it is drawn asks for no new frame.
+            let detail = cx.entity();
+            cx.defer(move |cx| detail.update(cx, |_, cx| cx.notify()));
         }
     }
 

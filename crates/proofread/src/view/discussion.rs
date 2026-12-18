@@ -9,10 +9,10 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, Role, Subscription, Window, div,
 };
 use proofread_extensions::{
-    ForgeCapability, ForgeFailureKind, ForgeThreads, ForgeWrite, ReplyRefusal,
+    ForgeAct, ForgeCapability, ForgeFailureKind, ForgeThreads, ForgeWrite, ReplyRefusal,
 };
 use proofread_review_discussion::{
-    ConversationKind, Placement, SharedThread, ThreadId, ThreadLocation, ThreadSet,
+    ConversationKind, Placement, SharedThread, ThreadCount, ThreadId, ThreadLocation, ThreadSet,
 };
 use proofread_ui_text::MarkdownField;
 
@@ -22,7 +22,8 @@ use crate::scope::ReviewScope;
 use proofread_clock::Clock;
 use proofread_review_store::{MAX_REPLY_CHARS, ReplyAttempt};
 use proofread_ui_discussion::discussion::{
-    self, ReplyOutcome, ReplySettle, ShownThread, ToggleHandler, UnconfirmedReply, first_words,
+    self, Notice, ReactionOffer, ReplyOutcome, ReplySettle, ShownThread, ThreadAsk, ToggleHandler,
+    UnconfirmedReply, first_words,
 };
 use proofread_ui_discussion::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
 use proofread_ui_reader::detail::DetailEvent;
@@ -35,6 +36,10 @@ pub(super) struct DiscussionState {
     notice: Option<String>,
     editor: Option<ReplyEditor>,
     details_open: bool,
+    /// The thread to resolve once the reply being posted in it is accepted.
+    resolve_after: Option<ThreadId>,
+    /// The threads whose resolve followed a reply, for the words of a refusal.
+    after_reply: std::collections::BTreeSet<ThreadId>,
     pub(super) after_account: Option<ThreadId>,
     pushed: Option<Signature>,
     reply_pushed: bool,
@@ -52,7 +57,49 @@ struct ReplyEditor {
     thread: ThreadId,
     input: Entity<TextareaState>,
     problem: Option<String>,
+    also_resolve: bool,
     _subscription: Subscription,
+}
+
+fn asked_of(act: &ForgeAct) -> ThreadAsk {
+    match act {
+        ForgeAct::Resolve { resolved, .. } => ThreadAsk::Resolve(*resolved),
+        ForgeAct::React {
+            comment, key, add, ..
+        } => ThreadAsk::React {
+            comment: comment.clone(),
+            key: key.clone(),
+            add: *add,
+        },
+    }
+}
+
+fn act_of(thread: &ThreadId, ask: &ThreadAsk) -> Option<ForgeAct> {
+    match ask {
+        ThreadAsk::Resolve(resolved) => Some(ForgeAct::Resolve {
+            thread: thread.clone(),
+            resolved: *resolved,
+        }),
+        ThreadAsk::React { comment, key, add } => Some(ForgeAct::React {
+            thread: thread.clone(),
+            comment: comment.clone(),
+            key: key.clone(),
+            add: *add,
+        }),
+        ThreadAsk::Quote(_) | ThreadAsk::AlsoResolve(_) | ThreadAsk::Dismiss(_) => None,
+    }
+}
+
+/// `body` as a quote, with room under it for the reply.
+fn quoted(body: &str) -> String {
+    let mut quote = String::new();
+    for line in body.trim().lines() {
+        quote.push_str(if line.trim().is_empty() { ">" } else { "> " });
+        quote.push_str(line.trim_end());
+        quote.push('\n');
+    }
+    quote.push('\n');
+    quote
 }
 
 fn unconfirmed(attempt: &ReplyAttempt, looks_posted: bool) -> UnconfirmedReply {
@@ -114,6 +161,13 @@ impl Proofread {
             .map_or_else(|| "A forge".to_owned(), |entry| entry.title().to_owned())
     }
 
+    fn account_resolves(&self, cx: &App) -> bool {
+        self.opened_provider(cx).is_some_and(|entry| {
+            entry.supports(ForgeCapability::Resolve)
+                && self.extensions.read(cx).forge_account_connected(entry.id())
+        })
+    }
+
     pub(super) fn shown_threads(&self, cx: &App) -> Option<Vec<ShownThread>> {
         let set = self.thread_set(cx)?;
         let scope = self.shown_scope(cx)?;
@@ -124,6 +178,22 @@ impl Proofread {
             .opened_provider(cx)
             .filter(|entry| !entry.supports(ForgeCapability::Reply))
             .map(|entry| entry.title().to_owned());
+        let host = self.extensions.read(cx);
+        let declared = self.opened_provider(cx);
+        let resolves = self.account_resolves(cx);
+        let reactions: Rc<Vec<ReactionOffer>> = Rc::new(
+            declared
+                .iter()
+                .flat_map(|entry| entry.reactions())
+                .map(|choice| ReactionOffer {
+                    key: choice.key.clone(),
+                    sign: choice.sign.clone(),
+                    name: choice.name.clone(),
+                })
+                .collect(),
+        );
+        let pending = host.pending_forge_acts();
+        let problems = host.forge_act_problems();
         let mut shown: Vec<(usize, ShownThread)> = set
             .threads()
             .iter()
@@ -137,6 +207,7 @@ impl Proofread {
                         .unwrap_or(usize::MAX),
                     Placement::Outdated => usize::MAX,
                 };
+                let lines = lines_replaced(&comparison, &placement, thread);
                 (
                     order,
                     ShownThread {
@@ -165,6 +236,44 @@ impl Proofread {
                         replyable,
                         reply_unsupported: reply_unsupported.clone(),
                         provider: provider.clone(),
+                        author: set.author().map(str::to_owned),
+                        may_resolve: resolves
+                            && thread.state().is_some_and(|state| state.may_change),
+                        resolving: pending.iter().find_map(|act| match act {
+                            ForgeAct::Resolve {
+                                thread: at,
+                                resolved,
+                            } if at == thread.id() => Some(*resolved),
+                            _ => None,
+                        }),
+                        reactions: reactions.clone(),
+                        reacting: pending
+                            .iter()
+                            .filter_map(|act| match act {
+                                ForgeAct::React {
+                                    thread: at,
+                                    comment,
+                                    key,
+                                    ..
+                                } if at == thread.id() => Some((comment.clone(), key.clone())),
+                                _ => None,
+                            })
+                            .collect(),
+                        notices: problems
+                            .iter()
+                            .filter(|problem| problem.act.thread() == thread.id())
+                            .map(|problem| Notice {
+                                title: if problem.unknown {
+                                    self.act_unknown_title(&problem.act)
+                                } else {
+                                    self.act_problem_title(&problem.act)
+                                }
+                                .to_owned(),
+                                why: problem.why.clone(),
+                                about: asked_of(&problem.act),
+                            })
+                            .collect(),
+                        lines,
                         thread: thread.clone(),
                     },
                 )
@@ -233,6 +342,8 @@ impl Proofread {
         if self.review.discussion.replies.follow(scope) {
             self.review.discussion.outcomes.clear();
             self.review.discussion.cursor = None;
+            self.review.discussion.resolve_after = None;
+            self.review.discussion.after_reply.clear();
             self.review.discussion.local += 1;
         }
         let shown = self.shown_threads(cx);
@@ -284,6 +395,8 @@ impl Proofread {
     }
 
     pub(super) fn select_thread(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        self.detail
+            .update(cx, |detail, cx| detail.fold_thread(id, false, cx));
         if self.review.discussion.cursor.as_ref() != Some(id) {
             self.review.discussion.cursor = Some(id.clone());
             self.touch_discussion(cx);
@@ -315,22 +428,49 @@ impl Proofread {
             .cursor
             .as_ref()
             .and_then(|cursor| shown.iter().position(|item| item.thread.id() == cursor));
-        let next = current.map_or(0, |index| (index + 1) % shown.len());
+        // Resolved threads are passed over, also the one the reviewer is on.
+        let left: Vec<usize> = (0..shown.len())
+            .filter(|&index| !shown[index].thread.is_resolved())
+            .collect();
+        let count = ThreadCount::of(shown.iter().map(|shown| &shown.thread));
+        let Some(next) = current
+            .and_then(|current| left.iter().find(|&&index| index > current))
+            .or(left.first())
+            .copied()
+        else {
+            let provider = self.opened_provider_title(cx);
+            self.say_discussion(
+                format!(
+                    "{}. They are in the Threads tab.",
+                    discussion::count_phrase(count, &provider)
+                ),
+                cx,
+            );
+            return;
+        };
         let wrapped = current.is_some_and(|index| next <= index);
+        let position = left.iter().position(|&index| index == next).unwrap_or(0) + 1;
         let target = &shown[next];
         let id = target.thread.id().clone();
         let placement = target.placement.clone();
         let place = target.place();
+        let target_id = id.clone();
         self.review.discussion.cursor = Some(id);
         self.review.discussion.local += 1;
         let revealed = self
             .detail
             .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx));
+        self.detail
+            .update(cx, |detail, cx| detail.fold_thread(&target_id, false, cx));
         let mut note = format!(
-            "{} {} of {}: {place}",
+            "{} {position} of {}{}: {place}",
             discussion::thread_note(&self.opened_provider_title(cx)),
-            next + 1,
-            shown.len()
+            left.len(),
+            match count.unresolved {
+                _ if left.len() == shown.len() => "",
+                Some(_) => " unresolved",
+                None => " not known to be resolved",
+            },
         );
         if revealed {
             self.detail_focus.focus(window, cx);
@@ -355,6 +495,7 @@ impl Proofread {
             DetailEvent::ReplyTo(id) => self.reply_to_thread(Some(id.clone()), window, cx),
             DetailEvent::SelectThread(id) => self.select_thread(id, cx),
             DetailEvent::SettleReply(id, how) => self.settle_reply(id, *how, cx),
+            DetailEvent::AskedOfThread(id, ask) => self.on_thread_ask(id, ask, window, cx),
             DetailEvent::ReplyReview => self.review_reply(window, cx),
             DetailEvent::ReplyPost => self.post_reply(cx),
             DetailEvent::ReplyBack => self.back_to_reply(window, cx),
@@ -363,6 +504,149 @@ impl Proofread {
             _ => return false,
         }
         true
+    }
+
+    fn on_thread_ask(
+        &mut self,
+        id: &ThreadId,
+        ask: &ThreadAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ask {
+            ThreadAsk::Resolve(_) | ThreadAsk::React { .. } => {
+                if let Some(act) = act_of(id, ask) {
+                    self.review.discussion.after_reply.remove(id);
+                    self.begin_act(act, cx);
+                }
+                // Once resolved the card folds, and its button goes.
+                if matches!(ask, ThreadAsk::Resolve(true)) && !self.discussion_editor_open() {
+                    self.detail.update(cx, |detail, cx| {
+                        detail.take_keyboard_from_card(id, window, cx)
+                    });
+                }
+            }
+            ThreadAsk::Quote(comment) => self.quote_in_reply(id, comment, window, cx),
+            ThreadAsk::AlsoResolve(also) => {
+                if let Some(editor) = &mut self.review.discussion.editor
+                    && &editor.thread == id
+                {
+                    editor.also_resolve = *also;
+                }
+                self.push_reply(cx);
+                window.refresh();
+            }
+            ThreadAsk::Dismiss(about) => {
+                if let Some(act) = act_of(id, about) {
+                    self.extensions
+                        .update(cx, |host, cx| host.dismiss_forge_act_problem(&act, cx));
+                }
+                self.touch_discussion(cx);
+            }
+        }
+    }
+
+    fn begin_act(&mut self, act: ForgeAct, cx: &mut Context<Self>) {
+        let asked = self
+            .extensions
+            .update(cx, |host, cx| host.begin_forge_act(act.clone(), cx));
+        if let Err(refusal) = asked {
+            let why = match refusal {
+                ReplyRefusal::AccountRequired => format!(
+                    "No {} account is connected.",
+                    self.opened_provider_title(cx)
+                ),
+                ReplyRefusal::Unavailable(why) => why,
+            };
+            self.say_discussion(format!("{}: {why}", self.act_problem_title(&act)), cx);
+        }
+        self.touch_discussion(cx);
+    }
+
+    fn act_problem_title(&self, act: &ForgeAct) -> &'static str {
+        match act {
+            ForgeAct::Resolve { thread, .. }
+                if self.review.discussion.after_reply.contains(thread) =>
+            {
+                "Reply posted, but the thread was not resolved"
+            }
+            ForgeAct::Resolve { resolved: true, .. } => "Not resolved",
+            ForgeAct::Resolve {
+                resolved: false, ..
+            } => "Not unresolved",
+            ForgeAct::React { add: true, .. } => "Reaction not added",
+            ForgeAct::React { add: false, .. } => "Reaction not taken back",
+        }
+    }
+
+    fn act_unknown_title(&self, act: &ForgeAct) -> &'static str {
+        match act {
+            ForgeAct::Resolve { thread, .. }
+                if self.review.discussion.after_reply.contains(thread) =>
+            {
+                "Reply posted, but it is not known whether the thread was resolved"
+            }
+            ForgeAct::Resolve { resolved: true, .. } => "Not known whether it was resolved",
+            ForgeAct::Resolve {
+                resolved: false, ..
+            } => "Not known whether it was unresolved",
+            ForgeAct::React { add: true, .. } => "Not known whether the reaction was added",
+            ForgeAct::React { add: false, .. } => "Not known whether the reaction was taken back",
+        }
+    }
+
+    fn quote_in_reply(
+        &mut self,
+        id: &ThreadId,
+        comment: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(body) = self.find_thread(id, cx).and_then(|thread| {
+            thread
+                .comments()
+                .iter()
+                .find(|held| held.id() == comment)
+                .map(|held| held.body().to_owned())
+        }) else {
+            return;
+        };
+        let write = self.extensions.read(cx).forge_write();
+        if matches!(write, Some(ForgeWrite::Sending { .. })) {
+            self.say_discussion(
+                "A reply is being posted. Quote this once it is done.".to_owned(),
+                cx,
+            );
+            return;
+        }
+        self.reply_to_thread(Some(id.clone()), window, cx);
+        // What was prepared no longer says what the field does.
+        if self.extensions.read(cx).forge_write().is_some_and(|write| {
+            matches!(write, ForgeWrite::Confirm(_) | ForgeWrite::Preparing { .. })
+        }) {
+            self.back_to_reply(window, cx);
+        }
+        let Some(editor) = self
+            .review
+            .discussion
+            .editor
+            .as_ref()
+            .filter(|editor| &editor.thread == id)
+        else {
+            return;
+        };
+        editor.input.clone().update(cx, |state, cx| {
+            let value = state.value();
+            let gap = match value.as_ref() {
+                "" => "",
+                text if text.ends_with("\n\n") => "",
+                text if text.ends_with('\n') => "\n",
+                _ => "\n\n",
+            };
+            let end = value.len();
+            state.set_selected_range(end..end, cx);
+            state.replace(format!("{gap}{}", quoted(&body)), window, cx);
+        });
     }
 
     fn connect_for_reply(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -529,6 +813,7 @@ impl Proofread {
             thread: id,
             input,
             problem: None,
+            also_resolve: false,
             _subscription: subscription,
         });
         self.review.discussion.details_open = false;
@@ -653,6 +938,15 @@ impl Proofread {
                 .attempt(&thread)
                 .map(|attempt| unconfirmed(attempt, false).warning(&provider)),
             no_account,
+            also_resolve: self
+                .find_thread(&thread, cx)
+                .filter(|found| {
+                    found
+                        .state()
+                        .is_some_and(|state| state.may_change && !state.resolved)
+                        && self.account_resolves(cx)
+                })
+                .map(|_| editor.also_resolve),
             provider,
         })
     }
@@ -744,13 +1038,7 @@ impl Proofread {
                 ReplyAttempt {
                     at: proofread_clock::now(),
                     account: prepared.account().map(str::to_owned),
-                    text: self
-                        .review
-                        .discussion
-                        .replies
-                        .get(prepared.thread())
-                        .unwrap_or_default()
-                        .to_owned(),
+                    text: prepared.text().to_owned(),
                 },
             )),
             _ => None,
@@ -771,6 +1059,10 @@ impl Proofread {
             );
             return;
         }
+        self.review.discussion.resolve_after = self
+            .reply_view(cx.entity(), cx)
+            .filter(|reply| reply.also_resolve == Some(true))
+            .map(|reply| reply.thread);
         self.extensions
             .update(cx, |host, cx| host.confirm_forge_write(cx));
     }
@@ -854,9 +1146,27 @@ impl Proofread {
             self.detail
                 .update(cx, |detail, cx| detail.focus_diff(window, cx));
         }
-        self.review.discussion.outcomes.insert(thread, outcome);
+        self.review
+            .discussion
+            .outcomes
+            .insert(thread.clone(), outcome);
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
+        let resolve = self
+            .review
+            .discussion
+            .resolve_after
+            .take_if(|after| *after == thread);
+        if sent && resolve.is_some() {
+            self.review.discussion.after_reply.insert(thread.clone());
+            self.begin_act(
+                ForgeAct::Resolve {
+                    thread,
+                    resolved: true,
+                },
+                cx,
+            );
+        }
         self.touch_discussion(cx);
         if show_in_field {
             self.focus_reply(window, cx);
@@ -864,6 +1174,8 @@ impl Proofread {
     }
 
     fn show_thread(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.detail
+            .update(cx, |detail, cx| detail.fold_thread(id, false, cx));
         self.review.discussion.cursor = Some(id.clone());
         self.review.discussion.local += 1;
         let placement = self
@@ -896,6 +1208,7 @@ impl Proofread {
         };
         let provider = self.opened_provider_title(cx);
         let theme = cx.theme();
+        let reply = self.reply_view(cx.entity(), cx);
         let mut rows = div().flex().flex_col().min_w_0();
         let mut heading = format!("{provider} threads");
         match &state {
@@ -970,7 +1283,7 @@ impl Proofread {
                 );
             }
             ForgeThreads::Loaded(set) => {
-                heading = discussion::count_phrase(set.threads().len(), &provider);
+                heading = discussion::count_phrase(ThreadCount::of(set.threads()), &provider);
                 if set.truncated().any() {
                     let cut = set.truncated();
                     let mut parts = Vec::new();
@@ -1003,63 +1316,58 @@ impl Proofread {
                     ));
                 }
                 let shown = self.shown_threads(cx).unwrap_or_default();
-                let (placed, outdated): (Vec<&ShownThread>, Vec<&ShownThread>) = shown
-                    .iter()
-                    .partition(|shown| !matches!(shown.placement, Placement::Outdated));
-                for shown in placed {
-                    rows = rows.child(self.thread_row(shown, cx));
-                }
-                if !outdated.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .id("proofread-outdated-heading")
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label("Outdated threads: no place in this review as pinned")
-                            .px(proofread_theme::INSET)
-                            .pt_2()
-                            .text_size(proofread_theme::SMALL)
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child("Outdated · no place in this review as pinned"),
-                    );
-                    let owner = self.review.findings.key().cloned();
-                    let handlers =
-                        proofread_ui_reader::detail::threads::handlers(&self.detail, owner);
-                    let now = Clock::now(cx);
-                    for shown in outdated {
-                        let replying = self
-                            .reply_view(cx.entity(), cx)
-                            .filter(|reply| &reply.thread == shown.thread.id());
-                        rows = rows.child(thread_card::render(
-                            Card {
-                                scope: "outdated-thread",
-                                shown,
-                                frame: thread_card::Frame::Column,
-                                now,
-                                unfolded: self.detail.read(cx).is_unfolded(shown.thread.id()),
-                                reply: replying.as_ref(),
-                                sentinel: None,
-                            },
-                            &handlers,
-                            cx,
+                let groups: [(&str, &str, Vec<&ShownThread>); 3] = [
+                    ("unresolved", "Unresolved", Some(false)),
+                    ("not-known", "Not known whether resolved", None),
+                    ("resolved", "Resolved", Some(true)),
+                ]
+                .map(|(key, name, resolved)| {
+                    let here = shown
+                        .iter()
+                        .filter(|shown| {
+                            shown.thread.state().map(|state| state.resolved) == resolved
+                        })
+                        .collect();
+                    (key, name, here)
+                });
+                let any_known = shown.iter().any(|shown| shown.thread.state().is_some());
+                let owner = self.review.findings.key().cloned();
+                let handlers = proofread_ui_reader::detail::threads::handlers(&self.detail, owner);
+                for (key, name, here) in groups {
+                    if here.is_empty() {
+                        continue;
+                    }
+                    if any_known {
+                        let words = format!("{name} · {}", here.len());
+                        rows = rows.child(group_heading(
+                            format!("proofread-threads-{key}"),
+                            words.clone(),
+                            words,
+                            theme.foreground,
                         ));
+                    }
+                    // One with no place in the diff is read here, so it is a
+                    // whole card; it goes after the others of its group.
+                    let (placed, outdated): (Vec<&ShownThread>, Vec<&ShownThread>) = here
+                        .into_iter()
+                        .partition(|shown| !matches!(shown.placement, Placement::Outdated));
+                    for shown in placed {
+                        rows = rows.child(self.thread_row(shown, cx));
+                    }
+                    for shown in outdated {
+                        let replying = reply
+                            .as_ref()
+                            .filter(|reply| &reply.thread == shown.thread.id());
+                        rows = rows.child(self.outdated_card(shown, replying, &handlers, cx));
                     }
                 }
                 if !set.conversation().is_empty() {
-                    rows = rows.child(
-                        div()
-                            .id("proofread-conversation-heading")
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label("Conversation and review summaries, read-only")
-                            .px(proofread_theme::INSET)
-                            .pt_2()
-                            .text_size(proofread_theme::SMALL)
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child("Conversation and review summaries · read-only, plain text"),
-                    );
+                    rows = rows.child(group_heading(
+                        "proofread-conversation-heading".to_owned(),
+                        "Conversation and review summaries, read-only".to_owned(),
+                        "Conversation and review summaries · read-only, plain text".to_owned(),
+                        theme.foreground,
+                    ));
                     for (index, item) in set.conversation().iter().enumerate() {
                         let _ = matches!(item.kind(), ConversationKind::Comment);
                         rows = rows.child(discussion::conversation_row(item, index, cx));
@@ -1112,6 +1420,30 @@ impl Proofread {
             .into_any_element()
     }
 
+    fn outdated_card(
+        &self,
+        shown: &ShownThread,
+        reply: Option<&ReplyView>,
+        handlers: &thread_card::Handlers,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let detail = self.detail.read(cx);
+        thread_card::render(
+            Card {
+                scope: "outdated-thread",
+                shown,
+                frame: thread_card::Frame::Column,
+                now: Clock::now(cx),
+                folded: detail.is_folded(shown.thread.id()),
+                unfolded: detail.is_unfolded(shown.thread.id()),
+                reply,
+                sentinel: None,
+            },
+            handlers,
+            cx,
+        )
+    }
+
     fn threads_note(&self, id: &'static str, text: String, alert: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         div()
@@ -1137,6 +1469,12 @@ impl Proofread {
         let id = shown.thread.id().clone();
         let root = shown.thread.root();
         let place = match &shown.placement {
+            Placement::Line {
+                path,
+                start: Some(start),
+                line,
+                ..
+            } => format!("{path} · lines {start}–{line}"),
             Placement::Line { path, line, .. } => format!("{path} · line {line}"),
             Placement::File { path } => format!("{path} · the file"),
             Placement::Outdated => match shown.thread.location() {
@@ -1161,10 +1499,7 @@ impl Proofread {
                 }
             })
         };
-        let comments = match shown.thread.comments().len() {
-            1 => "1 comment".to_owned(),
-            count => format!("{count} comments"),
-        };
+        let comments = discussion::comment_count(&shown.thread);
         Button::new(ElementId::Name(
             format!("proofread-thread-row/{}", id.as_str()).into(),
         ))
@@ -1226,6 +1561,62 @@ impl Proofread {
         )
         .into_any_element()
     }
+}
+
+fn group_heading(id: String, said: String, words: String, color: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .id(ElementId::Name(id.into()))
+        .role(Role::Heading)
+        .test_support()
+        .aria_label(said)
+        .px(proofread_theme::INSET)
+        .pt_2()
+        .pb_1()
+        .text_size(proofread_theme::SMALL)
+        .font_medium()
+        .text_color(color)
+        .child(words)
+        .into_any_element()
+}
+
+/// The lines a suggestion in the thread would replace, where one is made.
+fn lines_replaced(
+    comparison: &proofread_comparison::Comparison,
+    placement: &Placement,
+    thread: &SharedThread,
+) -> Option<Rc<Vec<String>>> {
+    let Placement::Line {
+        path,
+        side,
+        start,
+        line,
+    } = placement
+    else {
+        return None;
+    };
+    if !thread
+        .comments()
+        .iter()
+        .any(|comment| comment.body().contains("suggestion"))
+    {
+        return None;
+    }
+    let file = comparison.files().iter().find(|file| file.path() == path)?;
+    let side = match side {
+        proofread_comparison::Side::Original => file.original(),
+        proofread_comparison::Side::Modified => file.modified(),
+    };
+    let proofread_comparison::Content::Text(text) = side.version()?.content() else {
+        return None;
+    };
+    let first = start.unwrap_or(*line).checked_sub(1)?;
+    let lines: Vec<String> = text
+        .lines()
+        .skip(first)
+        .take(line.checked_sub(first)?)
+        .map(str::to_owned)
+        .collect();
+    (lines.len() == line - first).then(|| Rc::new(lines))
 }
 
 impl DiscussionState {

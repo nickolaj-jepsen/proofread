@@ -115,7 +115,7 @@ A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` at the head you a
 | On the whole change | Part of the review body, after the summary |
 | On a line that an update could not find | Not sent. Place it on a line, or hand it off to an agent, which quotes it as written |
 
-- **Nothing in Proofread retracts anything on GitHub.** There is no way to edit, delete or withdraw a sent review or reply, and removing a finding leaves its record.
+- **Nothing in Proofread retracts words sent to GitHub.** There is no way to edit, delete or withdraw a sent review or reply, and removing a finding leaves its record. A reaction or a resolved thread can be taken back; each is sent on one click, with no preview.
 - **An attempt is recorded before it leaves**, and a review that cannot be recorded is not sent. Proofread never retries.
 - **An attempt with no answer is "not confirmed".** Its findings are not treated as sent and are not sent again by themselves. Check the pull request, then settle it in the history at the bottom of the Finish review panel.
 - **Send again…** posts a second copy. GitHub is not asked to deduplicate.
@@ -160,7 +160,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-B / Ctrl-I / Ctrl-E | In a text field: bold, italic or code on the selection or the word at the cursor |
 | Ctrl-V | In a text field over selected words: a pasted web address makes them a link |
 | Enter, Shift-Enter / Tab, Shift-Tab | In a text field on a list item: continue the list / a plain line; indent / outdent the item |
-| `f` / `t` | Next finding / next thread |
+| `f` / `t` | Next finding / next thread that is not resolved |
 | Ctrl-Shift-H | Show or hide the commits of the review |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
 | Ctrl-Shift-U | Update the review to the announced revision |

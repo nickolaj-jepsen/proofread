@@ -13,7 +13,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{Carried, CarriedPlace, Finding, FindingId, FindingTarget, Shown};
-use proofread_ui_text::comment_body;
+use proofread_ui_text::comment_with_suggestions;
 
 use crate::EditFinding;
 use crate::words::{edited_note, place, provided, update_note, written_on_note};
@@ -138,184 +138,187 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         Some(link) => format!("{} · {link}", stand.words),
         None => stand.words.clone(),
     };
-    div()
+    let replaced = match finding.target() {
+        FindingTarget::Line(_, line) => Some(vec![line.text().to_owned()]),
+        _ => None,
+    };
+    let heading_words = title(finding);
+    let look = proofread_theme::look(cx);
+    let heading = proofread_ui_text::card::band(div(), look.note, false, cx)
+        .child(
+            Icon::new(IconName::MessageSquare)
+                .size_3p5()
+                .text_color(look.finding),
+        )
+        .child(
+            div()
+                .id(key("whose"))
+                .role(Role::Label)
+                .test_support()
+                .aria_label(heading_words.clone())
+                .flex_1()
+                .min_w_0()
+                .font_semibold()
+                .text_color(look.finding)
+                .child(heading_words),
+        )
+        .child(
+            Button::new(key("edit"))
+                .small()
+                .ghost()
+                .label("Edit")
+                .accessibility_label("Edit this finding")
+                .tooltip_with_action(
+                    "Edit this finding",
+                    &EditFinding,
+                    Some(handlers.key_context),
+                )
+                .when_some(proofread_keys::key_cap(&EditFinding, cx), |button, key| {
+                    button.child(div().ml_1().child(key))
+                })
+                .on_click(edit),
+        )
+        .child(
+            Button::new(key("more"))
+                .small()
+                .ghost()
+                .icon(Icon::new(IconName::Ellipsis))
+                .accessibility_label("More about this finding")
+                .tooltip("Remove this finding, or run a plugin's action on it")
+                .dropdown_menu(move |menu, _, _| {
+                    let remove = {
+                        let (handler, id) = (menu_handlers.remove.clone(), menu_id.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            handler(&id, window, cx)
+                        }
+                    };
+                    let mut menu = menu.item(PopupMenuItem::new("Remove").on_click(remove));
+                    if !menu_handlers.offers.is_empty() {
+                        menu = menu.separator();
+                    }
+                    for offer in menu_handlers.offers.iter() {
+                        let (run, id, key) = (
+                            menu_handlers.run.clone(),
+                            menu_id.clone(),
+                            offer.key.clone(),
+                        );
+                        menu = menu.item(
+                            PopupMenuItem::new(provided(&offer.title, &offer.provider))
+                                .on_click(move |_, window, cx| run(&id, &key, window, cx)),
+                        );
+                    }
+                    menu
+                }),
+        );
+    let card = div()
         .id(card_id(&id))
         .role(Role::Group)
         .test_support()
-        .aria_label(name(finding))
-        .flex()
-        .flex_col()
-        .gap_1()
-        // A set width would keep the diff's margins from widening the card.
-        .when(frame != Frame::InDiff, |this| this.w_full())
-        .min_w_0()
-        .text_size(proofread_theme::BODY)
-        .text_color(theme.foreground)
-        // In the diff it fills the diff's frame around it (the Kit pads an
-        // annotation by three quarters of a rem).
-        .when(frame == Frame::InDiff, |this| {
-            this.mx(gpui_kit::rems(-0.75))
-                .my(gpui_kit::rems(-0.75))
-                .pl(proofread_theme::INSET_WITHIN)
-                .pr(proofread_theme::INSET)
-                .py_2()
-                .border_l_4()
-                .border_color(proofread_theme::look(cx).finding)
-                .bg(proofread_theme::look(cx).note)
-        })
-        .when(frame == Frame::Pinned, |this| {
-            this.px(proofread_theme::INSET)
-                .py_2()
-                .border_1()
-                .border_color(theme.border)
-                .rounded(theme.radius)
-                .bg(proofread_theme::look(cx).note)
-        })
+        .aria_label(name(finding));
+    // A set width would keep the diff's margins from widening the card.
+    let card = proofread_ui_text::card::frame(card, false, cx)
+        .when(frame != Frame::InDiff, |card| card.w_full())
+        .child(heading)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
+            proofread_ui_text::card::part(true, cx)
                 .child(
                     div()
-                        .id(key("whose"))
+                        .id(key("words"))
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(title(finding))
-                        .flex_1()
+                        .aria_label(finding.text().to_owned())
                         .min_w_0()
-                        .font_medium()
-                        .text_color(proofread_theme::look(cx).finding)
-                        .child(title(finding)),
+                        .w_full()
+                        .child(comment_with_suggestions(
+                            &format!("proofread-finding-words-text/{}", id.as_str()),
+                            finding.text(),
+                            replaced.as_deref(),
+                            cx,
+                        )),
                 )
-                .child(
-                    Button::new(key("edit"))
-                        .small()
-                        .outline()
-                        .label("Edit")
-                        .accessibility_label("Edit this finding")
-                        .tooltip_with_action(
-                            "Edit this finding",
-                            &EditFinding,
-                            Some(handlers.key_context),
-                        )
-                        .when_some(proofread_keys::key_cap(&EditFinding, cx), |button, key| {
-                            button.child(div().ml_1().child(key))
-                        })
-                        .on_click(edit),
-                )
-                .child(
-                    Button::new(key("more"))
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(IconName::Ellipsis))
-                        .accessibility_label("More about this finding")
-                        .tooltip("Remove this finding, or run a plugin's action on it")
-                        .dropdown_menu(move |menu, _, _| {
-                            let remove = {
-                                let (handler, id) = (menu_handlers.remove.clone(), menu_id.clone());
-                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                    handler(&id, window, cx)
-                                }
-                            };
-                            let mut menu = menu.item(PopupMenuItem::new("Remove").on_click(remove));
-                            if !menu_handlers.offers.is_empty() {
-                                menu = menu.separator();
-                            }
-                            for offer in menu_handlers.offers.iter() {
-                                let (run, id, key) = (
-                                    menu_handlers.run.clone(),
-                                    menu_id.clone(),
-                                    offer.key.clone(),
-                                );
-                                menu = menu.item(
-                                    PopupMenuItem::new(provided(&offer.title, &offer.provider))
-                                        .on_click(move |_, window, cx| run(&id, &key, window, cx)),
-                                );
-                            }
-                            menu
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .id(key("words"))
-                .role(Role::Label)
-                .test_support()
-                .aria_label(finding.text().to_owned())
-                .min_w_0()
-                .w_full()
-                .child(comment_body(key("words-text"), finding.text())),
-        )
-        .children(notes.into_iter().enumerate().map(|(index, note)| {
-            div()
-                .id(ElementId::Name(
-                    format!("proofread-finding-note{index}/{}", id.as_str()).into(),
-                ))
-                .role(Role::Label)
-                .test_support()
-                .aria_label(note.clone())
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(note)
-        }))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x_2()
-                .child(
+                .children(notes.into_iter().enumerate().map(|(index, note)| {
                     div()
-                        .id(key("stands"))
-                        .role(Role::Status)
+                        .id(ElementId::Name(
+                            format!("proofread-finding-note{index}/{}", id.as_str()).into(),
+                        ))
+                        .role(Role::Label)
                         .test_support()
-                        .aria_label(stand_words)
+                        .aria_label(note.clone())
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
-                        .child(stand.words.clone()),
-                )
-                .children(stand.link.as_ref().map(|link| {
-                    let address = link.clone();
-                    Button::new(key("link"))
-                        .small()
-                        .ghost()
-                        .label(format!(
-                            "View on {}",
-                            stand.provider.as_deref().unwrap_or("the forge")
-                        ))
-                        .accessibility_label(format!("Open {link}"))
-                        .tooltip(link.clone())
-                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&address))
+                        .child(note)
                 }))
-                .when(can_place, |this| {
-                    let (handler, id) = (handlers.place.clone(), id.clone());
-                    this.child(
-                        Button::new(key("place"))
-                            .small()
-                            .outline()
-                            .label("Place on selected line")
-                            .accessibility_label(
-                                "Place this finding on the line selected in the diff",
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_2()
+                        .child(
+                            div()
+                                .id(key("stands"))
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(stand_words)
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(stand.words.clone()),
+                        )
+                        .children(stand.link.as_ref().map(|link| {
+                            let address = link.clone();
+                            Button::new(key("link"))
+                                .small()
+                                .ghost()
+                                .label(format!(
+                                    "View on {}",
+                                    stand.provider.as_deref().unwrap_or("the forge")
+                                ))
+                                .accessibility_label(format!("Open {link}"))
+                                .tooltip(link.clone())
+                                .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&address))
+                        }))
+                        .when(can_place, |this| {
+                            let (handler, id) = (handlers.place.clone(), id.clone());
+                            this.child(
+                                Button::new(key("place"))
+                                    .small()
+                                    .outline()
+                                    .label("Place on selected line")
+                                    .accessibility_label(
+                                        "Place this finding on the line selected in the diff",
+                                    )
+                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                        handler(&id, window, cx)
+                                    }),
                             )
-                            .on_click(move |_: &ClickEvent, window, cx| handler(&id, window, cx)),
-                    )
-                })
-                .when(can_keep, |this| {
-                    let (handler, id) = (handlers.keep.clone(), id.clone());
-                    this.child(
-                        Button::new(key("keep"))
-                            .small()
-                            .outline()
-                            .label("Keep as it is")
-                            .accessibility_label(
-                                "Keep this finding as it is, not placed on any line",
+                        })
+                        .when(can_keep, |this| {
+                            let (handler, id) = (handlers.keep.clone(), id.clone());
+                            this.child(
+                                Button::new(key("keep"))
+                                    .small()
+                                    .outline()
+                                    .label("Keep as it is")
+                                    .accessibility_label(
+                                        "Keep this finding as it is, not placed on any line",
+                                    )
+                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                        handler(&id, window, cx)
+                                    }),
                             )
-                            .on_click(move |_: &ClickEvent, window, cx| handler(&id, window, cx)),
-                    )
-                }),
-        )
-        .into_any_element()
+                        }),
+                ),
+        );
+    match frame {
+        Frame::InDiff => proofread_ui_text::card::ground_in_diff(cx)
+            .child(card)
+            .into_any_element(),
+        Frame::Pinned => div()
+            .px(proofread_theme::INSET)
+            .py_1()
+            .child(card)
+            .into_any_element(),
+    }
 }
 
 #[cfg(test)]

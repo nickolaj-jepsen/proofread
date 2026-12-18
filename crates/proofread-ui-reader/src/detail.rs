@@ -21,7 +21,7 @@ use proofread_review::{
     ChangedLines, Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding,
     FindingId, LineSpan, MovedLines, ReviewKey, Shown,
 };
-use proofread_review_discussion::{Placement, ThreadId};
+use proofread_review_discussion::{Placement, ThreadCount, ThreadId};
 
 mod bar;
 mod cards;
@@ -90,6 +90,7 @@ pub enum DetailEvent {
     ReplyTo(ThreadId),
     SelectThread(ThreadId),
     SettleReply(ThreadId, discussion::ReplySettle),
+    AskedOfThread(ThreadId, discussion::ThreadAsk),
     ReplyReview,
     ReplyPost,
     ReplyBack,
@@ -135,6 +136,7 @@ impl DetailEvent {
             | DetailEvent::ReplyTo(_)
             | DetailEvent::SelectThread(_)
             | DetailEvent::SettleReply(..)
+            | DetailEvent::AskedOfThread(..)
             | DetailEvent::ReplyReview
             | DetailEvent::ReplyPost
             | DetailEvent::ReplyBack
@@ -352,8 +354,12 @@ pub struct ReviewDetail {
     reply: Option<ReplyView>,
     reply_drawn: Drawn,
     reply_stage: Option<StageKind>,
-    reply_reveal: bool,
+    /// Drawn frames left in which a reply that is out of view is brought into it.
+    reply_reveal: u8,
     unfolded: std::collections::HashSet<String>,
+    /// The threads the reviewer folded to one line (`true`) or opened. The
+    /// others are folded when they are resolved.
+    folds: std::collections::HashMap<String, bool>,
     thread_note: Option<String>,
     /// Pressing a button elsewhere clears the diff's own selection, so a
     /// pointer user who chose a line and then reached for a command would
@@ -490,8 +496,9 @@ impl ReviewDetail {
             reply: None,
             reply_drawn: Drawn::default(),
             reply_stage: None,
-            reply_reveal: false,
+            reply_reveal: 0,
             unfolded: std::collections::HashSet::new(),
+            folds: std::collections::HashMap::new(),
             thread_note: None,
             picked: None,
             reveal: None,
@@ -597,6 +604,7 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) {
         if self.threads != threads || self.thread_provider != provider {
+            self.fold_the_newly_resolved(threads.as_deref().unwrap_or_default());
             self.threads = threads;
             self.thread_provider = provider;
             self.keep_cards_open(cx);
@@ -608,13 +616,14 @@ impl ReviewDetail {
         &self.thread_provider
     }
 
-    pub fn thread_count(&self, path: &str) -> usize {
-        self.threads.as_deref().map_or(0, |threads| {
-            threads
+    pub fn thread_count(&self, path: &str) -> ThreadCount {
+        ThreadCount::of(
+            self.threads
                 .iter()
+                .flatten()
                 .filter(|shown| shown.shown_path() == Some(path))
-                .count()
-        })
+                .map(|shown| &shown.thread),
+        )
     }
 
     pub(crate) fn reveal_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
@@ -1397,8 +1406,9 @@ impl ReviewDetail {
         self.reply = None;
         self.reply_drawn = Drawn::default();
         self.reply_stage = None;
-        self.reply_reveal = false;
+        self.reply_reveal = 0;
         self.unfolded.clear();
+        self.folds.clear();
         self.thread_note = None;
         self.composer = None;
         self.composer_drawn = Drawn::default();
@@ -2053,7 +2063,7 @@ struct HeaderInfo {
     coverage: Option<HeaderCoverage>,
     draft_waiting: bool,
     findings: usize,
-    threads: usize,
+    threads: ThreadCount,
     collapsed: bool,
 }
 
@@ -2165,12 +2175,9 @@ fn file_header(
                         }),
                 )
                 .children(
-                    info.filter(|info| info.collapsed && info.threads > 0)
+                    info.filter(|info| info.collapsed && info.threads.total > 0)
                         .map(|info| {
-                            let words = match info.threads {
-                                1 => "1 thread".to_owned(),
-                                count => format!("{count} threads"),
-                            };
+                            let words = info.threads.words("");
                             div()
                                 .id(format!("proofread-file-threads/{path}"))
                                 .role(Role::Status)
@@ -2785,6 +2792,7 @@ impl ReviewDetail {
             handlers: threads::handlers(&detail, owner.clone()),
             reply: self.reply.clone(),
             unfolded: self.unfolded.clone(),
+            folds: self.folds.clone(),
             sentinels: self.scroll.sentinels(),
         };
         let handlers = card_handlers(

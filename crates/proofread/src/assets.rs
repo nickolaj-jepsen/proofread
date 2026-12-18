@@ -9,6 +9,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/cloud.svg"),
     ),
     (
+        "icons/face-slightly-smiling-plus.svg",
+        include_bytes!("../assets/icons/face-slightly-smiling-plus.svg"),
+    ),
+    (
         "icons/file-diff.svg",
         include_bytes!("../assets/icons/file-diff.svg"),
     ),
@@ -31,11 +35,51 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
+// From Noto Emoji v2020-09-16 (Apache 2.0, see `LICENSE-NOTO-EMOJI` there).
+const EMOJI: &[(&str, &[u8])] = &[
+    (
+        "emoji/u1f44d.svg",
+        include_bytes!("../assets/emoji/u1f44d.svg"),
+    ),
+    (
+        "emoji/u1f44e.svg",
+        include_bytes!("../assets/emoji/u1f44e.svg"),
+    ),
+    (
+        "emoji/u1f604.svg",
+        include_bytes!("../assets/emoji/u1f604.svg"),
+    ),
+    (
+        "emoji/u1f389.svg",
+        include_bytes!("../assets/emoji/u1f389.svg"),
+    ),
+    (
+        "emoji/u1f615.svg",
+        include_bytes!("../assets/emoji/u1f615.svg"),
+    ),
+    (
+        "emoji/u2764.svg",
+        include_bytes!("../assets/emoji/u2764.svg"),
+    ),
+    (
+        "emoji/u1f680.svg",
+        include_bytes!("../assets/emoji/u1f680.svg"),
+    ),
+    (
+        "emoji/u1f440.svg",
+        include_bytes!("../assets/emoji/u1f440.svg"),
+    ),
+];
+
+fn extra() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    EXTRA_ICONS.iter().chain(EMOJI)
+}
+
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match EXTRA_ICONS.iter().find(|(extra, _)| *extra == path) {
+        match extra().find(|(extra, _)| *extra == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => gpui_kit::assets::Assets.load(path),
         }
@@ -44,8 +88,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(
-            EXTRA_ICONS
-                .iter()
+            extra()
                 .filter(|(extra, _)| extra.starts_with(path))
                 .map(|(extra, _)| SharedString::from(*extra)),
         );
@@ -68,6 +111,7 @@ mod tests {
             IconName::MessageCircle,
             IconName::FileDiff,
             IconName::ThumbsUp,
+            IconName::FaceSlightlySmilingPlus,
         ] {
             let path = icon.path();
             let bytes = Assets.load(&path).ok().flatten();
@@ -75,6 +119,11 @@ mod tests {
                 bytes.is_some_and(|bytes| bytes.starts_with(b"<svg")),
                 "{path} loads"
             );
+        }
+        for sign in proofread_ui_discussion::thread_card::PICTURED_SIGNS {
+            let path = proofread_ui_discussion::thread_card::picture_of(&format!("{sign}\u{FE0F}"))
+                .expect("a pictured sign has a picture");
+            assert!(Assets.load(&path).ok().flatten().is_some(), "{path} loads");
         }
         assert!(
             Assets.load("icons/check.svg").ok().flatten().is_some(),

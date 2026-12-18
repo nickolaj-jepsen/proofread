@@ -32,6 +32,19 @@ fn header_slack(window: &Window) -> Pixels {
     rems(0.75).to_pixels(window.rem_size())
 }
 
+/// What the file header pinned over the top of the diff covers.
+fn pinned_header(window: &Window) -> Pixels {
+    proofread_theme::at_base(40.).to_pixels(window.rem_size())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Whole,
+    /// Its top is above the view or under the pinned header.
+    CutAbove,
+    CutBelow,
+}
+
 #[derive(Default)]
 struct Frame {
     viewport_top: Option<Pixels>,
@@ -41,7 +54,21 @@ struct Frame {
     ends: Vec<(String, bool)>,
     cursor: Option<bool>,
     composer: Option<bool>,
-    reply: Option<bool>,
+    reply: Option<Seen>,
+}
+
+/// What its own row is to ask the list to bring into view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    Reply,
+    Folded(String),
+}
+
+/// Dropped after a few frames: a row scrolled to later must not move the diff
+/// for something that happened while it was out of sight.
+struct Request {
+    what: Wanted,
+    frames: u8,
 }
 
 /// Until the file asked for is the one at the top, what the sentinels report is
@@ -59,7 +86,7 @@ pub struct Settled {
     pub near: Vec<usize>,
     pub cursor: Option<bool>,
     pub composer: Option<bool>,
-    pub reply: Option<bool>,
+    pub reply: Option<Seen>,
 }
 
 /// The Kit's diff component reports nothing about scrolling (its list state is
@@ -78,6 +105,7 @@ pub(crate) struct ReadingScroll {
     ended: HashSet<String>,
     collapsed: HashSet<String>,
     frame: Rc<RefCell<Frame>>,
+    wanted: Rc<RefCell<Option<Request>>>,
     /// Lines with a card on them that the diff folds by default, and those of
     /// them opened since the files were last handed over.
     kept_open: Vec<DiffLinePosition>,
@@ -118,6 +146,7 @@ impl ReadingScroll {
             ended: HashSet::new(),
             collapsed: HashSet::new(),
             frame: Rc::default(),
+            wanted: Rc::default(),
             kept_open: Vec::new(),
             opened: Vec::new(),
             #[cfg(test)]
@@ -142,6 +171,11 @@ impl ReadingScroll {
         self.collapsed.clear();
         self.opened.clear();
         *self.frame.borrow_mut() = Frame::default();
+        *self.wanted.borrow_mut() = None;
+    }
+
+    pub(crate) fn want(&self, what: Wanted) {
+        *self.wanted.borrow_mut() = Some(Request { what, frames: 4 });
     }
 
     pub fn clear<T: 'static>(&mut self, cx: &mut Context<T>) {
@@ -714,6 +748,7 @@ impl ReadingScroll {
     pub(crate) fn sentinels(&self) -> Sentinels {
         Sentinels {
             frame: Rc::clone(&self.frame),
+            wanted: Rc::clone(&self.wanted),
         }
     }
 
@@ -729,6 +764,10 @@ impl ReadingScroll {
             }
         }
         let frame = std::mem::take(&mut *self.frame.borrow_mut());
+        self.wanted.borrow_mut().take_if(|request| {
+            request.frames = request.frames.saturating_sub(1);
+            request.frames == 0
+        });
         let mut settled = Settled {
             cursor: frame.cursor,
             composer: frame.composer,
@@ -804,6 +843,7 @@ impl ReadingScroll {
 #[derive(Clone)]
 pub(crate) struct Sentinels {
     frame: Rc<RefCell<Frame>>,
+    wanted: Rc<RefCell<Option<Request>>>,
 }
 
 impl Sentinels {
@@ -887,16 +927,59 @@ impl Sentinels {
 
     pub(crate) fn reply_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
+        self.brought_into_view(Wanted::Reply, move |seen| {
+            frame.borrow_mut().reply = Some(seen);
+        })
+    }
+
+    /// Fills a folded thread's card.
+    pub(crate) fn folded_sentinel(&self, thread: &str) -> gpui_kit::AnyElement {
+        self.brought_into_view(Wanted::Folded(thread.to_owned()), |_| {})
+    }
+
+    /// The list that draws the diff scrolls to what one of its rows asks for
+    /// while it is laid out.
+    fn brought_into_view(
+        &self,
+        what: Wanted,
+        painted: impl FnOnce(Seen) + 'static,
+    ) -> gpui_kit::AnyElement {
+        let wanted = Rc::clone(&self.wanted);
         canvas(
-            |_, _, _| (),
+            {
+                let (wanted, what) = (Rc::clone(&wanted), what.clone());
+                move |bounds, window, _| {
+                    if wanted
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|request| request.what == what)
+                    {
+                        let mut asked = bounds;
+                        if matches!(what, Wanted::Folded(_)) {
+                            // The pinned file header covers the top.
+                            let header = pinned_header(window);
+                            asked.origin.y -= header;
+                            asked.size.height += header;
+                        }
+                        window.request_autoscroll(asked);
+                    }
+                }
+            },
             move |bounds, (), window, _| {
                 let viewport = window.content_mask().bounds;
-                let visible =
-                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
-                frame.borrow_mut().reply = Some(visible);
+                painted(if bounds.top() < viewport.top() + pinned_header(window) {
+                    Seen::CutAbove
+                } else if bounds.bottom() > viewport.bottom() {
+                    Seen::CutBelow
+                } else {
+                    Seen::Whole
+                });
+                wanted.borrow_mut().take_if(|request| request.what == what);
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .into_any_element()
     }

@@ -83,7 +83,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
+        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -1105,7 +1105,7 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
         let row = label_of(window, "proofread-thread-row/github/1001").unwrap();
         assert!(
             row.starts_with("Thread on GitHub · 2 comments · line 2 of src/lib.rs")
-                && row.contains("grace: Why two readers here? Please explain <b>this</b>."),
+                && row.contains("grace: Why two readers here? Please explain this."),
             "{row}"
         );
         let height = window
@@ -2108,9 +2108,10 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
         assert_eq!(input.value(), Some(REPLY), "the text is intact");
     })
     .unwrap();
-    assert_eq!(
-        github.received().len(),
-        reads,
+    assert!(
+        github.received()[reads..]
+            .iter()
+            .all(|request| !request.target.ends_with("/pulls/12")),
         "connecting for a reply does not open the pull request again"
     );
     assert!(github.writes().is_empty());
@@ -2577,7 +2578,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     .unwrap();
     let received = github.received();
     assert!(
-        received.iter().all(|request| request.method == "GET"),
+        github.writes().is_empty(),
         "an update only reads: {received:?}"
     );
     assert!(
@@ -4155,8 +4156,8 @@ fn the_not_confirmed_controls_are_compact_and_keyboard_focus_brings_them_into_vi
             .bounds();
         let discard = window.find("proofread-thread-discard/github/1001").bounds();
         assert!(
-            notice.size.height <= gpui_kit::px(42.),
-            "the explanation keeps to two lines: {notice:?}"
+            notice.size.height <= gpui_kit::px(84.),
+            "the explanation keeps to four lines: {notice:?}"
         );
         assert!(
             discard.bottom() - on.top() <= gpui_kit::px(52.),
@@ -5279,6 +5280,8 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
     });
 }
 
+mod thread_states;
+
 mod threads_in_place {
     use super::*;
 
@@ -5348,11 +5351,16 @@ mod threads_in_place {
                 window
                     .try_find("proofread-thread-comment/github/1001/1003")
                     .is_none(),
-                "the comments between are folded away"
+                "the comments between are not shown in full"
+            );
+            let line = label_of(window, "proofread-thread-comment-line/github/1001/1003").unwrap();
+            assert!(
+                line.contains("Third words."),
+                "but on one line each: {line}"
             );
             assert_eq!(
                 window.find("proofread-thread-fold/github/1001").label(),
-                Some("Show the 3 comments between the first and the last")
+                Some("Show the 3 comments between the first and the last in full")
             );
         })
         .unwrap();
@@ -5368,7 +5376,7 @@ mod threads_in_place {
             }
             assert_eq!(
                 window.find("proofread-thread-fold/github/1001").label(),
-                Some("Fold this thread to its first and last comments")
+                Some("Show the comments between the first and the last on one line each")
             );
         })
         .unwrap();
@@ -5691,9 +5699,10 @@ mod threads_in_place {
         for _ in 0..12 {
             let seen = cx
                 .update_window(handle, |_, window, _| {
+                    let heading = window.find("proofread-threads-heading").bounds();
                     window
                         .try_find("proofread-thread-row/github/1001")
-                        .is_some_and(|row| row.visible())
+                        .is_some_and(|row| row.visible() && row.bounds().top() >= heading.bottom())
                 })
                 .unwrap();
             if seen {

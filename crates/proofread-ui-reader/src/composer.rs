@@ -1,14 +1,15 @@
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     input::{Escape, TextareaState},
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, rems,
+    Window, div, prelude::FluentBuilder as _,
 };
 
 use gpui_kit::base::StyledExt as _;
@@ -89,7 +90,7 @@ pub fn render(
                     .segmented()
                     .single()
                     .outline()
-                    .xsmall()
+                    .small()
                     .on_click(move |checks, window, cx| {
                         let scopes = [Scope::Line, Scope::File, Scope::Change];
                         if let Some(scope) =
@@ -121,7 +122,6 @@ pub fn render(
                     )),
             )
     });
-    let on_a_line = matches!(view.site, Site::Line(_));
     let can_suggest = view.can_suggest;
     let footer = format!(
         "Markdown · {} keeps your text",
@@ -134,128 +134,147 @@ pub fn render(
         handlers.discard.clone(),
         handlers.close.clone(),
     );
-    div()
+    let close_key = close.clone();
+    let look = proofread_theme::look(cx);
+    let heading = proofread_ui_text::card::band(div(), look.note, false, cx)
+        .child(
+            Icon::new(IconName::MessageSquare)
+                .size_3p5()
+                .text_color(look.finding),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_semibold()
+                .text_color(look.finding)
+                .child(view.heading.clone()),
+        )
+        .when(can_suggest, |band| {
+            band.child(
+                Button::new("proofread-composer-suggest-change")
+                    .small()
+                    .ghost()
+                    .label("Suggest change")
+                    .accessibility_label("Suggest change")
+                    .tooltip("Copy the line into a suggestion block to edit")
+                    .on_click(move |_: &ClickEvent, window, cx| suggest(window, cx)),
+            )
+        })
+        .child(
+            Button::new("proofread-composer-close")
+                .small()
+                .ghost()
+                .label("Close")
+                .accessibility_label("Close and keep this text")
+                .tooltip("Close. Your text is kept")
+                .on_click(move |_: &ClickEvent, window, cx| close(window, cx)),
+        );
+    let about = (scope_buttons.is_some() || view.place.is_some()).then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(scope_buttons)
+            .children(view.place.clone().map(|place| {
+                div()
+                    .id("proofread-composer-place")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(place.clone())
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child(place)
+            }))
+    });
+    let card = div()
         .id(COMPOSER_ID)
         .role(Role::Group)
         .test_support()
         .aria_label(view.heading.clone())
         .relative()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .min_w_0()
-        .max_w(rems(48.))
-        .when(on_a_line, |composer| {
-            composer
-                .ml_1()
-                .pl_3()
-                .border_l_2()
-                .border_color(theme.primary)
-        })
         // The text field's Escape reaches here when it has nothing of its own
         // to dismiss.
-        .on_action(move |_: &Escape, window, cx| close(window, cx))
+        .on_action(move |_: &Escape, window, cx| close_key(window, cx));
+    let card = proofread_ui_text::card::frame(card, true, cx)
         .child(sentinel)
+        .child(heading)
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
+            proofread_ui_text::card::part(true, cx)
+                .children(about)
+                .children(view.suggestion.clone().map(|banner| {
                     div()
+                        .id("proofread-composer-suggestion")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(banner.clone())
                         .text_size(proofread_theme::BODY)
-                        .font_semibold()
-                        .child(view.heading.clone()),
+                        .font_medium()
+                        .text_color(theme.warning)
+                        .child(banner)
+                }))
+                // A finding has no use for a tab character, so off a list line Tab and
+                // Shift+Tab leave the field for the next and the previous control.
+                .child(
+                    MarkdownField::new(&view.input)
+                        .accessibility_id("proofread-composer-text")
+                        .aria_label("Finding text")
+                        .tab_moves_focus(),
                 )
-                .children(scope_buttons)
-                .when(can_suggest, |row| {
-                    row.child(
-                        Button::new("proofread-composer-suggest-change")
-                            .xsmall()
-                            .ghost()
-                            .label("Suggest change")
-                            .accessibility_label("Suggest change")
-                            .tooltip("Copy the line into a suggestion block to edit")
-                            .on_click(move |_: &ClickEvent, window, cx| suggest(window, cx)),
-                    )
-                })
-                .children(view.place.clone().map(|place| {
+                .children(view.problem.clone().map(|problem| {
                     div()
-                        .id("proofread-composer-place")
-                        .role(Role::Label)
+                        .id("proofread-composer-problem")
+                        .role(Role::Alert)
                         .test_support()
-                        .aria_label(place.clone())
+                        .aria_label(problem.clone())
                         .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(place)
-                })),
-        )
-        .children(view.suggestion.clone().map(|banner| {
-            div()
-                .id("proofread-composer-suggestion")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(banner.clone())
-                .text_size(proofread_theme::BODY)
-                .font_medium()
-                .text_color(theme.warning)
-                .child(banner)
-        }))
-        // A finding has no use for a tab character, so off a list line Tab and
-        // Shift+Tab leave the field for the next and the previous control.
-        .child(
-            MarkdownField::new(&view.input)
-                .accessibility_id("proofread-composer-text")
-                .aria_label("Finding text")
-                .tab_moves_focus(),
-        )
-        .children(view.problem.clone().map(|problem| {
-            div()
-                .id("proofread-composer-problem")
-                .role(Role::Alert)
-                .test_support()
-                .aria_label(problem.clone())
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.danger)
-                .child(problem)
-        }))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
+                        .text_color(theme.danger)
+                        .child(problem)
+                }))
                 .child(
                     div()
-                        .id("proofread-composer-keep")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(footer.clone())
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(footer),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("proofread-composer-discard")
-                        .small()
-                        .outline()
-                        .label("Discard")
-                        .accessibility_label("Discard this text")
-                        .on_click(move |_: &ClickEvent, window, cx| discard(window, cx)),
-                )
-                .child(
-                    Button::new("proofread-composer-save")
-                        .small()
-                        .primary()
-                        .label("Save finding")
-                        .accessibility_label("Save finding")
-                        .when_some(save_key, |button, key| {
-                            button.child(div().ml_1().child(key))
-                        })
-                        .on_click(move |_: &ClickEvent, window, cx| save(window, cx)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("proofread-composer-keep")
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(footer.clone())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(footer),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("proofread-composer-discard")
+                                .small()
+                                .outline()
+                                .label("Discard")
+                                .accessibility_label("Discard this text")
+                                .on_click(move |_: &ClickEvent, window, cx| discard(window, cx)),
+                        )
+                        .child(
+                            Button::new("proofread-composer-save")
+                                .small()
+                                .primary()
+                                .label("Save finding")
+                                .accessibility_label("Save finding")
+                                .when_some(save_key, |button, key| {
+                                    button.child(div().ml_1().child(key))
+                                })
+                                .on_click(move |_: &ClickEvent, window, cx| save(window, cx)),
+                        ),
                 ),
-        )
-        .into_any_element()
+        );
+    if matches!(view.site, Site::Change) {
+        card.into_any_element()
+    } else {
+        proofread_ui_text::card::ground_in_diff(cx)
+            .child(card)
+            .into_any_element()
+    }
 }

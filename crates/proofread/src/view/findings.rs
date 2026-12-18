@@ -118,6 +118,7 @@ impl Proofread {
             DetailEvent::ReplyTo(_)
             | DetailEvent::SelectThread(_)
             | DetailEvent::SettleReply(..)
+            | DetailEvent::AskedOfThread(..)
             | DetailEvent::ReplyReview
             | DetailEvent::ReplyPost
             | DetailEvent::ReplyBack
