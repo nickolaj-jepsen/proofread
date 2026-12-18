@@ -647,6 +647,15 @@ impl ReviewDetail {
         }
     }
 
+    fn toggle_collapsed(&mut self, path: &str, cx: &mut Context<Self>) {
+        let collapsed = !self.scroll.is_collapsed(path);
+        self.diff.update(cx, |diff, cx| {
+            diff.set_file_collapsed(path, collapsed, cx);
+        });
+        self.scroll.note_toggled(path, collapsed);
+        cx.notify();
+    }
+
     /// A file the reviewer opened by hand stays open until its mark changes.
     fn reconcile_collapses(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(shown) = self.shown.as_ref() else {
@@ -2079,6 +2088,7 @@ fn file_header(
                 .right(rems(-0.75))
                 .bg(proofread_theme::look(cx).band),
         )
+        .child(collapse_target(&path, detail, cx))
         .child(sentinels.header_sentinel(&path))
         .child(
             div()
@@ -2280,6 +2290,28 @@ fn file_header(
     header.into_any_element()
 }
 
+/// The Kit's collapse button is 17 pixels in a heading twice as high. This
+/// lies over it and takes the clicks of the heading's whole start; the button
+/// keeps its name and the keyboard.
+fn collapse_target(path: &str, detail: &Entity<ReviewDetail>, cx: &App) -> impl IntoElement {
+    let detail = detail.clone();
+    let file = path.to_owned();
+    let hover = cx.theme().foreground.opacity(0.06);
+    div()
+        .id(format!("proofread-file-collapse/{path}"))
+        .test_support()
+        .absolute()
+        .top(rems(-0.25))
+        .bottom(rems(-0.25))
+        .left(rems(-1.75))
+        .w(rems(1.75))
+        .occlude()
+        .hover(move |style| style.bg(hover))
+        .on_click(move |_, _, cx| {
+            detail.update(cx, |detail, cx| detail.toggle_collapsed(&file, cx));
+        })
+}
+
 fn count_pill(
     sign: char,
     count: usize,
@@ -2382,6 +2414,10 @@ fn reviewed_control(
         .child(
             Checkbox::new(format!("proofread-file-reviewed/{path}"))
                 .label("Reviewed")
+                // As high as the heading's row: its label alone is a thin
+                // target beside the lines of code.
+                .pl_2()
+                .py(rems((2. - 0.875 * 1.25) / 2.))
                 .checked(reviewed)
                 .tooltip(if reviewed {
                     "Remove the Reviewed mark from this file \u{b7} press u"

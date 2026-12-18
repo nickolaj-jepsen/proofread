@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -556,12 +557,13 @@ fn indent(depth: usize) -> gpui_kit::Rems {
     rems(INDENT + depth as f32)
 }
 
-fn check_lane() -> gpui_kit::Div {
-    div()
+/// The box takes the clicks of its whole lane: beside it a click opens the
+/// file or the folder instead.
+fn check_lane(check: Checkbox) -> Checkbox {
+    check
         .flex_shrink_0()
         .w(rems(1.5))
         .h_full()
-        .flex()
         .items_center()
         .justify_center()
 }
@@ -708,25 +710,23 @@ pub fn file_row(
             let on_mark = on_mark.clone().expect("checked above");
             let file = entry.id.clone();
             let checked = matches!(mark, FileMark::Reviewed { .. });
-            this.child(
-                check_lane().child(
-                    gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
-                        "proofread-file-check/{}",
-                        entry.id.as_str()
-                    )))
-                    .checked(checked)
-                    .tab_stop(false)
-                    .accessibility_label(if checked {
-                        format!("Mark {} not reviewed", entry.path)
-                    } else {
-                        format!("Mark {} reviewed", entry.path)
-                    })
-                    .on_click(move |checked: &bool, window, cx| {
-                        cx.stop_propagation();
-                        on_mark(std::slice::from_ref(&file), *checked, window, cx);
-                    }),
-                ),
-            )
+            this.child(check_lane(
+                Checkbox::new(SharedString::from(format!(
+                    "proofread-file-check/{}",
+                    entry.id.as_str()
+                )))
+                .checked(checked)
+                .tab_stop(false)
+                .accessibility_label(if checked {
+                    format!("Mark {} not reviewed", entry.path)
+                } else {
+                    format!("Mark {} reviewed", entry.path)
+                })
+                .on_click(move |checked: &bool, window, cx| {
+                    cx.stop_propagation();
+                    on_mark(std::slice::from_ref(&file), *checked, window, cx);
+                }),
+            ))
         })
         .child(
             div()
@@ -939,11 +939,8 @@ pub fn folder_row(
         .hover(|style| style.bg(theme.list_hover))
         .when_some(reviewed.zip(on_mark), |this, (done, on_mark)| {
             let all = done == count;
-            this.child(
-                check_lane().child(
-                    gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
-                        "proofread-folder-check/{path}"
-                    )))
+            this.child(check_lane(
+                Checkbox::new(SharedString::from(format!("proofread-folder-check/{path}")))
                     .checked(all)
                     .indeterminate(done > 0 && !all)
                     .tab_stop(false)
@@ -956,8 +953,7 @@ pub fn folder_row(
                         cx.stop_propagation();
                         on_mark(&ids, !all, window, cx);
                     }),
-                ),
-            )
+            ))
         })
         .child(
             div()

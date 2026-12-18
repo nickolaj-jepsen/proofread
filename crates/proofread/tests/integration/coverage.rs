@@ -505,6 +505,96 @@ fn click_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
         .expect("render");
 }
 
+fn click_at(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("click");
+    settle_frames(cx, handle);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_a_small_control_still_reaches_it(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    let inside = gpui_kit::px(2.);
+
+    // The corner of the box's lane in the file list, well off the box itself.
+    let (before, corner) = cx
+        .update_window(handle, |_, window, _| {
+            let row = window
+                .find_all_by_label(LIB)
+                .into_iter()
+                .find(|element| element.visible() && element.selected().is_some())
+                .expect("the file's row")
+                .bounds();
+            let lane = window
+                .find_all_by_label("Mark src/lib.rs reviewed")
+                .into_iter()
+                .find(|element| element.visible())
+                .expect("the row's box")
+                .bounds();
+            assert!(
+                lane.size.height >= row.size.height - gpui_kit::px(3.),
+                "the lane is as high as the row: {lane:?} in {row:?}"
+            );
+            (
+                selected_row(window),
+                gpui_kit::point(lane.left() + inside, lane.top() + inside),
+            )
+        })
+        .expect("measure the lane");
+    click_at(cx, handle, corner);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &reviewed(LIB)), "the mark was set");
+        assert_eq!(selected_row(window), before, "and the file was not opened");
+    })
+    .expect("marked from the lane's corner");
+
+    // The heading's collapse arrow, from the heading's own corner.
+    let target = |window: &Window| window.find("proofread-file-collapse/src/lib.rs").bounds();
+    for open in [true, false] {
+        let corner = cx
+            .update_window(handle, |_, window, _| {
+                let target = target(window);
+                // Past the grab area of the divider beside the diff.
+                gpui_kit::point(target.left() + inside * 3., target.top() + inside)
+            })
+            .expect("measure the heading");
+        click_at(cx, handle, corner);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(is_open(window, "src/lib.rs"), open);
+            assert_eq!(is_collapsed(window, "src/lib.rs"), !open);
+        })
+        .expect("toggled once by one click");
+    }
+
+    // The heading's Reviewed, above its words.
+    let edge = cx
+        .update_window(handle, |_, window, _| {
+            let control = window.find("proofread-file-reviewed/src/lib.rs").bounds();
+            let heading = target(window);
+            assert!(
+                control.size.height >= heading.size.height * 0.75,
+                "as high as the heading's row: {control:?} in {heading:?}"
+            );
+            gpui_kit::point(control.center().x, control.top() + inside)
+        })
+        .expect("measure the control");
+    click_at(cx, handle, edge);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &reviewed(LIB)), "the mark was removed");
+    })
+    .expect("unmarked from the control's edge");
+}
+
 #[gpui_kit::test]
 fn a_reviewed_file_is_unmarked_without_moving_and_marking_twice_adds_nothing(
     cx: &mut TestAppContext,
