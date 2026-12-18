@@ -4282,3 +4282,74 @@ mod findings_tab {
         .expect("the header");
     }
 }
+
+mod markdown_words {
+    use super::*;
+
+    const CARD: &str = "proofread-finding/finding-1";
+
+    fn save_on_line_three(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        fixture: &Fixture,
+        words: &str,
+    ) {
+        review_topic(cx, handle, fixture);
+        open_file(cx, handle, "Modified: src/lib.rs");
+        click_label(cx, handle, "Select Modified line 3");
+        finding_menu(cx, handle, 0);
+        type_and_save(cx, handle, words, false);
+        settle_until(cx, handle, |window, _| window.try_find(CARD).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_finding_is_shown_as_markdown_on_its_card(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let data = Data::new();
+        let handle = data.open(cx);
+        save_on_line_three(cx, handle, &fixture, support::markdown::WORDS);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let painted = support::markdown::painted_under(window, CARD);
+            assert!(
+                painted
+                    .iter()
+                    .any(|text| text == support::markdown::WORDS_SHOWN),
+                "the words are drawn without their marks: {painted:?}"
+            );
+            assert!(
+                painted.iter().all(|text| !text.contains("**")),
+                "{painted:?}"
+            );
+            assert_eq!(
+                support::markdown::underlines_in(window, CARD),
+                1,
+                "the link is underlined"
+            );
+            assert_eq!(
+                window.find("proofread-finding-words/finding-1").label(),
+                Some(support::markdown::WORDS),
+                "a screen reader is given the words as they were written"
+            );
+        })
+        .expect("the card");
+    }
+
+    #[gpui_kit::test]
+    fn drawing_a_finding_fetches_no_image_and_opens_no_link(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let data = Data::new();
+        let listener = support::markdown::watch_for_fetches(cx);
+        let handle = data.open(cx);
+        let words = support::markdown::words_with_image(&listener);
+        save_on_line_three(cx, handle, &fixture, &words);
+        settle_until(cx, handle, |window, _| {
+            !support::markdown::painted_under(window, CARD).is_empty()
+        });
+        assert!(
+            !support::markdown::was_dialed(&listener),
+            "the image address was never asked for"
+        );
+        assert_eq!(cx.opened_url(), None, "no link was opened by drawing it");
+    }
+}

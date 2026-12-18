@@ -5127,3 +5127,53 @@ fn the_verdict_buttons_show_the_keys_the_keymap_binds(cx: &mut TestAppContext) {
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn a_finding_is_shown_as_markdown_in_the_finish_panel_and_drawing_it_reaches_nowhere(
+    cx: &mut TestAppContext,
+) {
+    let listener = support::markdown::watch_for_fetches(cx);
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    let words = support::markdown::words_with_image(&listener);
+    write_line(cx, handle, &words);
+    begin_submission(cx, handle);
+    const ROW: &str = "proofread-finish-finding/finding-1";
+    settle_until(cx, handle, |window| {
+        !support::markdown::painted_under(window, ROW).is_empty()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let painted = support::markdown::painted_under(window, ROW);
+        assert!(
+            painted
+                .iter()
+                .any(|text| text.trim() == support::markdown::WORDS_SHOWN),
+            "the words are drawn without their marks: {painted:?}"
+        );
+        assert!(
+            painted.iter().all(|text| !text.contains("**")),
+            "{painted:?}"
+        );
+        assert_eq!(
+            support::markdown::underlines_in(window, ROW),
+            1,
+            "the link is underlined"
+        );
+        assert!(
+            label_of(window, ROW)
+                .expect("the row")
+                .contains("**bold** and [a link](https://example.com)"),
+            "a screen reader is given the words as they were written"
+        );
+    })
+    .unwrap();
+    assert!(
+        !support::markdown::was_dialed(&listener),
+        "the image address was never asked for"
+    );
+    assert_eq!(cx.opened_url(), None);
+}

@@ -23,7 +23,7 @@ use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
 use proofread_review::{FindingId, SubmittedPlace, Verdict};
 use proofread_review_store::SubmissionAttempt;
-use proofread_ui_text::MarkdownField;
+use proofread_ui_text::{MarkdownField, comment_body};
 
 use super::finish_handoff::{HandoffInputs, HandoffPane, HandoffSide};
 use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
@@ -1287,7 +1287,12 @@ impl FinishPanel {
                             .min_w_0()
                             .whitespace_normal()
                             .text_base()
-                            .child(row.text.clone()),
+                            .child(comment_body(
+                                ElementId::Name(
+                                    format!("proofread-finish-words/{}", row.id.as_str()).into(),
+                                ),
+                                &row.text,
+                            )),
                     )
                     .children(note.map(|note| {
                         div()

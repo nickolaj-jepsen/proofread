@@ -13,6 +13,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{Carried, CarriedPlace, Finding, FindingId, FindingTarget, Shown};
+use proofread_ui_text::comment_body;
 
 use crate::EditFinding;
 use crate::words::{edited_note, place, provided, update_note, written_on_note};
@@ -242,7 +243,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                 .aria_label(finding.text().to_owned())
                 .min_w_0()
                 .w_full()
-                .child(finding.text().to_owned()),
+                .child(comment_body(key("words-text"), finding.text())),
         )
         .children(notes.into_iter().enumerate().map(|(index, note)| {
             div()

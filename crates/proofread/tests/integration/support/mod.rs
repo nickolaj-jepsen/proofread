@@ -1,3 +1,4 @@
+pub mod markdown;
 pub mod painted;
 pub mod plugins;
 
