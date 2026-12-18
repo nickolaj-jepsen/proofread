@@ -1,5 +1,6 @@
-use std::sync::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
@@ -63,8 +64,37 @@ const MAX_LINK: usize = 2048;
 const WORKERS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Short, so that a connection the service or a sleeping computer has let go of
+/// is seldom tried again.
+const IDLE_CONNECTION: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreachable(pub String);
+
+/// One client for each API address, so later reads use its connections again
+/// instead of starting each with a new handshake. It holds no token: each
+/// request carries the one connected when it is sent.
+fn read_client(base: &str) -> Result<reqwest::blocking::Client, Unreachable> {
+    static CLIENTS: Mutex<Option<HashMap<String, reqwest::blocking::Client>>> = Mutex::new(None);
+    let mut clients = CLIENTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let clients = clients.get_or_insert_default();
+    if let Some(client) = clients.get(base) {
+        return Ok(client.clone());
+    }
+    let client = client_for(base)
+        .pool_idle_timeout(IDLE_CONNECTION)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            match hop(attempt.previous(), attempt.url()) {
+                Hop::Follow => attempt.follow(),
+                Hop::Stop => attempt.stop(),
+                Hop::TooMany => attempt.error("too many redirects"),
+            }
+        }))
+        .build()
+        .map_err(|_| Unreachable("the network client could not start".to_owned()))?;
+    clients.insert(base.to_owned(), client.clone());
+    Ok(client)
+}
 
 /// The token is read when the requests are sent, not when the job was built,
 /// so the account used is the one connected at that moment. A caller must
@@ -78,17 +108,8 @@ pub fn perform(
 ) -> Result<Vec<ProviderResponse>, Unreachable> {
     let token = accounts.and_then(|accounts| accounts.token(provider, base));
     let token = token.as_ref();
-    let client = client_for(base)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            match hop(attempt.previous(), attempt.url()) {
-                Hop::Follow => attempt.follow(),
-                Hop::Stop => attempt.stop(),
-                Hop::TooMany => attempt.error("too many redirects"),
-            }
-        }))
-        .build()
-        .map_err(|_| Unreachable("the network client could not start".to_owned()))?;
     let base = base.trim_end_matches('/');
+    let client = read_client(base)?;
 
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<Result<ProviderResponse, Unreachable>>>> =
@@ -369,6 +390,41 @@ mod tests {
         assert!(heads[0].starts_with("get /start "));
         assert!(heads[1].starts_with("get /elsewhere "));
         assert!(carries_token(&heads[0]) && carries_token(&heads[1]));
+    }
+
+    #[test]
+    fn later_reads_use_the_connection_again_with_the_token_of_the_moment() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut heads = Vec::new();
+            for _ in 0..3 {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                heads.push(String::from_utf8_lossy(&head).to_lowercase());
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .unwrap();
+            }
+            heads
+        });
+        let account = two_accounts(line!(), &base);
+        for provider in [PROVIDER, OTHER_PROVIDER, UNCONNECTED] {
+            let answers = perform(Some(&account.store), provider, &base, &[request()]).unwrap();
+            assert_eq!(answers[0].status, 200);
+        }
+        let heads = seen.join().unwrap();
+        assert!(carries_token(&heads[0]));
+        assert_eq!(
+            authorization(&heads[1]),
+            Some(format!("bearer {OTHER_TOKEN}").as_str())
+        );
+        assert_eq!(authorization(&heads[2]), None);
     }
 
     #[test]
