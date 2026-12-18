@@ -18,6 +18,10 @@ impl PatchLine {
         }
     }
 
+    pub(crate) fn is_changed(self) -> bool {
+        self.changed
+    }
+
     pub(crate) fn spot(self) -> Option<Spot> {
         match (self.modified, self.original) {
             (Some(line), _) => Some(Spot {
@@ -220,6 +224,18 @@ pub(crate) fn last(lines: &[PatchLine], shown: &[bool]) -> Option<Spot> {
     lines[index].spot()
 }
 
+/// The line on show that is closest to this one, which may be itself.
+pub(crate) fn nearest_shown(lines: &[PatchLine], shown: &[bool], from: Spot) -> Option<Spot> {
+    let index = index_of(lines, from)?;
+    if shown.get(index).copied().unwrap_or(true) {
+        return Some(from);
+    }
+    let nearest = (0..lines.len())
+        .filter(|&ix| shown[ix])
+        .min_by_key(|ix| ix.abs_diff(index))?;
+    lines[nearest].spot()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +357,24 @@ mod tests {
             .filter(|(shown, _)| *shown)
             .filter_map(|(_, line)| line.on(Side::Modified))
             .collect()
+    }
+
+    #[test]
+    fn the_nearest_line_on_show_stands_in_for_a_folded_one() {
+        let folding = Folding {
+            context: Some(3),
+            min_folded: 2,
+        };
+        let lines = patch_lines(&whole_file(&[5, 25], 30));
+        let shown = shown(&lines, folding);
+        let nearest = |line| nearest_shown(&lines, &shown, spot(Side::Modified, line));
+        assert_eq!(nearest(6), Some(spot(Side::Modified, 6)));
+        assert_eq!(nearest(10), Some(spot(Side::Modified, 8)));
+        assert_eq!(nearest(20), Some(spot(Side::Modified, 22)));
+        assert_eq!(
+            nearest_shown(&lines, &vec![false; lines.len()], spot(Side::Modified, 10)),
+            None
+        );
     }
 
     #[test]

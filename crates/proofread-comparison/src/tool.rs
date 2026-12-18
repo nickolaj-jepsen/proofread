@@ -107,6 +107,7 @@ pub struct PreparedFile {
     path: String,
     patch: String,
     changes: Vec<ChangedLines>,
+    whitespace_hidden: Option<Box<PreparedFile>>,
     unsupported: Option<String>,
     change_summary: Option<String>,
 }
@@ -123,6 +124,7 @@ impl PreparedFile {
             path: path.into(),
             patch: patch.into(),
             changes: changes.into_iter().collect(),
+            whitespace_hidden: None,
             unsupported: None,
             change_summary: None,
         }
@@ -133,12 +135,21 @@ impl PreparedFile {
         self
     }
 
+    /// The same file with the lines that differ only in whitespace shown as
+    /// unchanged. Its patch covers the same lines of both sides, so a place
+    /// in one is a place in the other. Left out where nothing would differ.
+    pub fn with_whitespace_hidden(mut self, hidden: PreparedFile) -> Self {
+        self.whitespace_hidden = Some(Box::new(hidden));
+        self
+    }
+
     pub fn unsupported(file: FileId, path: impl Into<String>, summary: impl Into<String>) -> Self {
         Self {
             file,
             path: path.into(),
             patch: String::new(),
             changes: Vec::new(),
+            whitespace_hidden: None,
             unsupported: Some(summary.into()),
             change_summary: None,
         }
@@ -158,6 +169,10 @@ impl PreparedFile {
 
     pub fn changes(&self) -> &[ChangedLines] {
         &self.changes
+    }
+
+    pub fn whitespace_hidden(&self) -> Option<&PreparedFile> {
+        self.whitespace_hidden.as_deref()
     }
 
     pub fn is_unsupported(&self) -> bool {

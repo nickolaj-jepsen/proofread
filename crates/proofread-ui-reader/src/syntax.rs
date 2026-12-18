@@ -58,41 +58,62 @@ struct HunkSide {
 /// line feed: the diff component hands the highlighter a hunk's lines, and
 /// nothing else to tell which file they came from.
 #[derive(Clone, Default)]
-pub(crate) struct Placements(HashMap<Box<str>, HunkSide>);
+pub(crate) struct Placements {
+    sides: HashMap<Box<str>, HunkSide>,
+    /// Those of the files with whitespace hidden, where that differs. The
+    /// modified side has the same text in both, and may have other marks.
+    whitespace_hidden: HashMap<Box<str>, HunkSide>,
+    hide_whitespace: bool,
+}
 
 impl Placements {
     pub(crate) fn of_file(&mut self, file: &ChangedFile, patch: &str) {
-        let wholes = [file.original(), file.modified()].map(|side| {
-            whole_text(side).map(|text| {
-                let starts = line_starts(&text);
-                let side = Arc::new(WholeSide {
-                    text,
-                    names: OnceLock::new(),
-                });
-                (side, starts)
-            })
-        });
-        for mut hunk in hunks(patch) {
-            for (ix, side) in [Side::Original, Side::Modified].into_iter().enumerate() {
-                let text = &hunk.text[ix];
-                let key = text.strip_suffix('\n').unwrap_or(text);
-                if key.is_empty() {
-                    continue;
-                }
-                let whole = wholes[ix].as_ref().and_then(|(whole, starts)| {
-                    let offset = *starts.get(hunk.start[ix].checked_sub(1)?)?;
-                    (whole.text.get(offset..offset + key.len()) == Some(key))
-                        .then(|| (whole.clone(), offset))
-                });
-                self.0.insert(
-                    key.into(),
-                    HunkSide {
-                        side,
-                        whole,
-                        marks: std::mem::take(&mut hunk.marks[ix]).into(),
-                    },
-                );
+        place(&mut self.sides, file, patch);
+    }
+
+    pub(crate) fn of_file_with_whitespace_hidden(&mut self, file: &ChangedFile, patch: &str) {
+        place(&mut self.whitespace_hidden, file, patch);
+    }
+
+    fn find(&self, key: &str) -> Option<&HunkSide> {
+        self.hide_whitespace
+            .then(|| self.whitespace_hidden.get(key))
+            .flatten()
+            .or_else(|| self.sides.get(key))
+    }
+}
+
+fn place(sides: &mut HashMap<Box<str>, HunkSide>, file: &ChangedFile, patch: &str) {
+    let wholes = [file.original(), file.modified()].map(|side| {
+        whole_text(side).map(|text| {
+            let starts = line_starts(&text);
+            let side = Arc::new(WholeSide {
+                text,
+                names: OnceLock::new(),
+            });
+            (side, starts)
+        })
+    });
+    for mut hunk in hunks(patch) {
+        for (ix, side) in [Side::Original, Side::Modified].into_iter().enumerate() {
+            let text = &hunk.text[ix];
+            let key = text.strip_suffix('\n').unwrap_or(text);
+            if key.is_empty() {
+                continue;
             }
+            let whole = wholes[ix].as_ref().and_then(|(whole, starts)| {
+                let offset = *starts.get(hunk.start[ix].checked_sub(1)?)?;
+                (whole.text.get(offset..offset + key.len()) == Some(key))
+                    .then(|| (whole.clone(), offset))
+            });
+            sides.insert(
+                key.into(),
+                HunkSide {
+                    side,
+                    whole,
+                    marks: std::mem::take(&mut hunk.marks[ix]).into(),
+                },
+            );
         }
     }
 }
@@ -251,19 +272,28 @@ impl Colours {
 pub(crate) struct DiffHighlighter(Arc<RwLock<Placements>>);
 
 impl DiffHighlighter {
-    pub(crate) fn replace(&self, placements: Placements) {
-        *self
-            .0
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = placements;
-    }
-
-    pub(crate) fn extend(&self, placements: Placements) {
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Placements> {
         self.0
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .0
-            .extend(placements.0);
+    }
+
+    pub(crate) fn replace(&self, placements: Placements) {
+        let mut held = self.write();
+        *held = Placements {
+            hide_whitespace: held.hide_whitespace,
+            ..placements
+        };
+    }
+
+    pub(crate) fn hide_whitespace(&self, hide: bool) {
+        self.write().hide_whitespace = hide;
+    }
+
+    pub(crate) fn extend(&self, placements: Placements) {
+        let mut held = self.write();
+        held.sides.extend(placements.sides);
+        held.whitespace_hidden.extend(placements.whitespace_hidden);
     }
 
     /// Styles are resolved now, so the diff needs a new highlighter when the
@@ -300,8 +330,7 @@ impl DiffHighlighter {
         self.0
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .0
-            .get(key)
+            .find(key)
             .cloned()
     }
 }

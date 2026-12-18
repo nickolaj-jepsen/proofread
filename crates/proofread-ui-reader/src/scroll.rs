@@ -289,56 +289,97 @@ impl ReadingScroll {
         true
     }
 
+    /// Puts each file in the place of the one at its index, at the same path.
+    fn put(&mut self, files: Vec<(usize, ReadFile)>) -> bool {
+        let mut put = false;
+        for (index, file) in files {
+            if let Some(slot) = self.files.get_mut(index)
+                && slot.path == file.path
+            {
+                *slot = file;
+                put = true;
+            }
+        }
+        put
+    }
+
     pub(crate) fn replace_file<T: 'static>(
         &mut self,
         index: usize,
         file: ReadFile,
         cx: &mut Context<T>,
     ) {
-        let Some(slot) = self.files.get_mut(index) else {
-            return;
-        };
-        if slot.path != file.path {
+        if !self.put(vec![(index, file)]) {
             return;
         }
-        *slot = file;
         if self.file == index {
             let changes = self.changes_in(index);
             self.change = self.change.min(changes.saturating_sub(1));
         }
         match self.held {
             Held::Everything => {
-                let top = {
-                    let diff = self.diff.read(cx);
-                    diff.top_visible_line(DiffSide::Modified)
-                        .or_else(|| diff.top_visible_line(DiffSide::Original))
-                };
-                let selection = self.diff.read(cx).selected_lines();
-                let documents: Vec<DiffFile> = self
-                    .files
-                    .iter()
-                    .map(|file| file.document.clone())
-                    .collect();
-                self.diff
-                    .update(cx, |state, cx| state.set_files(documents, cx));
-                self.apply_collapsed(cx);
-                self.opened.clear();
-                self.open_kept(cx);
-                match top {
-                    Some(top) => self
-                        .diff
-                        .update(cx, |state, cx| state.scroll_to_line(top, cx)),
-                    None => self.bring_to_top(cx),
-                }
-                if let Some(range) = selection {
-                    self.diff
-                        .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
-                }
+                let top = self.top_line(cx);
+                self.hand_over_again(top, cx);
             }
             Held::One(_) | Held::Nothing => {
                 self.held = Held::Nothing;
                 self.show(self.layout, cx);
             }
+        }
+    }
+
+    /// Shows other versions of files, all handed over at once, with `change`
+    /// the current one of the selected file. The view goes to `top`, or without
+    /// one to where the selected file is being read.
+    pub(crate) fn exchange_files<T: 'static>(
+        &mut self,
+        files: Vec<(usize, ReadFile)>,
+        change: usize,
+        top: Option<DiffLinePosition>,
+        cx: &mut Context<T>,
+    ) {
+        if !self.put(files) {
+            return;
+        }
+        self.select(self.file, change, self.at_header);
+        if self.held == Held::Nothing {
+            self.show(self.layout, cx);
+        } else {
+            self.hand_over_again(top, cx);
+        }
+    }
+
+    /// The first line of code in view. Headers and folds are not lines, so it
+    /// can be in a file after the one at the top.
+    pub(crate) fn top_line(&self, cx: &App) -> Option<DiffLinePosition> {
+        let diff = self.diff.read(cx);
+        diff.top_visible_line(DiffSide::Modified)
+            .or_else(|| diff.top_visible_line(DiffSide::Original))
+    }
+
+    fn hand_over_again<T: 'static>(&mut self, top: Option<DiffLinePosition>, cx: &mut Context<T>) {
+        let selection = self.diff.read(cx).selected_lines();
+        let documents: Vec<DiffFile> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.holds(*index))
+            .map(|(_, file)| file.document.clone())
+            .collect();
+        self.diff
+            .update(cx, |state, cx| state.set_files(documents, cx));
+        self.apply_collapsed(cx);
+        self.opened.clear();
+        self.open_kept(cx);
+        match top {
+            Some(top) => self
+                .diff
+                .update(cx, |state, cx| state.scroll_to_line(top, cx)),
+            None => self.bring_to_top(cx),
+        }
+        if let Some(range) = selection {
+            self.diff
+                .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
         }
     }
 
@@ -364,11 +405,7 @@ impl ReadingScroll {
         {
             return;
         }
-        let top = {
-            let diff = self.diff.read(cx);
-            diff.top_visible_line(DiffSide::Modified)
-                .or_else(|| diff.top_visible_line(DiffSide::Original))
-        };
+        let top = self.top_line(cx);
         self.open_kept(cx);
         if let Some(top) = top {
             self.diff

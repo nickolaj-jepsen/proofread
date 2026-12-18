@@ -29,6 +29,7 @@ mod narrow;
 mod selection;
 pub mod threads;
 mod tool_controls;
+mod whitespace;
 
 pub use narrow::{NarrowAsk, NarrowBar};
 use tool_controls::ToolChoices;
@@ -43,7 +44,7 @@ use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
 use crate::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
+    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
 };
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
@@ -192,7 +193,7 @@ struct Visit {
     unmarked: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct ShownComparison {
     files: Vec<ShownFile>,
     entries: Vec<FileEntry>,
@@ -385,6 +386,7 @@ pub struct ReviewDetail {
 pub struct ReadingChoices {
     pub single_file: bool,
     pub split: bool,
+    pub hide_whitespace: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -908,6 +910,7 @@ impl ReviewDetail {
     pub fn restore_reading_choices(&mut self, choices: ReadingChoices, cx: &mut Context<Self>) {
         if self.choices != choices {
             self.choices = choices;
+            self.apply_whitespace(cx);
             cx.notify();
         }
     }
@@ -1155,21 +1158,17 @@ impl ReviewDetail {
         let Ok(presentation) = ComparisonPresentation::prepare(&one, &self.tools) else {
             return false;
         };
-        let (Some(prepared), Some(document)) = (
-            presentation.shown().into_iter().next(),
-            presentation.files().into_iter().next(),
-        ) else {
+        let Some(mut prepared) = presentation.shown().into_iter().next() else {
             return false;
         };
+        prepared.hide_whitespace(self.choices.hide_whitespace);
         let Some(shown) = self.shown.as_mut() else {
             return false;
         };
         if shown.files[index].path != prepared.path {
             return false;
         }
-        let Some(read) = read_files(std::slice::from_ref(&prepared), vec![document]).pop() else {
-            return false;
-        };
+        let read = read_file(&prepared);
         self.highlighter.extend(presentation.placements());
         shown.entries[index] = FileEntry::of(changed, prepared.unsupported.is_some());
         shown.files[index] = prepared;
@@ -1271,7 +1270,10 @@ impl ReviewDetail {
         {
             self.listed = None;
         }
-        let shown = presentation.shown();
+        let mut shown = presentation.shown();
+        for file in &mut shown {
+            file.hide_whitespace(self.choices.hide_whitespace);
+        }
         let entries = {
             let changed: std::collections::HashMap<&FileId, &proofread_review::ChangedFile> =
                 comparison
@@ -1286,21 +1288,15 @@ impl ReviewDetail {
                         Some(changed) => FileEntry::of(changed, file.unsupported.is_some()),
                         None => FileEntry::path_only(file.file.clone(), file.path.clone()),
                     };
-                    let (added, removed) =
-                        file.changes
-                            .iter()
-                            .fold((0, 0), |(added, removed), change| {
-                                (
-                                    added + change.modified().len(),
-                                    removed + change.original().len(),
-                                )
-                            });
+                    let (added, removed) = file.line_counts();
                     entry.with_lines(added, removed)
                 })
                 .collect()
         };
         self.highlighter.replace(presentation.placements());
-        self.scroll.load(read_files(&shown, presentation.files()));
+        self.highlighter
+            .hide_whitespace(self.choices.hide_whitespace);
+        self.scroll.load(shown.iter().map(read_file).collect());
         self.collapsed_by_mark.clear();
         for (file, change) in std::mem::take(&mut self.ends_carried) {
             if let Some(shown) = shown.iter().find(|shown| shown.file == file) {
@@ -1539,7 +1535,7 @@ impl ReviewDetail {
         Some(DetailPosition {
             file: file.map(|held| held.file.clone()),
             path: file.map(|held| held.path.clone()),
-            change: self.scroll.change(),
+            change: file.map_or(0, |held| held.count_among_all(self.scroll.change())),
             header: self.scroll.at_header(),
         })
     }
@@ -1651,9 +1647,6 @@ impl ReviewDetail {
     /// The lines with a finding or a thread on them that the diff folds by
     /// default: a card on a folded line is not drawn, so its fold is opened.
     fn folded_cards(&self, cx: &App) -> Vec<DiffLinePosition> {
-        let Some(shown) = self.shown.as_ref() else {
-            return Vec::new();
-        };
         let mut on_lines: Vec<(String, Side, usize)> = self
             .line_findings()
             .iter()
@@ -1668,9 +1661,13 @@ impl ReviewDetail {
                 _ => None,
             },
         ));
-        if on_lines.is_empty() {
+        self.folded_among(&on_lines, cx)
+    }
+
+    fn folded_among(&self, on_lines: &[(String, Side, usize)], cx: &App) -> Vec<DiffLinePosition> {
+        let Some(shown) = self.shown.as_ref().filter(|_| !on_lines.is_empty()) else {
             return Vec::new();
-        }
+        };
         let folding = Folding::of(self.diff.read(cx));
         let mut folded = Vec::new();
         for file in &shown.files {
@@ -1766,12 +1763,7 @@ fn resolve_position(
     };
     let found = by_identity.or(by_path);
     let index = found.or_else(|| (!files.is_empty()).then_some(0))?;
-    let changes = files[index].changes.len();
-    let change = if changes == 0 {
-        0
-    } else {
-        position.change.min(changes - 1)
-    };
+    let change = files[index].change_counted(position.change);
     Some((index, change, found.is_some()))
 }
 
@@ -2000,21 +1992,17 @@ fn change_start(path: &str, change: &proofread_review::ChangedLines) -> Option<D
     }
 }
 
-fn read_files(shown: &[ShownFile], documents: Vec<DiffFile>) -> Vec<ReadFile> {
-    shown
-        .iter()
-        .zip(documents)
-        .map(|(file, document)| ReadFile {
-            path: file.path.clone(),
-            document,
-            has_text: file.unsupported.is_none(),
-            changes: file
-                .changes
-                .iter()
-                .map(|change| change_start(&file.path, change))
-                .collect(),
-        })
-        .collect()
+fn read_file(file: &ShownFile) -> ReadFile {
+    ReadFile {
+        path: file.path.clone(),
+        document: file.document.clone(),
+        has_text: file.unsupported.is_none(),
+        changes: file
+            .changes
+            .iter()
+            .map(|change| change_start(&file.path, change))
+            .collect(),
+    }
 }
 
 #[derive(Clone)]
@@ -2028,6 +2016,7 @@ struct HeaderInfo {
     current: usize,
     /// What the current change is inside, such as `fn load`.
     scope: Option<String>,
+    whitespace: Option<String>,
     /// The lines selected in this file, in words, while a finding can be
     /// written on them.
     selection: Option<String>,
@@ -2199,6 +2188,16 @@ fn file_header(
                         .text_color(theme.muted_foreground)
                         .children(note),
                 )
+                .children(info.and_then(|info| info.whitespace.clone()).map(|words| {
+                    div()
+                        .id(format!("proofread-file-whitespace/{path}"))
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(words.clone())
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(words)
+                }))
                 // It takes the room that is left and asks for none, so it never
                 // pushes the commands to a second line.
                 .child(
@@ -2833,6 +2832,9 @@ impl ReviewDetail {
         };
         held.into_iter()
             .filter(|file| file.unsupported.is_none())
+            // With no change left the whole file is one fold, which has no line
+            // to mark the end under.
+            .filter(|file| file.lines.iter().any(|line| line.is_changed()))
             .filter_map(|file| {
                 let shown = folding.map_or_else(Vec::new, |folding| {
                     crate::lines::shown(&file.lines, folding)
@@ -2889,8 +2891,10 @@ impl ReviewDetail {
                     // other change the source could name. Where no mode was
                     // declared that looks exactly like a mode-only change, so
                     // the header does not claim that nothing changed.
-                    let unexplained =
-                        plain && file.changes.is_empty() && file.unsupported.is_none();
+                    let unexplained = plain
+                        && file.changes.is_empty()
+                        && file.whitespace_hidden == 0
+                        && file.unsupported.is_none();
                     unexplained.then(|| match &file.summary {
                         Some(summary) => summary.clone(),
                         None if self.comparison.as_ref().is_some_and(|c| !c.modes_known()) => {
@@ -2908,6 +2912,7 @@ impl ReviewDetail {
                     changes: file.changes.len(),
                     current,
                     scope: file.scopes.get(current).cloned().flatten(),
+                    whitespace: whitespace::hidden_words(file.whitespace_hidden),
                     selection: selection
                         .as_ref()
                         .filter(|range| range.path().as_ref() == file.path)
@@ -3149,8 +3154,12 @@ impl ReviewDetail {
         files
     }
 
+    fn anchors_lines(&self) -> bool {
+        self.follows_scroll() && self.layout() == Layout::Continuous
+    }
+
     fn anchor_markers(&self, cx: &App) -> Vec<DiffGutterMarker> {
-        if !self.follows_scroll() || self.layout() != Layout::Continuous {
+        if !self.anchors_lines() {
             return Vec::new();
         }
         let Some(shown) = self.shown.as_ref() else {
@@ -3536,6 +3545,9 @@ mod tests {
             summary: None,
             lines: Arc::from(Vec::new()),
             one_sided: false,
+            document: DiffFile::unchanged(path, ""),
+            whitespace_hidden: 0,
+            other: None,
         }
     }
 

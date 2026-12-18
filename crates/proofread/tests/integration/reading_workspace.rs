@@ -1763,6 +1763,254 @@ fn a_change_is_a_run_of_changed_lines_marked_in_the_diff_and_leaving_the_file_is
     .expect("step through the changes");
 }
 
+/// `main` has a shop with a block at its top; `feature/quiet` indents lines 8
+/// and 36 anew, edits line 22 and moves the block to the end. The second file
+/// differs in whitespace alone.
+fn quiet_repo() -> Kinds {
+    const BLOCK: &str =
+        "fn price(count: usize) {\n    let total = count * 3;\n    charge(total);\n}\n";
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let lines = |edited: bool| -> String {
+        (5..=40)
+            .map(|line| match line {
+                8 | 36 if edited => format!("    line {line}\n"),
+                22 if edited => "line 22 edited\n".to_owned(),
+                other => format!("line {other}\n"),
+            })
+            .collect()
+    };
+    let commit = |branch: &str, shop: String, layout: &str, parents: &[&git2::Commit<'_>]| {
+        let files = [
+            ("src/layout.rs", layout.as_bytes().to_vec(), 0o100_644),
+            ("src/shop.rs", shop.into_bytes(), 0o100_644),
+        ];
+        repository
+            .commit(
+                Some(&format!("refs/heads/{branch}")),
+                &signature,
+                &signature,
+                branch,
+                &tree(&repository, &files),
+                parents,
+            )
+            .expect("a commit")
+    };
+    let root = commit(
+        "main",
+        format!("{BLOCK}{}", lines(false)),
+        "one\ntwo\n",
+        &[],
+    );
+    let root = repository.find_commit(root).expect("the root");
+    let topic_tip = commit(
+        "feature/quiet",
+        format!("{}{BLOCK}", lines(true)),
+        "one\n  two\n",
+        &[&root],
+    );
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("populate the working tree");
+    drop(root);
+    Kinds { dir, topic_tip }
+}
+
+fn review_quiet_repo(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+    let handle = review_branches(cx, fixture, "main", "feature/quiet");
+    cx.simulate_window_resize(handle, size(px(1366.), px(1000.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        select_file_by_name(window, "src/shop.rs", cx);
+    })
+    .expect("select the shop");
+    settle_until(cx, handle, |window, _| {
+        change_position(window).starts_with("Change 1 of 5")
+    });
+    handle
+}
+
+#[gpui_kit::test]
+fn w_hides_whitespace_changes_says_so_on_the_file_and_stays_at_the_change(cx: &mut TestAppContext) {
+    const SAID: &str = "proofread-file-whitespace/src/shop.rs";
+    let fixture = quiet_repo();
+    let handle = review_quiet_repo(cx, &fixture);
+    let press = |cx: &mut TestAppContext, key: &str| {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press a key");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("draw");
+    };
+    // The block taken out, line 8, then the edited line 22.
+    press(cx, "n");
+    press(cx, "n");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 3 of 5"));
+        assert_eq!(label_of(window, SAID), None);
+    })
+    .expect("at the edited line");
+
+    press(cx, "w");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            change_position(window).starts_with("Change 2 of 3"),
+            "the edited line is still the current change: {}",
+            change_position(window)
+        );
+        assert_eq!(
+            label_of(window, SAID).as_deref(),
+            Some("Whitespace changes hidden on 2 lines")
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-counts/src/shop.rs").as_deref(),
+            Some("5 lines added, 5 removed")
+        );
+        assert_eq!(
+            label_of(window, "proofread-diff-view-menu").as_deref(),
+            Some("View · Continuous · Unified · Whitespace hidden")
+        );
+    })
+    .expect("read with whitespace hidden");
+
+    press(cx, "w");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 3 of 5"));
+        assert_eq!(label_of(window, SAID), None);
+    })
+    .expect("read every change again");
+
+    press(cx, "[");
+    press(cx, "w");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-whitespace/src/layout.rs").as_deref(),
+            Some("Whitespace changes hidden on 1 line"),
+            "a file with nothing else changed does not look unchanged"
+        );
+        assert_ne!(
+            label_of(window, "proofread-header-note/src/layout.rs").as_deref(),
+            Some("No lines changed")
+        );
+    })
+    .expect("the file that differs in whitespace alone");
+}
+
+#[gpui_kit::test]
+fn hiding_whitespace_in_one_file_shows_the_change_the_heading_names_and_opens_no_fold(
+    cx: &mut TestAppContext,
+) {
+    let fixture = quiet_repo();
+    let handle = review_quiet_repo(cx, &fixture);
+    cx.simulate_window_resize(handle, size(px(1366.), px(400.)));
+    let step = |cx: &mut TestAppContext, act: &dyn Fn(&mut Window, &mut gpui_kit::App)| {
+        cx.update_window(handle, |_, window, cx| act(window, cx))
+            .expect("act");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("draw");
+    };
+    step(cx, &|window, cx| support::read_single_file(window, cx));
+    for key in ["n", "n", "w"] {
+        step(cx, &|window, cx| window.press(key, cx));
+    }
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 2 of 3"));
+        assert!(
+            line_top(window, "line 22 edited").is_some(),
+            "it is on screen"
+        );
+    })
+    .expect("at the edited line");
+
+    // Back to line 8, whose only change is its indentation.
+    for key in ["w", "p", "w"] {
+        step(cx, &|window, cx| window.press(key, cx));
+    }
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            line_top(window, "line 12").is_none(),
+            "the lines around a change just hidden stay folded"
+        );
+    })
+    .expect("with line 8 unchanged");
+}
+
+#[gpui_kit::test]
+fn the_toggle_stays_in_a_file_that_has_no_line_left_to_show(cx: &mut TestAppContext) {
+    let fixture = quiet_repo();
+    let handle = review_quiet_repo(cx, &fixture);
+    let press = |cx: &mut TestAppContext, key: &str| {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press a key");
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("draw");
+        }
+    };
+    press(cx, "[");
+    for _ in 0..2 {
+        press(cx, "w");
+        cx.update_window(handle, |_, window, _| {
+            let selected = selected_row(window).expect("a file is selected");
+            assert!(selected.contains("layout.rs"), "{selected}");
+        })
+        .expect("still in the first file");
+    }
+}
+
+#[gpui_kit::test]
+fn a_finding_on_a_line_whose_change_is_hidden_is_still_drawn(cx: &mut TestAppContext) {
+    let fixture = quiet_repo();
+    let handle = review_quiet_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let number = visible_by_label(window, "Select Modified line 32").expect("line 32");
+        click_element(window, &number, cx);
+    })
+    .expect("select the line indented anew");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("c", cx);
+    })
+    .expect("open the composer");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Why indent this", cx);
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("save the finding");
+    let card = "Your finding on line 32 of src/shop.rs (modified side): Why indent this";
+    let drawn = |window: &Window| {
+        support::find_all_by_name(window, card)
+            .iter()
+            .any(|element| element.visible())
+    };
+    settle_until(cx, handle, |window, _| drawn(window));
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "hide whitespace");
+    })
+    .expect("hide whitespace changes from the palette");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-whitespace/src/shop.rs").is_some() && drawn(window)
+    });
+}
+
 #[gpui_kit::test]
 fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remains(
     cx: &mut TestAppContext,
@@ -1783,7 +2031,11 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
         }
         window.click("proofread-diff-view-menu", cx);
         window.render_frame(cx);
-        for heading in ["How files are shown · O", "Diff layout · V"] {
+        for heading in [
+            "How files are shown · O",
+            "Diff layout · V",
+            "Whitespace · W",
+        ] {
             assert!(
                 window.find_by_label(heading).visible(),
                 "the View menu names the key of each choice: {heading}"
@@ -4125,6 +4377,7 @@ mod narrow_window {
                 .iter()
                 .chain(window.find_all_by_label("Single file").iter())
                 .chain(window.find_all_by_label("Unified").iter())
+                .chain(window.find_all_by_label("Hide whitespace changes").iter())
                 .chain(window.find_all_by_label("Commits").iter())
                 .chain(window.find_all_by_label("Plugin runs").iter())
                 .filter(|entry| entry.visible())
@@ -4134,6 +4387,7 @@ mod narrow_window {
                 "Continuous",
                 "Single file",
                 "Unified",
+                "Hide whitespace changes",
                 "Commits",
                 "Plugin runs",
             ] {

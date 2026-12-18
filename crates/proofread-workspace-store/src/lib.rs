@@ -103,6 +103,7 @@ pub struct SavedWorkspace {
     sidebar_collapsed: bool,
     single_file: bool,
     split: bool,
+    hide_whitespace: bool,
     zoom: Option<u16>,
     review: Option<SavedReview>,
 }
@@ -143,6 +144,7 @@ impl SavedWorkspace {
             sidebar_collapsed: false,
             single_file: false,
             split: false,
+            hide_whitespace: false,
             zoom: None,
             review: None,
         }
@@ -160,6 +162,15 @@ impl SavedWorkspace {
 
     pub fn split(&self) -> bool {
         self.split
+    }
+
+    pub fn with_whitespace_hidden(mut self, hidden: bool) -> Self {
+        self.hide_whitespace = hidden;
+        self
+    }
+
+    pub fn whitespace_hidden(&self) -> bool {
+        self.hide_whitespace
     }
 
     /// The interface's zoom in percent, or none for the normal size.
@@ -710,7 +721,7 @@ struct WorktreeField {
     host: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LayoutField {
     // Every field is optional so a file written before the sidebar existed, or
@@ -725,6 +736,8 @@ struct LayoutField {
     single_file: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     split: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hide_whitespace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zoom: Option<u16>,
 }
@@ -765,6 +778,7 @@ impl Document {
                 || saved.sidebar_collapsed
                 || saved.single_file
                 || saved.split
+                || saved.hide_whitespace
                 || saved.zoom.is_some())
             .then_some(LayoutField {
                 history_width_rem: saved.history_width_rem,
@@ -772,6 +786,7 @@ impl Document {
                 sidebar_collapsed: saved.sidebar_collapsed,
                 single_file: saved.single_file,
                 split: saved.split,
+                hide_whitespace: saved.hide_whitespace,
                 zoom: saved.zoom,
             }),
             review: saved.review.as_ref().map(ReviewField::of),
@@ -818,28 +833,18 @@ impl Document {
                     None => saved,
                 }
             });
-        let (history_width_rem, sidebar_width_rem, sidebar_collapsed, single_file, split, zoom) =
-            self.layout
-                .map_or((None, None, false, false, false, None), |layout| {
-                    (
-                        valid_width(layout.history_width_rem),
-                        valid_width(layout.sidebar_width_rem),
-                        layout.sidebar_collapsed,
-                        layout.single_file,
-                        layout.split,
-                        layout.zoom,
-                    )
-                });
+        let layout = self.layout.unwrap_or_default();
         let review = self.review.and_then(ReviewField::into_review);
         SavedWorkspace {
             recents,
             active,
-            history_width_rem,
-            sidebar_width_rem,
-            sidebar_collapsed,
-            single_file,
-            split,
-            zoom,
+            history_width_rem: valid_width(layout.history_width_rem),
+            sidebar_width_rem: valid_width(layout.sidebar_width_rem),
+            sidebar_collapsed: layout.sidebar_collapsed,
+            single_file: layout.single_file,
+            split: layout.split,
+            hide_whitespace: layout.hide_whitespace,
+            zoom: layout.zoom,
             review,
         }
     }
@@ -1451,7 +1456,12 @@ mod tests {
             .save(&SavedWorkspace::default().with_reading(false, true))
             .expect("a write");
         let loaded = store.load();
-        assert!(!loaded.single_file() && loaded.split());
+        assert!(!loaded.single_file() && loaded.split() && !loaded.whitespace_hidden());
+        store
+            .save(&SavedWorkspace::default().with_whitespace_hidden(true))
+            .expect("a write");
+        let loaded = store.load();
+        assert!(!loaded.split() && loaded.whitespace_hidden());
 
         std::fs::write(
             &path,
@@ -1459,7 +1469,7 @@ mod tests {
         )
         .expect("a file from before the choices");
         let loaded = store.load();
-        assert!(!loaded.single_file() && !loaded.split());
+        assert!(!loaded.single_file() && !loaded.split() && !loaded.whitespace_hidden());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod matching;
+mod whitespace;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,11 +81,21 @@ fn prepare_file(file: &ChangedFile) -> PreparedFile {
             unsupported_summary(file),
         );
     }
-    let (patch, changes) = unified_patch(file);
-    let summary = change_summary(file, &changes);
-    let prepared = PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes);
-    match summary {
-        Some(summary) => prepared.with_change_summary(summary),
+    let original_lines = split_lines(side_text(file.original()));
+    let modified_lines = split_lines(side_text(file.modified()));
+    let steps = diff_script(&original_lines, &modified_lines);
+    let steps = &steps[..steps.len() - lines_past_the_last_change(&steps)];
+    let hidden = whitespace::hidden(&original_lines, &modified_lines, steps);
+    let patched = |steps: &[Step<'_>]| {
+        let (patch, changes) = unified_patch(file, steps);
+        PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes)
+    };
+    let mut prepared = patched(steps);
+    if let Some(summary) = change_summary(file, prepared.changes()) {
+        prepared = prepared.with_change_summary(summary);
+    }
+    match hidden {
+        Some(steps) => prepared.with_whitespace_hidden(patched(&steps)),
         None => prepared,
     }
 }
@@ -191,11 +202,9 @@ fn side_text(side: &FileSide) -> &str {
         .unwrap_or("")
 }
 
-fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
+fn unified_patch(file: &ChangedFile, steps: &[Step<'_>]) -> (String, Vec<ChangedLines>) {
     let original_path = file.original().version().map(|version| version.path());
     let modified_path = file.modified().version().map(|version| version.path());
-    let original = side_text(file.original());
-    let modified = side_text(file.modified());
     let path = modified_path.or(original_path).unwrap_or("");
     let old_name = original_path.unwrap_or(path);
     let new_name = modified_path.unwrap_or(path);
@@ -220,11 +229,8 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
     ));
     patch.push_str(&format!("--- {original_label}\n+++ {modified_label}\n"));
 
-    let original_lines = split_lines(original);
-    let modified_lines = split_lines(modified);
     let mut changes = Vec::new();
-    let steps = diff_script(&original_lines, &modified_lines);
-    if let Some(hunk) = whole_file_hunk(&steps) {
+    if let Some(hunk) = whole_file_hunk(steps) {
         patch.push_str(&hunk.header);
         patch.push('\n');
         for line in &hunk.lines {
@@ -453,12 +459,24 @@ struct Hunk {
 /// diff is marked under its last line, which a fold would hide.
 const TRAILING_CONTEXT: usize = 3;
 
-/// One hunk from the first line of the file to just past its last change, so
-/// the diff view folds the unchanged runs before and between changes and can
+/// How many of the last steps a patch leaves out: all of them where nothing
+/// changed.
+fn lines_past_the_last_change(steps: &[Step<'_>]) -> usize {
+    steps
+        .iter()
+        .rposition(Step::is_change)
+        .map_or(steps.len(), |last| {
+            (steps.len() - last - 1).saturating_sub(TRAILING_CONTEXT)
+        })
+}
+
+/// One hunk of all the steps, from the first line of the file, so the diff
+/// view folds the unchanged runs before and between changes and can
 /// expand them.
 fn whole_file_hunk(steps: &[Step<'_>]) -> Option<Hunk> {
-    let last_change = steps.iter().rposition(Step::is_change)?;
-    let steps = &steps[..(last_change + TRAILING_CONTEXT + 1).min(steps.len())];
+    if steps.is_empty() {
+        return None;
+    }
     let mut old_count = 0;
     let mut new_count = 0;
     let mut lines = Vec::with_capacity(steps.len());
@@ -830,6 +848,79 @@ mod tests {
             (change.original().start(), change.modified().start()),
             (20, 20)
         );
+    }
+
+    #[test]
+    fn whitespace_can_be_hidden_where_lines_differ_only_in_it() {
+        let original = "start\nif ready {\nkeep();\nprice();\n}\nend\na\nb\nc\nd\n";
+        let modified = "start\nif ready {\n    keep();\n    cost();\n}\nend  \na\nb\nc\nd\n";
+        let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+        let file = &prepared.files()[0];
+        let hidden = file.whitespace_hidden().expect("two lines only moved over");
+
+        let one = |line| ChangedLines::new(LineSpan::new(line, 1), LineSpan::new(line, 1));
+        assert_eq!(file.changes().len(), 2);
+        assert_eq!(hidden.changes(), [one(4)]);
+        assert_eq!(
+            hunk_headers(hidden.patch()),
+            hunk_headers(file.patch()),
+            "a place in one is a place in the other"
+        );
+        assert!(
+            hidden
+                .patch()
+                .contains("\n     keep();\n-price();\n+    cost();\n"),
+            "an unchanged line is worded as it is now: {}",
+            hidden.patch()
+        );
+    }
+
+    #[test]
+    fn code_indented_anew_has_no_change_left_whatever_its_exact_lines_matched() {
+        // The inner bracket of one side is, to the letter, the outer one of the
+        // other, and so is each blank line.
+        let nested = "fn f() {\n  if a {\n    if b {\n      go();\n    }\n  }\n}\n";
+        let prepared = TextComparisonTool.prepare(&comparison(
+            Some(nested),
+            Some(&nested.replace("  ", "    ")),
+        ));
+        let hidden = prepared.files()[0].whitespace_hidden().expect("hidden");
+        assert_eq!(hidden.changes(), []);
+
+        let functions = "fn one() {\n    first_thing(1);\n    second_thing(2);\n}\n\nfn two() {\n    third_thing(3);\n}\n";
+        let wrapped = format!(
+            "mod inner {{\n    use super::*;\n\n{}}}\n",
+            functions
+                .replace("fn", "    fn")
+                .replace("    f", "        f")
+        );
+        let prepared = TextComparisonTool.prepare(&comparison(Some(functions), Some(&wrapped)));
+        let file = &prepared.files()[0];
+        let hidden = file.whitespace_hidden().expect("hidden");
+        assert!(
+            hidden
+                .changes()
+                .iter()
+                .all(|change| change.original().is_empty()),
+            "only the lines of the wrapping are new: {}",
+            hidden.patch()
+        );
+    }
+
+    #[test]
+    fn a_file_changed_only_in_whitespace_has_no_change_once_that_is_hidden() {
+        let prepared = TextComparisonTool.prepare(&comparison(Some("a\nb\n"), Some("a\n  b\n")));
+        let hidden = prepared.files()[0].whitespace_hidden().expect("hidden");
+        assert!(hidden.changes().is_empty());
+        assert_eq!(hunk_headers(hidden.patch()), ["@@ -1,2 +1,2 @@"]);
+    }
+
+    #[test]
+    fn a_change_of_words_has_no_version_with_whitespace_hidden() {
+        for (original, modified) in [("a\n", "b\n"), ("a\n", "a\n\n"), ("a", "a\n")] {
+            let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+            assert_eq!(prepared.files()[0].whitespace_hidden(), None);
+        }
     }
 
     #[test]

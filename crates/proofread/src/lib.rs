@@ -36,7 +36,7 @@ use proofread_ui_discussion::{BackToReply, PostReply};
 use proofread_ui_findings::EditFinding;
 use proofread_ui_reader::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
+    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
 };
 pub use state::StateStore;
 pub use view::Proofread;
@@ -276,8 +276,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("o", SwitchFilesView, detail_single_keys),
         KeyBinding::new("v", SwitchDiffLayout, detail_single_keys),
+        KeyBinding::new("w", SwitchWhitespace, detail_single_keys),
         KeyBinding::new("o", SwitchFilesView, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("v", SwitchDiffLayout, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("w", SwitchWhitespace, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         // The Kit's own bindings in its `Diff` context scroll instead; these are
         // bound after them in the same context, so they win.

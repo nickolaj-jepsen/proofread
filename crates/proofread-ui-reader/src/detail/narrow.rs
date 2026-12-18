@@ -131,6 +131,7 @@ impl ReviewDetail {
         let owner = self.owner.clone();
         let single = self.choices.single_file;
         let split = self.choices.split;
+        let hide_whitespace = self.choices.hide_whitespace;
         let split_name = self.split_name();
         let continuous_scroll = self.follows_scroll();
         let filter = bar.filter.clone();
@@ -172,6 +173,14 @@ impl ReviewDetail {
                         detail.update(cx, |detail, cx| detail.choose_diff_layout(split, cx));
                     }
                 };
+                let choose_whitespace = {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| {
+                            detail.choose_whitespace(!hide_whitespace, cx)
+                        });
+                    }
+                };
                 let ask = |ask: NarrowAsk| {
                     let detail = detail.clone();
                     let owner = owner.clone();
@@ -208,6 +217,11 @@ impl ReviewDetail {
                         PopupMenuItem::new(split_name)
                             .checked(split)
                             .on_click(choose_layout(true)),
+                    )
+                    .item(
+                        PopupMenuItem::new("Hide whitespace changes")
+                            .checked(hide_whitespace)
+                            .on_click(choose_whitespace),
                     )
                     .separator();
                 if has_commits {

@@ -461,6 +461,8 @@ commands! {
         |this, _, cx| this.detail.update(cx, |detail, cx| detail.switch_files_view(cx));
     "switch-diff-layout", "Switch the diff between unified and split", [SwitchDiffLayout], needs_a_comparison,
         |this, _, cx| this.detail.update(cx, |detail, cx| detail.switch_diff_layout(cx));
+    "switch-whitespace", "Show or hide whitespace changes", [SwitchWhitespace], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.switch_whitespace(cx));
     "mark-reviewed", "Mark the file Reviewed and go to the next", [MarkReviewedAndNext], coverage_is_on,
         |this, _, cx| this.mark_reviewed_and_next(cx);
     "unreview", "Remove the Reviewed mark from the file", [UnmarkReviewed], coverage_is_on,

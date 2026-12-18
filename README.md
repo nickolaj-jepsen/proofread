@@ -140,6 +140,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-G | Go to a changed file by name |
 | `[` `]` / `p` `n` | Previous or next file / change |
 | `o` / `v` | One scroll or one file at a time / unified or split |
+| `w` | Show or hide whitespace changes |
 | Enter / Esc | File list to diff / diff back to the list |
 | Up, Down / Shift-Up, Shift-Down | Move the selected line in the diff / extend it to a run of lines |
 | `r` / `u` | Mark the file Reviewed and go to the next unreviewed one / remove the mark |

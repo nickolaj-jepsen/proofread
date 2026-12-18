@@ -20,6 +20,7 @@ gpui_kit::actions!(
         GoToFile,
         SwitchFilesView,
         SwitchDiffLayout,
+        SwitchWhitespace,
         ShowPreviousChange,
         ShowNextChange,
     ]
@@ -58,6 +59,11 @@ mod tests {
     #[test]
     fn the_diff_layout_action_keeps_the_window_namespace() {
         assert_eq!(SwitchDiffLayout.name(), "proofread::SwitchDiffLayout");
+    }
+
+    #[test]
+    fn the_whitespace_action_keeps_the_window_namespace() {
+        assert_eq!(SwitchWhitespace.name(), "proofread::SwitchWhitespace");
     }
 
     #[test]

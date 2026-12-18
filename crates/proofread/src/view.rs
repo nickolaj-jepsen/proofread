@@ -772,6 +772,7 @@ impl Proofread {
                 ReadingChoices {
                     single_file: saved.single_file(),
                     split: saved.split(),
+                    hide_whitespace: saved.whitespace_hidden(),
                 },
                 cx,
             )
@@ -973,6 +974,7 @@ impl Proofread {
                 self.detail.read(cx).reading_choices().single_file,
                 self.detail.read(cx).reading_choices().split,
             )
+            .with_whitespace_hidden(self.detail.read(cx).reading_choices().hide_whitespace)
             .with_zoom((self.zoom != proofread_theme::NORMAL_ZOOM).then_some(self.zoom))
             .with_review(self.review.committed_review.clone())
     }

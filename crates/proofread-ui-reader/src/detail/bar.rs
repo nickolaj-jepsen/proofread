@@ -239,6 +239,10 @@ impl ReviewDetail {
             });
         }
         name.push_str(if split { " · Split" } else { " · Unified" });
+        let hide_whitespace = self.choices.hide_whitespace;
+        if hide_whitespace {
+            name.push_str(" · Whitespace hidden");
+        }
         let unified_for_now = self.split_note();
         if let Some(note) = unified_for_now {
             name.push_str(" · ");
@@ -246,8 +250,8 @@ impl ReviewDetail {
         }
         let tooltip = match unified_for_now {
             Some(note) => note,
-            None if continuous_scroll => "How files are shown and the diff layout",
-            None => "The diff layout",
+            None if continuous_scroll => "How files are shown, the diff layout and whitespace",
+            None => "The diff layout and whitespace",
         };
         Button::new("proofread-diff-view-menu")
             .ghost()
@@ -272,6 +276,14 @@ impl ReviewDetail {
                     let detail = detail.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         detail.update(cx, |detail, cx| detail.choose_diff_layout(split, cx));
+                    }
+                };
+                let choose_whitespace = {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| {
+                            detail.choose_whitespace(!hide_whitespace, cx)
+                        });
                     }
                 };
                 let mut menu = menu;
@@ -300,6 +312,13 @@ impl ReviewDetail {
                         PopupMenuItem::new(split_name)
                             .checked(split)
                             .on_click(choose_layout(true)),
+                    )
+                    .separator()
+                    .label(heading("Whitespace", &SwitchWhitespace))
+                    .item(
+                        PopupMenuItem::new("Hide whitespace changes")
+                            .checked(hide_whitespace)
+                            .on_click(choose_whitespace),
                     )
             })
             .into_any_element()
