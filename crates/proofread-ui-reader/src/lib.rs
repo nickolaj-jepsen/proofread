@@ -1,3 +1,4 @@
+mod changed_words;
 pub mod chosen;
 pub mod composer;
 pub mod coverage;

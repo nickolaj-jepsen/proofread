@@ -1,9 +1,13 @@
-//! Syntax colours for the diff, parsed over each side's whole file.
+//! Syntax colours and changed-word marks for the diff, made by Proofread.
 //!
 //! The diff component parses every hunk on its own, so a hunk that opens
 //! inside a multi-line string or comment is coloured inside out. Proofread
 //! holds both sides of a text file, so it parses a side once and gives each
 //! hunk its slice of that; a hunk with no whole side to sit in is parsed alone.
+//!
+//! The component's own changed-word marks compare whitespace too, so the reader
+//! turns them off and marks words here instead (see `changed_words`), painted
+//! as the component paints its own.
 
 use std::{
     collections::HashMap,
@@ -11,13 +15,15 @@ use std::{
     sync::{Arc, LazyLock, OnceLock, RwLock},
 };
 
-use gpui_kit::HighlightStyle;
 use gpui_kit::component::highlighter::HighlightTheme;
-use proofread_comparison::{ChangedFile, Content, FileSide};
+use gpui_kit::{HighlightStyle, Hsla};
+use proofread_comparison::{ChangedFile, Content, FileSide, Side};
 use syntect::{
     parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
+
+use crate::changed_words::changed_words;
 
 /// The syntaxes the diff component's own highlighter uses.
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -25,6 +31,10 @@ static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_new
 /// A larger side is not parsed whole; its hunks are parsed alone, as the diff
 /// component would.
 const WHOLE_SIDE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// The language a file with no known syntax is given, so the diff component
+/// still asks the highlighter for its changed-word marks (it skips "text").
+pub(crate) const NO_SYNTAX: &str = "plain";
 
 type Names = Vec<(Range<usize>, &'static str)>;
 
@@ -34,50 +44,52 @@ struct WholeSide {
     names: OnceLock<Names>,
 }
 
+/// One side of one hunk.
 #[derive(Clone)]
-struct Placement {
-    side: Arc<WholeSide>,
-    offset: usize,
+struct HunkSide {
+    side: Side,
+    /// The whole side, and where the hunk starts in it.
+    whole: Option<(Arc<WholeSide>, usize)>,
+    /// Changed words, as byte ranges in the hunk's text.
+    marks: Arc<[Range<usize>]>,
 }
 
-/// Where each hunk sits in its whole side, keyed by the hunk's text without
-/// its final line feed: the diff component hands the highlighter a hunk's
-/// lines, and nothing else to tell which file they came from.
+/// Every hunk side of the files shown, keyed by its text without the final
+/// line feed: the diff component hands the highlighter a hunk's lines, and
+/// nothing else to tell which file they came from.
 #[derive(Clone, Default)]
-pub(crate) struct Placements(HashMap<Box<str>, Placement>);
+pub(crate) struct Placements(HashMap<Box<str>, HunkSide>);
 
 impl Placements {
     pub(crate) fn of_file(&mut self, file: &ChangedFile, patch: &str) {
-        let hunks = hunk_lines(patch);
-        for (side, on_original) in [(file.original(), true), (file.modified(), false)] {
-            let lines = hunks.iter().map(|(original, modified)| {
-                if on_original {
-                    original.clone()
-                } else {
-                    modified.clone()
-                }
-            });
-            let Some(text) = whole_text(side) else {
-                continue;
-            };
-            let starts = line_starts(&text);
-            let side = Arc::new(WholeSide {
-                text,
-                names: OnceLock::new(),
-            });
-            for lines in lines.filter(|lines| !lines.is_empty()) {
-                let (Some(&start), Some(&end)) =
-                    (starts.get(lines.start - 1), starts.get(lines.end - 1))
-                else {
+        let wholes = [file.original(), file.modified()].map(|side| {
+            whole_text(side).map(|text| {
+                let starts = line_starts(&text);
+                let side = Arc::new(WholeSide {
+                    text,
+                    names: OnceLock::new(),
+                });
+                (side, starts)
+            })
+        });
+        for mut hunk in hunks(patch) {
+            for (ix, side) in [Side::Original, Side::Modified].into_iter().enumerate() {
+                let text = &hunk.text[ix];
+                let key = text.strip_suffix('\n').unwrap_or(text);
+                if key.is_empty() {
                     continue;
-                };
-                let hunk = &side.text[start..end];
-                let hunk = hunk.strip_suffix('\n').unwrap_or(hunk);
+                }
+                let whole = wholes[ix].as_ref().and_then(|(whole, starts)| {
+                    let offset = *starts.get(hunk.start[ix].checked_sub(1)?)?;
+                    (whole.text.get(offset..offset + key.len()) == Some(key))
+                        .then(|| (whole.clone(), offset))
+                });
                 self.0.insert(
-                    hunk.into(),
-                    Placement {
-                        side: side.clone(),
-                        offset: start,
+                    key.into(),
+                    HunkSide {
+                        side,
+                        whole,
+                        marks: std::mem::take(&mut hunk.marks[ix]).into(),
                     },
                 );
             }
@@ -92,47 +104,138 @@ fn whole_text(side: &FileSide) -> Option<Arc<str>> {
     }
 }
 
-/// Byte offsets where each line starts, then the end of the text, so line `n`
-/// (one-based) spans `starts[n - 1]..starts[n]`.
+/// Byte offsets where each line starts, so line `n` (one-based) starts at
+/// `starts[n - 1]`.
 fn line_starts(text: &str) -> Vec<usize> {
     let mut starts = vec![0];
     starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-    if starts.last() != Some(&text.len()) {
-        starts.push(text.len());
-    }
     starts
 }
 
-/// Each hunk's one-based line range on the original and the modified side,
-/// read from its header.
-fn hunk_lines(patch: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    let run = |range: &str| -> Option<Range<usize>> {
-        let (start, count) = match range.split_once(',') {
-            Some((start, count)) => (start.parse::<usize>().ok()?, count.parse().ok()?),
-            None => (range.parse().ok()?, 1),
+/// One hunk as the diff component reads it: each side's lines, each ending in
+/// a line feed, and the changed words of each removed line and the added line
+/// paired with it.
+#[derive(Default)]
+struct Hunk {
+    /// The one-based first line on each side.
+    start: [usize; 2],
+    text: [String; 2],
+    marks: [Vec<Range<usize>>; 2],
+    /// The run of removed and added lines not yet paired: where each starts in
+    /// its side's text.
+    removed: Vec<usize>,
+    added: Vec<usize>,
+}
+
+impl Hunk {
+    fn push(&mut self, ix: usize, content: &str) -> usize {
+        let at = self.text[ix].len();
+        self.text[ix].push_str(content);
+        self.text[ix].push('\n');
+        at
+    }
+
+    /// Pairs the nth removed line of a run with its nth added line, as the
+    /// diff component does.
+    fn pair(&mut self) {
+        let line = |text: &str, at: usize| {
+            let rest = &text[at..];
+            at..at + rest.find('\n').unwrap_or(rest.len())
         };
-        Some(if count == 0 {
-            0..0
-        } else {
-            start..start + count
-        })
-    };
-    patch
-        .lines()
-        .filter_map(|line| {
-            let ranges = line.strip_prefix("@@ -")?.split(" @@").next()?;
-            let (original, modified) = ranges.split_once(" +")?;
-            Some((run(original)?, run(modified)?))
-        })
-        .collect()
+        for (&removed, &added) in self.removed.iter().zip(&self.added) {
+            let (old, new) = (line(&self.text[0], removed), line(&self.text[1], added));
+            let (old_runs, new_runs) = changed_words(&self.text[0][old], &self.text[1][new]);
+            let shift = |at: usize| move |run: Range<usize>| run.start + at..run.end + at;
+            self.marks[0].extend(old_runs.into_iter().map(shift(removed)));
+            self.marks[1].extend(new_runs.into_iter().map(shift(added)));
+        }
+        self.removed.clear();
+        self.added.clear();
+    }
+}
+
+fn hunks(patch: &str) -> Vec<Hunk> {
+    let mut hunks = Vec::new();
+    let mut current: Option<Hunk> = None;
+    for line in patch.split_inclusive('\n') {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        if let Some(start) = hunk_start(line) {
+            hunks.extend(current.take().map(finished));
+            current = Some(Hunk {
+                start,
+                ..Hunk::default()
+            });
+            continue;
+        }
+        let Some(hunk) = current.as_mut() else {
+            continue;
+        };
+        match line.as_bytes().first() {
+            Some(b' ') | None => {
+                hunk.pair();
+                let content = line.get(1..).unwrap_or("");
+                hunk.push(0, content);
+                hunk.push(1, content);
+            }
+            Some(b'-') => {
+                let at = hunk.push(0, &line[1..]);
+                hunk.removed.push(at);
+            }
+            Some(b'+') => {
+                let at = hunk.push(1, &line[1..]);
+                hunk.added.push(at);
+            }
+            Some(b'\\') => {}
+            Some(_) => hunks.extend(current.take().map(finished)),
+        }
+    }
+    hunks.extend(current.map(finished));
+    hunks
+}
+
+fn finished(mut hunk: Hunk) -> Hunk {
+    hunk.pair();
+    hunk
+}
+
+/// The first line on each side, from a hunk header.
+fn hunk_start(line: &str) -> Option<[usize; 2]> {
+    let ranges = line.strip_prefix("@@ -")?.split(" @@").next()?;
+    let (original, modified) = ranges.split_once(" +")?;
+    let start = |range: &str| range.split(',').next()?.parse::<usize>().ok();
+    Some([start(original)?, start(modified)?])
+}
+
+/// The colours the highlighter paints with, taken from the theme.
+#[derive(Clone)]
+pub(crate) struct Colours {
+    pub syntax: Arc<HighlightTheme>,
+    pub removed: Hsla,
+    pub added: Hsla,
+}
+
+impl Colours {
+    pub(crate) fn of(theme: &gpui_kit::component::Theme) -> Self {
+        Self {
+            syntax: theme.highlight_theme.clone(),
+            removed: theme.danger,
+            added: theme.success,
+        }
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.syntax, &other.syntax)
+            && self.removed == other.removed
+            && self.added == other.added
+    }
 }
 
 /// What the reader's diff highlights with. The reader replaces the placements
 /// before it shows the files they were made for.
 #[derive(Clone, Default)]
-pub(crate) struct WholeFileSyntax(Arc<RwLock<Placements>>);
+pub(crate) struct DiffHighlighter(Arc<RwLock<Placements>>);
 
-impl WholeFileSyntax {
+impl DiffHighlighter {
     pub(crate) fn replace(&self, placements: Placements) {
         *self
             .0
@@ -152,53 +255,68 @@ impl WholeFileSyntax {
     /// theme changes.
     pub(crate) fn highlighter(
         &self,
-        theme: Arc<HighlightTheme>,
+        colours: Colours,
     ) -> impl Fn(&str, &str) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync + 'static {
-        let syntax = self.clone();
+        let highlighter = self.clone();
         move |language, text| {
-            syntax
-                .names(language, text)
+            let hunk = highlighter.hunk(text);
+            let mut styles: Vec<_> = names(language, text, hunk.as_ref())
                 .into_iter()
-                .filter_map(|(range, name)| Some((range, theme.style(name)?)))
-                .collect()
+                .filter_map(|(range, name)| Some((range, colours.syntax.style(name)?)))
+                .collect();
+            // After the syntax, as the diff component orders its own marks.
+            if let Some(hunk) = hunk {
+                let colour = match hunk.side {
+                    Side::Original => colours.removed,
+                    Side::Modified => colours.added,
+                };
+                let mark = HighlightStyle {
+                    background_color: Some(colour.opacity(0.3)),
+                    ..HighlightStyle::default()
+                };
+                styles.extend(hunk.marks.iter().map(|range| (range.clone(), mark)));
+            }
+            styles
         }
     }
 
-    fn names(&self, language: &str, text: &str) -> Names {
-        let Some(syntax) = find_syntax(language) else {
-            return Names::new();
-        };
+    fn hunk(&self, text: &str) -> Option<HunkSide> {
         let key = text.strip_suffix('\n').unwrap_or(text);
-        let placement = self
-            .0
+        self.0
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .0
             .get(key)
-            .cloned();
-        let Some(Placement { side, offset }) = placement else {
-            return parse(syntax, text);
-        };
-        let names = side.names.get_or_init(|| parse(syntax, &side.text));
-        let end = offset + key.len();
-        let first = names.partition_point(|(range, _)| range.end <= offset);
-        names[first..]
-            .iter()
-            .take_while(|(range, _)| range.start < end)
-            .map(|(range, name)| {
-                (
-                    range.start.max(offset) - offset..range.end.min(end) - offset,
-                    *name,
-                )
-            })
-            .collect()
+            .cloned()
     }
+}
+
+fn names(language: &str, text: &str, hunk: Option<&HunkSide>) -> Names {
+    let Some(syntax) = find_syntax(language) else {
+        return Names::new();
+    };
+    let Some((whole, offset)) = hunk.and_then(|hunk| hunk.whole.as_ref()) else {
+        return parse(syntax, text);
+    };
+    let names = whole.names.get_or_init(|| parse(syntax, &whole.text));
+    let (offset, end) = (*offset, offset + text.len());
+    let first = names.partition_point(|(range, _)| range.end <= offset);
+    names[first..]
+        .iter()
+        .take_while(|(range, _)| range.start < end)
+        .map(|(range, name)| {
+            (
+                range.start.max(offset) - offset..range.end.min(end) - offset,
+                *name,
+            )
+        })
+        .collect()
 }
 
 /// The syntax for a language name as the diff component spells it.
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     let alias = match language {
-        "text" => return None,
+        "text" | NO_SYNTAX => return None,
         "csharp" => "cs",
         "make" => "Makefile",
         "markdown_inline" => "md",
@@ -387,17 +505,17 @@ mod tests {
     const PATCH: &str = "diff --git a/m.rs b/m.rs\n--- a/m.rs\n+++ b/m.rs\n\
                          @@ -6,2 +6,3 @@\n two\";\n     let total = 1;\n+    let more = 2;\n";
 
-    fn syntax_for(original: &str, modified: &str) -> WholeFileSyntax {
+    fn placed(original: &str, modified: &str, patch: &str) -> DiffHighlighter {
         let file = ChangedFile::new(
             FileId::new("m.rs"),
             FileSide::present("m.rs", Content::text(original)),
             FileSide::present("m.rs", Content::text(modified)),
         );
         let mut placements = Placements::default();
-        placements.of_file(&file, PATCH);
-        let syntax = WholeFileSyntax::default();
-        syntax.replace(placements);
-        syntax
+        placements.of_file(&file, patch);
+        let highlighter = DiffHighlighter::default();
+        highlighter.replace(placements);
+        highlighter
     }
 
     fn named<'a>(text: &'a str, names: &Names, name: &str) -> Vec<&'a str> {
@@ -408,13 +526,20 @@ mod tests {
             .collect()
     }
 
+    fn marked<'a>(highlighter: &DiffHighlighter, text: &'a str) -> Vec<&'a str> {
+        highlighter
+            .hunk(text)
+            .map(|hunk| hunk.marks.iter().map(|run| &text[run.clone()]).collect())
+            .unwrap_or_default()
+    }
+
     #[test]
     fn a_hunk_that_opens_inside_a_string_is_coloured_from_the_whole_file() {
         let modified = SOURCE.replace("total = 1;\n", "total = 1;\n    let more = 2;\n");
-        let syntax = syntax_for(SOURCE, &modified);
+        let highlighter = placed(SOURCE, &modified, PATCH);
         let hunk = "two\";\n    let total = 1;\n    let more = 2;\n";
 
-        let names = syntax.names("rust", hunk);
+        let names = names("rust", hunk, highlighter.hunk(hunk).as_ref());
 
         assert_eq!(named(hunk, &names, "string"), vec!["two\""]);
         assert_eq!(named(hunk, &names, "keyword"), vec!["let", "let"]);
@@ -422,10 +547,9 @@ mod tests {
 
     #[test]
     fn a_hunk_with_no_whole_file_is_parsed_alone() {
-        let syntax = WholeFileSyntax::default();
         let hunk = "two\";\n    let total = 1;\n";
 
-        let names = syntax.names("rust", hunk);
+        let names = names("rust", hunk, None);
 
         assert_eq!(
             named(hunk, &names, "string"),
@@ -434,29 +558,53 @@ mod tests {
     }
 
     #[test]
-    fn hunk_headers_give_each_side_its_lines() {
-        assert_eq!(
-            hunk_lines("@@ -6,2 +6,3 @@ fn\n x\n@@ -9 +10,0 @@\n-y\n"),
-            vec![(6..8, 6..9), (9..10, 0..0)]
+    fn a_last_line_with_no_line_feed_still_places_its_hunk() {
+        let highlighter = placed(
+            "let a = 1;\nlet b = 2;",
+            "let a = 1;\nlet b = 3;",
+            "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n\\ No newline at end of file\n",
         );
+
+        for text in ["let a = 1;\nlet b = 2;\n", "let a = 1;\nlet b = 3;\n"] {
+            let hunk = highlighter.hunk(text).expect("the hunk is placed");
+            assert!(hunk.whole.is_some(), "{text:?} sits in its whole side");
+        }
     }
 
     #[test]
-    fn a_last_line_with_no_line_feed_still_places_its_hunk() {
-        let original = "let a = 1;\nlet b = 2;";
-        let modified = "let a = 1;\nlet b = 3;";
-        let file = ChangedFile::new(
-            FileId::new("m.rs"),
-            FileSide::present("m.rs", Content::text(original)),
-            FileSide::present("m.rs", Content::text(modified)),
-        );
-        let mut placements = Placements::default();
-        placements.of_file(
-            &file,
-            "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n",
+    fn paired_lines_mark_their_changed_words_on_each_side() {
+        let original = "a\nlet total = price;\n    keep();\nz\n";
+        let modified = "a\nlet total = cost;\n        keep();\nz\n";
+        let highlighter = placed(
+            original,
+            modified,
+            "@@ -1,4 +1,4 @@\n a\n-let total = price;\n-    keep();\n+let total = cost;\n+        keep();\n z\n",
         );
 
-        assert!(placements.0.contains_key("let a = 1;\nlet b = 3;"));
-        assert!(placements.0.contains_key("let a = 1;\nlet b = 2;"));
+        assert_eq!(marked(&highlighter, original), ["price"]);
+        assert_eq!(marked(&highlighter, modified), ["cost"]);
+    }
+
+    #[test]
+    fn a_file_with_no_syntax_still_gets_its_marks() {
+        let highlighter = placed(
+            "old words\n",
+            "new words\n",
+            "@@ -1 +1 @@\n-old words\n+new words\n",
+        );
+        let colours = Colours {
+            syntax: HighlightTheme::default_light(),
+            removed: gpui_kit::red(),
+            added: gpui_kit::green(),
+        };
+
+        let styles = highlighter.highlighter(colours)(NO_SYNTAX, "new words\n");
+
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].0, 0..3);
+        assert_eq!(
+            styles[0].1.background_color,
+            Some(gpui_kit::green().opacity(0.3))
+        );
     }
 }

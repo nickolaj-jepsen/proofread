@@ -203,6 +203,7 @@ fn with_syntax(file: DiffFile) -> DiffFile {
     let kit_chose_plain = file.language().as_ref() == "text";
     match syntax_language(file.path().as_ref()) {
         Some(language) if kit_chose_plain => file.with_language(language),
+        None if kit_chose_plain => file.with_language(crate::syntax::NO_SYNTAX),
         _ => file,
     }
 }
@@ -229,9 +230,9 @@ mod tests {
         assert_eq!(language_of("flake.nix"), "nix");
         assert_eq!(language_of("docs/Dockerfile"), "dockerfile");
         assert_eq!(language_of("Cargo.lock"), "toml");
-        assert_eq!(language_of("notes.unknownext"), "text");
-        assert_eq!(language_of("LICENSE"), "text");
-        assert_eq!(language_of("notes.txt"), "text");
+        assert_eq!(language_of("notes.unknownext"), crate::syntax::NO_SYNTAX);
+        assert_eq!(language_of("LICENSE"), crate::syntax::NO_SYNTAX);
+        assert_eq!(language_of("notes.txt"), crate::syntax::NO_SYNTAX);
     }
 
     #[test]
@@ -247,7 +248,7 @@ mod tests {
                     .unwrap()
                     .language();
                 assert_eq!(file.language(), expected, "{}", file.path());
-                known += usize::from(file.language().as_ref() != "text");
+                known += usize::from(file.language().as_ref() != crate::syntax::NO_SYNTAX);
             }
         }
         assert!(known > 0, "the sample has files in a recognised language");

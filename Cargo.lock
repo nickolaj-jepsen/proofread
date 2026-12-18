@@ -6885,6 +6885,7 @@ dependencies = [
  "proofread-theme",
  "proofread-ui-discussion",
  "proofread-ui-findings",
+ "similar",
  "syntect",
  "two-face",
 ]
