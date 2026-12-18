@@ -486,7 +486,7 @@ fn open_window_with_preferences(
     connector: Arc<dyn Connector>,
     cx: &mut App,
 ) -> Opening {
-    let preferences = AppPreferences::shared(preferences, cx);
+    let preferences = AppPreferences::open(preferences, cx);
     let options = window_options(cx);
     let remote_hosts = Arc::new(RemoteHosts::new(connector));
     gpui_kit::open_window(options, cx, move |window, cx| {

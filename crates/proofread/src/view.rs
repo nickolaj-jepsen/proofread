@@ -444,7 +444,7 @@ impl Proofread {
         let remote_hosts = std::sync::Arc::new(proofread_remote_client::RemoteHosts::new(
             crate::ssh_connector(),
         ));
-        let preferences = AppPreferences::shared(None, cx);
+        let preferences = AppPreferences::open(None, cx);
         Self::with_sources_and_state(sources, None, preferences, None, remote_hosts, window, cx)
     }
 

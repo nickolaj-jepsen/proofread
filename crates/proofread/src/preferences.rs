@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, Task};
 use proofread_preferences::{Files, Key, Preferences, Problem};
 
-/// The settings every window of this process runs with.
 pub struct AppPreferences {
     layers: Preferences,
     stale: bool,
@@ -13,29 +12,16 @@ pub struct AppPreferences {
     save_problem: Option<Problem>,
 }
 
-struct Shared(Entity<AppPreferences>);
-
-impl Global for Shared {}
-
 impl AppPreferences {
     /// Without a directory nothing is read or saved.
-    pub(crate) fn shared(directory: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn open(directory: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
         let files = directory.map(|directory| Files::in_directory(&directory));
-        if let Some(Shared(open)) = cx.try_global::<Shared>()
-            && open.read(cx).layers.files() == files.as_ref()
-        {
-            let open = open.clone();
-            open.update(cx, Self::reload);
-            return open;
-        }
-        let opened = cx.new(|_| Self {
+        cx.new(|_| Self {
             layers: Preferences::open(files),
             stale: false,
             work: None,
             save_problem: None,
-        });
-        cx.set_global(Shared(opened.clone()));
-        opened
+        })
     }
 
     pub fn layers(&self) -> &Preferences {
