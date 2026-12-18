@@ -32,6 +32,8 @@ pub(super) struct ReviewsState {
     current: Option<ReviewKey>,
     failures: BTreeMap<ReviewKey, String>,
     generation: u64,
+    unwritten: Vec<KnownReview>,
+    write: Option<Task<()>>,
 }
 
 impl ReviewsState {
@@ -64,6 +66,10 @@ impl ReviewsState {
 
     pub(super) fn reopened(&mut self, key: &ReviewKey) {
         self.failures.remove(key);
+    }
+
+    pub(super) fn are_written(&self) -> bool {
+        self.unwritten.is_empty() && self.write.is_none()
     }
 
     fn remember(&mut self, known: KnownReview) {
@@ -263,14 +269,52 @@ impl Proofread {
             }
         }
         known.touched = Clock::now(cx);
-        if let Some(index) = &self.reviews.index {
-            // A record that cannot be written leaves the review unlisted after
-            // a restart; nothing in the session depends on it.
-            let _ = index.save(&known);
-        }
+        self.write_review_record(known.clone(), cx);
         self.reviews.written = Some(known.clone());
         self.reviews.remember(known);
         cx.notify();
+    }
+
+    /// One writer takes every record, so an older one never lands after a newer
+    /// one, and what waits for it is only the newest of each review.
+    fn write_review_record(&mut self, known: KnownReview, cx: &mut Context<Self>) {
+        if self.reviews.index.is_none() {
+            return;
+        }
+        let key = known.key();
+        self.reviews
+            .unwritten
+            .retain(|waiting| waiting.key() != key);
+        self.reviews.unwritten.push(known);
+        self.write_waiting_records(cx);
+    }
+
+    fn write_waiting_records(&mut self, cx: &mut Context<Self>) {
+        if self.reviews.write.is_some() || self.reviews.unwritten.is_empty() {
+            return;
+        }
+        let Some(index) = self.reviews.index.clone() else {
+            return;
+        };
+        let records = std::mem::take(&mut self.reviews.unwritten);
+        self.reviews.write = Some(cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move {
+                for known in &records {
+                    // A record that cannot be written leaves the review unlisted
+                    // after a restart; nothing in the session depends on it.
+                    let _ = index.save(known);
+                }
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                this.reviews.write = None;
+                this.write_waiting_records(cx);
+                if this.reviews.are_written() {
+                    this.complete_deferred_close(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     pub(super) fn replace_review(
@@ -303,9 +347,7 @@ impl Proofread {
         self.reviews.current = Some(key);
         let mut touched = known.clone();
         touched.touched = Clock::now(cx);
-        if let Some(index) = &self.reviews.index {
-            let _ = index.save(&touched);
-        }
+        self.write_review_record(touched.clone(), cx);
         self.reviews.written = None;
         self.reviews.remember(touched);
         self.selected = None;

@@ -1037,7 +1037,7 @@ impl Proofread {
         {
             self.start_write(store, cx);
         }
-        self.pending_state.is_none() && self.state_write.is_none()
+        self.pending_state.is_none() && self.state_write.is_none() && self.reviews.are_written()
     }
 
     fn start_write(&mut self, store: StateStore, cx: &mut Context<Self>) {
@@ -7113,6 +7113,42 @@ mod stale_reads {
             cx.update(|cx| drafted(view.read(cx))),
             vec![(a_id.as_str().to_owned(), "A's private note".to_owned())],
             "the action before the frame left A's draft as it was"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_close_waits_for_the_newest_record_of_the_review(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window_with_state(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+        let saved = || {
+            crate::review_index::beside(&crate::state::StateStore::at(
+                repository.sources.path().join("workspace.json"),
+            ))
+            .all()
+        };
+        assert_eq!(saved().len(), 1, "the open review has its record");
+        assert!(!saved()[0].work, "with nothing done in it yet");
+
+        let visual = &mut gpui_kit::VisualTestContext::from_window(handle, cx);
+        view.update(visual, |view, cx| {
+            view.mark_reviewed_and_next(cx);
+            assert!(
+                view.named_review().expect("the open review").work,
+                "the session knows at once"
+            );
+            assert!(!view.reviews.are_written(), "the disk is told in its turn");
+            assert!(!view.state_flushed(cx), "and a close waits for it");
+        });
+        assert!(!visual.simulate_close(), "the window stays for the write");
+        visual.run_until_parked();
+        assert!(saved()[0].work, "the newest record was written");
+        assert!(
+            visual.cx.windows().is_empty(),
+            "the close went on once it was"
         );
     }
 
