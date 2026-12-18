@@ -1394,6 +1394,13 @@ impl LocalGit {
         self.read_through(through, cx);
     }
 
+    /// For a commit that is somewhere below the rows read: each call asks for
+    /// as many rows as there are, so a far commit takes few reads.
+    pub(crate) fn read_further(&mut self, cx: &mut Context<Self>) {
+        let through = self.history_entries().len() * 2;
+        self.read_through(through, cx);
+    }
+
     pub(crate) fn read_through(&mut self, rows: usize, cx: &mut Context<Self>) {
         if self.page_in_flight {
             return;
@@ -2329,6 +2336,62 @@ mod tests {
             );
         });
         assert!(!problem.is_empty(), "the failure had a reason: {problem}");
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_far_below_the_rows_read_is_reached_in_few_reads(cx: &mut gpui_kit::TestAppContext) {
+        let (dir, _, _) = real_summaries();
+        {
+            let repository = git2::Repository::open(dir.path()).expect("the fixture");
+            let signature =
+                git2::Signature::now("Ada Lovelace", "ada@example.com").expect("a signature");
+            for number in 0..900 {
+                let parent = repository
+                    .head()
+                    .and_then(|head| head.peel_to_commit())
+                    .expect("the head commit");
+                repository
+                    .commit(
+                        Some("HEAD"),
+                        &signature,
+                        &signature,
+                        &format!("Commit {number}"),
+                        &parent.tree().expect("a tree"),
+                        &[&parent],
+                    )
+                    .expect("a commit");
+            }
+        }
+        let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
+        cx.update(|cx| local.update(cx, |local, cx| local.open(dir.path().to_path_buf(), cx)));
+        let rows = |cx: &mut gpui_kit::TestAppContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                let (rows, settled) = cx.update(|cx| {
+                    let local = local.read(cx);
+                    (local.history_entries().len(), !local.page_in_flight)
+                });
+                if rows > 0 && settled {
+                    return rows;
+                }
+                assert!(std::time::Instant::now() < deadline, "a page was read");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let mut read = vec![rows(cx)];
+        while cx.update(|cx| local.read(cx).has_more()) {
+            cx.update(|cx| local.update(cx, |local, cx| local.read_further(cx)));
+            read.push(rows(cx));
+        }
+        assert_eq!(read, [50, 100, 200, 400, 800, 902]);
+        let oids: Vec<String> = cx.update(|cx| {
+            let entries = local.read(cx).history_entries();
+            entries.iter().map(|entry| entry.oid().to_owned()).collect()
+        });
+        let whole = proofread_git::read_history(dir.path(), None, 1000).expect("the history");
+        let whole: Vec<&str> = whole.entries().iter().map(|entry| entry.oid()).collect();
+        assert_eq!(oids, whole);
     }
 
     #[gpui_kit::test]

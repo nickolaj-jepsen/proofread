@@ -2198,7 +2198,7 @@ impl Proofread {
             return;
         }
         if self.local.read(cx).has_more() && self.local.read(cx).target().is_none() {
-            self.local.update(cx, |local, cx| local.load_more(cx));
+            self.local.update(cx, |local, cx| local.read_further(cx));
             return;
         }
         self.pending_follow = None;
@@ -2858,7 +2858,7 @@ impl Proofread {
                 self.pulse_revealed_row(tip.oid(), cx);
             }
         } else if self.local.read(cx).has_more() {
-            self.local.update(cx, |local, cx| local.load_more(cx));
+            self.local.update(cx, |local, cx| local.read_further(cx));
         } else {
             self.pending_ref_tip = None;
             self.history_notice = Some(format!(
