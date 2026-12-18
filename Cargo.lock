@@ -6847,6 +6847,7 @@ version = "0.1.0"
 dependencies = [
  "proofread-comparison",
  "proofread-sample",
+ "similar",
 ]
 
 [[package]]

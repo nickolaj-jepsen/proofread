@@ -1,3 +1,5 @@
+mod matching;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -66,8 +68,8 @@ fn prepare_files(files: &[ChangedFile]) -> Vec<PreparedFile> {
     prepared.into_iter().map(|(_, file)| file).collect()
 }
 
-/// Text lines longer than this product are compared as a whole replacement
-/// rather than a minimal diff, keeping the built-in tool's memory bounded.
+/// Texts whose line counts multiply to more than this are not compared with a
+/// table of every pair, which keeps the built-in tool's memory bounded.
 const MAX_LCS_CELLS: usize = 4_000_000;
 
 fn prepare_file(file: &ChangedFile) -> PreparedFile {
@@ -359,12 +361,29 @@ impl Step<'_> {
     }
 }
 
+/// The steps that keep the paired lines and replace what is between them.
+fn steps_between<'a>(
+    original: &[Line<'a>],
+    modified: &[Line<'a>],
+    pairs: &[(usize, usize)],
+) -> Vec<Step<'a>> {
+    let mut steps = Vec::with_capacity(original.len() + modified.len());
+    let (mut old, mut new) = (0, 0);
+    for &(old_at, new_at) in pairs {
+        steps.extend(original[old..old_at].iter().copied().map(Step::Delete));
+        steps.extend(modified[new..new_at].iter().copied().map(Step::Insert));
+        steps.push(Step::Equal(modified[new_at]));
+        (old, new) = (old_at + 1, new_at + 1);
+    }
+    steps.extend(original[old..].iter().copied().map(Step::Delete));
+    steps.extend(modified[new..].iter().copied().map(Step::Insert));
+    steps
+}
+
 fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>> {
     if original.len().saturating_mul(modified.len()) > MAX_LCS_CELLS {
-        let mut steps = Vec::with_capacity(original.len() + modified.len());
-        steps.extend(original.iter().copied().map(Step::Delete));
-        steps.extend(modified.iter().copied().map(Step::Insert));
-        return steps;
+        let pairs = matching::matches(original, modified, matching::LIMIT);
+        return steps_between(original, modified, &pairs);
     }
 
     let mut steps = Vec::with_capacity(original.len() + modified.len());
@@ -436,8 +455,7 @@ const TRAILING_CONTEXT: usize = 3;
 
 /// One hunk from the first line of the file to just past its last change, so
 /// the diff view folds the unchanged runs before and between changes and can
-/// expand them. Files too large to compare line by line are already a whole
-/// replacement, so this costs no more than the file itself.
+/// expand them.
 fn whole_file_hunk(steps: &[Step<'_>]) -> Option<Hunk> {
     let last_change = steps.iter().rposition(Step::is_change)?;
     let steps = &steps[..(last_change + TRAILING_CONTEXT + 1).min(steps.len())];
@@ -811,6 +829,20 @@ mod tests {
         assert_eq!(
             (change.original().start(), change.modified().start()),
             (20, 20)
+        );
+    }
+
+    #[test]
+    fn an_edit_near_each_end_of_a_long_file_is_two_changes_of_one_line() {
+        let original = numbered(6_000, None);
+        let modified = original
+            .replace("line 5\n", "LINE 5\n")
+            .replace("line 5995\n", "LINE 5995\n");
+        let prepared = TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+
+        assert_eq!(
+            prepared.files()[0].changes(),
+            [5, 5995].map(|line| ChangedLines::new(LineSpan::new(line, 1), LineSpan::new(line, 1)))
         );
     }
 

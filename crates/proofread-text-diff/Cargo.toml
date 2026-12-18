@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 proofread-comparison = { path = "../proofread-comparison" }
+# The comparison of long files, also used by proofread-ui-reader for words.
+similar = "2.7.0"
 
 [dev-dependencies]
 proofread-sample = { path = "../proofread-sample" }
