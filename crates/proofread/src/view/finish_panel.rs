@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
@@ -19,7 +20,6 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
-use gpui_kit::base::TestTextExt as _;
 use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
 use proofread_review::{FindingId, SubmittedPlace, Verdict};

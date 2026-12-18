@@ -108,10 +108,10 @@ mod tests {
         let body = "- ".repeat(2_000) + "deep";
         let window = cx.add_empty_window();
         window.draw(
-            gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            gpui_kit::Point::default(),
             gpui_kit::size(
-                gpui_kit::AvailableSpace::Definite(gpui_kit::px(600.)),
-                gpui_kit::AvailableSpace::Definite(gpui_kit::px(400.)),
+                gpui_kit::AvailableSpace::MaxContent,
+                gpui_kit::AvailableSpace::MaxContent,
             ),
             |_, _| comment_body("words", &body),
         );

@@ -3993,9 +3993,14 @@ mod narrow_window {
             cx.simulate_window_resize(handle, gpui_kit::size(px(90. * base_font + 20.), px(700.)));
             settle_frames(cx, handle);
             cx.update_window(handle, |_, window, _| {
-                assert!(window.try_find("proofread-finish").is_some(), "Finish is open");
                 assert!(
-                    window.try_find("proofread-sidebar").is_some_and(|bar| bar.visible()),
+                    window.try_find("proofread-finish").is_some(),
+                    "Finish is open"
+                );
+                assert!(
+                    window
+                        .try_find("proofread-sidebar")
+                        .is_some_and(|bar| bar.visible()),
                     "the sidebar is shown"
                 );
                 assert!(
