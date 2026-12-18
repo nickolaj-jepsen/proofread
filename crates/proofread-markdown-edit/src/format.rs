@@ -1,7 +1,6 @@
 use crate::Edit;
 use std::ops::Range;
 
-/// The Markdown mark a shortcut writes around words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     Bold,

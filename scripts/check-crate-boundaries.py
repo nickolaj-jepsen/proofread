@@ -92,7 +92,7 @@ UI_GIT_RULE = {
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
 # The Markdown field links its editing rules and, of Proofread's own crates, only
-# the look and the keys; every field a reviewer writes in links it.
+# the look and the keys.
 TEXT_RULE = {
     "forbidden": UI_RULE["forbidden"],
     "workspace_only": frozenset(

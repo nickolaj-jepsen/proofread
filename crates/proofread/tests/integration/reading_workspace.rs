@@ -3989,7 +3989,7 @@ mod narrow_window {
         let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
         for base_font in [16., 20.] {
             zoom(cx, base_font);
-            // Just above the one-row threshold of 90 rem.
+            // Just above the review header's `ONE_ROW_WIDTH`.
             cx.simulate_window_resize(handle, gpui_kit::size(px(90. * base_font + 20.), px(700.)));
             settle_frames(cx, handle);
             cx.update_window(handle, |_, window, _| {

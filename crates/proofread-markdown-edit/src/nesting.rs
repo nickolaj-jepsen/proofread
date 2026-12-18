@@ -63,7 +63,6 @@ fn depth(line: &str) -> usize {
             }
             _ => break,
         };
-        // A digit marker's length is its digits and delimiter; the others take one byte.
         levels += 1;
         at += marker;
         if levels > MAX_DEPTH {

@@ -216,14 +216,12 @@ struct Fence {
     indent: usize,
 }
 
-/// A line of the text and what a fenced code block makes of it.
 struct Line {
     start: usize,
     end: usize,
     /// The line is part of a fenced code block after its opening line
     /// (including the closing line).
     inside_fence: bool,
-    /// The line opens a fenced code block.
     opens: Option<Fence>,
     /// After this line, the fence opened on the line starting at this offset
     /// is still open.

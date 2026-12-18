@@ -81,7 +81,6 @@ mod tests {
         (state, window)
     }
 
-    /// How the byte at `at` is drawn.
     fn style_at(
         state: &Entity<TextareaState>,
         at: usize,

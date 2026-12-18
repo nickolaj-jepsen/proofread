@@ -69,7 +69,6 @@ pub fn words_with_image(listener: &TcpListener) -> String {
     )
 }
 
-/// Whether the words the window painted show the raw HTML tags as text.
 pub fn shows_raw_html_as_text(painted: &[String]) -> bool {
     painted
         .iter()
@@ -134,7 +133,6 @@ pub fn was_dialed(listener: &TcpListener) -> bool {
     listener.accept().is_ok()
 }
 
-/// The text the Kit painted in the last frame under the element `id`.
 pub fn painted_under(window: &Window, id: &str) -> Vec<String> {
     gpui_kit::base::test_support::texts(window)
         .into_iter()
@@ -148,7 +146,6 @@ pub fn painted_under(window: &Window, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many underlines were painted inside the element `id`.
 pub fn underlines_in(window: &Window, id: &str) -> usize {
     use gpui_kit::test::TestWindowExt as _;
     let scale = window.scale_factor();

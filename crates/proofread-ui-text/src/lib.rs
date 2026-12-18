@@ -37,7 +37,7 @@ pub const MIN_ROWS: usize = 3;
 pub const MAX_ROWS: usize = 15;
 
 /// A text field that writes Markdown: a Kit `Textarea` whose keys know the
-/// Markdown under the cursor. Enter on a list item starts the next item.
+/// Markdown under the cursor.
 ///
 /// The field's state is an ordinary `TextareaState`, made by [`MarkdownField::state`];
 /// its owner subscribes to its `InputEvent`s as to any text field's, and every
@@ -103,7 +103,6 @@ impl RenderOnce for MarkdownField {
         let (paste_state, bold, italic, code) =
             (state.clone(), state.clone(), state.clone(), state.clone());
         // Ahead of the Textarea's own Enter, which would insert a bare line break.
-        // Ctrl+Enter and Shift+Enter pass through untouched.
         div()
             .key_context(KEY_CONTEXT)
             .on_action(move |_: &ToggleBold, window, cx| {
@@ -145,7 +144,6 @@ impl RenderOnce for MarkdownField {
     }
 }
 
-/// Wraps the selection, or the word at the cursor, in `mark`, or takes it off.
 fn edit_mark(state: &Entity<TextareaState>, mark: Mark, window: &mut Window, cx: &mut App) {
     state.update(cx, |state, cx| {
         if !state.is_editable() || state.is_composing() || state.selections().len() > 1 {
@@ -160,7 +158,6 @@ fn edit_mark(state: &Entity<TextareaState>, mark: Mark, window: &mut Window, cx:
     });
 }
 
-/// Pastes a web address over selected words as a link made of them.
 fn link_on_paste(state: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> bool {
     let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
         return false;
@@ -179,7 +176,6 @@ fn link_on_paste(state: &Entity<TextareaState>, window: &mut Window, cx: &mut Ap
     })
 }
 
-/// Indents or outdents the list items under the selection, if they are.
 fn edit_on_tab(
     state: &Entity<TextareaState>,
     deeper: bool,
@@ -217,7 +213,6 @@ fn apply(
     state.set_selected_range(edit.anchor..edit.cursor, cx);
 }
 
-/// Makes the edit Enter makes in Markdown, if it makes one other than a line break.
 fn edit_on_enter(state: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> bool {
     state.update(cx, |state, cx| {
         if !state.is_editable()

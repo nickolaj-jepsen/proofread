@@ -218,10 +218,9 @@ impl Proofread {
         );
     }
 
-    /// The code a suggestion replaces: the composer's own line, the one the
-    /// finding is posted on (a finding posts as a one-line comment, so a run's
-    /// other lines are not copied). Empty when the composer is not on a line of
-    /// this review.
+    /// The code a suggestion replaces: only the composer's own line, since a
+    /// finding posts as a one-line comment. Empty when the composer is not on a
+    /// line of this review, or is on a removed one.
     pub(super) fn suggestion_lines(&self, cx: &App) -> Vec<String> {
         let Some(Site::Line(pick)) = self.composer_site(cx) else {
             return Vec::new();
