@@ -472,6 +472,8 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.press("shift-tab", cx);
+        assert_eq!(window.find("proofread-settings").focused(), Some(true));
+        window.press("shift-tab", cx);
         assert_eq!(
             window.find("proofread-commands").focused(),
             Some(true),

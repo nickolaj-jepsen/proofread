@@ -3546,6 +3546,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
             .is_some()
     });
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    support::choose_finish_destination(cx, handle, 0);
     prepare(cx, handle, "comment", Some("One question."));
     preview(cx, handle);
     confirm(cx, handle);

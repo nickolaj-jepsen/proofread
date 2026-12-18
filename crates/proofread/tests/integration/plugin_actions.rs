@@ -1502,7 +1502,10 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
             window.render_frame(cx);
             assert_eq!(
                 picker_labels(window),
-                ["Review pull request… · Ctrl+Shift+P"],
+                [
+                    "Review pull request… · Ctrl+Shift+P",
+                    "Settings: check an open pull request for new commits…"
+                ],
                 "{base_font}"
             );
             window.press("enter", cx);
