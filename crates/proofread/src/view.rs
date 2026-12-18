@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -1661,10 +1662,7 @@ impl Proofread {
             }
             Some(ActiveSource::Local) => None,
             Some(ActiveSource::Forge { provider }) => {
-                let host = self.extensions.read(cx);
-                let ready = host.forge_selected().as_deref() == Some(provider.as_str());
-                let reviews: Option<ReviewSet> = ready.then(|| host.forge_reviews()).flatten();
-                let reviews = reviews?;
+                let reviews = self.provided_reviews(provider, cx)?;
                 let comparisons: Vec<Comparison> = reviews
                     .reviews()
                     .iter()
@@ -1702,23 +1700,36 @@ impl Proofread {
             .update(cx, |host, cx| host.suspend_review(cx));
     }
 
-    fn comparison_for(&self, id: &ComparisonId, cx: &App) -> Option<Comparison> {
+    fn provided_reviews(&self, provider: &str, cx: &App) -> Option<Arc<ReviewSet>> {
+        let host = self.extensions.read(cx);
+        if host.forge_selected().as_deref() != Some(provider) {
+            return None;
+        }
+        host.forge_reviews()
+    }
+
+    fn with_comparison<R>(
+        &self,
+        id: &ComparisonId,
+        cx: &App,
+        read: impl FnOnce(&Comparison) -> R,
+    ) -> Option<R> {
         match &self.active {
             Some(ActiveSource::Sample) => self
                 .sample
                 .as_ref()?
                 .commit(id)
-                .map(|commit| commit.comparison().clone()),
-            Some(ActiveSource::Local) => None,
-            Some(ActiveSource::Forge { provider }) => {
-                let host = self.extensions.read(cx);
-                if host.forge_selected().as_deref() != Some(provider.as_str()) {
-                    return None;
-                }
-                host.forge_reviews()?.comparison(id).cloned()
-            }
-            None => None,
+                .map(|commit| read(commit.comparison())),
+            Some(ActiveSource::Forge { provider }) => self
+                .provided_reviews(provider, cx)?
+                .comparison(id)
+                .map(read),
+            Some(ActiveSource::Local) | None => None,
         }
+    }
+
+    fn comparison_for(&self, id: &ComparisonId, cx: &App) -> Option<Comparison> {
+        self.with_comparison(id, cx, Comparison::clone)
     }
 
     fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
@@ -2449,45 +2460,46 @@ impl Proofread {
                 index + 1
             ));
         };
-        let comparison_id = member.comparison().clone();
-        let Some(comparison) = self.comparison_for(&comparison_id, cx) else {
-            return Err(format!(
+        self.with_comparison(member.comparison(), cx, |comparison| {
+            if !member.reference().matches(comparison) {
+                return Err(format!(
+                    "The group “{}” was organized around different versions of this comparison; \
+                     it was not applied.",
+                    group.title()
+                ));
+            }
+            if let Some(file) = member.file()
+                && comparison.file(file).is_none()
+            {
+                return Err(format!(
+                    "The group “{}” refers to a file this comparison no longer contains.",
+                    group.title()
+                ));
+            }
+            let label = match member.file() {
+                Some(file) => {
+                    let path = comparison
+                        .file(file)
+                        .map_or_else(|| file.as_str().to_owned(), |held| held.path().to_owned());
+                    format!("{path} · {}", comparison.modified().label())
+                }
+                None => format!(
+                    "{} → {}",
+                    comparison.original().label(),
+                    comparison.modified().label()
+                ),
+            };
+            Ok(ResolvedGroupMember {
+                comparison: member.comparison().clone(),
+                file: member.file().cloned(),
+                label,
+            })
+        })
+        .unwrap_or_else(|| {
+            Err(format!(
                 "The group “{}” refers to a comparison that is not part of this review.",
                 group.title()
-            ));
-        };
-        if !member.reference().matches(&comparison) {
-            return Err(format!(
-                "The group “{}” was organized around different versions of this comparison; \
-                 it was not applied.",
-                group.title()
-            ));
-        }
-        if let Some(file) = member.file()
-            && comparison.file(file).is_none()
-        {
-            return Err(format!(
-                "The group “{}” refers to a file this comparison no longer contains.",
-                group.title()
-            ));
-        }
-        let label = match member.file() {
-            Some(file) => {
-                let path = comparison
-                    .file(file)
-                    .map_or_else(|| file.as_str().to_owned(), |held| held.path().to_owned());
-                format!("{path} · {}", comparison.modified().label())
-            }
-            None => format!(
-                "{} → {}",
-                comparison.original().label(),
-                comparison.modified().label()
-            ),
-        };
-        Ok(ResolvedGroupMember {
-            comparison: comparison_id,
-            file: member.file().cloned(),
-            label,
+            ))
         })
     }
 
@@ -2628,15 +2640,10 @@ impl Proofread {
                 .as_ref()
                 .map(review_source::sample_sections)
                 .unwrap_or_default(),
-            Some(ActiveSource::Forge { provider }) => {
-                let host = self.extensions.read(cx);
-                if host.forge_selected().as_deref() != Some(provider.as_str()) {
-                    return Vec::new();
-                }
-                host.forge_reviews()
-                    .map(|reviews| review_source::forge_sections(&reviews))
-                    .unwrap_or_default()
-            }
+            Some(ActiveSource::Forge { provider }) => self
+                .provided_reviews(provider, cx)
+                .map(|reviews| review_source::forge_sections(&reviews))
+                .unwrap_or_default(),
             Some(ActiveSource::Local) => Vec::new(),
         }
     }
@@ -2909,16 +2916,12 @@ impl Proofread {
                 .cloned()
                 .map(SelectedEntry::Sample),
             Some(ActiveSource::Forge { provider }) => {
-                let host = self.extensions.read(cx);
-                if host.forge_selected().as_deref() != Some(provider.as_str()) {
-                    return None;
-                }
-                let reviews = host.forge_reviews()?;
-                review_source::review_of(&reviews, id).map(|(review, comparison)| {
-                    SelectedEntry::Forge {
-                        review: review.clone(),
-                        comparison: comparison.clone(),
-                    }
+                let reviews = self.provided_reviews(provider, cx)?;
+                let review = review_source::review_of(&reviews, id)?.0.clone();
+                Some(SelectedEntry::Forge {
+                    review,
+                    reviews,
+                    comparison: id.clone(),
                 })
             }
             None => None,
@@ -4882,7 +4885,14 @@ impl Proofread {
     fn render_metadata(&self, entry: &SelectedEntry, cx: &mut Context<Self>) -> AnyElement {
         match entry {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
-            SelectedEntry::Forge { review, comparison } => {
+            SelectedEntry::Forge {
+                review,
+                reviews,
+                comparison,
+            } => {
+                let Some(comparison) = reviews.comparison(comparison) else {
+                    return div().into_any_element();
+                };
                 let unsupported = self.revision_check_unsupported_by(cx);
                 let file_problem = self.detail.read(cx).selected_file_id().and_then(|file| {
                     self.extensions
@@ -5281,7 +5291,8 @@ enum SelectedEntry {
     Sample(SampleCommit),
     Forge {
         review: ReviewMetadata,
-        comparison: Comparison,
+        reviews: Arc<ReviewSet>,
+        comparison: ComparisonId,
     },
     Local(CommitDescription),
     Branch,

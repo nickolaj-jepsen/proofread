@@ -132,7 +132,7 @@ impl ForgeState {
         // leaves, so it is let go. A review already posted is not: it has its
         // own request and answer, and this update does not recall it.
         self.cancel_submission();
-        self.reviews = Some(staged.reviews);
+        self.reviews = Some(Arc::new(staged.reviews));
         self.failure = None;
         self.update_state = None;
         self.update_job = None;

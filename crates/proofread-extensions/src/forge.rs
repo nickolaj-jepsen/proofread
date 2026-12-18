@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, Global};
@@ -381,7 +382,7 @@ pub(crate) struct ForgeState {
     selected: Option<String>,
     generation: u64,
     request: Option<ForgeRequest>,
-    reviews: Option<ReviewSet>,
+    reviews: Option<Arc<ReviewSet>>,
     failure: Option<ForgeFailure>,
     responses: Vec<ProviderResponse>,
     round: u32,
@@ -816,7 +817,7 @@ impl ForgeState {
         &self.responses
     }
 
-    pub(crate) fn reviews(&self) -> Option<&ReviewSet> {
+    pub(crate) fn reviews(&self) -> Option<&Arc<ReviewSet>> {
         self.reviews.as_ref()
     }
 
@@ -862,7 +863,7 @@ impl ForgeState {
         {
             return false;
         }
-        self.reviews = Some(set);
+        self.reviews = Some(Arc::new(set));
         self.failure = None;
         self.begin_threads_after_open();
         true

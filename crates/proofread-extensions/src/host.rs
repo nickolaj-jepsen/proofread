@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Task, Window};
@@ -753,7 +754,7 @@ impl ExtensionHost {
         self.forge.borrow().selected().map(str::to_owned)
     }
 
-    pub fn forge_reviews(&self) -> Option<ReviewSet> {
+    pub fn forge_reviews(&self) -> Option<Arc<ReviewSet>> {
         self.forge.borrow().reviews().cloned()
     }
 

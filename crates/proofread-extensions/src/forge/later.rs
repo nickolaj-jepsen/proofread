@@ -191,7 +191,7 @@ impl ForgeState {
             .as_ref()
             .and_then(|set| set.with_file_content(&read.comparison, &read.file, original, modified))
         {
-            self.reviews = Some(loaded);
+            self.reviews = Some(Arc::new(loaded));
             self.touch();
         }
         true
