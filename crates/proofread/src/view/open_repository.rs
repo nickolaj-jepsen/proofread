@@ -450,7 +450,7 @@ fn typed_remote(
     Some(parsed)
 }
 
-fn expand_home(typed: &str) -> PathBuf {
+pub(super) fn expand_home(typed: &str) -> PathBuf {
     let home = || std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
     match typed.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| PathBuf::from(typed)),

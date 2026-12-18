@@ -2,6 +2,7 @@ use gpui_kit::Focusable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use proofread_extensions::{ForgeFailure, ForgeFailureKind, ForgeSignIn};
 
+use super::finish_panel::FinishDestination;
 use super::*;
 
 pub(super) struct AccountDialog {
@@ -307,7 +308,7 @@ impl Proofread {
             }
             None if std::mem::take(&mut self.review.submission.returning_after_account) => {
                 self.reread_threads_with_the_account(cx);
-                self.open_submission(window, cx)
+                self.open_finish(FinishDestination::GitHub, window, cx)
             }
             None => self
                 .extensions

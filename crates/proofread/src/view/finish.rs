@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Window};
 use proofread_extensions::{ForgeFailureKind, ForgeSubmission, PreparedSubmission, SubmitRefusal};
+use proofread_preferences::{FINISH_ON, FinishOn};
 use proofread_review::{
     Delivery, Destination, FindingId, Inclusion, Shown, Submission, SubmissionProblem,
     SubmittedPlace, Verdict,
@@ -207,6 +208,20 @@ impl Proofread {
     }
 
     pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = match self.preferences.read(cx).get(&FINISH_ON) {
+            FinishOn::GitHub => FinishDestination::GitHub,
+            FinishOn::Handoff => FinishDestination::Handoff,
+        };
+        self.open_finish(start, window, cx);
+    }
+
+    /// On the handoff side when the review cannot be sent to the forge.
+    pub(super) fn open_finish(
+        &mut self,
+        wanted: FinishDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_findings(cx);
         let say = |this: &mut Self, words: &str, cx: &mut Context<Self>| {
             this.review.findings.say(words);
@@ -223,7 +238,7 @@ impl Proofread {
         let destination = if self.github_unavailable(cx).is_some() {
             FinishDestination::Handoff
         } else {
-            FinishDestination::GitHub
+            wanted
         };
         self.open_finish_panel_on(destination, window, cx);
     }

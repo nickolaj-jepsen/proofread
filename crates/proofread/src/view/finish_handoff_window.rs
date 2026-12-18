@@ -1,6 +1,7 @@
 use proofread_clock::describe_time;
 use proofread_comparison::BranchComparisonMode;
 use proofread_extensions::{HandoffDocument, HandoffFormat, HandoffState};
+use proofread_preferences::{HANDOFF_FOLDER, HANDOFF_FORMAT};
 use proofread_review::{
     Destination, FindingId, HandoffComparison, HandoffRemote, HandoffRepository, HandoffRequest,
     HandoffRevisions, Inclusion,
@@ -193,11 +194,11 @@ impl Proofread {
 
     fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {
         let formats = self.extensions.read(cx).handoff_formats();
-        self.review
-            .handoff
-            .format
-            .as_ref()
-            .and_then(|chosen| formats.iter().find(|format| format.id() == chosen))
+        let preferred = self.preferences.read(cx).get(&HANDOFF_FORMAT);
+        [self.review.handoff.format.as_ref(), preferred.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|chosen| formats.iter().find(|format| format.id() == chosen))
             .or_else(|| formats.first())
             .cloned()
     }
@@ -391,6 +392,7 @@ impl Proofread {
             .unwrap_or_default();
         HandoffInputs {
             formats: host.handoff_formats().len(),
+            folder: self.preferences.read(cx).get(&HANDOFF_FOLDER),
             format: self.handoff_format(cx),
             subject: match &self.review.handoff.subject {
                 Some(Ok(subject)) => Some(subject.clone()),

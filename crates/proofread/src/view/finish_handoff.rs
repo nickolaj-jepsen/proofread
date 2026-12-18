@@ -101,6 +101,8 @@ pub(super) struct HandoffRow {
 #[derive(Default)]
 pub(super) struct HandoffInputs {
     pub(super) formats: usize,
+    /// Where saving starts, as it is written in the settings.
+    pub(super) folder: String,
     pub(super) format: Option<HandoffFormat>,
     pub(super) subject: Option<Subject>,
     pub(super) behind: Option<String>,
@@ -151,9 +153,15 @@ fn prompt_unavailable(error: &str) -> Note {
     }
 }
 
+/// The folder a setting names, when it is one that is there.
+pub(super) fn existing_folder(typed: &str) -> Option<PathBuf> {
+    let folder = super::open_repository::expand_home(typed);
+    (folder.is_absolute() && folder.is_dir()).then_some(folder)
+}
+
 /// The review's own repository is never proposed, so a saved handoff does not
 /// appear as a change in it.
-fn save_directory() -> PathBuf {
+fn home_folder() -> PathBuf {
     ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(std::env::var_os)
@@ -298,13 +306,23 @@ impl FinishPanel {
             }
         };
         let text = document.text().to_owned();
-        let prompt = cx.prompt_for_new_path(&save_directory(), Some(document.file_name()));
+        let folder = existing_folder(&self.inputs.handoff.folder);
+        let missing = folder.is_none().then(|| {
+            format!(
+                " The folder for saved handoffs, {}, is not there.",
+                self.inputs.handoff.folder
+            )
+        });
+        let prompt = cx.prompt_for_new_path(
+            &folder.unwrap_or_else(home_folder),
+            Some(document.file_name()),
+        );
         self.handoff.saving = true;
         self.handoff.note = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
-            let outcome = match chosen {
+            let mut outcome = match chosen {
                 Ok(Ok(Some(path))) => {
                     let target = path.clone();
                     let written = cx
@@ -333,6 +351,9 @@ impl FinishPanel {
                     detail: None,
                 }),
             };
+            if let (Some(note), Some(missing)) = (&mut outcome, missing) {
+                note.text.push_str(&missing);
+            }
             this.update(cx, |this, cx| {
                 this.handoff.saving = false;
                 this.handoff.note = outcome;

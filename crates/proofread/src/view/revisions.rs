@@ -5,6 +5,7 @@ use gpui_kit::SharedString;
 use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_extensions::{ForgeUpdate, RevisionCheck};
 use proofread_git::{BranchRequest, TipMove};
+use proofread_preferences::CHECK_PULL_REQUESTS;
 use proofread_workspace_store::SavedSince;
 
 use super::revision_read::{RevisionRead, ShowRead};
@@ -40,12 +41,20 @@ impl Proofread {
         }
         let minute = self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY);
         if self.review.branch.is_some() || minute {
-            self.check_for_revisions(false, cx);
+            self.check_unasked(cx);
         }
         if self.review.branch.is_some() && minute {
             // A check that finds nothing new draws nothing, and ages on screen
             // ("2 minutes ago") have to go on counting.
             cx.notify();
+        }
+    }
+
+    /// A check nobody asked for, which the reviewer can turn off for a pull
+    /// request: it is a request to the forge.
+    pub(super) fn check_unasked(&mut self, cx: &mut Context<Self>) {
+        if self.review.branch.is_some() || self.preferences.read(cx).get(&CHECK_PULL_REQUESTS) {
+            self.check_for_revisions(false, cx);
         }
     }
 

@@ -623,7 +623,7 @@ impl Proofread {
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.check_for_revisions(false, cx);
+                this.check_unasked(cx);
                 this.refresh_waiting(cx);
                 this.local
                     .update(cx, |local, cx| local.count_uncommitted(cx));
