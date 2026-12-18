@@ -168,6 +168,22 @@ impl RemoteHosts {
         }
     }
 
+    pub fn count_files(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        commits: &[String],
+    ) -> Result<Vec<Option<usize>>, Problem> {
+        let request = Request::CountFiles {
+            path: path.to_path_buf(),
+            commits: commits.to_vec(),
+        };
+        match self.call(alias, request)? {
+            Answer::FileCounts(counts) => counts,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
     /// One batch that fails fails the read: a partial list would silently
     /// claim the branches it never looked in hold nothing.
     pub fn read_commit_holding(

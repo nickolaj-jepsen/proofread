@@ -68,6 +68,7 @@ mod commits;
 mod composer;
 mod coverage;
 mod discussion;
+mod file_counts;
 mod file_filters;
 mod finding_actions;
 mod findings;
@@ -354,6 +355,7 @@ pub struct Proofread {
     history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     files_scroll: VirtualListScrollHandle,
     name_filter: NameFilter,
+    file_counts: file_counts::FileCounts,
     files_revealed: std::cell::Cell<Option<usize>>,
     closed_folders: std::collections::HashSet<String>,
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -611,6 +613,7 @@ impl Proofread {
             history_sizes: RefCell::default(),
             files_scroll: VirtualListScrollHandle::new(),
             name_filter: NameFilter::new(window, cx),
+            file_counts: file_counts::FileCounts::default(),
             files_revealed: std::cell::Cell::new(None),
             closed_folders: std::collections::HashSet::new(),
             inspected_ref: None,
@@ -4264,6 +4267,21 @@ impl Proofread {
                             .update(cx, |local, cx| local.read_through(through, cx))
                     });
                 }
+                let read = this.local.read(cx);
+                let uncounted = this.file_counts.missing(
+                    read.graph_rows()
+                        .get(range.clone())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|row| match row {
+                            HistoryRow::Commit { index, .. } => read.history_entries().get(*index),
+                            _ => None,
+                        })
+                        .map(proofread_git::HistoryEntry::oid),
+                );
+                if !uncounted.is_empty() {
+                    cx.defer_in(window, move |this, _, cx| this.count_files(uncounted, cx));
+                }
                 let on_select: history::SelectHandler =
                     Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
                         this.select_comparison(id.clone(), cx)
@@ -4368,7 +4386,11 @@ impl Proofread {
                         },
                         now,
                         &review_menu::row_menus(&view, entry.oid(), &keyboard),
-                        history::RowHints { quiet, column },
+                        history::RowHints {
+                            quiet,
+                            column,
+                            files: this.file_counts.of(entry.oid()),
+                        },
                         window,
                         cx,
                     ));

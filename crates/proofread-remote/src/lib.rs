@@ -105,6 +105,9 @@ fn answer(request: Request, budget: usize) -> Answer {
         Request::NewSince { path, was, tip } => {
             Answer::NewSince(proofread_git::read_new_since(&path, &was, &tip))
         }
+        Request::CountFiles { path, commits } => {
+            Answer::FileCounts(proofread_git::count_files(&path, &commits))
+        }
         Request::CommitHolding {
             path,
             commit,

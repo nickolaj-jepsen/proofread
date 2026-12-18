@@ -555,6 +555,41 @@ pub fn read_history_at(
     })
 }
 
+/// How many commits one [`count_files`] takes.
+pub const MAX_FILE_COUNTS: usize = 256;
+
+/// How many files each commit changed from its first parent, as its comparison
+/// lists them, in the order asked; `None` for one that could not be read.
+///
+/// It is not part of the history's own read: comparing two trees and finding
+/// renames takes milliseconds a commit, which a page of history would wait on.
+pub fn count_files(
+    path: impl AsRef<Path>,
+    commits: &[String],
+) -> Result<Vec<Option<usize>>, Problem> {
+    if commits.len() > MAX_FILE_COUNTS {
+        return Err(Problem::new(format!(
+            "The files of {} commits were asked for at once; {MAX_FILE_COUNTS} is the most.",
+            commits.len()
+        )));
+    }
+    let repository = open_repository(path.as_ref())?;
+    Ok(commits
+        .iter()
+        .map(|oid| files_changed(&repository, oid).ok())
+        .collect())
+}
+
+fn files_changed(repository: &git2::Repository, oid: &str) -> Result<usize, git2::Error> {
+    let commit = repository.find_commit(git2::Oid::from_str(oid)?)?;
+    let baseline = match commit.parent_count() {
+        0 => None,
+        _ => Some(commit.parent(0)?.tree()?),
+    };
+    let diff = crate::commit::diff_against(repository, baseline.as_ref(), &commit.tree()?)?;
+    Ok(diff.deltas().len())
+}
+
 pub(crate) fn subject_of(commit: &git2::Commit<'_>) -> String {
     match commit.summary() {
         Ok(Some(summary)) => summary.to_owned(),

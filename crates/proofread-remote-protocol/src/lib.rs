@@ -11,12 +11,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. A change to a message's shape raises it.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The build of a helper that is not run from a file of its own, such as
 /// `proofread_remote::serve` on a thread in this process: the package version
 /// and the protocol.
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p2");
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p3");
 
 /// The hash names a build; it is not a check against tampering: whoever can
 /// write the host's cache folder already runs as its user.
@@ -135,6 +135,11 @@ pub enum Request {
         was: String,
         tip: String,
     },
+    CountFiles {
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        commits: Vec<String>,
+    },
     CommitHolding {
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
@@ -231,6 +236,7 @@ pub enum Answer {
     Open(RepositoryOpen),
     History(Result<HistoryPage, Problem>),
     NewSince(Result<NewSince, Problem>),
+    FileCounts(Result<Vec<Option<usize>>, Problem>),
     CommitHolding(Result<CommitHolding, Problem>),
     CommitsBetween(Result<usize, Problem>),
     Nearby(Option<Nearby>),

@@ -3843,12 +3843,20 @@ fn a_commit_row_reads_its_author_and_age_on_a_second_line(cx: &mut TestAppContex
         "3 days ago",
         "1 month ago",
     ];
+    // The counts are read after the rows are drawn.
+    let last = history_identity::row_meta(&proofread_git_comparison(&commits[0]));
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find(last.clone())
+            .and_then(|meta| meta.label().map(|label| label.ends_with("1 file")))
+            == Some(true)
+    });
     cx.update_window(handle, |_, window, _| {
         for (oid, age) in commits.iter().rev().zip(expected) {
             let id = proofread_git_comparison(oid);
             assert_eq!(
                 window.find(history_identity::row_meta(&id)).label(),
-                Some(format!("Ada Lovelace · {age}").as_str()),
+                Some(format!("Ada Lovelace · {age} · 1 file").as_str()),
             );
         }
     })

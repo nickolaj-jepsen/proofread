@@ -53,6 +53,8 @@ pub struct RowHints {
     /// above popups and would cover the menu's first items.
     pub quiet: bool,
     pub column: Pixels,
+    /// How many files the commit changed, once that has been read.
+    pub files: Option<usize>,
 }
 
 pub type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
@@ -948,7 +950,11 @@ pub fn commit_row(
     }
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());
-    let meta = format!("{} · {age}", entry.author());
+    let mut meta = format!("{} · {age}", entry.author());
+    if let Some(files) = hints.files {
+        let s = if files == 1 { "" } else { "s" };
+        meta.push_str(&format!(" · {files} file{s}"));
+    }
     let full_date = format!("Authored {}", entry.authored_at());
     let full_id = entry.oid().to_owned();
     let hover_text = format!("{full_id}\n{full_date}");

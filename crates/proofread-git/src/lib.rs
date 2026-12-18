@@ -28,8 +28,8 @@ pub use file_history::{
     read_file_history_after,
 };
 pub use history::{
-    CommitRef, HISTORY_PAGE_SIZE, HiddenRefs, HistoryEntry, HistoryPage, HistoryScope, RefKind,
-    RefTip, read_history, read_history_at, read_ref_tips,
+    CommitRef, HISTORY_PAGE_SIZE, HiddenRefs, HistoryEntry, HistoryPage, HistoryScope,
+    MAX_FILE_COUNTS, RefKind, RefTip, count_files, read_history, read_history_at, read_ref_tips,
 };
 pub use navigation::{
     BRANCH_ACTIVITY_LIMIT, BranchActivity, NavigationCatalog, WorktreeEntry, read_navigation,

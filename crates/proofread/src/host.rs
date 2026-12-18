@@ -181,6 +181,17 @@ impl RepositoryHost {
         }
     }
 
+    pub(crate) fn count_files(
+        &self,
+        path: &Path,
+        commits: &[String],
+    ) -> Result<Vec<Option<usize>>, Problem> {
+        match self {
+            Self::Local => proofread_git::count_files(path, commits),
+            Self::Remote { hosts, alias } => hosts.count_files(alias, path, commits),
+        }
+    }
+
     pub(crate) fn read_commit_holding(
         &self,
         path: &Path,

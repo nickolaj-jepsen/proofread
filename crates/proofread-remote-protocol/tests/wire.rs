@@ -345,6 +345,10 @@ fn every_request_crosses_unchanged() {
         after: None,
         limit: 50,
     });
+    request_trips(Request::CountFiles {
+        path: path.clone(),
+        commits: vec![OID.to_owned(), PARENT.to_owned()],
+    });
     request_trips(Request::NewSince {
         path: path.clone(),
         was: PARENT.to_owned(),

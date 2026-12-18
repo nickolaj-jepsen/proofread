@@ -2,8 +2,8 @@ mod support;
 
 use proofread_comparison::{ComparisonId, Content, FileStatus, SnapshotId};
 use proofread_git::{
-    ComparisonBase, ComparisonParent, HeadState, Nearby, RepositoryOpen, describe_commit, nearby,
-    open, read_commit, read_commit_based, read_history,
+    ComparisonBase, ComparisonParent, HeadState, MAX_FILE_COUNTS, Nearby, RepositoryOpen,
+    count_files, describe_commit, nearby, open, read_commit, read_commit_based, read_history,
 };
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
@@ -185,6 +185,31 @@ fn history_is_read_newest_first_and_one_page_at_a_time() {
         again.entries()[0].comparison_id().as_str(),
         format!("git/{}", again.entries()[0].oid())
     );
+}
+
+#[test]
+fn a_commits_file_count_is_what_its_comparison_lists() {
+    let (merged, _) = divergent_merge();
+    for fixture in [linear(), merged] {
+        let page = read_history(fixture.path(), None, 50).expect("the history");
+        let mut commits: Vec<String> = page
+            .entries()
+            .iter()
+            .map(|entry| entry.oid().to_owned())
+            .collect();
+        let mut expected: Vec<Option<usize>> = commits
+            .iter()
+            .map(|oid| {
+                let review = read_commit(fixture.path(), oid).expect("the commit");
+                Some(review.comparison().files().len())
+            })
+            .collect();
+        commits.push("0".repeat(40));
+        expected.push(None);
+        assert_eq!(count_files(fixture.path(), &commits).unwrap(), expected);
+    }
+    let many = vec!["0".repeat(40); MAX_FILE_COUNTS + 1];
+    assert!(count_files(linear().path(), &many).is_err());
 }
 
 #[test]

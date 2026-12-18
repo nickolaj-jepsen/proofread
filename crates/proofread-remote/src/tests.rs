@@ -588,6 +588,23 @@ fn a_hidden_set_past_the_bound_is_a_problem_not_a_wider_graph() {
 }
 
 #[test]
+fn files_are_counted_for_each_commit_asked_for() {
+    let repository = Branched::new();
+    let answer = ask(
+        1,
+        json!({"CountFiles": {
+            "path": repository.path.to_string_lossy(),
+            "commits": [repository.second, "not-an-id"],
+        }}),
+    );
+    let Answer::FileCounts(Ok(counts)) = answer else {
+        panic!("the counts: {answer:?}");
+    };
+    assert!(counts[0].is_some(), "{counts:?}");
+    assert_eq!(counts[1], None, "a commit that cannot be read has no count");
+}
+
+#[test]
 fn new_since_counts_what_the_tip_gained_and_calls_a_rewrite_a_rewrite() {
     let repository = Branched::new();
     let ask_since = |id, was: &str, tip: &str| {
