@@ -208,6 +208,52 @@ impl ReadingScroll {
         }
     }
 
+    /// As [`Self::collapse`] for each file in turn, with a few rebuilds of the
+    /// diff rather than one a file. A rebuild keeps the view where it is only by
+    /// what is at its top, so the files that can be there change one at a time,
+    /// between the files above them and the files below them. The Kit tells the
+    /// line nearest the top and not the row: that can also be any file beside it
+    /// that shows no line, and the file after takes the place of one that closes.
+    /// `changes` are in the order of the files.
+    pub(crate) fn collapse_many<T: 'static>(
+        &mut self,
+        changes: &[(usize, bool)],
+        cx: &mut Context<T>,
+    ) {
+        let shows_no_line = |file: &ReadFile| !file.has_text || self.collapsed.contains(&file.path);
+        let at_top = [DiffSide::Modified, DiffSide::Original].map(|side| {
+            let line = self.diff.read(cx).top_visible_line(side);
+            let near = line
+                .and_then(|line| self.index_of(line.path()))
+                .unwrap_or(0);
+            let beside = |file: &&ReadFile| shows_no_line(file);
+            let before = self.files[..near.min(self.files.len())]
+                .iter()
+                .rev()
+                .take_while(beside)
+                .count();
+            let after = self.files.iter().skip(near + 1).take_while(beside).count();
+            near - before..=near + after + 1
+        });
+        let together = |a: usize, b: usize| {
+            !at_top
+                .iter()
+                .any(|top| a <= *top.end() && *top.start() <= b)
+        };
+        for run in changes.chunk_by(|(a, _), (b, _)| together(*a, *b)) {
+            for (index, collapsed) in run {
+                if let Some(file) = self.files.get(*index) {
+                    if *collapsed {
+                        self.collapsed.insert(file.path.clone());
+                    } else {
+                        self.collapsed.remove(&file.path);
+                    }
+                }
+            }
+            self.apply_collapsed(cx);
+        }
+    }
+
     pub(crate) fn open_current<T: 'static>(&mut self, cx: &mut Context<T>) {
         if let Some(file) = self.files.get(self.file) {
             let path = file.path.clone();
@@ -825,4 +871,219 @@ pub(crate) fn review_end(
                 .child(words)
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::diff::Diff;
+    use gpui_kit::{AppContext as _, Render, TestAppContext, VisualTestContext};
+
+    const FILES: usize = 9;
+    const TEXTLESS: usize = 7;
+
+    struct Reading {
+        one_by_one: ReadingScroll,
+        together: ReadingScroll,
+    }
+
+    impl Render for Reading {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drawn = |scroll: &ReadingScroll| {
+                let sentinels = scroll.sentinels();
+                div().w(px(400.)).h(px(200.)).child(
+                    Diff::new(&scroll.diff)
+                        .sticky_header(true)
+                        .render_header(move |file, _, _| {
+                            div()
+                                .relative()
+                                .h(px(24.))
+                                .w_full()
+                                .child(sentinels.header_sentinel(file.path()))
+                                .into_any_element()
+                        })
+                        .size_full(),
+                )
+            };
+            div()
+                .child(drawn(&self.one_by_one))
+                .child(drawn(&self.together))
+        }
+    }
+
+    fn path(file: usize) -> String {
+        format!("{file}.txt")
+    }
+
+    /// Files of one to eight rows; every third only adds or only takes away
+    /// lines, so a side has no line in it, and one has no text at all.
+    fn files() -> Vec<ReadFile> {
+        (0..FILES)
+            .map(|file| {
+                let path = path(file);
+                let lines = file % 8 + 1;
+                let (removed, added) = match file % 3 {
+                    0 => (lines, lines),
+                    1 => (0, lines),
+                    _ => (lines, 0),
+                };
+                let range = |count: usize| format!("{},{count}", usize::from(count > 0));
+                let patch = format!(
+                    "--- a/{path}\n+++ b/{path}\n@@ -{} +{} @@\n{}{}",
+                    range(removed),
+                    range(added),
+                    "-old\n".repeat(removed),
+                    "+new\n".repeat(added)
+                );
+                if file == TEXTLESS {
+                    return unread(file);
+                }
+                ReadFile {
+                    document: crate::presentation::parse_for_display(&path, &patch)
+                        .expect("a patch"),
+                    path,
+                    has_text: true,
+                    changes: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    fn unread(file: usize) -> ReadFile {
+        let path = path(file);
+        let patch = format!("diff --git a/{path} b/{path}\n# Not read yet\n");
+        ReadFile {
+            document: crate::presentation::parse_for_display(&path, &patch).expect("a patch"),
+            path,
+            has_text: false,
+            changes: Vec::new(),
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Place {
+        collapsed: Vec<bool>,
+        top: [Option<DiffLinePosition>; 2],
+        headers: Vec<(String, Pixels)>,
+    }
+
+    fn place(scroll: &ReadingScroll, cx: &App) -> Place {
+        let diff = scroll.diff.read(cx);
+        let frame = scroll.frame.borrow();
+        let viewport_top = frame.viewport_top.unwrap_or_default();
+        Place {
+            collapsed: (0..FILES)
+                .map(|file| diff.is_file_collapsed(&path(file)))
+                .collect(),
+            top: [DiffSide::Modified, DiffSide::Original].map(|side| diff.top_visible_line(side)),
+            headers: frame
+                .headers
+                .iter()
+                .map(|(path, y)| (path.clone(), *y - viewport_top))
+                .collect(),
+        }
+    }
+
+    fn unread_panes(cx: &mut Context<Reading>) -> Reading {
+        let mut scroll = || {
+            let diff = cx.new(|cx| DiffState::new(Vec::<DiffFile>::new(), cx));
+            ReadingScroll::new(diff)
+        };
+        Reading {
+            one_by_one: scroll(),
+            together: scroll(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn files_collapsed_together_leave_the_view_where_one_by_one_does(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (reading, cx) = cx.add_window_view(|_, cx| unread_panes(cx));
+        let mut seed = 7_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let mut with_headers = 0;
+        for round in 0..150 {
+            let collapsed: Vec<usize> = (0..FILES).filter(|_| next(3) == 0).collect();
+            let top = next(FILES);
+            let line = next(top % 8 + 1) + 1;
+            let in_the_file = next(3) > 0;
+            let changes: Vec<(usize, bool)> = (0..FILES)
+                .map(|file| (file, next(4)))
+                .filter(|(_, kind)| *kind > 0)
+                .map(|(file, kind)| (file, kind > 1))
+                .collect();
+            reading.update(cx, |reading, cx| {
+                *reading = unread_panes(cx);
+                for scroll in [&mut reading.one_by_one, &mut reading.together] {
+                    scroll.load(files());
+                    for file in &collapsed {
+                        scroll.note_toggled(&path(*file), true);
+                    }
+                    scroll.show(Layout::Continuous, cx);
+                }
+                cx.notify();
+            });
+            draw(cx);
+            reading.update(cx, |reading, cx| {
+                for scroll in [&mut reading.one_by_one, &mut reading.together] {
+                    scroll.select(top, 0, true);
+                    scroll.bring_to_top(cx);
+                    if in_the_file && top != TEXTLESS && !collapsed.contains(&top) {
+                        let side = if top % 3 == 2 {
+                            DiffSide::Original
+                        } else {
+                            DiffSide::Modified
+                        };
+                        let line = DiffLinePosition::new(path(top), side, line);
+                        scroll
+                            .diff
+                            .update(cx, |diff, cx| diff.scroll_to_line(line, cx));
+                    }
+                }
+                cx.notify();
+            });
+            draw(cx);
+            reading.update(cx, |reading, cx| {
+                for (file, collapsed) in &changes {
+                    reading.one_by_one.collapse(&path(*file), *collapsed, cx);
+                }
+                reading.together.collapse_many(&changes, cx);
+                cx.notify();
+            });
+            draw(cx);
+            reading.update(cx, |reading, cx| {
+                for scroll in [&reading.one_by_one, &reading.together] {
+                    *scroll.frame.borrow_mut() = Frame::default();
+                }
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.update(|_, cx| {
+                let reading = reading.read(cx);
+                with_headers += usize::from(!reading.together.frame.borrow().headers.is_empty());
+                assert_eq!(
+                    place(&reading.together, cx),
+                    place(&reading.one_by_one, cx),
+                    "round {round}: {collapsed:?} collapsed, {top} at the top, then {changes:?}"
+                );
+            });
+        }
+        // A file longer than the pane can hide every header.
+        assert!(with_headers > 100, "{with_headers} rounds placed a header");
+    }
 }

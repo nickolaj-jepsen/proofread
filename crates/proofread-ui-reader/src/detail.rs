@@ -692,34 +692,25 @@ impl ReviewDetail {
                     .collect()
             })
             .unwrap_or_default();
-        let paths: Vec<(FileId, String)> = shown
+        let changes: Vec<(usize, bool)> = shown
             .files
             .iter()
-            .map(|file| (file.file.clone(), file.path.clone()))
+            .enumerate()
+            .filter_map(|(index, file)| {
+                let collapsed = reviewed.contains(&file.file);
+                (collapsed != self.collapsed_by_mark.contains(&file.file))
+                    .then_some((index, collapsed))
+            })
             .collect();
-        let mut changed = false;
-        for (file, path) in &paths {
-            match (
-                reviewed.contains(file),
-                self.collapsed_by_mark.contains(file),
-            ) {
-                (true, false) => {
-                    self.scroll.collapse(path, true, cx);
-                    changed = true;
-                }
-                (false, true) => {
-                    self.scroll.collapse(path, false, cx);
-                    changed = true;
-                }
-                _ => {}
-            }
-        }
-        self.collapsed_by_mark = paths
-            .into_iter()
-            .map(|(file, _)| file)
-            .filter(|file| reviewed.contains(file))
+        self.collapsed_by_mark = shown
+            .files
+            .iter()
+            .map(|file| &file.file)
+            .filter(|file| reviewed.contains(*file))
+            .cloned()
             .collect();
-        changed
+        self.scroll.collapse_many(&changes, cx);
+        !changes.is_empty()
     }
 
     fn collecting_automatically(&self) -> bool {
