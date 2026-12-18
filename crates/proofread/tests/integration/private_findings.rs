@@ -2588,6 +2588,37 @@ mod composer {
     }
 
     #[gpui_kit::test]
+    fn markdown_is_styled_in_the_field_as_it_is_typed(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "**bold** `code` [a link](https://example.com)");
+        cx.update_window(handle, |_, window, cx| {
+            let area = finding_input(window).expect("the field").bounds();
+            let scale = window.scale_factor();
+            let inside = |bounds: gpui_kit::Bounds<gpui_kit::ScaledPixels>| {
+                let (left, top) = (bounds.left().0 / scale, bounds.top().0 / scale);
+                left >= f32::from(area.left())
+                    && left <= f32::from(area.right())
+                    && top >= f32::from(area.top())
+                    && top <= f32::from(area.bottom())
+            };
+            let underlines = window.painted_underlines();
+            let underlined = underlines.iter().filter(|line| inside(line.bounds));
+            assert_eq!(underlined.count(), 1, "the link's words are underlined");
+            let tint = cx.theme().foreground.opacity(proofread_theme::CODE_TINT);
+            let quads = window.painted_quads();
+            let tinted = quads
+                .iter()
+                .filter(|quad| inside(quad.bounds) && quad.background.as_solid() == Some(tint));
+            assert!(tinted.count() > 0, "the code is tinted");
+        })
+        .expect("the composer");
+    }
+
+    #[gpui_kit::test]
     fn enter_on_a_bullet_item_starts_the_next_item(cx: &mut TestAppContext) {
         continue_a_list("- one", "two", "- one\n- two", cx);
     }

@@ -12,5 +12,8 @@ gpui-kit.workspace = true
 proofread-markdown-edit = { path = "../proofread-markdown-edit" }
 proofread-theme = { path = "../proofread-theme" }
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

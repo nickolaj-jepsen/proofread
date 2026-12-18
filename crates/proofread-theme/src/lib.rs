@@ -31,6 +31,10 @@ pub const GRAPH_LANE_COLOURS: usize = 6;
 
 pub const REF_TINT: f32 = 0.18;
 
+/// Code in a text field is tinted with the text colour at this opacity, which
+/// shows on any surface a field is drawn on, light or dark.
+pub const CODE_TINT: f32 = 0.1;
+
 impl Look {
     pub fn lane(&self, lane: usize) -> Hsla {
         self.graph_lanes[lane % GRAPH_LANE_COLOURS]

@@ -1,4 +1,5 @@
 mod markdown;
+mod styled;
 
 pub use markdown::comment_body;
 
@@ -26,19 +27,22 @@ pub struct MarkdownField {
 
 impl MarkdownField {
     /// The state of every Markdown field: holds `text`, shows `placeholder` while
-    /// it is empty, and grows with what is written from [`MIN_ROWS`] to [`MAX_ROWS`] lines.
+    /// it is empty, grows with what is written from [`MIN_ROWS`] to [`MAX_ROWS`] lines,
+    /// and draws its Markdown styled with the markers faded.
     pub fn state(
         placeholder: impl Into<SharedString>,
         text: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<TextareaState> {
-        cx.new(|cx| {
+        let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(MIN_ROWS, MAX_ROWS)
                 .placeholder(placeholder)
                 .default_value(text)
-        })
+        });
+        styled::keep_styled(&state, cx);
+        state
     }
 
     pub fn new(state: &Entity<TextareaState>) -> Self {
