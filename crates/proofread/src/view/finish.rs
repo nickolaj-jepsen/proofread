@@ -1070,10 +1070,14 @@ impl Proofread {
         groups
     }
 
-    pub(super) fn render_finish_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_finish_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         self.review
             .finish
-            .update(cx, |panel, cx| panel.render_panel(cx))
+            .update(cx, |panel, cx| panel.render_panel(window, cx))
     }
 
     pub(super) fn push_finish_inputs(&self, cx: &mut Context<Self>) {

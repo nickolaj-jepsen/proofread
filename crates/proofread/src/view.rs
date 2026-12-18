@@ -4970,7 +4970,7 @@ impl Proofread {
                         .overflow_hidden()
                         .child(self.render_detail_pane(window, cx)),
                 )
-                .children(self.render_finish_panel(cx))
+                .children(self.render_finish_panel(window, cx))
                 .into_any_element();
         }
         let finish_taken = if finish_open {
@@ -5088,7 +5088,7 @@ impl Proofread {
                                     .max(crate::FINISH_MIN_WIDTH.to_pixels(rem)),
                             )
                             .child(
-                                self.render_finish_panel(cx)
+                                self.render_finish_panel(window, cx)
                                     .unwrap_or_else(|| div().into_any_element()),
                             ),
                     ),

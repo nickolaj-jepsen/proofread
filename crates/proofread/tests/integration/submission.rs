@@ -936,7 +936,7 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
         cx.update_window(handle, |_, window, _| {
             let blocked = label_of(window, "proofread-finish-blocked").unwrap();
             assert!(
-                blocked.starts_with(&format!("{words} with no comment needs a summary")),
+                blocked.starts_with(&format!("{words} needs a summary or a finding")),
                 "{blocked}"
             );
             assert_eq!(
@@ -2591,8 +2591,8 @@ fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit
                 option.top()
             });
             assert!(
-                tops[0] == tops[1] && tops[1] == tops[2],
-                "the three verdicts are one row: {tops:?}"
+                tops[0] < tops[1] && tops[1] < tops[2],
+                "the three verdicts are rows in order: {tops:?}"
             );
             assert!(
                 body.size.height >= window.viewport_size().height / 4.,
@@ -2605,15 +2605,13 @@ fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit
 }
 
 #[gpui_kit::test]
-fn the_verdicts_share_the_width_until_a_narrow_panel_gives_the_longest_its_own(
-    cx: &mut TestAppContext,
-) {
+fn the_verdicts_meanings_align_and_show_or_hide_together(cx: &mut TestAppContext) {
     let Reviewer {
         handle,
         github: _github,
         environment: _environment,
     } = reviewer(cx, GitHub::serving([pull_request()]), None);
-    for (width, shares) in [(1260., true), (900., false)] {
+    for (width, shown) in [(1260., true), (900., false)] {
         cx.simulate_window_resize(
             handle,
             gpui_kit::size(gpui_kit::px(width), gpui_kit::px(675.)),
@@ -2621,27 +2619,24 @@ fn the_verdicts_share_the_width_until_a_narrow_panel_gives_the_longest_its_own(
         begin_submission(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            let panel = window.find("proofread-finish").bounds();
-            let bounds = |verdict: &str| {
-                window
+            let lefts = ["comment", "approve", "request-changes"].map(|verdict| {
+                let row = window
                     .find(format!("proofread-finish-verdict/{verdict}"))
-                    .bounds()
-            };
-            let (comment, changes) = (bounds("comment"), bounds("request-changes"));
-            assert!(changes.right() <= panel.right(), "{changes:?} in {panel:?}");
-            let wider = changes.size.width - comment.size.width;
-            if shares {
-                assert!(
-                    wider.abs() <= gpui_kit::px(1.),
-                    "equal at {width}: {wider:?}"
+                    .bounds();
+                let meaning = window
+                    .find(format!("proofread-finish-verdict-meaning/{verdict}"))
+                    .bounds();
+                assert_eq!(
+                    (meaning.center().y - row.center().y).abs() < meaning.size.height / 2.,
+                    shown,
+                    "{verdict} at {width}: {meaning:?} in {row:?}"
                 );
-            } else {
-                assert!(
-                    wider > gpui_kit::px(10.),
-                    "a button is never narrower than its words at {width}: \
-                     {comment:?}, {changes:?}"
-                );
-            }
+                meaning.left()
+            });
+            assert!(
+                lefts[0] == lefts[1] && lefts[1] == lefts[2],
+                "one column at {width}: {lefts:?}"
+            );
         })
         .unwrap();
         close_dialog(cx, handle);
@@ -4197,7 +4192,7 @@ mod panel {
         prepare(cx, handle, "approve", None);
         preview(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            tab_to(window, cx, "proofread-finish-verdict/comment");
+            tab_to(window, cx, "proofread-finish-verdict/approve");
             assert!(window.try_find("proofread-finish").is_some());
         })
         .unwrap();
@@ -4210,7 +4205,7 @@ mod panel {
         .unwrap();
         press(cx, handle, "tab");
         cx.update_window(handle, |_, window, cx| {
-            tab_to(window, cx, "proofread-finish-verdict/comment");
+            tab_to(window, cx, "proofread-finish-verdict/approve");
         })
         .unwrap();
 
@@ -4225,7 +4220,7 @@ mod panel {
             if window.try_find("proofread-composer").is_some() {
                 panic!("escape closes the composer first");
             }
-            tab_to(window, cx, "proofread-finish-verdict/comment");
+            tab_to(window, cx, "proofread-finish-verdict/approve");
         })
         .unwrap();
         press(cx, handle, "shift-c");
@@ -4241,7 +4236,7 @@ mod panel {
         .unwrap();
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, cx| {
-            tab_to(window, cx, "proofread-finish-verdict/comment");
+            tab_to(window, cx, "proofread-finish-verdict/approve");
         })
         .unwrap();
         press(cx, handle, "e");
@@ -4759,28 +4754,31 @@ mod verdict_kept {
 mod narrow_panel {
     use super::*;
 
-    fn scroll_to_tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-        for _ in 0..12 {
+    /// Scroll the panel until `target` lies inside its scrolling body.
+    fn scroll_to(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        what: &str,
+        target: impl Fn(&gpui_kit::Window) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    ) {
+        for _ in 0..24 {
             let seen = cx
                 .update_window(handle, |_, window, _| {
                     let body = window.find("proofread-finish-body").bounds();
-                    window
-                        .try_find("proofread-finish-tick/finding-1")
-                        .is_some_and(|tick| {
-                            let tick = tick.bounds();
-                            tick.top() >= body.top() && tick.bottom() <= body.bottom()
-                        })
+                    target(window).is_some_and(|target| {
+                        target.top() >= body.top() && target.bottom() <= body.bottom()
+                    })
                 })
-                .expect("look for the tick");
+                .expect("look for the target");
             if seen {
                 return;
             }
             cx.update_window(handle, |_, window, cx| {
                 window.scroll(
-                    "proofread-finish",
+                    "proofread-finish-body",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                         gpui_kit::px(0.),
-                        gpui_kit::px(-120.),
+                        gpui_kit::px(-60.),
                     )),
                     cx,
                 );
@@ -4788,7 +4786,15 @@ mod narrow_panel {
             })
             .expect("scroll the panel");
         }
-        panic!("the tick can be reached by scrolling the panel");
+        panic!("{what} can be reached by scrolling the panel");
+    }
+
+    fn summary_field(window: &gpui_kit::Window) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Summary of the review"))
+            .map(|input| input.bounds())
     }
 
     fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -4797,6 +4803,36 @@ mod narrow_panel {
             cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                 .expect("render");
         }
+    }
+
+    #[gpui_kit::test]
+    fn in_the_shortest_window_the_verdict_opens_at_the_top_of_the_scrolling_body(
+        cx: &mut TestAppContext,
+    ) {
+        let Reviewer {
+            handle,
+            github: _github,
+            environment: _environment,
+        } = reviewer(cx, GitHub::serving([pull_request()]), None);
+        let minimum = cx.update(|cx| proofread::min_window_size(cx));
+        cx.simulate_window_resize(handle, minimum);
+        settle_frames(cx, handle);
+        begin_submission(cx, handle);
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let body = window.find("proofread-finish-body").bounds();
+            for verdict in ["comment", "approve", "request-changes"] {
+                let row = window
+                    .find(format!("proofread-finish-verdict/{verdict}"))
+                    .bounds();
+                assert!(
+                    row.top() >= body.top() && row.bottom() <= body.bottom(),
+                    "{verdict} is seen on opening: {row:?} in {body:?}"
+                );
+            }
+        })
+        .unwrap();
+        choose(cx, handle, "approve");
     }
 
     #[gpui_kit::test]
@@ -4823,15 +4859,11 @@ mod narrow_panel {
             begin_submission(cx, handle);
             if base_font == 16. {
                 choose(cx, handle, "request-changes");
+                scroll_to(cx, handle, "the summary", summary_field);
                 // The pointer goes to the field's corner: the tooltip of the
                 // verdict would otherwise sit over its middle.
                 cx.update_window(handle, |_, window, cx| {
-                    let field = window
-                        .find_all_by_role(Role::MultilineTextInput)
-                        .into_iter()
-                        .find(|input| input.label() == Some("Summary of the review"))
-                        .expect("the summary field")
-                        .bounds();
+                    let field = summary_field(window).expect("the summary field");
                     let at = gpui_kit::point(
                         field.left() + gpui_kit::px(20.),
                         field.top() + gpui_kit::px(15.),
@@ -4842,7 +4874,11 @@ mod narrow_panel {
                 })
                 .expect("click the summary");
                 type_text(cx, handle, "Needs a second look");
-                scroll_to_tick(cx, handle);
+                scroll_to(cx, handle, "the tick", |window| {
+                    window
+                        .try_find("proofread-finish-tick/finding-1")
+                        .map(|tick| tick.bounds())
+                });
                 click(cx, handle, "proofread-finish-tick/finding-1");
                 settle_frames(cx, handle);
             }

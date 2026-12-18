@@ -8,19 +8,21 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{InputEvent, TextareaState},
     kbd::Kbd,
     menu::{DropdownMenu as _, PopupMenuItem},
+    radio::{Radio, RadioGroup},
     scroll::ScrollableElement as _,
     tab::{Tab, TabBar},
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Rems, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
@@ -426,13 +428,21 @@ impl FinishPanel {
         Rc::new(move |settle, window, cx| intents(FinishEvent::Settle(settle), window, cx))
     }
 
-    pub(super) fn render_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let panel = self.open.as_ref()?;
         let destination = self.destination;
         let theme = cx.theme().clone();
         let (body, foot) = match destination {
             FinishDestination::Handoff => self.finish_handoff(&panel.handoff, cx),
-            FinishDestination::GitHub => self.finish_github(panel, cx),
+            FinishDestination::GitHub => {
+                let short = window.viewport_size().height
+                    < VERDICT_IN_FOOT_MIN_HEIGHT.to_pixels(window.rem_size());
+                self.finish_github(panel, short, cx)
+            }
         };
         let provider = self.inputs.provider_title.clone();
         let github_unavailable = self.inputs.github_unavailable.clone();
@@ -639,6 +649,7 @@ impl FinishPanel {
     fn finish_github(
         &self,
         panel: &Editors,
+        short: bool,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, AnyElement) {
         let inputs = &self.inputs;
@@ -815,59 +826,107 @@ impl FinishPanel {
                     Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
                     Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
                 };
-                let words = match choice {
-                    Verdict::Comment => "Comment, no decision",
-                    Verdict::Approve => "Approve the change",
-                    Verdict::RequestChanges => "Request changes",
-                };
+                let meaning = verdict_meaning(choice);
                 let tooltip = if !available {
                     "Not offered by this provider".to_owned()
                 } else {
                     match bound_key(action.as_ref(), cx) {
-                        Some(key) => format!("{words} \u{b7} {}", Kbd::format(&key)),
-                        None => words.to_owned(),
+                        Some(key) => format!("{meaning} \u{b7} {}", Kbd::format(&key)),
+                        None => meaning.to_owned(),
                     }
                 };
                 let chosen = verdict == Some(choice);
-                let option = proofread_ui_reader::chosen::option(
-                    Toggle::new(ElementId::Name(
-                        format!("proofread-finish-verdict/{}", choice.token()).into(),
-                    ))
-                    .icon(Icon::new(verdict_icon(choice)).xsmall())
-                    .label(if available {
-                        choice.words().to_owned()
+                let label = if available {
+                    choice.words().to_owned()
+                } else {
+                    format!("{} (not offered)", choice.words())
+                };
+                let colour = verdict_colour(choice, &theme);
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Icon::new(verdict_icon(choice))
+                            .xsmall()
+                            .text_color(if chosen {
+                                colour
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .child(
+                        // One line tall: a meaning that does not fit wraps
+                        // below it and is hidden whole. Both columns have one
+                        // width, so the three meanings align and hide together.
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_x_2()
+                            .flex_1()
+                            .min_w_0()
+                            .h(VERDICT_LINE)
+                            .line_height(VERDICT_LINE)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_base()
+                                    .when(available, |name| name.w(VERDICT_NAME_WIDTH))
+                                    .when(chosen, |name| name.font_semibold())
+                                    .child(label.clone()),
+                            )
+                            .when(available, |words| {
+                                words.child(
+                                    div()
+                                        .id(ElementId::Name(
+                                            format!(
+                                                "proofread-finish-verdict-meaning/{}",
+                                                choice.token()
+                                            )
+                                            .into(),
+                                        ))
+                                        .test_support()
+                                        .flex_1()
+                                        .min_w(VERDICT_MEANING_WIDTH)
+                                        .text_size(proofread_theme::SMALL)
+                                        .text_color(theme.muted_foreground)
+                                        .child(meaning),
+                                )
+                            }),
+                    )
+                    .children(available.then(|| key_cap(action.as_ref(), cx)).flatten());
+                Radio::new(ElementId::Name(
+                    format!("proofread-finish-verdict/{}", choice.token()).into(),
+                ))
+                .small()
+                .items_center()
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .rounded(theme.radius)
+                .map(|radio| {
+                    if chosen {
+                        radio.bg(verdict_tint(choice, &theme))
+                    } else if available && !sending {
+                        radio.hover(|row| row.bg(theme.list_hover))
                     } else {
-                        format!("{} (not offered)", choice.words())
-                    }),
-                    chosen,
-                    &theme,
-                );
-                // Only the chosen verdict is coloured: before a choice, colour
-                // would recommend one.
-                match choice {
-                    Verdict::Approve if chosen => option
-                        .bg(theme.success)
-                        .border_color(theme.success)
-                        .text_color(theme.success_foreground),
-                    Verdict::RequestChanges if chosen => option
-                        .bg(theme.warning)
-                        .border_color(theme.warning)
-                        .text_color(theme.warning_foreground),
-                    _ => option,
-                }
-                .flex_1()
-                // The Kit's own minimum is narrower than the words.
-                .min_w_auto()
-                .gap_1()
-                .disabled(!available || sending)
+                        radio
+                    }
+                })
+                .accessibility_label(label)
+                .aria_description(tooltip.clone())
                 .tooltip(tooltip)
+                .disabled(!available || sending)
+                .child(row)
             });
             let choose_verdict = {
                 let intents = self.intents.clone();
-                move |checks: &Vec<bool>, window: &mut Window, cx: &mut App| {
-                    if let Some(chosen) = proofread_ui_reader::chosen::pressed(checks)
-                        .and_then(|at| Verdict::ALL.get(at))
-                    {
+                move |index: &usize, window: &mut Window, cx: &mut App| {
+                    if let Some(chosen) = Verdict::ALL.get(*index) {
                         intents(FinishEvent::Verdict(*chosen), window, cx);
                     }
                 }
@@ -901,13 +960,17 @@ impl FinishPanel {
                     .flex_col()
                     .min_w_0()
                     .child(
-                        ToggleGroup::new("proofread-finish-verdict-switch")
-                            .single()
-                            .outline()
-                            .small()
-                            .flex_wrap()
-                            .w_full()
-                            .min_w_0()
+                        RadioGroup::new("proofread-finish-verdict-switch")
+                            .selected_index(
+                                Verdict::ALL
+                                    .iter()
+                                    .position(|choice| verdict == Some(*choice)),
+                            )
+                            .flex_none()
+                            .gap_0p5()
+                            // The rows' own padding hangs in the panel's, so
+                            // the marks line up with the headings.
+                            .mx_neg_2()
                             .children(choices)
                             .on_click(choose_verdict),
                     )
@@ -931,6 +994,10 @@ impl FinishPanel {
                 decision.push(
                     note("proofread-finish-problem", problem.clone(), true).into_any_element(),
                 );
+            }
+
+            if short {
+                body.push(section(std::mem::take(&mut decision)));
             }
 
             let heading = div()
@@ -1285,7 +1352,8 @@ impl FinishPanel {
             ),
         };
         let key = key_cap(&crate::SendReview, cx);
-        let foot = foot.child(section(decision)).child(
+        let decision = (!decision.is_empty()).then(|| section(decision));
+        let foot = foot.children(decision).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -1400,12 +1468,45 @@ impl FinishPanel {
     }
 }
 
+/// Only the chosen verdict is drawn in it: before a choice, colour would
+/// recommend one.
+fn verdict_colour(verdict: Verdict, theme: &Theme) -> Hsla {
+    match verdict {
+        Verdict::Comment => theme.foreground,
+        Verdict::Approve => theme.success,
+        Verdict::RequestChanges => theme.warning,
+    }
+}
+
+fn verdict_tint(verdict: Verdict, theme: &Theme) -> Hsla {
+    match verdict {
+        // The text colour is much stronger than the status colours.
+        Verdict::Comment => theme.foreground.opacity(0.1),
+        _ => verdict_colour(verdict, theme).opacity(proofread_theme::REF_TINT),
+    }
+}
+
+fn verdict_meaning(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Comment => "Feedback without a decision",
+        Verdict::Approve => "The change is ready to merge",
+        Verdict::RequestChanges => "Must be addressed before merging",
+    }
+}
+
+/// In a shorter window the verdict scrolls with the body: in the foot it would
+/// leave the summary and the findings no room.
+const VERDICT_IN_FOOT_MIN_HEIGHT: Rems = rems(40.);
+const VERDICT_LINE: Rems = rems(1.25);
+const VERDICT_NAME_WIDTH: Rems = rems(9.);
+const VERDICT_MEANING_WIDTH: Rems = rems(14.5);
+
 /// The circled marks are the publication history's: sent, not submitted and
-/// not confirmed.
+/// not confirmed. A plain check would double the radio's own.
 fn verdict_icon(verdict: Verdict) -> IconName {
     match verdict {
         Verdict::Comment => IconName::MessageSquare,
-        Verdict::Approve => IconName::Check,
+        Verdict::Approve => IconName::ThumbsUp,
         Verdict::RequestChanges => IconName::FileDiff,
     }
 }

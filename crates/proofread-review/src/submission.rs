@@ -91,10 +91,9 @@ pub enum SubmissionProblem {
 impl SubmissionProblem {
     pub fn message(&self) -> String {
         match self {
-            Self::NeedsSummary(verdict) => format!(
-                "{} with no comment needs a summary. Write one, or select a finding to send.",
-                verdict.words()
-            ),
+            Self::NeedsSummary(verdict) => {
+                format!("{} needs a summary or a finding.", verdict.words())
+            }
             Self::Unplaced { words, .. } => format!(
                 "A selected private finding cannot be sent: {words} Place it on a line, keep \
                  it as it is, or remove it, and select it again once it has a place."

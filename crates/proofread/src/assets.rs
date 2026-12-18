@@ -25,6 +25,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/message-square.svg"),
     ),
     ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
+    (
+        "icons/thumbs-up.svg",
+        include_bytes!("../assets/icons/thumbs-up.svg"),
+    ),
 ];
 
 pub(crate) struct Assets;
@@ -63,6 +67,7 @@ mod tests {
             IconName::MessageSquare,
             IconName::MessageCircle,
             IconName::FileDiff,
+            IconName::ThumbsUp,
         ] {
             let path = icon.path();
             let bytes = Assets.load(&path).ok().flatten();
