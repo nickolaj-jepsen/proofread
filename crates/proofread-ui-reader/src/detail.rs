@@ -3204,11 +3204,50 @@ impl ReviewDetail {
             return Vec::new();
         };
         let folding = Folding::of(self.diff.read(cx));
-        let mut markers = Vec::new();
-        for (index, file) in shown.files.iter().enumerate() {
-            markers.extend_from_slice(&self.drawn.file(index, file, folding).anchors);
-        }
-        markers
+        let anchors_of = |files: std::ops::Range<usize>| {
+            let mut markers = Vec::new();
+            for index in files {
+                let drawn = self.drawn.file(index, &shown.files[index], folding);
+                markers.extend_from_slice(&drawn.anchors);
+            }
+            markers
+        };
+        let near = self.files_about_the_top(shown, cx).map(anchors_of);
+        // The diff keeps a lane for its markers only while it has any.
+        near.filter(|markers| !markers.is_empty())
+            .unwrap_or_else(|| anchors_of(0..shown.files.len()))
+    }
+
+    /// The files one of which is at the top of the view. Only that one's
+    /// anchors are ever read, and the diff takes in every marker it is given on
+    /// every frame.
+    ///
+    /// The diff names the line at the top of each side. Where a jump has just
+    /// landed on rows it has not drawn yet, that is the last line above them,
+    /// and the file at the top is the next one with lines on show: files that
+    /// are collapsed or have no text may lie between.
+    fn files_about_the_top(
+        &self,
+        shown: &ShownComparison,
+        cx: &App,
+    ) -> Option<std::ops::Range<usize>> {
+        let diff = self.diff.read(cx);
+        let tops = [DiffSide::Original, DiffSide::Modified].map(|side| {
+            let line = diff.top_visible_line(side)?;
+            self.scroll.index_of(line.path().as_ref())
+        });
+        let first = tops.into_iter().flatten().min()?;
+        let last = tops.into_iter().flatten().max()?;
+        let has_lines = |index: &usize| {
+            let file = &shown.files[*index];
+            !file.lines.is_empty() && !self.scroll.is_collapsed(&file.path)
+        };
+        let count = shown.files.len();
+        let end = (last + 1..count)
+            .filter(has_lines)
+            .nth(1)
+            .map_or(count, |index| index + 1);
+        Some(first.saturating_sub(1)..end)
     }
 
     fn waiting_markers(&self) -> Vec<DiffGutterMarker> {
