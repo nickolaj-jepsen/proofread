@@ -85,6 +85,21 @@ Both files are read when Proofread starts and again when its window gets the foc
 - `"automatic"`: a file is also marked once its end has been on screen and it has scrolled out of the top.
 - `"off"`: no marks, totals or collapsing. Nothing is collected and nothing is erased.
 
+The other keys:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `theme` | `"system"`, `"light"`, `"dark"` | `"system"` |
+| `interface_size` | 80 to 200, in percent. The zoom keys change it too | 100 |
+| `code_font` | The name of an installed font | `"JetBrains Mono"` |
+| `code_size` | 80 to 150, in percent of the interface | 100 |
+| `wrap_lines` | `true`, `false` | `true` |
+| `unchanged_lines` | `3`, `10`, `25`, `"whole_file"` | `3` |
+| `check_pull_requests` | `true`, `false` | `true` |
+| `finish_on` | `"github"`, `"handoff"` | `"github"` |
+| `handoff_format` | The id of a plugin's format | The first one |
+| `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
+
 ## Remote repositories
 
 A remote repository is read over ssh and is read-only: no checkout, and no uncommitted changes.
@@ -135,6 +150,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Keys | Action |
 | --- | --- |
 | Ctrl-K | Command palette |
+| Ctrl-, | Settings |
 | Ctrl-O / Ctrl-Shift-O | Open a repository / switch to one you visited |
 | Ctrl-Shift-P / Ctrl-Shift-D | Review a pull request / compare two branches |
 | Ctrl-Shift-C / Ctrl-Shift-W / Ctrl-Shift-B | Check out a branch / choose a worktree / inspect a ref |
