@@ -536,7 +536,7 @@ impl Proofread {
 
     /// The card may not be on screen yet, and the window lets go of a keyboard
     /// held by what is not drawn: the detail puts it back.
-    fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.review.discussion.editor else {
             return;
         };

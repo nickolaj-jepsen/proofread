@@ -57,6 +57,7 @@ pub(super) enum FinishEvent {
     HandoffNextFormat,
     HandoffCopy,
     HandoffSave,
+    GoToOpenFinding,
 }
 
 /// The panel calls it from outside its own update, so the window may read and
@@ -77,6 +78,7 @@ pub(super) struct FinishInputs {
     pub(super) records: Vec<SubmissionAttempt>,
     pub(super) history_problem: Option<String>,
     pub(super) blocker: Option<String>,
+    pub(super) writing_open: bool,
     pub(super) paused: bool,
     pub(super) handoff: HandoffInputs,
 }
@@ -1111,7 +1113,26 @@ impl FinishPanel {
         if let Some(why) = &blocker
             && !matches!(stage, Stage::Outcome(_) | Stage::Accepted(_))
         {
-            foot = foot.child(note("proofread-finish-blocked", why.clone(), false));
+            let held = note("proofread-finish-blocked", why.clone(), false);
+            foot = foot.child(if inputs.writing_open {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(held)
+                    .child(
+                        Button::new("proofread-finish-goto-open")
+                            .small()
+                            .outline()
+                            .label("Go to open finding")
+                            .on_click(self.on(|| FinishEvent::GoToOpenFinding)),
+                    )
+                    .into_any_element()
+            } else {
+                held.into_any_element()
+            });
         }
 
         if let Some(sent) = accepted {

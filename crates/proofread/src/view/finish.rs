@@ -72,6 +72,13 @@ impl Proofread {
             FinishEvent::Destination(destination) => self.set_destination(destination, window, cx),
             FinishEvent::Close => self.close_submission(window, cx),
             FinishEvent::Connect => self.connect_from_submission(window, cx),
+            FinishEvent::GoToOpenFinding => {
+                if self.composer_open() {
+                    self.focus_composer(window, cx);
+                } else {
+                    self.focus_reply(window, cx);
+                }
+            }
             FinishEvent::Verdict(verdict) => self.choose_verdict(verdict, cx),
             FinishEvent::Summary(typed) => {
                 // A summary event can arrive after the forge accepted the
@@ -1098,6 +1105,7 @@ impl Proofread {
             records: ledger.records().to_vec(),
             history_problem: ledger.problem().map(str::to_owned),
             blocker: self.send_blocker(cx),
+            writing_open: self.writing_is_open(),
             paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
             stage,
             handoff,

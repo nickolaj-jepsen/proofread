@@ -1591,6 +1591,39 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
 }
 
 #[gpui_kit::test]
+fn the_finish_button_in_the_header_is_selected_while_the_panel_is_open(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(
+            window.find("proofread-finish-review").selected(),
+            Some(true),
+            "closed: not selected"
+        );
+    })
+    .expect("closed");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-finish-review", cx);
+        window.render_frame(cx);
+    })
+    .expect("open");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish").is_some(),
+            "the panel is open"
+        );
+        assert_eq!(
+            window.find("proofread-finish-review").selected(),
+            Some(true),
+            "open: selected"
+        );
+    })
+    .expect("selected");
+}
+
+#[gpui_kit::test]
 fn a_newer_revision_is_a_chip_in_the_header_and_nothing_else_on_screen_moves(
     cx: &mut TestAppContext,
 ) {

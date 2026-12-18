@@ -54,7 +54,8 @@ impl Proofread {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
-        let composing = self.composer_open() || self.finish_is_open(cx);
+        let panel_open = self.finish_is_open(cx);
+        let composing = self.composer_open() || panel_open;
         let theme = cx.theme();
         let title = div()
             .id(title_id)
@@ -83,6 +84,8 @@ impl Proofread {
                             button.primary()
                         }
                     })
+                    .selected(panel_open)
+                    .aria_selected(panel_open)
                     .focus_ring(false)
                     .track_focus(&focus)
                     .label("Finish review…")

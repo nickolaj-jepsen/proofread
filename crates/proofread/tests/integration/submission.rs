@@ -233,6 +233,14 @@ fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+fn finding_text(window: &gpui_kit::Window) -> gpui_kit::test::ElementSnapshot {
+    window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Finding text"))
+        .expect("the finding's text field")
+}
+
 fn summary_of(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -478,7 +486,9 @@ fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         window.try_find("proofread-finish-ready").is_some()
             || window.try_find("proofread-finish-outcome").is_some()
             || window.try_find("proofread-finish-problem").is_some()
-            || window.try_find("proofread-finish-no-account-text").is_some()
+            || window
+                .try_find("proofread-finish-no-account-text")
+                .is_some()
     });
 }
 
@@ -781,6 +791,46 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     })
     .unwrap();
     assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_held_back_foot_leads_back_to_the_open_finding_with_its_words_intact(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        handle,
+        github: _github,
+        environment: _environment,
+        ..
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    prepare(cx, handle, "approve", Some("A summary."));
+    support::run_command_via(cx, handle, "finding on the selected line");
+    type_text(cx, handle, "Half a thought");
+    // The keyboard goes to the summary: the open finding is not where it is.
+    write_summary(cx, handle, " More.");
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(finding_text(window).focused(), Some(true));
+        assert!(window.try_find("proofread-finish-goto-open").is_some());
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-goto-open");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(finding_text(window).focused(), Some(true));
+        assert_eq!(finding_text(window).value(), Some("Half a thought"));
+        assert!(
+            window.try_find("proofread-finish").is_some(),
+            "nothing closed"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish-goto-open").is_none(),
+            "no open finding, no way back to it"
+        );
+    })
+    .unwrap();
 }
 
 fn prepare(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str, summary: Option<&str>) {
