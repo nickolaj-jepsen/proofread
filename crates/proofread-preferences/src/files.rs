@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_text, replace_atomically};
+use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_text, replace_keeping_permissions};
 use serde_json::{Map, Value};
 
 use crate::keys::KEYS;
@@ -153,7 +153,7 @@ impl Save {
         }
         let saved = serde_json::to_string_pretty(&after)
             .map_err(Error::other)
-            .and_then(|text| replace_atomically(&target, format!("{text}\n").as_bytes()));
+            .and_then(|text| replace_keeping_permissions(&target, format!("{text}\n").as_bytes()));
         match saved {
             Ok(()) => Outcome::Saved(known_values(&after)),
             Err(error) if is_read_only(&error) => Outcome::ReadOnly(Some(known_values(&before))),

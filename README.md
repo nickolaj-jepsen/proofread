@@ -75,7 +75,7 @@ Things to know:
 { "version": 1, "coverage": "manual" }
 ```
 
-Both files are read when Proofread starts and again when its window gets the focus. A key that is missing or has an unknown value uses its default. A file that cannot be read is never overwritten, and its last good values stay in use.
+Both files are read when Proofread starts and again when its window gets the focus. A key that is missing from a file, or has an unknown value there, is skipped: `managed.json` falls back to `preferences.json`, and that to the default. A file that cannot be read is never overwritten, and its last good values stay in use.
 
 `managed.json` takes the same keys, and `"managed_by"` may name the tool that writes it. Its values win over `preferences.json`. A value changed in Proofread over a managed one, or while `preferences.json` is read-only, lasts until restart, or until the file says something else.
 

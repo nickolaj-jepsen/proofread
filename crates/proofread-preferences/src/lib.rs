@@ -70,10 +70,7 @@ impl Preferences {
     }
 
     pub fn get<T>(&self, key: &Key<T>) -> T {
-        self.until_restart
-            .get(key.name)
-            .map(|change| &change.value)
-            .or_else(|| self.below(key.name))
+        self.running(key.name)
             .and_then(key.read)
             .unwrap_or_else(key.default)
     }
@@ -82,8 +79,13 @@ impl Preferences {
     pub fn set<T>(&mut self, key: &Key<T>, value: &T) {
         let value = (key.write)(value);
         let name = key.name;
-        self.until_restart.remove(name);
-        if self.is_below(name, &value) {
+        let on_its_way = self.on_its_way(name);
+        let is_saving = on_its_way.is_some();
+        let below = on_its_way.unwrap_or_else(|| self.declared_value(name));
+        if is_value(name, below, &value) {
+            if !is_saving {
+                self.until_restart.remove(name);
+            }
             return;
         }
         if self.files.is_none() || self.is_managed(key) {
@@ -97,7 +99,8 @@ impl Preferences {
 
     /// Back to what the files declare, or, for a saved value, to the default.
     pub fn reset<T>(&mut self, key: &Key<T>) {
-        let undone = self.until_restart.remove(key.name).is_some();
+        let undone =
+            self.on_its_way(key.name).is_none() && self.until_restart.remove(key.name).is_some();
         if !undone && self.files.is_some() && !self.is_managed(key) {
             self.unsaved.insert(key.name, None);
         }
@@ -120,6 +123,7 @@ impl Preferences {
     pub fn differences(&self) -> Vec<Difference> {
         self.until_restart
             .iter()
+            .filter(|(key, _)| self.on_its_way(key).is_none())
             .map(|(key, change)| Difference {
                 key,
                 declared: match &change.over {
@@ -153,6 +157,11 @@ impl Preferences {
             Outcome::Saved(values) => {
                 self.saved = values;
                 self.saved_problem = None;
+                for name in changes.into_keys() {
+                    if !self.managed.values.contains_key(name) {
+                        self.until_restart.remove(name);
+                    }
+                }
                 self.drop_overruled();
             }
             Outcome::ReadOnly(values) => {
@@ -161,10 +170,12 @@ impl Preferences {
                     self.drop_overruled();
                 }
                 for (name, value) in changes {
+                    if self.managed.values.contains_key(name) {
+                        continue;
+                    }
+                    self.until_restart.remove(name);
                     if let Some(value) = value
-                        && !self.unsaved.contains_key(name)
-                        && !self.managed.values.contains_key(name)
-                        && !self.is_below(name, &value)
+                        && !is_value(name, self.declared_value(name), &value)
                     {
                         let over = self.declared(name);
                         self.until_restart
@@ -212,25 +223,37 @@ impl Preferences {
         }
     }
 
-    /// The value under a change until restart.
-    fn below(&self, name: &str) -> Option<&Value> {
-        if let Some(value) = self.managed.values.get(name) {
-            return Some(value);
-        }
-        let on_its_way = self
-            .unsaved
-            .get(name)
-            .or_else(|| self.saving.as_ref()?.get(name));
-        match on_its_way {
-            Some(value) => value.as_ref(),
-            None => self.saved.get(name),
-        }
+    fn declared_value(&self, name: &str) -> Option<&Value> {
+        let managed = self.managed.values.get(name);
+        managed.or_else(|| self.saved.get(name))
     }
 
-    fn is_below(&self, name: &str, value: &Value) -> bool {
-        match self.below(name) {
-            Some(below) => below == value,
-            None => keys::default_value(name) == *value,
+    /// What a save that has not ended makes of the key: a value, or nothing
+    /// for a reset. The change until restart under it stays, in case the save
+    /// fails.
+    fn on_its_way(&self, name: &str) -> Option<Option<&Value>> {
+        if self.managed.values.contains_key(name) {
+            return None;
         }
+        self.unsaved
+            .get(name)
+            .or_else(|| self.saving.as_ref()?.get(name))
+            .map(Option::as_ref)
+    }
+
+    fn running(&self, name: &str) -> Option<&Value> {
+        self.on_its_way(name).unwrap_or_else(|| {
+            self.until_restart
+                .get(name)
+                .map(|change| &change.value)
+                .or_else(|| self.declared_value(name))
+        })
+    }
+}
+
+fn is_value(name: &str, found: Option<&Value>, value: &Value) -> bool {
+    match found {
+        Some(found) => found == value,
+        None => keys::default_value(name) == *value,
     }
 }

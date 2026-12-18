@@ -1,8 +1,23 @@
+use std::fs::Permissions;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, None)
+}
+
+/// For a file that somebody else made: the new one takes its permissions.
+pub fn replace_keeping_permissions(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let permissions = match std::fs::metadata(path) {
+        Ok(found) => Some(found.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    replace(path, bytes, permissions)
+}
+
+fn replace(path: &Path, bytes: &[u8], permissions: Option<Permissions>) -> std::io::Result<()> {
     static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
     let Some(parent) = path.parent() else {
@@ -20,6 +35,9 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     ));
     let written = (|| {
         let mut file = std::fs::File::create(&temporary)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(bytes)?;
         // The bytes are on disk before the rename publishes them.
         file.sync_all()?;
@@ -85,6 +103,22 @@ mod tests {
         assert!(replace_atomically(&file.join("inside"), b"lost").is_err());
         assert_eq!(std::fs::read(&file).expect("readable"), b"kept");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_can_keep_the_permissions_of_the_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = TempDir::new().expect("a temporary directory");
+        let file = directory.path().join("document.json");
+        replace_keeping_permissions(&file, b"first").expect("creates the file");
+        for mode in [0o600, 0o664] {
+            std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+            replace_keeping_permissions(&file, b"second").expect("replaces it");
+            let kept = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(kept & 0o777, mode);
+        }
+        assert_eq!(std::fs::read(&file).expect("readable"), b"second");
     }
 
     #[test]

@@ -284,6 +284,70 @@ fn a_change_the_file_does_not_take_lasts_until_restart() {
 
 #[cfg(unix)]
 #[test]
+fn a_save_that_fails_brings_back_the_change_until_restart() {
+    let place = Place::new();
+    place.prefer("off");
+    protect(&place.path("preferences.json"), 0o444);
+    let mut preferences = place.open();
+    choose(&mut preferences, Automatic).unwrap();
+    protect(&place.path("preferences.json"), 0o644);
+    place.write("preferences.json", "{ half an ed");
+    place.reload(&mut preferences);
+
+    preferences.set(&COVERAGE, &Manual);
+    assert_eq!(preferences.get(&COVERAGE), Manual);
+    assert!(preferences.differences().is_empty(), "it is to be saved");
+    save(&mut preferences).expect_err("the file cannot be parsed");
+    assert_eq!(preferences.get(&COVERAGE), Automatic);
+    assert_eq!(preferences.differences(), difference("off", "automatic"));
+
+    preferences.set(&COVERAGE, &Manual);
+    preferences.reset(&COVERAGE);
+    save(&mut preferences).expect_err("the file cannot be parsed");
+    assert_eq!(preferences.get(&COVERAGE), Automatic);
+
+    place.prefer("off");
+    choose(&mut preferences, Manual).unwrap();
+    assert_eq!(preferences.get(&COVERAGE), Manual);
+    assert!(preferences.differences().is_empty());
+    assert_eq!(place.saved()["coverage"], "manual");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_last_of_two_quick_changes_to_a_read_only_file_runs() {
+    let place = Place::new();
+    place.prefer("off");
+    protect(&place.path("preferences.json"), 0o444);
+    let mut preferences = place.open();
+    for (last, differs) in [(Manual, difference("off", "manual")), (Off, Vec::new())] {
+        preferences.set(&COVERAGE, &Automatic);
+        let first = preferences.next_save().expect("the first save");
+        preferences.set(&COVERAGE, &last);
+        preferences.finish_save(first.run()).unwrap();
+        assert_eq!(preferences.get(&COVERAGE), last);
+        save(&mut preferences).unwrap();
+        assert_eq!(preferences.get(&COVERAGE), last);
+        assert_eq!(preferences.differences(), differs);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_permissions_of_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::new();
+    place.write("real.json", &document("off"));
+    protect(&place.path("real.json"), 0o600);
+    std::os::unix::fs::symlink("real.json", place.path("preferences.json")).unwrap();
+    choose(&mut place.open(), Automatic).unwrap();
+    assert_eq!(place.saved()["coverage"], "automatic");
+    let mode = std::fs::metadata(place.path("real.json")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_in_the_nix_store_makes_changes_last_until_restart() {
     let place = Place::new();
     std::os::unix::fs::symlink(
