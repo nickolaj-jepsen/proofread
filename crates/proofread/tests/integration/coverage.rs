@@ -654,6 +654,38 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
 }
 
 #[gpui_kit::test]
+fn the_files_heading_names_the_definition_around_the_current_change(cx: &mut TestAppContext) {
+    let before = "struct Store;\n\nimpl Store {\n    fn load(&self) -> u8 {\n        1\n    }\n}\n";
+    let after = before.replace("        1\n", "        2\n");
+    let fixture = fixture();
+    commit_on(
+        &fixture,
+        "before",
+        &["main"],
+        &main_files(before),
+        "Add a store",
+    );
+    commit_on(
+        &fixture,
+        "after",
+        &["before"],
+        &main_files(&after),
+        "Load two",
+    );
+    let data = Data::new();
+    let handle = data.open(cx);
+    open_repository(cx, handle, &fixture);
+    compare(cx, handle, "before", "after");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-scope/src/lib.rs").as_deref(),
+            Some("The change is in fn load")
+        );
+    })
+    .expect("the heading names the function");
+}
+
+#[gpui_kit::test]
 fn a_collapsed_last_file_still_has_the_room_that_lets_it_reach_the_top(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();

@@ -2017,6 +2017,11 @@ struct HeaderInfo {
     brief: String,
     changes: usize,
     current: usize,
+    /// What the current change is inside, such as `fn load`.
+    scope: Option<String>,
+    /// The lines selected in this file, in words, while a finding can be
+    /// written on them.
+    selection: Option<String>,
     selected: bool,
     file_before: bool,
     file_after: bool,
@@ -2163,18 +2168,16 @@ fn file_header(
                             file.deletions()
                         ))
                         .flex()
+                        .flex_shrink_0()
                         .gap_1()
                         .text_size(proofread_theme::SMALL)
-                        .child(
-                            div()
-                                .text_color(theme.success)
-                                .child(format!("+{}", file.additions())),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.danger)
-                                .child(format!("\u{2212}{}", file.deletions())),
-                        )
+                        .child(count_pill('+', file.additions(), theme.success, theme))
+                        .child(count_pill(
+                            '\u{2212}',
+                            file.deletions(),
+                            theme.danger,
+                            theme,
+                        ))
                 }))
                 .child(
                     div()
@@ -2186,7 +2189,30 @@ fn file_header(
                         .text_color(theme.muted_foreground)
                         .children(note),
                 )
-                .child(div().flex_1())
+                // It takes the room that is left and asks for none, so it never
+                // pushes the commands to a second line.
+                .child(
+                    div()
+                        .flex_1()
+                        .w_0()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .children(info.and_then(|info| info.scope.clone()).map(|scope| {
+                            div()
+                                .id(format!("proofread-file-scope/{path}"))
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(format!("The change is in {scope}"))
+                                .truncate()
+                                .child(scope)
+                        })),
+                )
+                .children(
+                    info.and_then(|info| info.selection.clone())
+                        .map(|lines| write_on_selection(&path, &lines, detail, owner.clone())),
+                )
                 .children(
                     info.filter(|info| info.changes > 0)
                         .map(|info| change_controls(&path, info, detail)),
@@ -2252,6 +2278,55 @@ fn file_header(
         }
     }
     header.into_any_element()
+}
+
+fn count_pill(
+    sign: char,
+    count: usize,
+    colour: gpui_kit::Hsla,
+    theme: &gpui_kit::component::Theme,
+) -> impl IntoElement {
+    div()
+        .px_1()
+        .rounded(theme.radius)
+        .text_color(if count == 0 {
+            theme.muted_foreground
+        } else {
+            theme.foreground
+        })
+        .bg(colour.opacity(if count == 0 {
+            0.
+        } else {
+            proofread_theme::REF_TINT
+        }))
+        .child(format!("{sign}{count}"))
+}
+
+fn write_on_selection(
+    path: &str,
+    lines: &str,
+    detail: &Entity<ReviewDetail>,
+    owner: Option<ReviewKey>,
+) -> Button {
+    let detail = detail.clone();
+    Button::new(ElementId::Name(
+        format!("proofread-write-on-selection/{path}").into(),
+    ))
+    .small()
+    .outline()
+    .flex_shrink_0()
+    .icon(Icon::new(IconName::Plus))
+    .label(format!("Finding on {lines}"))
+    .tooltip("Write a finding on the selected lines \u{b7} press c")
+    .on_click(move |_, _, cx| {
+        let owner = owner.clone();
+        detail.update(cx, |_, cx| {
+            cx.emit(DetailAsk {
+                review: owner,
+                event: DetailEvent::WriteOnLine(None),
+            })
+        });
+    })
 }
 
 fn mark_words(mark: &FileMark) -> Option<String> {
@@ -2488,7 +2563,7 @@ fn change_controls(
 
 impl ReviewDetail {
     fn render_diff(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let headers = std::rc::Rc::new(self.header_infos());
+        let headers = std::rc::Rc::new(self.header_infos(cx));
         let sentinels = self.scroll.sentinels();
         let anchors = sentinels.clone();
         // The diff keeps one marker for a line, the first it is given: what the
@@ -2742,7 +2817,7 @@ impl ReviewDetail {
         self.ends_of_diff(None).iter().any(|(end, _)| *end == path)
     }
 
-    fn header_infos(&self) -> std::collections::HashMap<String, HeaderInfo> {
+    fn header_infos(&self, cx: &App) -> std::collections::HashMap<String, HeaderInfo> {
         let Some(shown) = self.shown.as_ref() else {
             return Default::default();
         };
@@ -2758,12 +2833,20 @@ impl ReviewDetail {
                 FileNote::BeingRead => Some("Reading this file\u{2026}".to_owned()),
             }
         };
+        let selection = (self.findings.is_some() && self.composer.is_none())
+            .then(|| self.diff.read(cx).selected_lines())
+            .flatten();
         shown
             .files
             .iter()
             .zip(&shown.entries)
             .enumerate()
             .map(|(index, (file, entry))| {
+                let current = if index == selected {
+                    self.scroll.change()
+                } else {
+                    0
+                };
                 let plain = entry.change().is_plain();
                 let note = entry.change().header_note().map(str::to_owned).or_else(|| {
                     // A file can be in the change with no line changed and no
@@ -2787,11 +2870,12 @@ impl ReviewDetail {
                     note,
                     brief: entry.change().brief().to_owned(),
                     changes: file.changes.len(),
-                    current: if index == selected {
-                        self.scroll.change()
-                    } else {
-                        0
-                    },
+                    current,
+                    scope: file.scopes.get(current).cloned().flatten(),
+                    selection: selection
+                        .as_ref()
+                        .filter(|range| range.path().as_ref() == file.path)
+                        .map(selection::words),
                     selected: index == selected,
                     file_before: self.listed_neighbour(index, false).is_some(),
                     file_after: self.listed_neighbour(index, true).is_some(),
@@ -3411,6 +3495,7 @@ mod tests {
                     ChangedLines::new(LineSpan::new(index + 1, 1), LineSpan::new(index + 1, 1))
                 })
                 .collect(),
+            scopes: vec![None; changes],
             unsupported: None,
             summary: None,
             lines: Arc::from(Vec::new()),

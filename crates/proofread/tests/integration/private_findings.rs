@@ -2385,6 +2385,49 @@ mod composer {
     }
 
     #[gpui_kit::test]
+    fn the_files_heading_offers_a_finding_on_the_lines_selected_in_it(cx: &mut TestAppContext) {
+        let settle = |cx: &mut TestAppContext, handle: AnyWindowHandle| {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        };
+        const OFFER: &str = "proofread-write-on-selection/src/lib.rs";
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.try_find(OFFER).is_none(), "nothing is selected");
+            click_code(window, "fn five() {}", 1, cx);
+        })
+        .expect("select a line");
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, OFFER).as_deref(),
+                Some("Finding on line 5")
+            );
+        })
+        .expect("the offer names the line");
+        press(cx, handle, "shift-up");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                label_of(window, OFFER).as_deref(),
+                Some("Finding on lines 4\u{2013}5")
+            );
+            window.click(OFFER, cx);
+        })
+        .expect("the offer follows the selection");
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_some());
+            assert!(
+                window.try_find(OFFER).is_none(),
+                "one finding is written at a time"
+            );
+        })
+        .expect("the finding is being written");
+    }
+
+    #[gpui_kit::test]
     fn a_double_click_on_a_word_selects_the_word_to_copy_not_its_line(cx: &mut TestAppContext) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);

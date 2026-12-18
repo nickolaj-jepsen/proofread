@@ -101,6 +101,11 @@ pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
     lines.into()
 }
 
+/// The first line on each side of the hunk this line heads.
+pub(crate) fn hunk_header(line: &str) -> Option<(usize, usize)> {
+    hunk_starts(line.strip_prefix("@@ -")?)
+}
+
 fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     let ranges = header.split(" @@").next()?;
     let (original, modified) = ranges.split_once(" +")?;

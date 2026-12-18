@@ -3,6 +3,23 @@ use crate::lines::{self, Spot};
 
 pub(super) const CURSOR: &str = "proofread-cursor";
 
+/// Both ends are numbered on their own side, so a run from a removed line to an
+/// added one has no one pair of numbers to read as a range.
+pub(super) fn words(range: &DiffLineRange) -> String {
+    if range.side() != range.end_side() {
+        return "selected lines".to_owned();
+    }
+    let (first, last) = (
+        range.start().min(range.end()),
+        range.start().max(range.end()),
+    );
+    if first == last {
+        format!("line {first}")
+    } else {
+        format!("lines {first}\u{2013}{last}")
+    }
+}
+
 impl ReviewDetail {
     pub fn move_selected_line(
         &mut self,

@@ -6,6 +6,8 @@ pub(crate) struct ShownFile {
     pub file: FileId,
     pub path: String,
     pub changes: Vec<ChangedLines>,
+    /// What each change is inside, in the order of `changes`.
+    pub scopes: Vec<Option<String>>,
     pub unsupported: Option<String>,
     pub summary: Option<String>,
     pub lines: std::sync::Arc<[crate::lines::PatchLine]>,
@@ -55,6 +57,7 @@ impl ComparisonPresentation {
                     file: file.file().clone(),
                     path: file.path().to_owned(),
                     changes: file.changes().to_vec(),
+                    scopes: crate::scope::scopes(file.path(), file.patch(), file.changes()),
                     unsupported: file.unsupported_summary().map(str::to_owned),
                     summary: file.change_summary().map(str::to_owned),
                     one_sided: one_sided(&lines),

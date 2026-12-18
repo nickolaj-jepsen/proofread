@@ -8,6 +8,7 @@ mod identity;
 pub mod lines;
 pub mod pick;
 pub mod presentation;
+mod scope;
 pub mod scroll;
 mod syntax;
 
