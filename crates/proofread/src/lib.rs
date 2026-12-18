@@ -62,6 +62,9 @@ gpui_kit::actions!(
         QuitProofread,
         ToggleSidebar,
         OpenCommandPalette,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         SidebarPrevious,
         SidebarNext,
         SidebarFirst,
@@ -199,6 +202,9 @@ pub fn init(cx: &mut App) {
     proofread_ui_text::init(cx);
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
+    cx.on_action(|_: &ZoomIn, cx| proofread_theme::zoom_in(cx));
+    cx.on_action(|_: &ZoomOut, cx| proofread_theme::zoom_out(cx));
+    cx.on_action(|_: &ResetZoom, cx| proofread_theme::reset_zoom(cx));
     let detail_single_keys = format!("{DETAIL_KEY_CONTEXT} && !Input");
     let detail_single_keys = Some(detail_single_keys.as_str());
     cx.bind_keys([
@@ -213,6 +219,14 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-k", OpenCommandPalette, None),
+        // A plus is a key of its own on some layouts and a shifted one on
+        // others. The last is the one the palette shows.
+        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+        KeyBinding::new("ctrl-shift-+", ZoomIn, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ResetZoom, None),
         KeyBinding::new("up", SidebarPrevious, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("down", SidebarNext, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("home", SidebarFirst, Some(SIDEBAR_KEY_CONTEXT)),

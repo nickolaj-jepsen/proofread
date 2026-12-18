@@ -119,13 +119,13 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
             row.label(),
             Some("Check out branch… · Unavailable: Open a repository first.")
         );
-        assert!(
-            row.visible(),
-            "an unavailable command is listed, not hidden"
-        );
 
         window.input("check out", cx);
         window.render_frame(cx);
+        assert!(
+            window.find("proofread-command/check-out-branch").visible(),
+            "an unavailable command is listed, not hidden"
+        );
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_some());

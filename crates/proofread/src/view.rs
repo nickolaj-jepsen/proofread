@@ -404,6 +404,9 @@ pub struct Proofread {
     remote_sides: remote_sides::RemoteSides,
     observed_repository: Option<String>,
     _local_subscription: Subscription,
+    /// The zoom last seen, to tell a zoom from a change between light and dark.
+    zoom: u16,
+    _zoom_observer: Subscription,
     state_store: Option<StateStore>,
     state_unavailable: bool,
     /// It is the reviewer's decision, not this window's: a restored width that
@@ -659,6 +662,8 @@ impl Proofread {
             pending_follow: None,
             follow_landing: None,
             _local_subscription: local_subscription,
+            zoom: proofread_theme::zoom(cx),
+            _zoom_observer: cx.observe_global::<gpui_kit::component::Theme>(Self::note_zoom),
             state_store: None,
             state_unavailable: false,
             saved_history_width_rem: None,
@@ -753,6 +758,10 @@ impl Proofread {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width_from_file(width);
         }
+        if let Some(zoom) = saved.zoom() {
+            proofread_theme::set_zoom(zoom, cx);
+            self.zoom = proofread_theme::zoom(cx);
+        }
         self.sidebar.collapsed = saved.sidebar_collapsed();
         if let Some(width) = saved.sidebar_width_rem() {
             self.sidebar.saved_width_rem = Some(width);
@@ -842,6 +851,17 @@ impl Proofread {
             self.retry_resume(cx);
         } else {
             self.local.update(cx, |local, cx| local.retry_open(cx));
+        }
+    }
+
+    fn note_zoom(&mut self, cx: &mut Context<Self>) {
+        let zoom = proofread_theme::zoom(cx);
+        if std::mem::replace(&mut self.zoom, zoom) != zoom {
+            // The Kit keeps the panes' measured pixels, which were the last
+            // zoom's: the panes are laid out again from their own widths.
+            self.split = cx.new(|_| ResizableState::default());
+            self.persist_workspace(cx);
+            cx.notify();
         }
     }
 
@@ -953,6 +973,7 @@ impl Proofread {
                 self.detail.read(cx).reading_choices().single_file,
                 self.detail.read(cx).reading_choices().split,
             )
+            .with_zoom((self.zoom != proofread_theme::NORMAL_ZOOM).then_some(self.zoom))
             .with_review(self.review.committed_review.clone())
     }
 

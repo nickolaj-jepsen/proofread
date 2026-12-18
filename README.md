@@ -37,7 +37,7 @@ In the state directory:
 
 | File | Holds |
 | --- | --- |
-| `workspace.json` | Recent repositories, layout, the open review and your place in it |
+| `workspace.json` | Recent repositories, layout and zoom, the open review and your place in it |
 | `preferences.json` | The coverage mode. You write it by hand; Proofread never does |
 | `drafts/<digest>.json` | A review's findings and its plugin runs (the newest 50) |
 | `drafts/<digest>.choices.json` | What you left out of each destination, the verdict and summary, unfinished text, what was handed off |
@@ -129,6 +129,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-Shift-P / Ctrl-Shift-D | Review a pull request / compare two branches |
 | Ctrl-Shift-C / Ctrl-Shift-W / Ctrl-Shift-B | Check out a branch / choose a worktree / inspect a ref |
 | Ctrl-B | Show or hide the sidebar |
+| Ctrl-+ or Ctrl-= / Ctrl-- / Ctrl-0 | Zoom in / out / back to the normal size |
 | H | Hide or show the sidebar row's ref in the graph |
 | Ctrl-L | Load more history |
 | Ctrl-Up / Ctrl-Down | Previous or next branch tip in the commit list |

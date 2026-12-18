@@ -102,6 +102,29 @@ fn ready(_: &Proofread, _: &App) -> Option<String> {
     None
 }
 
+fn smaller_than_the_largest(_: &Proofread, cx: &App) -> Option<String> {
+    proofread_theme::larger_zoom(cx).is_none().then(|| {
+        format!(
+            "The interface is at its largest, {}%.",
+            proofread_theme::zoom(cx)
+        )
+    })
+}
+
+fn larger_than_the_smallest(_: &Proofread, cx: &App) -> Option<String> {
+    proofread_theme::smaller_zoom(cx).is_none().then(|| {
+        format!(
+            "The interface is at its smallest, {}%.",
+            proofread_theme::zoom(cx)
+        )
+    })
+}
+
+fn zoomed(_: &Proofread, cx: &App) -> Option<String> {
+    (proofread_theme::zoom(cx) == proofread_theme::NORMAL_ZOOM)
+        .then(|| "The interface is at its normal size.".to_owned())
+}
+
 fn needs_repository(this: &Proofread, cx: &App) -> Option<String> {
     this.local
         .read(cx)
@@ -504,6 +527,12 @@ commands! {
         |this, window, cx| this.open_finish_history(window, cx);
     "handoff", "Agent handoff…", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
+    "zoom-in", "Zoom in", [ZoomIn external], smaller_than_the_largest,
+        |_, _, cx| proofread_theme::zoom_in(cx);
+    "zoom-out", "Zoom out", [ZoomOut external], larger_than_the_smallest,
+        |_, _, cx| proofread_theme::zoom_out(cx);
+    "reset-zoom", "Reset zoom", [ResetZoom external], zoomed,
+        |_, _, cx| proofread_theme::reset_zoom(cx);
     // A debugging aid: GPUI compiles the inspector into debug builds only. Its
     // key is the Kit's, bound there.
     #[cfg(debug_assertions)]
@@ -862,6 +891,9 @@ mod tests {
             ("verdict-request-changes", "3"),
             ("go-to-file", "Ctrl+G"),
             ("toggle-sidebar", "Ctrl+B"),
+            ("zoom-in", "Ctrl++"),
+            ("zoom-out", "Ctrl+-"),
+            ("reset-zoom", "Ctrl+0"),
             ("send-review", "Ctrl+Shift+Enter"),
             ("update-review", "Ctrl+Shift+U"),
             ("review-selected-commit", "Enter"),

@@ -103,6 +103,7 @@ pub struct SavedWorkspace {
     sidebar_collapsed: bool,
     single_file: bool,
     split: bool,
+    zoom: Option<u16>,
     review: Option<SavedReview>,
 }
 
@@ -142,6 +143,7 @@ impl SavedWorkspace {
             sidebar_collapsed: false,
             single_file: false,
             split: false,
+            zoom: None,
             review: None,
         }
     }
@@ -158,6 +160,16 @@ impl SavedWorkspace {
 
     pub fn split(&self) -> bool {
         self.split
+    }
+
+    /// The interface's zoom in percent, or none for the normal size.
+    pub fn with_zoom(mut self, percent: Option<u16>) -> Self {
+        self.zoom = percent;
+        self
+    }
+
+    pub fn zoom(&self) -> Option<u16> {
+        self.zoom
     }
 
     pub fn with_sidebar(mut self, width_rem: Option<f32>, collapsed: bool) -> Self {
@@ -713,6 +725,8 @@ struct LayoutField {
     single_file: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     split: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zoom: Option<u16>,
 }
 
 impl Document {
@@ -750,14 +764,16 @@ impl Document {
                 || saved.sidebar_width_rem.is_some()
                 || saved.sidebar_collapsed
                 || saved.single_file
-                || saved.split)
-                .then_some(LayoutField {
-                    history_width_rem: saved.history_width_rem,
-                    sidebar_width_rem: saved.sidebar_width_rem,
-                    sidebar_collapsed: saved.sidebar_collapsed,
-                    single_file: saved.single_file,
-                    split: saved.split,
-                }),
+                || saved.split
+                || saved.zoom.is_some())
+            .then_some(LayoutField {
+                history_width_rem: saved.history_width_rem,
+                sidebar_width_rem: saved.sidebar_width_rem,
+                sidebar_collapsed: saved.sidebar_collapsed,
+                single_file: saved.single_file,
+                split: saved.split,
+                zoom: saved.zoom,
+            }),
             review: saved.review.as_ref().map(ReviewField::of),
         }
     }
@@ -802,17 +818,18 @@ impl Document {
                     None => saved,
                 }
             });
-        let (history_width_rem, sidebar_width_rem, sidebar_collapsed, single_file, split) = self
-            .layout
-            .map_or((None, None, false, false, false), |layout| {
-                (
-                    valid_width(layout.history_width_rem),
-                    valid_width(layout.sidebar_width_rem),
-                    layout.sidebar_collapsed,
-                    layout.single_file,
-                    layout.split,
-                )
-            });
+        let (history_width_rem, sidebar_width_rem, sidebar_collapsed, single_file, split, zoom) =
+            self.layout
+                .map_or((None, None, false, false, false, None), |layout| {
+                    (
+                        valid_width(layout.history_width_rem),
+                        valid_width(layout.sidebar_width_rem),
+                        layout.sidebar_collapsed,
+                        layout.single_file,
+                        layout.split,
+                        layout.zoom,
+                    )
+                });
         let review = self.review.and_then(ReviewField::into_review);
         SavedWorkspace {
             recents,
@@ -822,6 +839,7 @@ impl Document {
             sidebar_collapsed,
             single_file,
             split,
+            zoom,
             review,
         }
     }
@@ -1381,6 +1399,18 @@ mod tests {
             .expect("saved");
         let text = std::fs::read_to_string(store.path()).expect("the file");
         assert!(!text.contains("\"update\""), "{text}");
+    }
+
+    #[test]
+    fn the_zoom_is_remembered_and_the_normal_size_is_not_written() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        store.save(&saved().with_zoom(Some(125))).expect("a write");
+        assert_eq!(store.load().zoom(), Some(125));
+        store.save(&saved()).expect("a write");
+        assert_eq!(store.load().zoom(), None);
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(!text.contains("zoom"), "{text}");
     }
 
     #[test]

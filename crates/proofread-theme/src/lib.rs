@@ -119,6 +119,52 @@ fn read_look(name: &'static str) -> Look {
     }
 }
 
+pub const NORMAL_ZOOM: u16 = 100;
+
+/// The zoom levels the keys step through, in percent.
+const ZOOM_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The zoom in percent. It is read from the theme's font size, which is the
+/// only place it is kept.
+pub fn zoom(cx: &App) -> u16 {
+    (f32::from(Theme::global(cx).font_size) / BASE_FONT_SIZE * 100.).round() as u16
+}
+
+/// Sets the zoom of every window, held to what the keys can reach.
+pub fn set_zoom(percent: u16, cx: &mut App) {
+    let percent = percent.clamp(ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+    if percent != zoom(cx) {
+        let size = BASE_FONT_SIZE * f32::from(percent) / 100.;
+        Theme::update(cx, |theme| theme.font_size = px(size)); // house-lint: allow raw-px the theme owns the base font size
+    }
+}
+
+pub fn larger_zoom(cx: &App) -> Option<u16> {
+    let now = zoom(cx);
+    ZOOM_STEPS.into_iter().find(|step| *step > now)
+}
+
+pub fn smaller_zoom(cx: &App) -> Option<u16> {
+    let now = zoom(cx);
+    ZOOM_STEPS.into_iter().rev().find(|step| *step < now)
+}
+
+pub fn zoom_in(cx: &mut App) {
+    if let Some(step) = larger_zoom(cx) {
+        set_zoom(step, cx);
+    }
+}
+
+pub fn zoom_out(cx: &mut App) {
+    if let Some(step) = smaller_zoom(cx) {
+        set_zoom(step, cx);
+    }
+}
+
+pub fn reset_zoom(cx: &mut App) {
+    set_zoom(NORMAL_ZOOM, cx);
+}
+
 pub fn install(cx: &mut App) {
     ThemeRegistry::global_mut(cx)
         .load_themes_from_str(THEMES)
@@ -217,6 +263,52 @@ mod tests {
             assert_eq!(theme.theme_name().as_ref(), LIGHT);
             assert!(!theme.highlight_theme.appearance.is_dark());
             assert_eq!(theme.font_size, px(20.)); // house-lint: allow raw-px a test zoom size
+        });
+    }
+
+    #[gpui_kit::test]
+    fn zoom_steps_up_and_down_stops_at_its_ends_and_resets(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+            assert_eq!(zoom(cx), NORMAL_ZOOM);
+            for step in &ZOOM_STEPS[3..] {
+                zoom_in(cx);
+                assert_eq!(zoom(cx), *step);
+            }
+            zoom_in(cx);
+            assert_eq!(larger_zoom(cx), None);
+            assert_eq!(zoom(cx), ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+            for step in ZOOM_STEPS.iter().rev().skip(1) {
+                zoom_out(cx);
+                assert_eq!(zoom(cx), *step);
+            }
+            zoom_out(cx);
+            assert_eq!(smaller_zoom(cx), None);
+            assert_eq!(zoom(cx), ZOOM_STEPS[0]);
+            reset_zoom(cx);
+            assert_eq!(Theme::global(cx).font_size, px(BASE_FONT_SIZE)); // house-lint: allow raw-px the theme owns the base font size
+
+            set_zoom(137, cx);
+            zoom_in(cx);
+            assert_eq!(zoom(cx), 150, "a level between two steps goes to the next");
+            set_zoom(9000, cx);
+            assert_eq!(zoom(cx), ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn code_lines_take_whole_pixels_at_normal_zoom_in_both_themes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                Theme::change(appearance, None, cx);
+                let theme = Theme::global(cx);
+                let text = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
+                assert!((text - CODE).abs() < 0.001, "{text}");
+                assert!((text * 1.6 - 20.).abs() < 0.001, "{text}");
+            }
         });
     }
 

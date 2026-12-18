@@ -636,6 +636,66 @@ fn a_restart_restores_the_sidebar_width_and_whether_it_was_hidden(cx: &mut TestA
     });
 }
 
+fn assert_close(size: gpui_kit::Pixels, wanted: gpui_kit::Pixels) {
+    assert!((size - wanted).abs() < px(0.01), "{size:?}, not {wanted:?}");
+}
+
+#[gpui_kit::test]
+fn zooming_by_key_works_in_a_text_field_and_outlives_a_restart(cx: &mut TestAppContext) {
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    let rem = |cx: &mut TestAppContext, handle| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.rem_size()
+        })
+        .expect("render")
+    };
+    let press = |cx: &mut TestAppContext, handle, key: &str| {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press");
+        cx.run_until_parked();
+    };
+    let normal = rem(cx, handle);
+    let panes = |cx: &mut TestAppContext, handle| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            ["proofread-sidebar", "proofread-list-column"].map(|pane| pane_width(window, pane))
+        })
+        .expect("measure the panes")
+    };
+    let widths = panes(cx, handle);
+    press(cx, handle, "ctrl-=");
+    assert_close(rem(cx, handle), normal * 1.1);
+    for (pane, width) in panes(cx, handle).into_iter().zip(widths) {
+        assert!(
+            (pane - width * 1.1).abs() <= px(1.),
+            "both panes follow the zoom: {pane:?} from {width:?}"
+        );
+    }
+    press(cx, handle, "ctrl-k");
+    press(cx, handle, "ctrl-+");
+    // The palette's field has the keyboard and leaves the key alone.
+    assert_close(rem(cx, handle), normal * 1.25);
+    press(cx, handle, "ctrl--");
+    press(cx, handle, "escape");
+    assert_close(rem(cx, handle), normal * 1.1);
+    let saved = std::fs::read_to_string(root.state_file()).expect("the zoom was saved");
+    assert!(saved.contains("\"zoom\": 110"), "{saved}");
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    assert_close(rem(&mut restarted, handle), normal * 1.1);
+    press(&mut restarted, handle, "ctrl-0");
+    assert_close(rem(&mut restarted, handle), normal);
+    let saved = std::fs::read_to_string(root.state_file()).expect("the workspace file");
+    assert!(
+        !saved.contains("zoom"),
+        "the normal size is not written: {saved}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_workspace_file_from_before_the_sidebar_still_loads(cx: &mut TestAppContext) {
     let root = Root::new();
