@@ -1,20 +1,51 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::{Comparison, FileId};
+
+/// How many unchanged lines are kept around a change unless another count is
+/// chosen.
+pub const CONTEXT_LINES: usize = 3;
 
 pub trait ComparisonTool {
     fn supports(&self, comparison: &Comparison) -> bool;
 
-    /// Only called after [`ComparisonTool::supports`] returned `true`.
-    fn prepare(&self, comparison: &Comparison) -> PreparedComparison;
+    /// Only called after [`ComparisonTool::supports`] returned `true`. What is
+    /// prepared reaches at least `context` unchanged lines past every change,
+    /// or with `None` to the ends of the file.
+    fn prepare(&self, comparison: &Comparison, context: Option<usize>) -> PreparedComparison;
 }
 
-#[derive(Default)]
+/// Stands for every line.
+const EVERY_LINE: usize = usize::MAX;
+
 pub struct ComparisonTools {
     tools: Vec<Box<dyn ComparisonTool + Send + Sync>>,
+    context: AtomicUsize,
+}
+
+impl Default for ComparisonTools {
+    fn default() -> Self {
+        Self {
+            tools: Vec::new(),
+            context: AtomicUsize::new(CONTEXT_LINES),
+        }
+    }
 }
 
 impl ComparisonTools {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// What the comparisons prepared from now on reach around a change; `None`
+    /// is the whole file.
+    pub fn context_lines(&self) -> Option<usize> {
+        Some(self.context.load(Ordering::Relaxed)).filter(|lines| *lines != EVERY_LINE)
+    }
+
+    pub fn set_context_lines(&self, lines: Option<usize>) {
+        self.context
+            .store(lines.unwrap_or(EVERY_LINE), Ordering::Relaxed);
     }
 
     pub fn with(mut self, tool: impl ComparisonTool + Send + Sync + 'static) -> Self {
@@ -237,7 +268,7 @@ mod tests {
             self.supports
         }
 
-        fn prepare(&self, _: &Comparison) -> PreparedComparison {
+        fn prepare(&self, _: &Comparison, _: Option<usize>) -> PreparedComparison {
             PreparedComparison::new([PreparedFile::new(FileId::new("fixture"), self.name, "", [])])
         }
     }
@@ -274,7 +305,7 @@ mod tests {
             .select(&comparison())
             .expect("a supporting tool is selected");
         assert_eq!(
-            selected.prepare(&comparison()).files()[0].path(),
+            selected.prepare(&comparison(), None).files()[0].path(),
             "selected"
         );
     }

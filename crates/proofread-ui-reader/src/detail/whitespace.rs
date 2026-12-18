@@ -26,7 +26,6 @@ impl ReviewDetail {
         let hide = self.choices.hide_whitespace;
         self.highlighter.hide_whitespace(hide);
         let top = self.scroll.top_line(cx);
-        let folding = Folding::of(self.diff.read(cx));
         let (selected, change) = (self.scroll.file(), self.scroll.change());
         let Some(shown) = self.shown.as_mut() else {
             return;
@@ -49,23 +48,11 @@ impl ReviewDetail {
             return;
         };
         let change = file.change_counted(among_all);
-        // The diff opens a fold to scroll to a line in it, which would unfold
-        // the lines around a change just hidden.
+        let selected = file.path.clone();
         let top = top
-            .filter(|top| top.path().as_ref() == file.path && !self.scroll.is_collapsed(&file.path))
-            .and_then(|top| {
-                let from = Spot {
-                    side: side_of(top.side()),
-                    line: top.line(),
-                };
-                let on_show = crate::lines::shown(&file.lines, folding);
-                crate::lines::nearest_shown(&file.lines, &on_show, from)
-            })
-            .map(|spot| DiffLinePosition::new(file.path.clone(), diff_side(spot.side), spot.line));
-        let mut kept_open = self.folded_cards(cx);
-        if let Some(Site::Line(pick)) = self.composer.as_ref().map(|view| &view.site) {
-            kept_open.extend(self.folded_among(&[(pick.path.clone(), pick.side, pick.line)], cx));
-        }
+            .filter(|top| top.path().as_ref() == selected)
+            .and_then(|top| self.nearest_on_show(&top, cx));
+        let kept_open = self.lines_to_keep_open(cx);
         self.scroll.set_kept_open(kept_open);
         self.scroll.exchange_files(exchanged, change, top, cx);
     }

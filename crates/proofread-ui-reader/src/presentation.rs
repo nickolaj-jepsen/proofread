@@ -133,6 +133,8 @@ fn one_sided(lines: &[crate::lines::PatchLine]) -> bool {
 
 #[derive(Clone)]
 pub struct ComparisonPresentation {
+    /// How many unchanged lines it reaches around a change; `None` is all.
+    context: Option<usize>,
     shown: Vec<ShownFile>,
     placements: crate::syntax::Placements,
 }
@@ -142,7 +144,8 @@ impl ComparisonPresentation {
         let Some(tool) = tools.select(comparison) else {
             return Err("No comparison tool can present these changes.".to_owned());
         };
-        let prepared = tool.prepare(comparison);
+        let context = tools.context_lines();
+        let prepared = tool.prepare(comparison, context);
         let mut order: Vec<_> = prepared.files().iter().collect();
         order.sort_by(|a, b| crate::files::tree_order(a.path(), b.path()));
         let mut documents = Vec::with_capacity(order.len());
@@ -184,7 +187,15 @@ impl ComparisonPresentation {
                 })
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { shown, placements })
+        Ok(Self {
+            context,
+            shown,
+            placements,
+        })
+    }
+
+    pub(crate) fn context(&self) -> Option<usize> {
+        self.context
     }
 
     pub fn files(&self) -> Vec<DiffFile> {

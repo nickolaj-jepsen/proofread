@@ -25,21 +25,24 @@ impl ComparisonTool for TextComparisonTool {
         true
     }
 
-    fn prepare(&self, comparison: &Comparison) -> PreparedComparison {
-        PreparedComparison::new(prepare_files(comparison.files()))
+    fn prepare(&self, comparison: &Comparison, context: Option<usize>) -> PreparedComparison {
+        PreparedComparison::new(prepare_files(comparison.files(), context))
     }
 }
 
 /// Each worker can hold one table of [`MAX_LCS_CELLS`], so they are few.
 const MAX_WORKERS: usize = 4;
 
-fn prepare_files(files: &[ChangedFile]) -> Vec<PreparedFile> {
+fn prepare_files(files: &[ChangedFile], context: Option<usize>) -> Vec<PreparedFile> {
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_WORKERS)
         .min(files.len());
     if workers < 2 {
-        return files.iter().map(prepare_file).collect();
+        return files
+            .iter()
+            .map(|file| prepare_file(file, context))
+            .collect();
     }
     let next = AtomicUsize::new(0);
     let work = || {
@@ -49,7 +52,7 @@ fn prepare_files(files: &[ChangedFile]) -> Vec<PreparedFile> {
             let Some(file) = files.get(ix) else {
                 return prepared;
             };
-            prepared.push((ix, prepare_file(file)));
+            prepared.push((ix, prepare_file(file, context)));
         }
     };
     let mut prepared = thread::scope(|scope| {
@@ -74,7 +77,7 @@ fn prepare_files(files: &[ChangedFile]) -> Vec<PreparedFile> {
 /// table of every pair, which keeps the built-in tool's memory bounded.
 const MAX_LCS_CELLS: usize = 4_000_000;
 
-fn prepare_file(file: &ChangedFile) -> PreparedFile {
+fn prepare_file(file: &ChangedFile, context: Option<usize>) -> PreparedFile {
     if !side_is_text(file.original()) || !side_is_text(file.modified()) {
         return PreparedFile::unsupported(
             file.id().clone(),
@@ -85,7 +88,7 @@ fn prepare_file(file: &ChangedFile) -> PreparedFile {
     let original_lines = split_lines(side_text(file.original()));
     let modified_lines = split_lines(side_text(file.modified()));
     let steps = diff_script(&original_lines, &modified_lines);
-    let steps = &steps[..steps.len() - lines_past_the_last_change(&steps)];
+    let steps = &steps[..steps.len() - lines_past_the_last_change(&steps, context)];
     let hidden = whitespace::hidden(&original_lines, &modified_lines, steps);
     // Looked for among the lines that differ in more than whitespace, as a
     // block that was only indented anew is where it was.
@@ -460,19 +463,19 @@ struct Hunk {
     changed: Vec<ChangedLines>,
 }
 
-/// The lines of context kept after the last change, as many as the diff view
-/// shows around a change, so the file never ends in a fold: the end of the
-/// diff is marked under its last line, which a fold would hide.
-const TRAILING_CONTEXT: usize = 3;
-
 /// How many of the last steps a patch leaves out: all of them where nothing
-/// changed.
-fn lines_past_the_last_change(steps: &[Step<'_>]) -> usize {
+/// changed. No more than `context` lines are kept after the last change, as
+/// many as the diff view shows around a change, so the file never ends in a
+/// fold: the end of the diff is marked under its last line, which a fold would
+/// hide.
+fn lines_past_the_last_change(steps: &[Step<'_>], context: Option<usize>) -> usize {
     steps
         .iter()
         .rposition(Step::is_change)
         .map_or(steps.len(), |last| {
-            (steps.len() - last - 1).saturating_sub(TRAILING_CONTEXT)
+            context.map_or(0, |context| {
+                (steps.len() - last - 1).saturating_sub(context)
+            })
         })
 }
 
@@ -538,6 +541,11 @@ fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_comparison::CONTEXT_LINES;
+
+    fn prepare(comparison: &Comparison) -> PreparedComparison {
+        TextComparisonTool.prepare(comparison, Some(CONTEXT_LINES))
+    }
 
     /// The whole table compared as text: what [`diff_script`] must agree with.
     fn plain_diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>> {
@@ -643,14 +651,17 @@ mod tests {
                 )
             })
             .collect();
-        let alone: Vec<PreparedFile> = files.iter().map(prepare_file).collect();
+        let alone: Vec<PreparedFile> = files
+            .iter()
+            .map(|file| prepare_file(file, Some(CONTEXT_LINES)))
+            .collect();
         let comparison = Comparison::new(
             ComparisonId::new("test/many"),
             Snapshot::new(SnapshotId::new("test/original"), "Original"),
             Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
             files,
         );
-        assert_eq!(TextComparisonTool.prepare(&comparison).files(), alone);
+        assert_eq!(prepare(&comparison).files(), alone);
     }
     use proofread_comparison::{
         ChangedFile, ComparisonId, Content, FileId, MovedLines, SideFacts, Snapshot, SnapshotId,
@@ -666,7 +677,7 @@ mod tests {
             None => FileSide::Missing,
         };
         let path = modified.or(original).unwrap_or("notes.txt");
-        TextComparisonTool.prepare(&Comparison::new(
+        prepare(&Comparison::new(
             ComparisonId::new("test/quoted"),
             Snapshot::new(SnapshotId::new("test/original"), "Original"),
             Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
@@ -715,7 +726,7 @@ mod tests {
                 facted("journal.txt", "alpha\nbeta\n", "blob-one", "100644"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let file = &prepared.files()[0];
         assert!(
             !file.is_unsupported(),
@@ -743,7 +754,7 @@ mod tests {
                 facted("tool.sh", "#!/bin/sh\necho hi\n", "blob-one", "100755"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let file = &prepared.files()[0];
         assert!(!file.is_unsupported());
         assert_eq!(
@@ -766,7 +777,7 @@ mod tests {
                 facted("journal.txt", "alpha\nBETA\n", "blob-two", "100644"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let file = &prepared.files()[0];
         let patch = file.patch();
         assert!(
@@ -794,7 +805,7 @@ mod tests {
                 facted("run.sh", "#!/bin/sh\n", "blob-one", "100755"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         assert!(
             prepared.files()[0]
                 .patch()
@@ -810,7 +821,7 @@ mod tests {
         // 6-7 another, and a pure insertion has an empty original span.
         let original = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
         let modified = "a\nb\nC\nd\ne\nF\nG\nh\ni\nj\nk\nnew\n";
-        let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+        let prepared = prepare(&comparison(Some(original), Some(modified)));
         let changes = prepared.files()[0].changes();
         let spans: Vec<(usize, usize, usize, usize)> = changes
             .iter()
@@ -846,7 +857,7 @@ mod tests {
     fn a_file_is_patched_from_its_start_to_just_past_its_last_change() {
         let original = numbered(40, None);
         let modified = numbered(40, Some(20));
-        let prepared = TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+        let prepared = prepare(&comparison(Some(&original), Some(&modified)));
         let file = &prepared.files()[0];
         assert_eq!(hunk_headers(file.patch()), vec!["@@ -1,23 +1,23 @@"]);
         let change = &file.changes()[0];
@@ -857,10 +868,23 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_reaches_as_far_past_the_last_change_as_the_context_asked_for() {
+        let comparison = comparison(Some(&numbered(40, None)), Some(&numbered(40, Some(20))));
+        for (context, header) in [
+            (Some(10), "@@ -1,30 +1,30 @@"),
+            (Some(25), "@@ -1,40 +1,40 @@"),
+            (None, "@@ -1,40 +1,40 @@"),
+        ] {
+            let prepared = TextComparisonTool.prepare(&comparison, context);
+            assert_eq!(hunk_headers(prepared.files()[0].patch()), [header]);
+        }
+    }
+
+    #[test]
     fn whitespace_can_be_hidden_where_lines_differ_only_in_it() {
         let original = "start\nif ready {\nkeep();\nprice();\n}\nend\na\nb\nc\nd\n";
         let modified = "start\nif ready {\n    keep();\n    cost();\n}\nend  \na\nb\nc\nd\n";
-        let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+        let prepared = prepare(&comparison(Some(original), Some(modified)));
         let file = &prepared.files()[0];
         let hidden = file.whitespace_hidden().expect("two lines only moved over");
 
@@ -886,7 +910,7 @@ mod tests {
         // The inner bracket of one side is, to the letter, the outer one of the
         // other, and so is each blank line.
         let nested = "fn f() {\n  if a {\n    if b {\n      go();\n    }\n  }\n}\n";
-        let prepared = TextComparisonTool.prepare(&comparison(
+        let prepared = prepare(&comparison(
             Some(nested),
             Some(&nested.replace("  ", "    ")),
         ));
@@ -900,7 +924,7 @@ mod tests {
                 .replace("fn", "    fn")
                 .replace("    f", "        f")
         );
-        let prepared = TextComparisonTool.prepare(&comparison(Some(functions), Some(&wrapped)));
+        let prepared = prepare(&comparison(Some(functions), Some(&wrapped)));
         let file = &prepared.files()[0];
         let hidden = file.whitespace_hidden().expect("hidden");
         assert!(
@@ -917,7 +941,7 @@ mod tests {
 
     #[test]
     fn a_file_changed_only_in_whitespace_has_no_change_once_that_is_hidden() {
-        let prepared = TextComparisonTool.prepare(&comparison(Some("a\nb\n"), Some("a\n  b\n")));
+        let prepared = prepare(&comparison(Some("a\nb\n"), Some("a\n  b\n")));
         let hidden = prepared.files()[0].whitespace_hidden().expect("hidden");
         assert!(hidden.changes().is_empty());
         assert_eq!(hunk_headers(hidden.patch()), ["@@ -1,2 +1,2 @@"]);
@@ -926,7 +950,7 @@ mod tests {
     #[test]
     fn a_change_of_words_has_no_version_with_whitespace_hidden() {
         for (original, modified) in [("a\n", "b\n"), ("a\n", "a\n\n"), ("a", "a\n")] {
-            let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+            let prepared = prepare(&comparison(Some(original), Some(modified)));
             assert_eq!(prepared.files()[0].whitespace_hidden(), None);
         }
     }
@@ -939,7 +963,7 @@ mod tests {
         let rest = numbered(9, None);
         let original = format!("{BLOCK}{rest}");
         let indented = BLOCK.replace("fn", "  fn").replace("    ", "      ");
-        let prepared = TextComparisonTool.prepare(&comparison(
+        let prepared = prepare(&comparison(
             Some(&original),
             Some(&format!("{rest}{indented}")),
         ));
@@ -960,8 +984,7 @@ mod tests {
             (format!("{BLOCK}{rest}"), format!("  {indented}\n{rest}")),
             (format!("}}\n}}\n}}\n{rest}"), format!("{rest}}}\n}}\n}}\n")),
         ] {
-            let prepared =
-                TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+            let prepared = prepare(&comparison(Some(&original), Some(&modified)));
             assert_eq!(prepared.files()[0].moved(), [], "{modified}");
         }
     }
@@ -972,7 +995,7 @@ mod tests {
         let modified = original
             .replace("line 5\n", "LINE 5\n")
             .replace("line 5995\n", "LINE 5995\n");
-        let prepared = TextComparisonTool.prepare(&comparison(Some(&original), Some(&modified)));
+        let prepared = prepare(&comparison(Some(&original), Some(&modified)));
 
         assert_eq!(
             prepared.files()[0].changes(),
@@ -982,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_deleted_file_patches_to_the_empty_baseline() {
-        let prepared = TextComparisonTool.prepare(&comparison(Some("gone\n"), None));
+        let prepared = prepare(&comparison(Some("gone\n"), None));
         let file = &prepared.files()[0];
         assert_eq!(
             file.patch(),
@@ -1012,7 +1035,7 @@ mod tests {
             TextComparisonTool.supports(&comparison),
             "the built-in tool remains the fallback presentation"
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let file = &prepared.files()[0];
         assert!(file.is_unsupported());
         assert_eq!(file.patch(), "", "no text patch is invented");
@@ -1054,7 +1077,7 @@ mod tests {
                 ),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let patch = prepared.files()[0].patch();
         assert!(
             patch.contains("rename from \"records/x\\\\376.record\""),
@@ -1117,7 +1140,7 @@ mod tests {
                 FileSide::present("journal.bin", bytes),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let summary = prepared.files()[0]
             .unsupported_summary()
             .expect("an artifact is named")
@@ -1143,7 +1166,7 @@ mod tests {
                 FileSide::present("image.bin", Content::text("rewritten")),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let file = &prepared.files()[0];
         assert!(
             file.is_unsupported(),
@@ -1186,7 +1209,7 @@ mod tests {
                 FileSide::Missing,
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         let summary = prepared.files()[0]
             .unsupported_summary()
             .expect("a named summary")
@@ -1203,7 +1226,7 @@ mod tests {
 
     #[test]
     fn an_added_file_patches_from_the_empty_baseline() {
-        let prepared = TextComparisonTool.prepare(&comparison(None, Some("alpha\nbeta\n")));
+        let prepared = prepare(&comparison(None, Some("alpha\nbeta\n")));
         let file = &prepared.files()[0];
         assert_eq!(
             file.patch(),
@@ -1227,7 +1250,7 @@ mod tests {
                 facted("journal.txt", "alpha\n", "blob-one", "100644"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         assert_eq!(
             prepared.files()[0].change_summary(),
             Some("Renamed notes.txt → journal.txt · same content on both sides")
@@ -1246,19 +1269,18 @@ mod tests {
                 facted("tool.sh", "#!/bin/sh\n", "blob-one", "100755"),
             )],
         );
-        let prepared = TextComparisonTool.prepare(&comparison);
+        let prepared = prepare(&comparison);
         assert_eq!(
             prepared.files()[0].change_summary(),
             Some("mode 100644 → 100755 · same content on both sides")
         );
-        let edited =
-            TextComparisonTool.prepare(&self::tests::comparison(Some("old\n"), Some("new\n")));
+        let edited = prepare(&self::tests::comparison(Some("old\n"), Some("new\n")));
         assert_eq!(edited.files()[0].change_summary(), None);
     }
 
     #[test]
     fn a_missing_final_newline_is_reported_on_the_side_that_lacks_it() {
-        let prepared = TextComparisonTool.prepare(&comparison(Some("old"), Some("new")));
+        let prepared = prepare(&comparison(Some("old"), Some("new")));
         assert_eq!(
             prepared.files()[0].patch(),
             "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"

@@ -12,8 +12,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, rems,
 };
 use proofread_comparison::Side;
 use proofread_coverage::{ChangeIdentity, CoverageMode};
@@ -26,6 +26,7 @@ use proofread_review_discussion::{Placement, ThreadCount, ThreadId};
 mod bar;
 mod cards;
 mod drawn;
+mod layout;
 mod moved;
 mod narrow;
 mod selection;
@@ -332,6 +333,9 @@ pub struct ReviewDetail {
     follow: Option<FollowControl>,
     near_view: Vec<FileId>,
     tools: Arc<ComparisonTools>,
+    wrap: bool,
+    /// Reads the comparison again for another count of unchanged lines.
+    widening: Option<Task<()>>,
     tool_choices: ToolChoices,
     plugin_intents: PluginIntents,
     file_notes: FileNotes,
@@ -475,6 +479,8 @@ impl ReviewDetail {
             follow: None,
             near_view: Vec::new(),
             tools,
+            wrap: true,
+            widening: None,
             tool_choices: ToolChoices::default(),
             plugin_intents,
             file_notes: FileNotes::default(),
@@ -1292,6 +1298,11 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) {
         self.comparison = Some(comparison.clone());
+        self.diff.update(cx, |diff, cx| {
+            diff.set_context_lines(presentation.context(), cx);
+        });
+        // The count was changed while this was prepared.
+        self.widen(cx);
         if self
             .listed
             .as_ref()
@@ -2662,7 +2673,7 @@ impl ReviewDetail {
         let owner = self.owner.clone();
         let header_owner = owner.clone();
         let diff = Diff::new(&self.diff)
-            .soft_wrap(true)
+            .soft_wrap(self.wrap)
             .hunk_separator(DiffHunkSeparator::Simple)
             .sticky_header(true)
             .render_header(move |file, _, cx| {
