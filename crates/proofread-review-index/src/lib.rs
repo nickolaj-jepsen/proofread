@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
@@ -117,12 +119,14 @@ impl ReviewIndex {
             .into_iter()
             .filter_map(|path| read(&path))
             .collect();
-        let recorded: Vec<ReviewKey> = known.iter().map(KnownReview::key).collect();
-        known.extend(
-            self.found()
-                .into_iter()
-                .filter(|review| !recorded.contains(&review.key())),
-        );
+        let recorded: HashSet<OsString> = known
+            .iter()
+            .filter_map(|review| {
+                let path = self.files.path(&review.key(), "json");
+                path.file_name().map(std::ffi::OsStr::to_owned)
+            })
+            .collect();
+        known.extend(self.found(&recorded));
         known.sort_by_key(|review| std::cmp::Reverse(review.touched));
         known
     }
@@ -146,11 +150,17 @@ struct Seen {
 }
 
 impl ReviewIndex {
-    fn found(&self) -> Vec<KnownReview> {
+    /// The reviews only a draft or coverage file tells of. A key names its file
+    /// alike in every directory, so the files of a recorded review are passed
+    /// over unread: they can be large, and there is one for every review made.
+    fn found(&self, recorded: &HashSet<OsString>) -> Vec<KnownReview> {
         let mut found: std::collections::BTreeMap<(String, String), Found> =
             std::collections::BTreeMap::new();
         for files in [&self.drafts, &self.coverage] {
             for path in files.entries() {
+                if path.file_name().is_some_and(|name| recorded.contains(name)) {
+                    continue;
+                }
                 let Some((seen, touched)) = read_seen(&path) else {
                     continue;
                 };
@@ -672,6 +682,44 @@ mod tests {
         expected.unopenable =
             Some("its checkout, /work/project, is not on this device any more".to_owned());
         assert_eq!(index(&directory).all(), vec![expected]);
+    }
+
+    #[test]
+    fn a_draft_is_listed_only_while_its_record_is_missing_or_unreadable() {
+        let directory = TempDir::new().expect("a directory");
+        let index = index(&directory);
+        let drafts = directory.path().join("drafts");
+        std::fs::create_dir_all(&drafts).expect("the drafts' directory");
+        let (name, bytes) = DRAFT;
+        std::fs::write(drafts.join(name), bytes).expect("an earlier draft");
+        index.save(&known("other", 5)).expect("save");
+        let listed = || {
+            let mut features: Vec<(String, usize)> = index
+                .all()
+                .iter()
+                .map(|known| match known.review.subject() {
+                    SavedSubject::Branch(branch) => {
+                        (branch.feature.name().to_owned(), known.unsent)
+                    }
+                    SavedSubject::PullRequest(_) => panic!("no pull request was saved"),
+                })
+                .collect();
+            features.sort();
+            features
+        };
+        let from_the_draft = vec![("other".to_owned(), 1), ("topic".to_owned(), 0)];
+        assert_eq!(listed(), from_the_draft, "beside another review's record");
+
+        index.save(&known("topic", 10)).expect("save");
+        assert_eq!(
+            listed(),
+            vec![("other".to_owned(), 1), ("topic".to_owned(), 1)],
+            "the record speaks for the review, once"
+        );
+
+        std::fs::write(directory.path().join("reviews").join(name), "{ garbage")
+            .expect("a record cut short");
+        assert_eq!(listed(), from_the_draft, "a record that cannot be read");
     }
 
     #[test]
