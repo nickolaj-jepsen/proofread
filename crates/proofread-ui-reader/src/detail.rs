@@ -3009,7 +3009,7 @@ impl ReviewDetail {
         if self.shown.is_none() {
             return;
         }
-        let settled = self.scroll.settle();
+        let settled = self.scroll.settle(cx);
         self.keep_composer_focus(settled.composer.is_some(), window, cx);
         self.keep_reply_focus(settled.reply.is_some(), window, cx);
         self.reveal_reply(settled.reply, cx);
@@ -3225,7 +3225,7 @@ impl ReviewDetail {
     /// The diff names the line at the top of each side. Where a jump has just
     /// landed on rows it has not drawn yet, that is the last line above them,
     /// and the file at the top is the next one with lines on show: files that
-    /// are collapsed or have no text may lie between.
+    /// are collapsed, have no text or are one fold may lie between.
     fn files_about_the_top(
         &self,
         shown: &ShownComparison,
@@ -3238,9 +3238,11 @@ impl ReviewDetail {
         });
         let first = tops.into_iter().flatten().min()?;
         let last = tops.into_iter().flatten().max()?;
+        let folding = Folding::of(diff);
         let has_lines = |index: &usize| {
             let file = &shown.files[*index];
-            !file.lines.is_empty() && !self.scroll.is_collapsed(&file.path)
+            let drawn = self.drawn.file(*index, file, folding);
+            !drawn.anchors.is_empty() && !self.scroll.is_collapsed(&file.path)
         };
         let count = shown.files.len();
         let end = (last + 1..count)
@@ -3853,7 +3855,20 @@ mod tests {
                             )
                         })
                         .collect();
-                    let files = &detail.shown.as_ref().expect("it is shown").files;
+                    let files: Vec<_> = detail
+                        .shown
+                        .as_ref()
+                        .expect("it is shown")
+                        .files
+                        .iter()
+                        .map(|file| {
+                            (
+                                (&file.file, &file.path, &file.unsupported, &file.summary),
+                                (&file.changes, &file.moved, &file.scopes, &file.lines),
+                                (file.one_sided, file.whitespace_hidden),
+                            )
+                        })
+                        .collect();
                     format!("{documents:?} {files:?}")
                 };
                 assert_eq!(drawn(filled), drawn(anew));

@@ -74,6 +74,7 @@ pub(crate) struct ReadingScroll {
     layout: Layout,
     held: Held,
     landing: Option<Landing>,
+    placed: Option<Placed>,
     ended: HashSet<String>,
     collapsed: HashSet<String>,
     frame: Rc<RefCell<Frame>>,
@@ -83,6 +84,15 @@ pub(crate) struct ReadingScroll {
     opened: Vec<DiffLinePosition>,
     #[cfg(test)]
     rebuilds: std::cell::Cell<usize>,
+}
+
+/// The Kit puts a line it scrolls to below the pinned header, and names the
+/// line under that header as the top one. Scrolling to the line it names would
+/// move the view by the header each time, so the line asked for is kept, with
+/// the one named once that was drawn.
+struct Placed {
+    line: DiffLinePosition,
+    top: Option<DiffLinePosition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +114,7 @@ impl ReadingScroll {
             layout: Layout::Continuous,
             held: Held::Nothing,
             landing: None,
+            placed: None,
             ended: HashSet::new(),
             collapsed: HashSet::new(),
             frame: Rc::default(),
@@ -126,6 +137,7 @@ impl ReadingScroll {
         self.at_header = true;
         self.held = Held::Nothing;
         self.landing = None;
+        self.placed = None;
         self.ended.clear();
         self.collapsed.clear();
         self.opened.clear();
@@ -471,9 +483,14 @@ impl ReadingScroll {
             Held::Everything => {
                 // A file with no lines yet can be at the top, above one that has
                 // them: its header is then what keeps the view where it is.
-                let top = self
-                    .top_line(cx)
-                    .filter(|line| self.index_of(line.path()) == Some(self.file));
+                // The line named is one put in, so at the end of a run of lines
+                // taken out it is the next file's: the run is then asked.
+                let at_top =
+                    |line: &DiffLinePosition| self.index_of(line.path()) == Some(self.file);
+                let top = self.line_to_stay_at(cx).filter(at_top).or_else(|| {
+                    let diff = self.diff.read(cx);
+                    diff.top_visible_line(DiffSide::Original).filter(at_top)
+                });
                 self.hand_over_again(top, cx);
             }
             Held::One(_) | Held::Nothing => {
@@ -512,6 +529,26 @@ impl ReadingScroll {
             .or_else(|| diff.top_visible_line(DiffSide::Original))
     }
 
+    /// The line to scroll to for the view to stay where it is. Before a line
+    /// put in place is drawn the diff does not know what is at the top. A line
+    /// in a file closed since is not gone back to: that would open the file.
+    fn line_to_stay_at(&self, cx: &App) -> Option<DiffLinePosition> {
+        let top = self.top_line(cx);
+        let placed = self.placed.as_ref().filter(|placed| {
+            self.draws_file_of(&placed.line) && (placed.top.is_none() || placed.top == top)
+        });
+        placed.map(|placed| placed.line.clone()).or(top)
+    }
+
+    fn place_line<T: 'static>(&mut self, line: DiffLinePosition, cx: &mut Context<T>) {
+        self.placed = Some(Placed {
+            line: line.clone(),
+            top: None,
+        });
+        self.diff
+            .update(cx, |state, cx| state.scroll_to_line(line, cx));
+    }
+
     fn hand_over_again<T: 'static>(&mut self, top: Option<DiffLinePosition>, cx: &mut Context<T>) {
         let selection = self.diff.read(cx).selected_lines();
         let documents: Vec<DiffFile> = self
@@ -527,9 +564,7 @@ impl ReadingScroll {
         self.opened.clear();
         self.open_kept(cx);
         match top {
-            Some(top) => self
-                .diff
-                .update(cx, |state, cx| state.scroll_to_line(top, cx)),
+            Some(top) => self.place_line(top, cx),
             None => self.bring_to_top(cx),
         }
         if let Some(range) = selection {
@@ -560,11 +595,10 @@ impl ReadingScroll {
         {
             return;
         }
-        let top = self.top_line(cx);
+        let top = self.line_to_stay_at(cx);
         self.open_kept(cx);
         if let Some(top) = top {
-            self.diff
-                .update(cx, |state, cx| state.scroll_to_line(top, cx));
+            self.place_line(top, cx);
         }
     }
 
@@ -627,12 +661,12 @@ impl ReadingScroll {
             .flatten();
         let path = file.path.clone();
         match line {
-            Some(line) => self
-                .diff
-                .update(cx, |state, cx| state.scroll_to_line(line, cx)),
-            None => self
-                .diff
-                .update(cx, |state, cx| state.scroll_to_file(&path, cx)),
+            Some(line) => self.place_line(line, cx),
+            None => {
+                self.placed = None;
+                self.diff
+                    .update(cx, |state, cx| state.scroll_to_file(&path, cx));
+            }
         }
     }
 
@@ -647,6 +681,7 @@ impl ReadingScroll {
             file: index,
             frames: 0,
         });
+        self.placed = None;
         self.diff
             .update(cx, |state, cx| state.scroll_to_file(path, cx));
     }
@@ -665,8 +700,7 @@ impl ReadingScroll {
         });
         let path = line.path().to_string();
         self.collapse(&path, false, cx);
-        self.diff
-            .update(cx, |state, cx| state.scroll_to_line(line, cx));
+        self.place_line(line, cx);
     }
 
     fn holds(&self, index: usize) -> bool {
@@ -683,7 +717,17 @@ impl ReadingScroll {
         }
     }
 
-    pub fn settle(&mut self) -> Settled {
+    pub fn settle(&mut self, cx: &App) -> Settled {
+        if self
+            .placed
+            .as_ref()
+            .is_some_and(|placed| placed.top.is_none())
+        {
+            let top = self.top_line(cx);
+            if let Some(placed) = &mut self.placed {
+                placed.top = top;
+            }
+        }
         let frame = std::mem::take(&mut *self.frame.borrow_mut());
         let mut settled = Settled {
             cursor: frame.cursor,
@@ -986,6 +1030,9 @@ mod tests {
 
     const FILES: usize = 9;
     const TEXTLESS: usize = 7;
+    const PANE_WIDTH: Pixels = px(400.); // house-lint: allow raw-px a pane of a fixed size
+    const PANE_HEIGHT: Pixels = px(200.); // house-lint: allow raw-px a pane of a fixed size
+    const HEADER: Pixels = px(24.); // house-lint: allow raw-px a header of a fixed height
 
     struct Reading {
         one_by_one: ReadingScroll,
@@ -996,13 +1043,13 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let drawn = |scroll: &ReadingScroll| {
                 let sentinels = scroll.sentinels();
-                div().w(px(400.)).h(px(200.)).child(
+                div().w(PANE_WIDTH).h(PANE_HEIGHT).child(
                     Diff::new(&scroll.diff)
                         .sticky_header(true)
                         .render_header(move |file, _, _| {
                             div()
                                 .relative()
-                                .h(px(24.))
+                                .h(HEADER)
                                 .w_full()
                                 .child(sentinels.header_sentinel(file.path()))
                                 .into_any_element()
@@ -1167,6 +1214,144 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn files_filled_one_after_another_leave_the_change_gone_to_where_it_is(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::component::init);
+        let (reading, cx) = cx.add_window_view(|_, cx| unread_panes(cx));
+        let long = {
+            let (path, lines) = (path(4), 60);
+            let patch = format!(
+                "--- a/{path}\n+++ b/{path}\n@@ -1,{lines} +1,{lines} @@\n{}{}",
+                "-old\n".repeat(lines),
+                "+new\n".repeat(lines)
+            );
+            ReadFile {
+                document: crate::presentation::parse_for_display(&path, &patch).expect("a patch"),
+                has_text: true,
+                changes: vec![Some(DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    30,
+                ))],
+                path,
+            }
+        };
+        reading.update(cx, |reading, cx| {
+            let mut held = files();
+            for file in [0, 1, 3, 5, 8] {
+                held[file] = unread(file);
+            }
+            held[4] = long;
+            reading.together.load(held);
+            reading.together.select(4, 0, false);
+            reading.together.show(Layout::Continuous, cx);
+            reading.together.bring_to_top(cx);
+            cx.notify();
+        });
+        let top = |cx: &mut VisualTestContext| {
+            draw(cx);
+            reading.update(cx, |reading, cx| {
+                reading.together.settle(cx);
+                reading.together.top_line(cx)
+            })
+        };
+        let fill = |file: usize, cx: &mut VisualTestContext| {
+            reading.update(cx, |reading, cx| {
+                let filled = files().swap_remove(file);
+                reading.together.replace_file(file, filled, cx);
+                cx.notify();
+            });
+        };
+        let gone_to = top(cx);
+        assert!(gone_to.is_some());
+        fill(8, cx);
+        assert_eq!(top(cx), gone_to);
+        fill(0, cx);
+        fill(5, cx);
+        assert_eq!(top(cx), gone_to, "two are filled before a frame is drawn");
+
+        let read_to = DiffLinePosition::new(path(4), DiffSide::Modified, 45);
+        reading.update(cx, |reading, cx| {
+            let diff = reading.together.diff.clone();
+            diff.update(cx, |diff, cx| diff.scroll_to_line(read_to, cx));
+            cx.notify();
+        });
+        assert_ne!(top(cx), gone_to);
+        fill(1, cx);
+        let kept = top(cx);
+        assert_ne!(kept, gone_to, "a reader who moved on is not taken back");
+        fill(3, cx);
+        assert_eq!(top(cx), kept);
+
+        reading.update(cx, |reading, cx| {
+            reading.together.bring_to_top(cx);
+            reading.together.collapse(&path(4), true, cx);
+        });
+        fill(1, cx);
+        draw(cx);
+        assert!(
+            cx.update(|_, cx| {
+                let diff = reading.read(cx).together.diff.read(cx);
+                diff.is_file_collapsed(&path(4))
+            }),
+            "a file closed since the reader went to its change stays closed"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_file_filled_while_a_removed_file_is_read_does_not_go_back_to_its_start(
+        cx: &mut TestAppContext,
+    ) {
+        // The file after it only adds lines, and the one before only removes them.
+        const REMOVED: usize = 3;
+        cx.update(gpui_kit::component::init);
+        // No line put in is in view in the middle of the file, so the diff names
+        // one above it; at its end it names one below.
+        for (read_to, named_in) in [(30, 1), (60, 4)] {
+            let (reading, cx) = cx.add_window_view(|_, cx| unread_panes(cx));
+            reading.update(cx, |reading, cx| {
+                let mut held = files();
+                let patch = format!(
+                    "--- a/{0}\n+++ b/{0}\n@@ -1,60 +0,0 @@\n{1}",
+                    path(REMOVED),
+                    "-old\n".repeat(60)
+                );
+                held[REMOVED].document =
+                    crate::presentation::parse_for_display(&path(REMOVED), &patch)
+                        .expect("a patch");
+                held[8] = unread(8);
+                reading.together.load(held);
+                reading.together.select(REMOVED, 0, true);
+                reading.together.show(Layout::Continuous, cx);
+                let line = DiffLinePosition::new(path(REMOVED), DiffSide::Original, read_to);
+                let diff = reading.together.diff.clone();
+                diff.update(cx, |diff, cx| diff.scroll_to_line(line, cx));
+                cx.notify();
+            });
+            draw(cx);
+            reading.update(cx, |reading, cx| {
+                let named = reading.together.top_line(cx).expect("a line is named");
+                assert_eq!(named.path().as_ref(), path(named_in), "read to {read_to}");
+                let filled = files().swap_remove(8);
+                reading.together.replace_file(8, filled, cx);
+                cx.notify();
+            });
+            draw(cx);
+            let top = cx.update(|_, cx| {
+                let diff = reading.read(cx).together.diff.read(cx);
+                diff.top_visible_line(DiffSide::Original)
+            });
+            assert!(
+                top.as_ref().is_some_and(|top| {
+                    top.path().as_ref() == path(REMOVED) && top.line() + 10 > read_to
+                }),
+                "read to {read_to}, and now at {top:?}"
+            );
+        }
+    }
+
     /// Files numbered `collapsed` are, `top` is at the top of both panes, `line`
     /// lines in if it is given and `scrolled` further, when `changes` are made.
     #[derive(Debug)]
@@ -1212,12 +1397,12 @@ mod tests {
         });
         draw(cx);
         if round.scrolled > 0. {
-            for pane in [100., 300.] {
+            for pane in [PANE_HEIGHT * 0.5, PANE_HEIGHT * 1.5] {
                 cx.simulate_event(gpui_kit::ScrollEvent {
-                    position: gpui_kit::point(px(50.), px(pane)),
+                    position: gpui_kit::point(HEADER, pane),
                     delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                        px(0.),
-                        px(-round.scrolled),
+                        Pixels::ZERO,
+                        -Pixels::from(round.scrolled),
                     )),
                     ..Default::default()
                 });
