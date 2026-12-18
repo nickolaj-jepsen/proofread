@@ -906,7 +906,7 @@ impl Proofread {
                         format!("Loading the {provider} threads"),
                         cx,
                     )
-                    .px_3()
+                    .px(proofread_theme::INSET)
                     .py_2(),
                 );
             }
@@ -946,7 +946,7 @@ impl Proofread {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .px_3()
+                        .px(proofread_theme::INSET)
                         .pb_2()
                         .child(
                             Button::new("proofread-discussion-retry")
@@ -1016,7 +1016,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label("Outdated threads: no place in this review as pinned")
-                            .px_3()
+                            .px(proofread_theme::INSET)
                             .pt_2()
                             .text_size(proofread_theme::SMALL)
                             .font_medium()
@@ -1053,7 +1053,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label("Conversation and review summaries, read-only")
-                            .px_3()
+                            .px(proofread_theme::INSET)
                             .pt_2()
                             .text_size(proofread_theme::SMALL)
                             .font_medium()
@@ -1084,7 +1084,7 @@ impl Proofread {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_3()
+                    .px(proofread_theme::INSET)
                     .py_1()
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
@@ -1119,7 +1119,7 @@ impl Proofread {
             .role(if alert { Role::Alert } else { Role::Status })
             .test_support()
             .aria_label(text.clone())
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_2()
             .text_size(proofread_theme::SMALL)
             .text_color(if alert {
@@ -1170,9 +1170,10 @@ impl Proofread {
         ))
         .ghost()
         .w_full()
-        // Two lines, where the Kit's button is one line high.
+        // Two lines, where the Kit's button is one line high. Its border stands
+        // inside the inset.
         .h(rems(3.5))
-        .px_3()
+        .px(rems(proofread_theme::INSET.0 - 1. / 12.))
         .rounded_none()
         .accessibility_label(said)
         .selected(shown.selected)

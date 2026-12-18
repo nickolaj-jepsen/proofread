@@ -266,7 +266,7 @@ impl Proofread {
                 .test_support()
                 .aria_label(text.clone())
                 .flex_shrink_0()
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_1()
                 .border_b_1()
                 .border_color(cx.theme().border)

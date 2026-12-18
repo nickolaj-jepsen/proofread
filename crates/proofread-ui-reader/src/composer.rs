@@ -147,7 +147,7 @@ pub fn render(
         .max_w(rems(48.))
         .when(on_a_line, |composer| {
             composer
-                .ml_2()
+                .ml_1()
                 .pl_3()
                 .border_l_2()
                 .border_color(theme.primary)

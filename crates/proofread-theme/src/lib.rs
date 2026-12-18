@@ -15,8 +15,24 @@ pub const SMALL: Rems = Rems(11. / 12.);
 
 pub const TITLE: Rems = Rems(14. / 12.);
 
+/// From a pane's edge to the text in it. Everything that starts or ends at a
+/// pane's edge lines up here: headings, rows, fields, notes and commands.
+pub const INSET: Rems = Rems(1.);
+
+/// [`INSET`] inside something that already stands a third of it in: a card's
+/// edge of 4, or a row's outer margin and focus border.
+pub const INSET_WITHIN: Rems = Rems(8. / 12.);
+
+/// A pane's heading row and a file's heading in the diff.
+pub const BAND: Rems = Rems(2.5);
+
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
+    /// The surface of what belongs to the review: its header and its lists.
+    pub column: Hsla,
+    /// Laid over the diff to tell a file's heading from its code. It is
+    /// translucent because the Kit paints the heading's own surface.
+    pub band: Hsla,
     pub panel: Hsla,
     pub note: Hsla,
     pub finding: Hsla,
@@ -29,6 +45,8 @@ pub struct Look {
 
 pub const GRAPH_LANE_COLOURS: usize = 6;
 
+/// A pill is tinted with its colour at this opacity and keeps plain text: a
+/// ref's lane, or a count of added or removed lines.
 pub const REF_TINT: f32 = 0.18;
 
 /// Code in a text field is tinted with the text colour at this opacity, which
@@ -74,6 +92,8 @@ fn read_look(name: &'static str) -> Look {
             .unwrap_or_else(|| panic!("theme.json: {name} graph lane {lane} is a colour"))
     });
     Look {
+        column: colour("column"),
+        band: colour("band"),
         panel: colour("panel"),
         note: colour("note"),
         finding: colour("finding"),
@@ -316,7 +336,7 @@ mod tests {
         for theme in file["themes"].as_array().unwrap() {
             let name = theme["name"].as_str().unwrap();
             let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
-            let plain = colour("background");
+            let plain = parse(theme["proofread"]["column"].as_str().unwrap());
             let selected = colour("list.active.background");
             let range = parse(theme["proofread"]["range_fill"].as_str().unwrap());
             let text = colour("foreground");
@@ -340,10 +360,59 @@ mod tests {
                          contrast {ratio:.2}"
                     );
                 }
-                let ratio = contrast(plain, lane);
+                let ratio = contrast(colour("background"), lane);
                 assert!(
                     ratio >= MIN_SYNTAX_CONTRAST,
                     "{name}: the checked-out pill's text on {lane_text} has contrast {ratio:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_step_apart_and_text_reads_on_each() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            let own = |key: &str| parse(theme["proofread"][key].as_str().unwrap());
+            let code = colour("background");
+            let surfaces = [
+                ("frame", colour("title_bar.background")),
+                ("column", own("column")),
+                ("code", code),
+            ];
+            assert_eq!(colour("sidebar.background"), surfaces[0].1);
+            let light = |fill| oklab(fill)[0];
+            for pair in surfaces.windows(2) {
+                let step = light(pair[1].1) - light(pair[0].1);
+                assert!(
+                    step >= 0.02,
+                    "{name}: {} is {step:.3} lighter than {}",
+                    pair[1].0,
+                    pair[0].0
+                );
+            }
+            let band = over(own("band"), 1., code);
+            let mut read = surfaces.to_vec();
+            read.push(("band", band));
+            for (surface, fill) in read {
+                for fill in [fill, over(colour("list.hover.background"), 1., fill)] {
+                    for key in ["foreground", "muted.foreground"] {
+                        let ratio = contrast(colour(key), fill);
+                        assert!(
+                            ratio >= MIN_SYNTAX_CONTRAST,
+                            "{name}: {key} on the {surface} has contrast {ratio:.2}"
+                        );
+                    }
+                }
+            }
+            for key in ["success.background", "danger.background"] {
+                let tint = over(colour(key), REF_TINT.into(), band);
+                let ratio = contrast(colour("foreground"), tint);
+                assert!(
+                    ratio >= MIN_SYNTAX_CONTRAST,
+                    "{name}: a {key} count on a file's heading has contrast {ratio:.2}"
                 );
             }
         }
@@ -379,8 +448,8 @@ mod tests {
         for theme in file["themes"].as_array().unwrap() {
             let name = theme["name"].as_str().unwrap();
             let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
-            let plain = colour("background");
-            let hover = colour("list.hover.background");
+            let plain = parse(theme["proofread"]["column"].as_str().unwrap());
+            let hover = over(colour("list.hover.background"), 1., plain);
             let range = parse(theme["proofread"]["range_fill"].as_str().unwrap());
             let selected = colour("list.active.background");
             let fills = [

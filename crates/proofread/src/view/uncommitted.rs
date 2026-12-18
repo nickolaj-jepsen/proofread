@@ -401,7 +401,7 @@ impl Proofread {
             .border_color(theme.border)
             .child(
                 div()
-                    .px(review_header::HEADER_INSET)
+                    .px(proofread_theme::INSET)
                     .h(review_header::TITLE_ROW_HEIGHT)
                     .flex()
                     .flex_shrink_0()
@@ -478,7 +478,7 @@ impl Proofread {
             )
             .child(
                 div()
-                    .px(review_header::HEADER_INSET)
+                    .px(proofread_theme::INSET)
                     .flex()
                     .flex_shrink_0()
                     .items_center()

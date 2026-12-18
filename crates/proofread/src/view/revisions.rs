@@ -434,7 +434,7 @@ impl Proofread {
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_0p5()
             .border_t_1()
             .border_color(theme.border)

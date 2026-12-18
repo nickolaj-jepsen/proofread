@@ -711,7 +711,7 @@ impl Proofread {
                             .items_center()
                             .gap_2()
                             .mx_1()
-                            .px_2()
+                            .px(proofread_theme::INSET_WITHIN)
                             .border_1()
                             .border_color(gpui_kit::transparent_black())
                             .pt_3()
@@ -750,15 +750,17 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(text.clone())
-                        .px_3()
+                        .px(proofread_theme::INSET)
                         .py_1()
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(text),
                 ),
-                Entry::Busy(id, text) => {
-                    list.child(super::loading::busy_line(id, text, cx).px_3().py_1())
-                }
+                Entry::Busy(id, text) => list.child(
+                    super::loading::busy_line(id, text, cx)
+                        .px(proofread_theme::INSET)
+                        .py_1(),
+                ),
                 Entry::Row(row) => {
                     let is_cursor = has_keyboard && cursor.as_deref() == Some(row.id.as_str());
                     list.child(self.render_sidebar_row(row, is_cursor, cx))
@@ -925,9 +927,9 @@ impl Proofread {
             .items_center()
             .gap_2()
             .mx_1()
-            .px_2()
-            .when(!two_lines, |this| this.h_7())
-            .when(two_lines, |this| this.min_h_7().py_1())
+            .px(proofread_theme::INSET_WITHIN)
+            .when(!two_lines, |this| this.h_8())
+            .when(two_lines, |this| this.min_h_8().py_1())
             .rounded(theme.radius)
             .border_1()
             .border_color(proofread_theme::focus_outline(is_cursor, theme))
@@ -1095,7 +1097,7 @@ impl Proofread {
             .items_center()
             .gap_2()
             .mx_1()
-            .px_2()
+            .px(proofread_theme::INSET_WITHIN)
             .pt_3()
             .pb_1()
             .rounded(theme.radius)

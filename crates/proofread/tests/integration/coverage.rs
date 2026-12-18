@@ -425,14 +425,9 @@ fn scroll_top(window: &Window) -> gpui_kit::Pixels {
 }
 
 fn header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> {
-    [format!("Collapse {path}"), format!("Expand {path}")]
-        .iter()
-        .find_map(|label| {
-            window
-                .find_all_by_label(label)
-                .first()
-                .map(|h| h.bounds().top())
-        })
+    window
+        .try_find(format!("proofread-file-path/{path}"))
+        .map(|name| name.bounds().top())
 }
 
 #[gpui_kit::test]

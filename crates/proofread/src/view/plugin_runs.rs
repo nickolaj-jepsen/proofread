@@ -43,7 +43,7 @@ impl Proofread {
             .children(actions.map(|actions| {
                 div()
                     .flex_shrink_0()
-                    .px_3()
+                    .px(proofread_theme::INSET)
                     .py_2()
                     .border_t_1()
                     .border_color(cx.theme().border)

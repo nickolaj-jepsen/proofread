@@ -146,7 +146,8 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         .flex()
         .flex_col()
         .gap_1()
-        .w_full()
+        // A set width would keep the diff's margins from widening the card.
+        .when(frame != Frame::InDiff, |this| this.w_full())
         .min_w_0()
         .text_base()
         .text_color(theme.foreground)
@@ -155,14 +156,15 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         .when(frame == Frame::InDiff, |this| {
             this.mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
-                .px_3()
+                .pl(proofread_theme::INSET_WITHIN)
+                .pr(proofread_theme::INSET)
                 .py_2()
                 .border_l_4()
                 .border_color(proofread_theme::look(cx).finding)
                 .bg(proofread_theme::look(cx).note)
         })
         .when(frame == Frame::Pinned, |this| {
-            this.px_3()
+            this.px(proofread_theme::INSET)
                 .py_2()
                 .border_1()
                 .border_color(theme.border)

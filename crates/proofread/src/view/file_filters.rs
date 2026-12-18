@@ -323,7 +323,7 @@ impl Proofread {
             .flex()
             .flex_col()
             .gap_1()
-            .px_2()
+            .px(proofread_theme::INSET)
             .py_2()
             .border_b_1()
             .border_color(theme.border);

@@ -1,6 +1,5 @@
 use super::*;
 
-pub(super) const HEADER_INSET: Rems = rems(10. / 12.);
 pub(super) const TITLE_ROW_HEIGHT: Rems = rems(30. / 12.);
 /// Below this width the facts and the reading controls take a second row.
 const ONE_ROW_WIDTH: Rems = rems(90.);
@@ -78,7 +77,6 @@ impl Proofread {
             .border_color(proofread_theme::focus_outline(focused, theme))
             .child(
                 Button::new("proofread-finish-review")
-                    .small()
                     .map(|button| {
                         if composing {
                             button.outline()
@@ -107,10 +105,11 @@ impl Proofread {
             .aria_label("Review header")
             .flex_shrink_0()
             .flex()
-            .px(HEADER_INSET)
+            .px(proofread_theme::INSET)
             .min_h(rems(40. / 12.))
             .py_1()
             .overflow_hidden()
+            .bg(proofread_theme::look(cx).column)
             .border_b_1()
             .border_color(theme.border);
         let row = |id: &'static str| {
@@ -273,7 +272,7 @@ pub(super) fn forge_review_details(
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
+        .px(proofread_theme::INSET)
         .py_2()
         .border_b_1()
         .border_color(theme.border)

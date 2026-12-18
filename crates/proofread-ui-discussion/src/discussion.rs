@@ -283,7 +283,7 @@ pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyE
         .flex()
         .flex_col()
         .min_w_0()
-        .px_3()
+        .px(proofread_theme::INSET)
         .py_1()
         .border_b_1()
         .border_color(theme.border)

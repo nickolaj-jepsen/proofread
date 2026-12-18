@@ -157,7 +157,7 @@ fn comparison_row(
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
+        .px(proofread_theme::INSET)
         .py_2()
         .border_b_1()
         .border_color(theme.border)
@@ -203,7 +203,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
+        .px(proofread_theme::INSET)
         .pt_2()
         .pb_1()
         .bg(theme.muted)
@@ -744,7 +744,8 @@ fn subject_is_cut(
 ) -> bool {
     let rem = window.rem_size();
     // The row's padding, the gap after the graph, the gutter, and the scrollbar's lane.
-    let around = rem * (4. / 12. + 10. / 12. + 0.5 + 1. + LANE_WIDTH_REMS * gutter_lanes as f32);
+    let around = rem
+        * (4. / 12. + proofread_theme::INSET.0 + 0.5 + 1. + LANE_WIDTH_REMS * gutter_lanes as f32);
     let room = hints.column - around;
     let style = window.text_style();
     let text: gpui_kit::SharedString = entry.subject().replace('\n', " ").into();
@@ -775,7 +776,7 @@ pub fn unread_row(index: usize, window: &Window) -> AnyElement {
         // A one-lane graph gutter's place, so the bars start where a subject
         // usually does.
         .pl(rems(37. / 12.))
-        .pr(rems(10. / 12.))
+        .pr(proofread_theme::INSET)
         .child(Skeleton::new().h(rems(10. / 12.)).w(relative(0.7)))
         .child(
             Skeleton::new()
@@ -831,7 +832,7 @@ pub fn uncommitted_row(
         .items_center()
         .gap_2()
         .pl(rems(4. / 12.))
-        .pr(rems(10. / 12.))
+        .pr(proofread_theme::INSET)
         .relative()
         .text_color(theme.foreground)
         .map(|this| {
@@ -987,7 +988,7 @@ pub fn commit_row(
         .items_center()
         .gap_2()
         .pl(rems(4. / 12.))
-        .pr(rems(10. / 12.))
+        .pr(proofread_theme::INSET)
         .text_color(theme.foreground)
         .when(selected || menu_target, |this| this.bg(theme.list_active))
         .when(

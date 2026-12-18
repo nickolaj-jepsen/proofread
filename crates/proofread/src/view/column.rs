@@ -181,6 +181,7 @@ impl Proofread {
             .unwrap_or(usize::MAX);
         let tabs: Vec<ColumnTab> = entries.iter().map(|entry| entry.tab).collect();
         let strip = TabBar::new("proofread-list-tabs")
+            .underline()
             .small()
             .selected_index(selected)
             .children(entries.iter().map(|entry| {
@@ -254,13 +255,25 @@ impl Proofread {
             .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
             .flex()
             .flex_1()
+            .h_full()
             .min_w_0()
             .items_center()
             .gap_1()
-            .child(div().flex_1().min_w_0().child(strip))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .self_end()
+                    // The chosen tab's line lies on the heading's own hairline.
+                    .mb(px(-1.)) // house-lint: allow raw-px the width of the hairline it covers
+                    .child(strip),
+            )
             .child(
                 div()
                     .relative()
+                    // On the tabs' line, which is below the band's middle.
+                    .self_end()
+                    .mb_1()
                     .child(menu)
                     .children(self.plugin_runs_mark(cx)),
             )
@@ -308,7 +321,7 @@ impl Proofread {
             .role(Role::Status)
             .test_support()
             .aria_label(text.clone())
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_2()
             .text_size(proofread_theme::SMALL)
             .text_color(cx.theme().muted_foreground)
@@ -341,7 +354,7 @@ impl Proofread {
                             "Reading the feature's commits",
                             cx,
                         )
-                        .px_3()
+                        .px(proofread_theme::INSET)
                         .py_2(),
                     ),
                 };
@@ -356,7 +369,7 @@ impl Proofread {
                             .role(Role::Label)
                             .test_support()
                             .aria_label(review.description().to_owned())
-                            .px_3()
+                            .px(proofread_theme::INSET)
                             .py_2()
                             .border_b_1()
                             .border_color(theme.border)
@@ -366,7 +379,11 @@ impl Proofread {
                     );
                 }
                 let commits = self.commits_view(cx);
-                body = body.child(div().px_3().child(commits::render_commits(&commits, cx)));
+                body = body.child(
+                    div()
+                        .px(proofread_theme::INSET)
+                        .child(commits::render_commits(&commits, cx)),
+                );
             }
             _ => {
                 body = body.child(Self::column_note(
@@ -394,7 +411,7 @@ impl Proofread {
                 .test_support()
                 .aria_label(text.clone())
                 .flex_shrink_0()
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_1()
                 .border_t_1()
                 .border_color(theme.border)

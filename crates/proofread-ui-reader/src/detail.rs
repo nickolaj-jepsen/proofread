@@ -2061,10 +2061,24 @@ fn file_header(
         .min_w_0()
         .flex()
         .flex_col()
+        // To the pane's inset, past the Kit's own three quarters of a rem.
+        .pr(rems(proofread_theme::INSET.0 - 0.75))
+        .child(
+            // The Kit paints the heading's surface and offers no colour for it:
+            // this covers its padding, its collapse button and the row.
+            div()
+                .absolute()
+                .top(rems(-0.25))
+                .bottom(rems(-0.25))
+                .left(rems(-1.75))
+                .right(rems(-0.75))
+                .bg(proofread_theme::look(cx).band),
+        )
         .child(sentinels.header_sentinel(&path))
         .child(
             div()
                 .flex()
+                .min_h_8()
                 .flex_wrap()
                 .items_center()
                 .gap_x_2()
@@ -3166,7 +3180,7 @@ impl ReviewDetail {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_1()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
@@ -3198,9 +3212,9 @@ impl ReviewDetail {
         for finding in cards {
             list = list.child(finding_card::render(finding, Frame::Pinned, &handlers, cx));
         }
-        let list = list
-            .children(waiting_row)
-            .children(composer.map(|composer| div().px_3().py_2().child(composer)));
+        let list = list.children(waiting_row).children(
+            composer.map(|composer| div().px(proofread_theme::INSET).py_2().child(composer)),
+        );
         Some(
             div()
                 .id("proofread-whole-change")
@@ -3263,7 +3277,6 @@ impl ReviewDetail {
 
     fn render_finding_menu(detail: Entity<Self>, owner: Option<ReviewKey>) -> impl IntoElement {
         Button::new("proofread-finding-menu")
-            .small()
             .outline()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Plus))

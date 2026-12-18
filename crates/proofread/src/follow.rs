@@ -211,7 +211,7 @@ pub(crate) fn body(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
@@ -373,7 +373,7 @@ fn row(
         .flex_col()
         .justify_center()
         .gap_1()
-        .px_3()
+        .px(proofread_theme::INSET)
         .border_b_1()
         .border_color(theme.border)
         .when(selected, |this| {

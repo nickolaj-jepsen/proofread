@@ -408,7 +408,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         .when(frame == Frame::InDiff, |this| {
             this.mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_2()
                 .bg(theme.background)
         })

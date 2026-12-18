@@ -3465,7 +3465,7 @@ impl Proofread {
             .child(
                 div()
                     .id("proofread-picker-title")
-                    .px_3()
+                    .px(proofread_theme::INSET)
                     .pt_2p5()
                     .text_size(proofread_theme::SMALL)
                     .font_medium()
@@ -3711,7 +3711,7 @@ impl Proofread {
             .w_full()
             .gap_3()
             .items_center()
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
@@ -3826,7 +3826,10 @@ impl Proofread {
             .flex_shrink_0()
             // The boards' 36 px bar.
             .h(rems(3.))
-            .px_3()
+            // Its ends are ghost buttons: their glyphs, not their edges, stand
+            // at the inset.
+            .px_2()
+            .bg(theme.title_bar)
             .flex()
             .items_center()
             .gap_3()
@@ -4410,7 +4413,7 @@ impl Proofread {
             .then(|| {
                 div()
                     .flex_shrink_0()
-                    .px_3()
+                    .px(proofread_theme::INSET)
                     .py_2()
                     .flex()
                     .flex_col()
@@ -4567,6 +4570,7 @@ impl Proofread {
                 heading_band: true,
                 heading: files.then(|| self.render_column_heading(cx)),
                 trailing: None,
+                surface: Some(proofread_theme::look(cx).column),
             },
             body,
             cx,
@@ -4728,6 +4732,7 @@ impl Proofread {
                 heading: None,
                 heading_band: self.follow.is_none() && !self.detail.read(cx).has_comparison(),
                 trailing: None,
+                surface: None,
             },
             body,
             cx,
@@ -4886,7 +4891,7 @@ impl Proofread {
             .flex()
             .flex_col()
             .gap_1()
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_2()
             .border_b_1()
             .border_color(theme.border)
@@ -5292,7 +5297,7 @@ fn render_forge_metadata(
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
+        .px(proofread_theme::INSET)
         .py_1()
         .border_b_1()
         .border_color(theme.border)
@@ -5521,6 +5526,7 @@ struct PaneSpec<'a> {
     heading: Option<gpui_kit::AnyElement>,
     trailing: Option<gpui_kit::AnyElement>,
     heading_band: bool,
+    surface: Option<gpui_kit::Hsla>,
 }
 
 fn render_pane(
@@ -5543,6 +5549,7 @@ fn render_pane(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
+        .when_some(spec.surface, |this, surface| this.bg(surface))
         .when(spec.heading_band, |this| {
             this.child(
                 div()
@@ -5553,8 +5560,8 @@ fn render_pane(
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .h_8()
-                    .px_3()
+                    .h(proofread_theme::BAND)
+                    .px(proofread_theme::INSET)
                     .border_b_1()
                     .border_color(theme.border)
                     .font_family(theme.font_family.clone())
@@ -5683,7 +5690,7 @@ fn render_commit_metadata(
         .border_color(theme.border)
         .child(
             div()
-                .px(review_header::HEADER_INSET)
+                .px(proofread_theme::INSET)
                 .h(review_header::TITLE_ROW_HEIGHT)
                 .flex()
                 .flex_shrink_0()
@@ -5759,7 +5766,7 @@ fn render_commit_metadata(
         .child(
             div()
                 .id("proofread-commit-facts")
-                .px(review_header::HEADER_INSET)
+                .px(proofread_theme::INSET)
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -5826,7 +5833,7 @@ fn render_commit_metadata(
         );
     if !body.is_empty() {
         band = band.child(
-            div().px(review_header::HEADER_INSET).mt_1().child(
+            div().px(proofread_theme::INSET).mt_1().child(
                 div()
                     .id("proofread-commit-message")
                     .role(Role::Label)
@@ -5915,7 +5922,7 @@ fn render_parent_choices(
         .role(Role::Group)
         .test_support()
         .aria_label("Comparison parent")
-        .px(review_header::HEADER_INSET)
+        .px(proofread_theme::INSET)
         .flex_shrink_0()
         .flex()
         .items_center()

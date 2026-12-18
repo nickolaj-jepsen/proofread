@@ -739,9 +739,7 @@ pub(crate) fn end_marker(
                 .mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
                 .h(gpui_kit::rems(1.5))
-                .bg(proofread_theme::look(cx).panel)
-                .border_t_1()
-                .border_color(theme.border)
+                .bg(theme.title_bar)
                 .child(sentinel),
         )
         .children(space.map(|(height, words)| {
@@ -751,7 +749,7 @@ pub(crate) fn end_marker(
                 .test_support()
                 .aria_label(words)
                 .h(height)
-                .px_3()
+                .px_1()
                 .py_3()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
@@ -779,7 +777,7 @@ pub(crate) fn review_end(
                 .test_support()
                 .aria_label(words)
                 .h(height)
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_3()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)

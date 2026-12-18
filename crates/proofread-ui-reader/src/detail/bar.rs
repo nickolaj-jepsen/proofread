@@ -53,7 +53,7 @@ impl ReviewDetail {
                 .role(Role::Status)
                 .test_support()
                 .aria_label(words.clone())
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_0p5()
                 .text_size(proofread_theme::SMALL)
                 .text_color(muted)
@@ -70,10 +70,12 @@ impl ReviewDetail {
                 .clone()
                 .map(|note| said("proofread-thread-notice", note)),
         );
-        let crossed = self
-            .crossing_note()
-            .filter(|_| !in_header)
-            .map(|note| div().px_3().py_0p5().child(Self::change_note(note, cx)));
+        let crossed = self.crossing_note().filter(|_| !in_header).map(|note| {
+            div()
+                .px(proofread_theme::INSET)
+                .py_0p5()
+                .child(Self::change_note(note, cx))
+        });
         if row.is_none() && crossed.is_none() && lines.is_empty() {
             return None;
         }
@@ -241,7 +243,6 @@ impl ReviewDetail {
             None => "The diff layout",
         };
         Button::new("proofread-diff-view-menu")
-            .small()
             .ghost()
             .flex_shrink_0()
             .label("View")

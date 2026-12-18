@@ -17,6 +17,7 @@ use crate::identity;
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
 pub(crate) const ROW_HEIGHT_REMS: f32 = 2.25;
+const INDENT: f32 = 8. / 12.;
 
 const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
 
@@ -550,7 +551,9 @@ fn glyph_colour(glyph: &str, cx: &App) -> gpui_kit::Hsla {
 }
 
 fn indent(depth: usize) -> gpui_kit::Rems {
-    rems(0.5 + depth as f32 * 1.)
+    // The checkbox stands a quarter of a rem inside its lane, behind the row's
+    // focus border.
+    rems(INDENT + depth as f32)
 }
 
 fn check_lane() -> gpui_kit::Div {
@@ -681,7 +684,7 @@ pub fn file_row(
         .items_center()
         .gap_1p5()
         .pl(indent(depth))
-        .pr_2()
+        .pr(proofread_theme::INSET)
         .text_size(proofread_theme::SMALL)
         .text_color(if reviewed {
             theme.muted_foreground
@@ -844,7 +847,6 @@ pub fn file_row(
                 theme.muted_foreground,
             ))
         })
-        .child(size_blocks(entry.added, entry.removed, cx))
         .child(coverage_cell(
             &entry.id,
             coverage.map(|lane| {
@@ -856,6 +858,7 @@ pub fn file_row(
             }),
             theme,
         ))
+        .child(size_blocks(entry.added, entry.removed, cx))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
         })
@@ -929,7 +932,7 @@ pub fn folder_row(
         .items_center()
         .gap_1p5()
         .pl(indent(depth))
-        .pr_2()
+        .pr(proofread_theme::INSET)
         .text_size(proofread_theme::SMALL)
         .text_color(theme.foreground)
         .when(holds_selection && !open, |this| this.bg(theme.list_active))

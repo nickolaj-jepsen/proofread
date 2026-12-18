@@ -380,7 +380,7 @@ impl Proofread {
             .flex()
             .flex_col()
             .gap_1()
-            .px_3()
+            .px(proofread_theme::INSET)
             .py_2()
             .border_b_1()
             .border_color(theme.border);
@@ -638,7 +638,7 @@ impl Proofread {
             div()
                 .id("proofread-range-footer")
                 .flex_shrink_0()
-                .px_3()
+                .px(proofread_theme::INSET)
                 .py_1()
                 .border_t_1()
                 .border_color(theme.border)
