@@ -4964,8 +4964,9 @@ impl Proofread {
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
                 let totals = self.detail.read(cx).change_totals();
-                let continues = self.continuing_review(cx).is_some()
-                    && !self.menu_default_is_the_continued_review(cx);
+                let continues = self
+                    .continuing_review(cx)
+                    .is_some_and(|entry| !self.menu_default_is_the_continued_review(&entry, cx));
                 let commit = description.metadata().id();
                 let review = review_menu::review_menu_button(commit.to_owned(), cx.entity());
                 let hidden_in = self.hiding_refs(commit, cx);

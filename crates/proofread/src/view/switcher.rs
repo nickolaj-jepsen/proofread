@@ -1,6 +1,6 @@
 use gpui_kit::component::Icon;
 use proofread_review::ReviewKey;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::composer::WordsNotKept;
 use super::*;
@@ -437,30 +437,24 @@ impl Proofread {
     /// feature adds to its target: reachable from the pinned feature tip, and
     /// not from the pinned target tip, among the commits the history holds.
     pub(super) fn review_of_commit(&self, oid: &str, cx: &App) -> Option<ReviewEntry> {
-        let entries = self.local.read(cx).history_entries();
-        let parents: BTreeMap<&str, &[String]> = entries
+        let mut reviews = self.review_entries(cx);
+        reviews.retain(|entry| !entry.on_screen);
+        if reviews.is_empty() {
+            return None;
+        }
+        let parents: HashMap<&str, &[String]> = self
+            .local
+            .read(cx)
+            .history_entries()
             .iter()
             .map(|entry| (entry.oid(), entry.parents()))
             .collect();
-        let reachable = |from: &str| -> std::collections::BTreeSet<String> {
-            let mut seen = std::collections::BTreeSet::new();
-            let mut pending = vec![from.to_owned()];
-            while let Some(next) = pending.pop() {
-                if !seen.insert(next.clone()) {
-                    continue;
-                }
-                if let Some(parents) = parents.get(next.as_str()) {
-                    pending.extend(parents.iter().cloned());
-                }
-            }
-            seen
-        };
-        self.review_entries(cx).into_iter().find(|entry| {
+        reviews.into_iter().find(|entry| {
             let (base, head) = match entry.known.review.subject() {
                 SavedSubject::Branch(branch) => (branch.target.id(), branch.feature.id()),
                 SavedSubject::PullRequest(pull) => (pull.base.as_str(), pull.head.as_str()),
             };
-            !entry.on_screen && reachable(head).contains(oid) && !reachable(base).contains(oid)
+            reaches(&parents, head, oid) && !reaches(&parents, base, oid)
         })
     }
 
@@ -776,6 +770,24 @@ impl Proofread {
     }
 }
 
+/// Whether `oid` is `from` or one of its ancestors, among the commits held. A
+/// commit that is not held still reaches itself.
+fn reaches<'a>(parents: &HashMap<&'a str, &'a [String]>, from: &'a str, oid: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![from];
+    while let Some(next) = pending.pop() {
+        if next == oid {
+            return true;
+        }
+        if seen.insert(next)
+            && let Some(parents) = parents.get(next)
+        {
+            pending.extend(parents.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
 /// The source is length-prefixed, so the two halves are written one way only
 /// however either of them uses `/`: no two reviews can be spelled the same way.
 fn review_choice_id(key: &ReviewKey) -> String {
@@ -847,13 +859,61 @@ mod location_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_you, review_choice_id};
+    use super::{needs_you, reaches, review_choice_id};
     use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId, branch_draft_key};
+    use std::collections::{BTreeSet, HashMap};
 
     #[test]
     fn the_count_of_reviews_that_need_you_agrees_in_number() {
         assert_eq!(needs_you(1), "1 needs you");
         assert_eq!(needs_you(2), "2 need you");
+    }
+
+    #[test]
+    fn a_commit_is_reached_when_it_is_among_all_the_commits_reachable() {
+        let reachable = |history: &HashMap<&str, &[String]>, from: &str| {
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![from.to_owned()];
+            while let Some(next) = pending.pop() {
+                if seen.insert(next.clone())
+                    && let Some(parents) = history.get(next.as_str())
+                {
+                    pending.extend(parents.iter().cloned());
+                }
+            }
+            seen
+        };
+        let mut seed = 3_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let name = |commit: usize| format!("c{commit}");
+        for _ in 0..60 {
+            // Newest first, each with up to three older parents; some name
+            // commits older than the twelve that are held.
+            let commits: Vec<(String, Vec<String>)> = (0..12)
+                .map(|commit| {
+                    let parents = (0..next(4)).map(|_| name(commit + 1 + next(4))).collect();
+                    (name(commit), parents)
+                })
+                .collect();
+            let history: HashMap<&str, &[String]> = commits
+                .iter()
+                .map(|(oid, parents)| (oid.as_str(), parents.as_slice()))
+                .collect();
+            let names: Vec<String> = (0..17).map(name).collect();
+            for from in &names {
+                let all = reachable(&history, from);
+                for oid in &names {
+                    assert_eq!(
+                        reaches(&history, from, oid),
+                        all.contains(oid),
+                        "{oid} from {from} in {commits:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

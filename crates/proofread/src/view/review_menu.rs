@@ -1623,10 +1623,11 @@ impl Proofread {
         found.into_iter().map(|(_, existing)| existing).collect()
     }
 
-    pub(super) fn menu_default_is_the_continued_review(&self, cx: &App) -> bool {
-        let Some(entry) = self.continuing_review(cx) else {
-            return false;
-        };
+    pub(super) fn menu_default_is_the_continued_review(
+        &self,
+        entry: &super::switcher::ReviewEntry,
+        cx: &App,
+    ) -> bool {
         let Some(SelectedEntry::Local(description)) = self.selected_entry(cx) else {
             return false;
         };
