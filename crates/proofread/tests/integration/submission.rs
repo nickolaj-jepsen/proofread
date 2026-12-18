@@ -758,6 +758,12 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-finish-ready").is_some());
         assert_ne!(window.find("proofread-finish-send").disabled(), Some(true));
+        let intro = support::markdown::painted_under(window, "proofread-finish-account");
+        assert!(
+            intro.iter().any(|text| text.contains(&HEAD_SHA[..7]))
+                && intro.iter().all(|text| !text.contains(HEAD_SHA)),
+            "the intro shows the short revision: {intro:?}"
+        );
     })
     .unwrap();
 
@@ -2112,7 +2118,9 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
             label_of(window, "proofread-finish-connect").as_deref(),
             Some("Connect your GitHub account")
         );
-        assert!(window.try_find("proofread-finish-connect").is_some());
+        // A button's own label is not recorded as painted text, so the
+        // check is that it is drawn.
+        assert!(window.find("proofread-finish-connect").visible());
         assert_eq!(summary_of(window), "Anonymous so far.");
     })
     .unwrap();

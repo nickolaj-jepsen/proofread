@@ -19,6 +19,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use gpui_kit::base::TestTextExt as _;
 use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
 use proofread_review::{FindingId, SubmittedPlace, Verdict};
@@ -627,12 +628,13 @@ impl FinishPanel {
             div()
                 .id(id)
                 .role(Role::Label)
-                .test_support()
                 .aria_label(text)
                 .min_w_0()
                 .whitespace_normal()
                 .text_base()
-                .child(visible)
+                .child(visible.clone())
+                .test_text(visible)
+                .test_support()
         };
         let note = |id: &'static str, text: String, alert: bool| {
             div()
