@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) const HEADER_INSET: Rems = rems(10. / 12.);
 pub(super) const TITLE_ROW_HEIGHT: Rems = rems(30. / 12.);
+/// Below this width the facts and the reading controls take a second row.
+const ONE_ROW_WIDTH: Rems = rems(90.);
 
 impl Proofread {
     pub(super) fn render_review_header(
@@ -111,20 +113,37 @@ impl Proofread {
             .overflow_hidden()
             .border_b_1()
             .border_color(theme.border);
-        Some(
+        let row = |id: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_x_3()
+                .min_w_0()
+        };
+        let one_row = window.viewport_size().width >= ONE_ROW_WIDTH.to_pixels(window.rem_size());
+        let header = header.flex_col();
+        let header = if one_row {
+            // Fixed, so a chip appearing in the line moves nothing.
+            header.child(
+                row("proofread-review-header-title")
+                    .h(TITLE_ROW_HEIGHT)
+                    .child(title)
+                    .children(status)
+                    .children(update)
+                    .children(facts)
+                    .children(comparison)
+                    .child(div().flex_1().min_w_0())
+                    .children(reading)
+                    .child(finish),
+            )
+        } else {
             header
-                .flex_col()
                 .gap_1()
                 .child(
-                    div()
-                        .id("proofread-review-header-title")
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        // Fixed, so a chip appearing in the line moves nothing.
+                    row("proofread-review-header-title")
                         .h(TITLE_ROW_HEIGHT)
-                        .gap_3()
-                        .min_w_0()
                         .child(title)
                         .children(status)
                         .children(update)
@@ -132,23 +151,17 @@ impl Proofread {
                         .child(finish),
                 )
                 .child(
-                    div()
-                        .id("proofread-review-header-state")
-                        .test_support()
-                        .flex()
+                    row("proofread-review-header-state")
                         .flex_wrap()
-                        .items_center()
-                        .gap_x_3()
                         .gap_y_1()
-                        .min_w_0()
                         .overflow_hidden()
                         .children(facts)
                         .children(comparison)
                         .child(div().flex_1())
                         .children(reading),
                 )
-                .into_any_element(),
-        )
+        };
+        Some(header.into_any_element())
     }
 }
 

@@ -1540,6 +1540,10 @@ fn header_center_y(window: &gpui_kit::Window, id: &'static str) -> f32 {
 fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &mut TestAppContext) {
     let fixture = diverged();
     let handle = reviewing_topic(cx, &fixture);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(880.)),
+    );
     render_settled(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let header = window.find("proofread-review-header").bounds();
@@ -1574,10 +1578,14 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             (header_center_y(window, "proofread-finish-review") - line).abs() < 2.,
             "Finish review… is on the title's line"
         );
-        assert!(
-            header_center_y(window, "proofread-branch-feature") > line + 4.,
-            "the detail is the second line"
-        );
+        let row = window.find("proofread-review-header-title").bounds();
+        for id in ["proofread-branch-target", "proofread-file-indicator"] {
+            let centre = window.find(id).bounds().center();
+            assert!(
+                centre.y >= row.top() && centre.y <= row.bottom(),
+                "at 1400 px {id} (centre {centre:?}) is in the title row {row:?}: one header row"
+            );
+        }
         assert!(
             window.find("proofread-main-area").bounds().origin.y >= header.bottom(),
             "the header is above the regions"

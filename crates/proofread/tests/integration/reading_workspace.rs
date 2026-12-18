@@ -3915,12 +3915,14 @@ mod narrow_window {
     ) {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
+        settle_frames(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let title = window.find("proofread-review-header-title").bounds();
             let state = window.find("proofread-review-header-state").bounds();
             assert!(
                 state.top() >= title.bottom() - px(1.),
-                "beside the list the header is two lines too"
+                "when the facts do not fit beside the title the header is two lines"
             );
         })
         .expect("the wide header");

@@ -4345,6 +4345,13 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-title").is_some()
     });
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(880.)),
+    );
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let header = window.find("proofread-review-header").bounds();
@@ -4395,6 +4402,14 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             (finish.center().y.as_f32() - line).abs() < 2.,
             "Finish review… is on the title's line"
         );
+        let row = window.find("proofread-review-header-title").bounds();
+        for id in ["proofread-review-detail", "proofread-file-indicator"] {
+            let centre = window.find(id).bounds().center();
+            assert!(
+                centre.y >= row.top() && centre.y <= row.bottom(),
+                "at 1400 px {id} (centre {centre:?}) is in the title row {row:?}: one header row"
+            );
+        }
         assert!(
             window.try_find("proofread-revision-update").is_none(),
             "the pull request has not moved, so nothing is there to update"
