@@ -59,30 +59,14 @@ struct EntryKey {
     two_lines: bool,
 }
 
-/// How far past the edges of the view entries are measured.
-const LIST_OVERDRAW: Pixels = px(128.);
-
-/// Scrolls no further than it takes to show the entry. Entries that were never
-/// near the view have no height yet, so past those the list cannot tell how far
-/// that is: the entry goes to the top, or as near it as the end allows.
-fn reveal(list: &ListState, ix: usize) {
-    let above = ix <= list.logical_scroll_top().item_ix;
-    let near = list
-        .bounds_for_item(ix)
-        .is_some_and(|entry| entry.bottom() <= list.viewport_bounds().bottom() + LIST_OVERDRAW);
-    if above || near {
-        list.scroll_to_reveal_item(ix);
-    } else {
-        list.scroll_to(ListOffset {
-            item_ix: ix,
-            offset_in_item: px(0.),
-        });
-    }
-}
+/// How far past the edges of the view entries are drawn.
+const LIST_OVERDRAW: Pixels = px(128.); // house-lint: allow raw-px not seen, a few rows
 
 impl Listed {
-    /// Tells `list` of what changed since the last frame, keeping the entry at
-    /// the top of the view where it is. The entry under the keyboard's cursor
+    /// Tells `list` of what changed since the last frame, keeping the entries in
+    /// view where they are. The list takes an entry it has not measured for one
+    /// without height, which a scroll would leap over, so it is told to measure
+    /// what changed even out of view. The entry under the keyboard's cursor
     /// carries the focus its menu opens from, so the list draws it out of view
     /// too while it has that focus.
     fn follow(
@@ -93,9 +77,10 @@ impl Listed {
         menu_focus: &FocusHandle,
         rem: Pixels,
     ) {
+        let changed = self.entries != entries || self.cursor != cursor || self.rem != rem;
         if self.entries != entries {
             let top = list.logical_scroll_top();
-            let top_id = self.entries.get(top.item_ix).map(|key| key.id.clone());
+            let kept_top = self.top_among(&entries, top.item_ix);
             let same = |(old, new): &(&EntryKey, &EntryKey)| old == new;
             let head = self.entries.iter().zip(&entries).take_while(same).count();
             let tail = self.entries[head..]
@@ -114,9 +99,7 @@ impl Listed {
                 entries.iter().position(|key| &key.id == id)
             });
             self.entries = entries;
-            if let Some(item_ix) =
-                top_id.and_then(|id| self.entries.iter().position(|key| key.id == id))
-            {
+            if let Some(item_ix) = kept_top {
                 list.scroll_to(ListOffset { item_ix, ..top });
             }
         }
@@ -135,6 +118,22 @@ impl Listed {
             list.remeasure();
             self.rem = rem;
         }
+        if changed {
+            let _ = list.clone().measure_all();
+        }
+    }
+
+    /// Where the top of the view is among `entries`. An entry can be gone or
+    /// have moved elsewhere, as a branch does when it is checked out, so this
+    /// goes by the first one from the top down that has the same one after it.
+    fn top_among(&self, entries: &[EntryKey], top: usize) -> Option<usize> {
+        let id_at = |entries: &[EntryKey], ix: usize| entries.get(ix).map(|key| key.id.clone());
+        (top..self.entries.len()).take(32).find_map(|ix| {
+            let id = &self.entries[ix].id;
+            let at = entries.iter().position(|key| &key.id == id)?;
+            (id_at(&self.entries, ix + 1) == id_at(entries, at + 1))
+                .then(|| at.saturating_sub(ix - top))
+        })
     }
 }
 
@@ -1340,7 +1339,7 @@ impl Proofread {
             matches!(entry, Entry::Row(row) if Some(&row.id) == self.sidebar.cursor.as_ref())
         });
         if let Some(at) = at {
-            reveal(&self.sidebar.list, at);
+            self.sidebar.list.scroll_to_reveal_item(at);
         }
     }
 
@@ -1384,17 +1383,21 @@ impl Proofread {
                 .iter()
                 .position(|entry| matches!(entry, Entry::Row(row) if row.id == id));
             let list = &self.sidebar.list;
-            let drawn = at.is_some_and(|at| {
-                list.item_is_above_viewport(at) == Some(false)
-                    && list.item_is_below_viewport(at) == Some(false)
-            });
+            // The list leaves its own padding out of an entry's bounds.
+            let padding = gpui_kit::rems(0.25).to_pixels(window.rem_size());
+            let view = list.viewport_bounds();
+            let drawn = at
+                .and_then(|at| list.bounds_for_item(at))
+                .is_some_and(|row| {
+                    row.top() >= view.top() && row.bottom() + padding <= view.bottom()
+                });
             if drawn {
                 window.dispatch_action(Box::new(ShowContextMenu), cx);
                 return;
             }
             // The menu opens from the row, which is drawn once it is in view.
             if let Some(at) = at {
-                reveal(list, at);
+                list.scroll_to_reveal_item(at);
             }
             self.sidebar.menu_waits.set(true);
             cx.notify();
@@ -1424,6 +1427,7 @@ impl Proofread {
         }
         if !open {
             self.sidebar.cursor = Some(group.row_id());
+            self.reveal_sidebar_cursor(&entries);
         }
         cx.notify();
     }

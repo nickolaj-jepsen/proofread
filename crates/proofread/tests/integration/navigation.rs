@@ -597,6 +597,20 @@ fn the_keyboard_reaches_every_row_of_a_sidebar_longer_than_the_window(cx: &mut T
         );
         window.press("shift-tab", cx);
         window.render_frame(cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "proofread-sidebar-list",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(600.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            (80..120).any(|index| in_view(window, &row(index))),
+            "a scroll over rows not seen yet goes as far as it was asked to"
+        );
+        window.press("home", cx);
+        window.render_frame(cx);
         // main is first, then many-000.
         for _ in 0..100 {
             window.press("down", cx);
