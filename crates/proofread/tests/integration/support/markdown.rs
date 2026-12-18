@@ -8,6 +8,8 @@ use gpui_kit::{TestAppContext, Window};
 use http_client::{AsyncBody, HttpClient, Response, Url};
 
 pub const WORDS: &str = "**bold** and [a link](https://example.com)";
+/// Raw HTML in the words, which is drawn as the text it is and not as markup.
+pub const RAW_HTML: &str = "raw html";
 pub const WORDS_SHOWN: &str = "bold and a link";
 
 /// An HTTP client that connects for real: a request that reaches it dials the
@@ -48,12 +50,82 @@ pub fn watch_for_fetches(cx: &mut TestAppContext) -> TcpListener {
     listener
 }
 
+/// Words that try every way Markdown has to reach out when drawn: an inline
+/// image, a reference-style image, raw HTML and an autolink, all aimed at the
+/// listener, and a link to a local file.
 pub fn words_with_image(listener: &TcpListener) -> String {
     let port = listener
         .local_addr()
         .expect("the listener's address")
         .port();
-    format!("{WORDS} ![x](http://127.0.0.1:{port}/x.png)")
+    format!(
+        "{WORDS} ![x](http://127.0.0.1:{port}/x.png)\n\n\
+         ![x][r]\n\n\
+         <img src=\"http://127.0.0.1:{port}/z\">\n\n\
+         <http://127.0.0.1:{port}/auto>\n\n\
+         <b>{RAW_HTML}</b>\n\n\
+         [a local file](file:///etc/passwd)\n\n\
+         [r]: http://127.0.0.1:{port}/y.png"
+    )
+}
+
+/// Whether the words the window painted show the raw HTML tags as text.
+pub fn shows_raw_html_as_text(painted: &[String]) -> bool {
+    painted
+        .iter()
+        .any(|text| text.contains(&format!("<b>{RAW_HTML}</b>")))
+}
+
+/// Click the first underlined word (a link) painted inside the element `id`.
+pub fn click_first_link(window: &mut Window, id: &str, cx: &mut gpui_kit::App) {
+    use gpui_kit::InputEvent as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let scale = window.scale_factor();
+    let area = window.find(id.to_owned()).bounds();
+    let underline = window
+        .painted_underlines()
+        .into_iter()
+        .find(|underline| {
+            let left = underline.bounds.origin.x.0 / scale;
+            let top = underline.bounds.origin.y.0 / scale;
+            left >= f32::from(area.left())
+                && left <= f32::from(area.right())
+                && top >= f32::from(area.top())
+                && top <= f32::from(area.bottom())
+        })
+        .expect("an underlined link inside the element");
+    let position = gpui_kit::point(
+        gpui_kit::px((underline.bounds.origin.x.0 + underline.bounds.size.width.0 / 2.) / scale),
+        gpui_kit::px(underline.bounds.origin.y.0 / scale - 4.),
+    );
+    window.dispatch_event(
+        gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: window.modifiers(),
+        }
+        .to_platform_input(),
+        cx,
+    );
+    for event in [
+        gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            modifiers: window.modifiers(),
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        gpui_kit::MouseUpEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            modifiers: window.modifiers(),
+            click_count: 1,
+        }
+        .to_platform_input(),
+    ] {
+        window.dispatch_event(event, cx);
+    }
 }
 
 /// Whether anything connected, after the work the window has queued is done.

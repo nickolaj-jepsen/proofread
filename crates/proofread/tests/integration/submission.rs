@@ -5184,16 +5184,24 @@ fn a_finding_is_shown_as_markdown_in_the_finish_panel_and_drawing_it_reaches_now
             painted.iter().all(|text| !text.contains("**")),
             "{painted:?}"
         );
-        assert_eq!(
-            support::markdown::underlines_in(window, ROW),
-            1,
-            "the link is underlined"
+        assert!(
+            support::markdown::underlines_in(window, ROW) >= 2,
+            "the web link and the autolink are underlined"
         );
         assert!(
             label_of(window, ROW)
                 .expect("the row")
                 .contains("**bold** and [a link](https://example.com)"),
             "a screen reader is given the words as they were written"
+        );
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            support::markdown::shows_raw_html_as_text(&support::markdown::painted_under(
+                window, ROW
+            )),
+            "raw HTML is shown as text, not drawn"
         );
     })
     .unwrap();

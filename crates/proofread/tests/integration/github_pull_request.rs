@@ -965,6 +965,57 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
     );
 }
 
+#[gpui_kit::test]
+fn a_thread_comment_is_drawn_as_markdown_and_drawing_it_reaches_nowhere(cx: &mut TestAppContext) {
+    let listener = support::markdown::watch_for_fetches(cx);
+    let mut thread = discussion();
+    thread.review_comments[0].body =
+        Box::leak(support::markdown::words_with_image(&listener).into_boxed_str());
+    let github = GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, thread);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    const CARD: &str = "proofread-thread/github/1001";
+    settle_until(cx, handle, |window| {
+        !support::markdown::painted_under(window, CARD).is_empty()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let painted = support::markdown::painted_under(window, CARD);
+        assert!(
+            painted
+                .iter()
+                .any(|text| text.trim() == support::markdown::WORDS_SHOWN),
+            "the words are drawn without their marks: {painted:?}"
+        );
+        assert!(
+            painted.iter().all(|text| !text.contains("**")),
+            "{painted:?}"
+        );
+        assert!(
+            support::markdown::underlines_in(window, CARD) >= 2,
+            "the web link and the autolink are underlined"
+        );
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            support::markdown::shows_raw_html_as_text(&support::markdown::painted_under(
+                window, CARD
+            )),
+            "raw HTML is shown as text, not drawn"
+        );
+    })
+    .unwrap();
+    assert!(
+        !support::markdown::was_dialed(&listener),
+        "no image address was asked for"
+    );
+    assert_eq!(cx.opened_url(), None);
+}
+
 fn open_threads_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.within("proofread-list-tabs").click(2usize, cx);

@@ -4475,8 +4475,15 @@ mod markdown_words {
                 Some(support::markdown::WORDS),
                 "a screen reader is given the words as they were written"
             );
+            support::markdown::click_first_link(window, CARD, cx);
         })
         .expect("the card");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.com"),
+            "a web link opens when it is clicked"
+        );
     }
 
     #[gpui_kit::test]
@@ -4490,10 +4497,43 @@ mod markdown_words {
         settle_until(cx, handle, |window, _| {
             !support::markdown::painted_under(window, CARD).is_empty()
         });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                support::markdown::shows_raw_html_as_text(&support::markdown::painted_under(
+                    window, CARD
+                )),
+                "raw HTML is shown as text, not drawn"
+            );
+        })
+        .unwrap();
         assert!(
             !support::markdown::was_dialed(&listener),
             "the image address was never asked for"
         );
         assert_eq!(cx.opened_url(), None, "no link was opened by drawing it");
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_a_local_file_is_not_a_link(cx: &mut TestAppContext) {
+        let fixture = fixture();
+        let data = Data::new();
+        let handle = data.open(cx);
+        save_on_line_three(cx, handle, &fixture, "[a local file](file:///etc/passwd)");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                support::markdown::underlines_in(window, CARD),
+                0,
+                "only a web address is drawn as a link"
+            );
+            assert!(
+                support::markdown::painted_under(window, CARD)
+                    .iter()
+                    .any(|text| text.contains("a local file")),
+                "the words are still shown"
+            );
+        })
+        .expect("the card");
+        assert_eq!(cx.opened_url(), None);
     }
 }
