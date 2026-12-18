@@ -29,6 +29,7 @@ use gpui_kit::{
 };
 use proofread_comparison::BranchComparisonMode;
 use proofread_comparison::PinnedRevision;
+use proofread_coverage::ChangeIdentity;
 use proofread_extensions::{ExtensionHost, ExtensionSources, GroupingState, PluginSlot};
 use proofread_git::{
     BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HISTORY_PAGE_SIZE,
@@ -329,6 +330,33 @@ fn groups_fingerprint(source: &ReviewSource, comparisons: &[Comparison]) -> Stri
         fingerprint.push_str(comparison.modified().id().as_str());
     }
     fingerprint
+}
+
+/// The files of `current` whose content `shown` does not hold yet, when that is
+/// all that differs. A side with no identity of its own is identified by its
+/// content, so what was read of the file before does not stand for it now.
+fn files_filled<'a>(
+    shown: &Comparison,
+    current: &'a Comparison,
+) -> Option<Vec<&'a proofread_review::ChangedFile>> {
+    let same = shown.id() == current.id()
+        && shown.original() == current.original()
+        && shown.modified() == current.modified()
+        && shown.files_note() == current.files_note()
+        && shown.files().len() == current.files().len();
+    if !same {
+        return None;
+    }
+    shown
+        .files()
+        .iter()
+        .zip(current.files())
+        .filter(|(before, now)| before != now)
+        .map(|(before, now)| {
+            (before.id() == now.id() && ChangeIdentity::of(before) == ChangeIdentity::of(now))
+                .then_some(now)
+        })
+        .collect()
 }
 
 pub struct Proofread {
@@ -1220,6 +1248,24 @@ impl Proofread {
         };
         if shown.id() != current.id() || shown == current {
             return;
+        }
+        // A large pull request's files arrive one by one: each is put in its
+        // place, and the rest of what is shown is left prepared.
+        if let Some(arrived) = files_filled(&shown, &current) {
+            let filled = self.detail.update(cx, |detail, cx| {
+                let mut holding = shown.clone();
+                let filled = arrived.into_iter().all(|file| {
+                    holding = holding.with_file(file.clone());
+                    detail.fill_file(&holding, file.id(), cx)
+                });
+                if filled {
+                    detail.observe_filled(cx);
+                }
+                filled
+            });
+            if filled {
+                return;
+            }
         }
         self.detail.update(cx, |detail, cx| {
             if let Some(position) = position {

@@ -368,7 +368,11 @@ impl ReadingScroll {
         }
         match self.held {
             Held::Everything => {
-                let top = self.top_line(cx);
+                // A file with no lines yet can be at the top, above one that has
+                // them: its header is then what keeps the view where it is.
+                let top = self
+                    .top_line(cx)
+                    .filter(|line| self.index_of(line.path()) == Some(self.file));
                 self.hand_over_again(top, cx);
             }
             Held::One(_) | Held::Nothing => {
@@ -1003,6 +1007,50 @@ mod tests {
             one_by_one: scroll(),
             together: scroll(),
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_file_filled_below_a_file_with_no_lines_does_not_move_the_view(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (reading, cx) = cx.add_window_view(|_, cx| unread_panes(cx));
+        reading.update(cx, |reading, cx| {
+            let mut held = files();
+            held[4] = unread(4);
+            held[8] = unread(8);
+            reading.together.load(held);
+            reading.together.select(4, 0, true);
+            reading.together.show(Layout::Continuous, cx);
+            cx.notify();
+        });
+        draw(cx);
+        let below = DiffLinePosition::new(path(5), DiffSide::Original, 1);
+        let top = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let state = reading.read(cx).together.diff.read(cx);
+                state.top_visible_line(DiffSide::Original)
+            })
+        };
+        assert_eq!(top(cx), Some(below.clone()), "the next file is in view");
+        reading.update(cx, |reading, cx| {
+            let filled = files().swap_remove(8);
+            reading.together.replace_file(8, filled, cx);
+            cx.notify();
+        });
+        draw(cx);
+        reading.update(cx, |reading, cx| {
+            let filled = files().swap_remove(4);
+            reading.together.replace_file(4, filled, cx);
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| {
+                let state = reading.read(cx).together.diff.read(cx);
+                state.top_visible_line(DiffSide::Modified)
+            }),
+            Some(DiffLinePosition::new(path(4), DiffSide::Modified, 1)),
+            "the file that was at the top still is, now with its lines"
+        );
     }
 
     #[gpui_kit::test]

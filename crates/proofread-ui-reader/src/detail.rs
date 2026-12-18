@@ -1178,7 +1178,9 @@ impl ReviewDetail {
         }
         let read = read_file(&prepared);
         self.highlighter.extend(presentation.placements());
-        shown.entries[index] = FileEntry::of(changed, prepared.unsupported.is_some());
+        let (added, removed) = prepared.line_counts();
+        shown.entries[index] =
+            FileEntry::of(changed, prepared.unsupported.is_some()).with_lines(added, removed);
         shown.files[index] = prepared;
         self.comparison = Some(updated.clone());
         let folded = self.folded_cards(cx);
@@ -1186,6 +1188,13 @@ impl ReviewDetail {
         self.scroll.replace_file(index, read, cx);
         cx.notify();
         true
+    }
+
+    /// Tells the plugins of the file on screen again, once its comparison holds
+    /// content it did not hold when they were first told.
+    pub fn observe_filled(&mut self, cx: &mut Context<Self>) {
+        self.observed_file = None;
+        self.observe_current_file(cx);
     }
 
     pub fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
@@ -3775,6 +3784,90 @@ mod tests {
             proofread_review_id::branch_draft_key("repo", "refs/heads/main", "refs/heads/topic"),
             proofread_review_id::branch_draft_key("repo", "refs/heads/main", "refs/heads/other"),
         )
+    }
+
+    /// Files named out of order; `read` says which have had their content read.
+    fn read_so_far(read: &[bool]) -> Comparison {
+        use proofread_comparison::{Content, FileSide, ReadLater, SideFacts, Snapshot, SnapshotId};
+        let side = |number: usize, name: &str, read: bool| {
+            let path = format!("{}.rs", (b'a' + (number * 5 % 7) as u8) as char);
+            let content = if read {
+                Content::text(format!("same\n{}", format!("{name}\n").repeat(number + 1)))
+            } else {
+                Content::unloaded_to_read_later(ReadLater::new(format!("/{path}/{name}"), None))
+            };
+            let facts = SideFacts::new().with_identity(format!("{path}/{name}"));
+            FileSide::present_with(path, content, facts)
+        };
+        Comparison::new(
+            ComparisonId::new("pull"),
+            Snapshot::new(SnapshotId::new("base"), "Base"),
+            Snapshot::new(SnapshotId::new("head"), "Head"),
+            read.iter().enumerate().map(|(number, read)| {
+                proofread_review::ChangedFile::new(
+                    FileId::new(format!("file-{number}")),
+                    if number == 3 {
+                        FileSide::Missing
+                    } else {
+                        side(number, "old", *read)
+                    },
+                    side(number, "new", *read),
+                )
+            }),
+        )
+    }
+
+    #[gpui_kit::test]
+    fn filling_files_one_by_one_shows_what_showing_the_comparison_anew_does(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (filled, anew) = (drawn_sample(cx).detail, drawn_sample(cx).detail);
+        let mut read = [false; 7];
+        filled.update(cx, |detail, cx| detail.show(&read_so_far(&read), cx));
+        for number in [4, 0, 3, 6, 1, 5, 2] {
+            read[number] = true;
+            let now = read_so_far(&read);
+            filled.update(cx, |detail, cx| {
+                let file = FileId::new(format!("file-{number}"));
+                assert!(detail.fill_file(&now, &file, cx), "{number} is filled");
+            });
+            anew.update(cx, |detail, cx| detail.show(&now, cx));
+            cx.update(|cx| {
+                let (filled, anew) = (filled.read(cx), anew.read(cx));
+                assert_eq!(filled.comparison(), anew.comparison());
+                assert_eq!(filled.file_entries(), anew.file_entries());
+                assert_eq!(filled.change_totals(), anew.change_totals());
+                let drawn = |detail: &ReviewDetail| {
+                    let documents: Vec<_> = detail
+                        .diff
+                        .read(cx)
+                        .files()
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.path().clone(),
+                                file.status(),
+                                file.additions(),
+                                file.deletions(),
+                                file.extended_headers().to_vec(),
+                            )
+                        })
+                        .collect();
+                    let files = &detail.shown.as_ref().expect("it is shown").files;
+                    format!("{documents:?} {files:?}")
+                };
+                assert_eq!(drawn(filled), drawn(anew));
+            });
+        }
+        assert!(
+            cx.update(|cx| {
+                let entries = filled.read(cx).file_entries();
+                entries
+                    .iter()
+                    .all(|entry| *entry != entry.clone().with_lines(0, 0))
+            }),
+            "every file's lines are counted once it is read"
+        );
     }
 
     #[gpui_kit::test]
