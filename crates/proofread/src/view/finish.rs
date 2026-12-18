@@ -501,6 +501,33 @@ impl Proofread {
     }
 
     fn send_blocker(&self, cx: &App) -> Option<String> {
+        self.send_hold(cx).map(|(why, _)| why)
+    }
+
+    /// What go-to button the held-back foot shows: only when the open writing
+    /// is what holds the review back, named by what is open.
+    fn open_writing_button(&self, cx: &App) -> Option<&'static str> {
+        let (_, writing) = self.send_hold(cx)?;
+        writing.then(|| {
+            if self.composer_open() {
+                "Go to open finding"
+            } else {
+                "Go to open reply"
+            }
+        })
+    }
+
+    /// Why the review cannot be sent, and whether that is the open writing.
+    fn send_hold(&self, cx: &App) -> Option<(String, bool)> {
+        self.send_blocker_text(cx).map(|why| {
+            let writing = self.writing_is_open()
+                && self.review.finish.read(cx).destination() == FinishDestination::GitHub
+                && self.review.findings.ledger().problem().is_none();
+            (why, writing)
+        })
+    }
+
+    fn send_blocker_text(&self, cx: &App) -> Option<String> {
         if self.review.finish.read(cx).destination() != FinishDestination::GitHub {
             return Some("Choose the GitHub review to send one.".to_owned());
         }
@@ -510,12 +537,7 @@ impl Proofread {
             return Some(problem.to_owned());
         }
         if self.writing_is_open() {
-            return Some(format!(
-                "A finding or a reply is still open. Save it ({}), or close it ({} \
-                     keeps what you typed), then finish the review.",
-                proofread_keys::save_text(cx),
-                proofread_keys::escape_text(cx)
-            ));
+            return Some("Save or close the open finding or reply first.".to_owned());
         }
         match self.stage(cx) {
             Stage::NoAccount => Some(format!(
@@ -1105,7 +1127,7 @@ impl Proofread {
             records: ledger.records().to_vec(),
             history_problem: ledger.problem().map(str::to_owned),
             blocker: self.send_blocker(cx),
-            writing_open: self.writing_is_open(),
+            open_writing_button: self.open_writing_button(cx),
             paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
             stage,
             handoff,

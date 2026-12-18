@@ -768,7 +768,7 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-composer").is_some());
         let why = label_of(window, "proofread-finish-blocked").unwrap();
-        assert!(why.contains("still open"), "{why}");
+        assert_eq!(why, "Save or close the open finding or reply first.");
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
     })
     .unwrap();
@@ -810,7 +810,10 @@ fn the_held_back_foot_leads_back_to_the_open_finding_with_its_words_intact(
     write_summary(cx, handle, " More.");
     cx.update_window(handle, |_, window, _| {
         assert_ne!(finding_text(window).focused(), Some(true));
-        assert!(window.try_find("proofread-finish-goto-open").is_some());
+        assert_eq!(
+            window.find("proofread-finish-goto-open").label(),
+            Some("Go to open finding")
+        );
     })
     .unwrap();
     click(cx, handle, "proofread-finish-goto-open");

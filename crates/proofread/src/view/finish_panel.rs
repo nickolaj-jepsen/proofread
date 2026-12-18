@@ -78,7 +78,8 @@ pub(super) struct FinishInputs {
     pub(super) records: Vec<SubmissionAttempt>,
     pub(super) history_problem: Option<String>,
     pub(super) blocker: Option<String>,
-    pub(super) writing_open: bool,
+    /// The go-to button's label, when the open writing is what holds the send back.
+    pub(super) open_writing_button: Option<&'static str>,
     pub(super) paused: bool,
     pub(super) handoff: HandoffInputs,
 }
@@ -1114,7 +1115,7 @@ impl FinishPanel {
             && !matches!(stage, Stage::Outcome(_) | Stage::Accepted(_))
         {
             let held = note("proofread-finish-blocked", why.clone(), false);
-            foot = foot.child(if inputs.writing_open {
+            foot = foot.child(if let Some(go_to) = inputs.open_writing_button {
                 div()
                     .flex()
                     .flex_wrap()
@@ -1126,7 +1127,7 @@ impl FinishPanel {
                         Button::new("proofread-finish-goto-open")
                             .small()
                             .outline()
-                            .label("Go to open finding")
+                            .label(go_to)
                             .on_click(self.on(|| FinishEvent::GoToOpenFinding)),
                     )
                     .into_any_element()
