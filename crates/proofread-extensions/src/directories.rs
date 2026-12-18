@@ -24,6 +24,7 @@ impl Platform {
 pub enum Kind {
     State,
     Data,
+    Config,
 }
 
 pub fn app_directory(
@@ -34,6 +35,7 @@ pub fn app_directory(
     let (xdg, unix_fallback, leaf) = match kind {
         Kind::State => ("XDG_STATE_HOME", ".local/state", "state"),
         Kind::Data => ("XDG_DATA_HOME", ".local/share", "data"),
+        Kind::Config => ("XDG_CONFIG_HOME", ".config", "config"),
     };
     let value = |name: &str| lookup(name).filter(|value| !value.is_empty());
 
@@ -91,8 +93,8 @@ mod tests {
     }
 
     #[test]
-    fn each_platform_names_its_own_state_and_data_directories() {
-        use Kind::{Data, State};
+    fn each_platform_names_its_own_directories() {
+        use Kind::{Config, Data, State};
         use Platform::{MacOs, Unix, Windows};
         type Case<'a> = (Platform, Kind, &'a [(&'a str, &'a str)], Option<&'a str>);
         let cases: &[Case] = &[
@@ -126,6 +128,24 @@ mod tests {
                 &[("XDG_STATE_HOME", "rel"), ("HOME", "/home/r")],
                 Some("/home/r/.local/state/proofread"),
             ),
+            (
+                Unix,
+                Config,
+                &[("HOME", "/home/r")],
+                Some("/home/r/.config/proofread"),
+            ),
+            (
+                Unix,
+                Config,
+                &[("XDG_CONFIG_HOME", "/x/config"), ("HOME", "/home/r")],
+                Some("/x/config/proofread"),
+            ),
+            (
+                Unix,
+                Config,
+                &[("XDG_CONFIG_HOME", "rel"), ("HOME", "/home/r")],
+                Some("/home/r/.config/proofread"),
+            ),
             (Unix, State, &[("HOME", "rel")], None),
             (Unix, State, &[("HOME", "")], None),
             (Unix, Data, &[], None),
@@ -149,6 +169,12 @@ mod tests {
             ),
             (MacOs, Data, &[], None),
             (
+                MacOs,
+                Config,
+                &[("HOME", "/Users/r")],
+                Some("/Users/r/Library/Application Support/proofread/config"),
+            ),
+            (
                 Windows,
                 State,
                 &[("LOCALAPPDATA", "C:\\Users\\r\\AppData\\Local")],
@@ -171,6 +197,12 @@ mod tests {
                 Data,
                 &[("USERPROFILE", "C:\\Users\\r")],
                 Some("C:\\Users\\r\\AppData\\Local\\proofread\\data"),
+            ),
+            (
+                Windows,
+                Config,
+                &[("LOCALAPPDATA", "C:\\Users\\r\\AppData\\Local")],
+                Some("C:\\Users\\r\\AppData\\Local\\proofread\\config"),
             ),
             (Windows, State, &[("LOCALAPPDATA", "AppData")], None),
             (Windows, State, &[("HOME", "/home/r")], None),
