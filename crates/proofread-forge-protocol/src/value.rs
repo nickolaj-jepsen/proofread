@@ -1,5 +1,7 @@
 use proofread_review::{ReviewId, Submission};
 
+use crate::graphql::Act;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -27,6 +29,7 @@ pub enum Operation<'a> {
     Threads { review: &'a ReviewId },
     Reply { text: &'a str },
     Submit { submission: &'a Submission },
+    Act(Act<'a>),
     Other,
 }
 
@@ -35,6 +38,29 @@ pub struct Request<'a> {
     pub generation: u64,
     pub provider: &'a str,
     pub operation: Operation<'a>,
+}
+
+/// The answer's body as the JSON that is sent and checked: what is validated
+/// is what goes out (a field a provider names twice is the one that is sent).
+pub(crate) fn to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Boolean(flag) => (*flag).into(),
+        Value::Number(number) => {
+            if number.fract() == 0. && number.abs() < 9e15 {
+                (*number as i64).into()
+            } else {
+                serde_json::Number::from_f64(*number).map_or(serde_json::Value::Null, Into::into)
+            }
+        }
+        Value::String(text) => text.clone().into(),
+        Value::Array(items) => items.iter().map(to_json).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), to_json(value)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+    }
 }
 
 pub(crate) fn echo(fields: &[(String, Value)], request: &Request, at: &str) -> Result<(), String> {
@@ -57,6 +83,40 @@ pub(crate) fn echo(fields: &[(String, Value)], request: &Request, at: &str) -> R
         ));
     }
     Ok(())
+}
+
+/// The values of a field that carries a long list as JSON text, or the list
+/// itself. The script runtime lets one answer hold 1024 field names in all,
+/// which some fifty threads of one comment reach.
+pub(crate) fn listed<'a>(
+    value: &'a Value,
+    at: &str,
+) -> Result<std::borrow::Cow<'a, [Value]>, String> {
+    let Value::String(text) = value else {
+        return as_array(value, at).map(std::borrow::Cow::Borrowed);
+    };
+    let read: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("{at} is not JSON: {error}"))?;
+    match of_json(read) {
+        Value::Array(values) => Ok(std::borrow::Cow::Owned(values)),
+        other => Err(format!("{at} must be an array, got {}", describe(&other))),
+    }
+}
+
+fn of_json(value: serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(value) => Value::Boolean(value),
+        serde_json::Value::Number(value) => Value::Number(value.as_f64().unwrap_or(f64::NAN)),
+        serde_json::Value::String(value) => Value::String(value),
+        serde_json::Value::Array(values) => Value::Array(values.into_iter().map(of_json).collect()),
+        serde_json::Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name, of_json(value)))
+                .collect(),
+        ),
+    }
 }
 
 pub(crate) fn as_object<'a>(value: &'a Value, at: &str) -> Result<&'a [(String, Value)], String> {

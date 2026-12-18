@@ -466,7 +466,7 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     .unwrap();
 }
 
-const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
+const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
 
 fn github_declaring(api: String, operations: &str) -> Environment {
     let operations = format!("operations: {operations},");
@@ -502,6 +502,7 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
             review_comments: Vec::new(),
             conversation: Vec::new(),
             reviews: Vec::new(),
+            ..Discussion::default()
         },
     );
     let environment = github_declaring(github.url(), "[\"open\"]");
@@ -639,6 +640,7 @@ fn one_thread() -> Discussion {
         }],
         conversation: Vec::new(),
         reviews: Vec::new(),
+        ..Discussion::default()
     }
 }
 

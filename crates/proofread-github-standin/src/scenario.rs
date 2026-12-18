@@ -1,4 +1,8 @@
-use crate::{Discussion, GitHub, Hidden, PrFile, PullRequest, ReviewComment, Waiting};
+use std::collections::BTreeMap;
+
+use crate::{
+    Discussion, GitHub, GivenReaction, Hidden, PrFile, PullRequest, ReviewComment, Waiting,
+};
 
 pub const OWNER: &str = "octo";
 pub const REPO: &str = "proofread";
@@ -97,39 +101,113 @@ pub fn pull_requests() -> Vec<PullRequest> {
 }
 
 pub fn discussion() -> Discussion {
-    let comment = |id, in_reply_to, author, body, created_at| ReviewComment {
-        id,
-        in_reply_to,
-        path: "src/reader.rs",
-        line: Some(4),
-        original_line: 4,
-        side: "RIGHT",
-        commit: HEAD_SHA,
-        original_commit: HEAD_SHA,
-        subject: "line",
-        author,
-        body,
-        created_at,
+    let at = |path, line| {
+        move |id, in_reply_to, author, body, created_at| ReviewComment {
+            id,
+            in_reply_to,
+            path,
+            line: Some(line),
+            original_line: line,
+            side: "RIGHT",
+            commit: HEAD_SHA,
+            original_commit: HEAD_SHA,
+            subject: "line",
+            author,
+            body,
+            created_at,
+        }
     };
+    let (signature, fallback, notes) = (
+        at("src/reader.rs", 2),
+        at("src/reader.rs", 4),
+        at("docs/reader.md", 3),
+    );
+    let gave = |comment, key, by: &str| GivenReaction {
+        comment,
+        key,
+        by: by.to_owned(),
+    };
+    let mut old = fallback(
+        1301,
+        None,
+        "linus",
+        "Does this still compile on the **old** toolchain?",
+        "2026-11-20T08:00:00Z",
+    );
+    (old.line, old.commit, old.original_commit) = (None, BASE_SHA, BASE_SHA);
     Discussion {
         review_comments: vec![
-            comment(
+            fallback(
                 1001,
                 None,
                 "hedy",
-                "Should a missing previous path fall back to an empty text?",
+                "Should a missing previous path fall back to an **empty** text?",
                 "2026-12-01T09:30:00Z",
             ),
-            comment(
+            fallback(
                 1002,
                 Some(1001),
                 "ada",
                 "Yes: a file that is gone on both sides reads as empty.",
                 "2026-12-01T10:05:00Z",
             ),
+            fallback(
+                1003,
+                Some(1001),
+                "linus",
+                "Then `unwrap_or_default` hides a permission error as well. Do we want that?",
+                "2026-12-02T08:12:00Z",
+            ),
+            fallback(
+                1004,
+                Some(1001),
+                "ada",
+                "Fair point. It was like that before, so I left it.",
+                "2026-12-02T09:40:00Z",
+            ),
+            fallback(
+                1005,
+                Some(1001),
+                "hedy",
+                "Let us say so at least:\n\n```suggestion\n        .or_else(|_| \
+                 std::fs::read_to_string(previous.unwrap_or(path)))\n        // Also when it may \
+                 not be read.\n```\n\nThe rest can wait.",
+                "2026-12-03T11:00:00Z",
+            ),
+            signature(
+                1101,
+                None,
+                "linus",
+                "Could `previous` be a `&Path`?",
+                "2026-12-01T12:00:00Z",
+            ),
+            signature(
+                1102,
+                Some(1101),
+                "ada",
+                "Everything else here takes `&str`, so I kept it.",
+                "2026-12-01T12:30:00Z",
+            ),
+            notes(
+                1201,
+                None,
+                "hedy",
+                "Say *which* history: Git's, or the review's?",
+                "2026-12-02T15:00:00Z",
+            ),
+            old,
         ],
         conversation: Vec::new(),
         reviews: Vec::new(),
+        resolved: BTreeMap::from([(1101, "linus".to_owned())]),
+        reactions: vec![
+            gave(1001, "THUMBS_UP", "ada"),
+            gave(1001, "THUMBS_UP", "linus"),
+            gave(1005, "HEART", "ada"),
+            gave(1005, "EYES", "linus"),
+        ],
+        edited: vec![1005],
+        starts: BTreeMap::from([(1001, 3)]),
     }
 }
 
@@ -230,7 +308,7 @@ mod tests {
         );
         assert_eq!(status, "HTTP/1.1 200 OK");
         let comments: serde_json::Value = serde_json::from_str(&body).expect("JSON");
-        assert_eq!(comments.as_array().map(Vec::len), Some(2));
+        assert_eq!(comments.as_array().map(Vec::len), Some(9));
         assert_eq!(comments[1]["in_reply_to_id"], 1001);
 
         let (status, body) = get(

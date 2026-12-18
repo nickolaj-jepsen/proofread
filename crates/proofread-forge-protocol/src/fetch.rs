@@ -1,11 +1,14 @@
 use crate::fields::{is_media_type, validate_path};
-use crate::value::{Request, Value, as_object, echo, field, only};
+use crate::graphql;
+use crate::value::{Request, Value, as_object, echo, field, only, to_json};
 
 pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
 
 pub(crate) const MAX_REQUESTS_PER_ROUND: usize = 128;
 
 const MAX_ID: usize = 64;
+
+const MAX_QUERY: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyUse {
@@ -19,6 +22,7 @@ pub struct ProviderRequest {
     path: String,
     accept: Option<String>,
     body: BodyUse,
+    query: Option<String>,
 }
 
 impl ProviderRequest {
@@ -37,7 +41,14 @@ impl ProviderRequest {
             path: path.to_owned(),
             accept: accept.map(str::to_owned),
             body,
+            query: None,
         })
+    }
+
+    /// The body of a GraphQL read, which is sent as a `POST` and changes
+    /// nothing. `None` for every other read.
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
     }
 
     pub fn id(&self) -> &str {
@@ -103,6 +114,8 @@ fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
         let mut accept = None;
         let mut body = BodyUse::Text;
         let mut method = "GET".to_owned();
+        let mut document = None;
+        let mut variables = None;
         for (name, value) in fields {
             match (name.as_str(), value) {
                 ("id", Value::String(value)) => id = Some(value.clone()),
@@ -110,6 +123,8 @@ fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
                 ("method", Value::String(value)) => method = value.clone(),
                 ("accept", Value::String(value)) => accept = Some(value.clone()),
                 ("accept", Value::Null) => {}
+                ("query", Value::String(value)) => document = Some(value.clone()),
+                ("variables", Value::Object(_)) => variables = Some(to_json(value)),
                 ("body", Value::String(value)) => {
                     body = match value.as_str() {
                         "text" => BodyUse::Text,
@@ -137,11 +152,30 @@ fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
         let path = path.ok_or_else(|| format!("{at} is missing `path`"))?;
         validate_path(&path).map_err(|problem| format!("{at}: {problem}"))?;
         check_accept(accept.as_deref(), &at)?;
+        let query = match (document, variables) {
+            (None, None) => None,
+            (None, Some(_)) => return Err(format!("{at} has `variables` and no `query`")),
+            (Some(document), variables) => {
+                graphql::check_path(&path)
+                    .and_then(|()| graphql::check_read(&document))
+                    .map_err(|problem| format!("{at}: {problem}"))?;
+                let body = serde_json::json!({
+                    "query": document,
+                    "variables": variables.unwrap_or_else(|| serde_json::json!({})),
+                })
+                .to_string();
+                if body.len() > MAX_QUERY {
+                    return Err(format!("{at} query is larger than {MAX_QUERY} bytes"));
+                }
+                Some(body)
+            }
+        };
         requests.push(ProviderRequest {
             id,
             path,
             accept,
             body,
+            query,
         });
     }
     Ok(requests)
@@ -214,6 +248,32 @@ mod tests {
         ] {
             assert!(read_requests(&one_request(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_graphql_request_is_a_read_at_a_graphql_address() {
+        let ask = |path: &str, query: &str| {
+            read_requests(&Value::Array(vec![object(vec![
+                ("id", string("a")),
+                ("path", string(path)),
+                ("query", string(query)),
+                ("variables", object(vec![("n", Value::Number(12.))])),
+            ])]))
+        };
+        let read = ask("/graphql", "query($n: Int!) { a(b: $n) { c } }").expect("a read");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(read[0].query().unwrap()).unwrap(),
+            serde_json::json!({
+                "query": "query($n: Int!) { a(b: $n) { c } }",
+                "variables": {"n": 12},
+            })
+        );
+        assert!(ask("/graphql", "mutation { a { b } }").is_err());
+        assert!(
+            ask("/repos/octo/proofread/issues", "query { a }").is_err(),
+            "a POST there could write"
+        );
+        assert_eq!(read_requests(&one_request("/x")).unwrap()[0].query(), None);
     }
 
     #[test]

@@ -193,6 +193,7 @@ pub struct ExtensionHost {
     /// The reply being sent. Dropping it stops waiting for the answer; it does
     /// not recall a request the forge may already have received.
     sending: Option<Task<()>>,
+    acting: Option<Task<()>>,
     submitting: Option<Task<()>>,
     journal: Option<SubmissionJournal>,
     /// Dropping it stops asking the forge.
@@ -378,6 +379,7 @@ impl ExtensionHost {
             file_reads: BTreeMap::new(),
             analysis_timeouts: BTreeMap::new(),
             sending: None,
+            acting: None,
             submitting: None,
             journal: None,
             sign_in: None,
@@ -411,6 +413,7 @@ impl ExtensionHost {
             file_reads: BTreeMap::new(),
             analysis_timeouts: BTreeMap::new(),
             sending: None,
+            acting: None,
             submitting: None,
             journal: None,
             sign_in: None,
@@ -1030,6 +1033,14 @@ impl ExtensionHost {
         cx.notify();
     }
 
+    /// Reads the threads again while those that were read stay on show.
+    pub fn reread_forge_threads(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().reread_threads() {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+    }
+
     pub fn forge_commits(&self) -> Option<ForgeCommits> {
         self.forge.borrow().commits().cloned()
     }
@@ -1206,6 +1217,55 @@ impl ExtensionHost {
         });
         self.sending = Some(task);
         cx.notify();
+    }
+
+    /// Resolve a thread or react to a comment. It is sent without being shown
+    /// first, so call this only for what the reviewer asked for by name.
+    pub fn begin_forge_act(
+        &mut self,
+        act: crate::ForgeAct,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ReplyRefusal> {
+        self.forge.borrow_mut().begin_act(act)?;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn pending_forge_acts(&self) -> Vec<crate::ForgeAct> {
+        self.forge.borrow().pending_acts()
+    }
+
+    pub fn forge_act_problems(&self) -> Vec<crate::ActProblem> {
+        self.forge.borrow().act_problems().to_vec()
+    }
+
+    pub fn dismiss_forge_act_problem(&mut self, act: &crate::ForgeAct, cx: &mut Context<Self>) {
+        self.forge.borrow_mut().dismiss_act_problem(act);
+        cx.notify();
+    }
+
+    pub(crate) fn start_act_send(&mut self, job: SendJob, cx: &mut Context<Self>) {
+        let generation = job.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform_write(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.request,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| {
+                if host.forge.borrow_mut().finish_act(generation, outcome) {
+                    host.refresh_loaded_view(cx);
+                    cx.notify();
+                }
+            });
+        });
+        self.acting = Some(task);
     }
 
     pub fn set_submission_journal(&mut self, journal: Option<SubmissionJournal>) {

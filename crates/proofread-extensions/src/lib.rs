@@ -45,12 +45,12 @@ pub use filter::{
     MAX_FILTER_TEXT, MAX_FILTER_TITLE,
 };
 pub use forge::{
-    BranchPull, BranchPullRead, CommitList, ForgeBranchPull, ForgeCapability, ForgeCommit,
-    ForgeCommits, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeRevisions,
-    ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWaiting, ForgeWrite, MAX_COMMITS, MAX_WAITING,
-    PreparedReply, PreparedSubmission, ReplyRefusal, ReviewMoved, RevisionCheck, SentFinding,
-    SentReview, SubmissionAttempt, SubmitRefusal, WaitingList, WaitingRead, WaitingReview,
-    WrittenComment,
+    ActProblem, BranchPull, BranchPullRead, CommitList, ForgeAct, ForgeBranchPull, ForgeCapability,
+    ForgeCommit, ForgeCommits, ForgeFailure, ForgeFailureKind, ForgeProviderContribution,
+    ForgeRevisions, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWaiting, ForgeWrite,
+    MAX_COMMITS, MAX_WAITING, PreparedReply, PreparedSubmission, ReactionChoice, ReplyRefusal,
+    ReviewMoved, RevisionCheck, SentFinding, SentReview, SubmissionAttempt, SubmitRefusal,
+    WaitingList, WaitingRead, WaitingReview, WrittenComment,
 };
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,

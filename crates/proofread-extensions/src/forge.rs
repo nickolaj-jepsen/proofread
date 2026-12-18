@@ -14,6 +14,7 @@ use proofread_forge_transport::device::DeviceEndpoints;
 use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
+mod acts;
 mod branch_pull;
 mod commits;
 mod discussion;
@@ -23,6 +24,7 @@ mod revisions;
 mod submission;
 mod waiting;
 
+pub use acts::{ActProblem, ForgeAct};
 pub use branch_pull::{BranchPullRead, ForgeBranchPull};
 pub use commits::ForgeCommits;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
@@ -102,6 +104,10 @@ pub enum ForgeCapability {
     Commits,
     Submit,
     Pull,
+    /// Resolve a thread and open it again.
+    Resolve,
+    /// Add a reaction to a comment and take it away.
+    React,
 }
 
 impl ForgeCapability {
@@ -115,6 +121,8 @@ impl ForgeCapability {
             "commits" => Some(Self::Commits),
             "submit" => Some(Self::Submit),
             "pull" => Some(Self::Pull),
+            "resolve" => Some(Self::Resolve),
+            "react" => Some(Self::React),
             _ => None,
         }
     }
@@ -128,7 +136,22 @@ pub(crate) struct ProviderOptions {
     pub(crate) api_base: Option<String>,
     pub(crate) source: Option<bool>,
     pub(crate) sign_in: Option<DeviceEndpoints>,
+    pub(crate) reactions: Vec<ReactionChoice>,
+    pub(crate) token_note: Option<String>,
 }
+
+/// A reaction a provider takes: its own name for it, the sign that is drawn,
+/// and what it is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionChoice {
+    pub key: String,
+    pub sign: String,
+    pub name: String,
+}
+
+const MAX_REACTION_CHOICES: usize = 12;
+
+const MAX_TOKEN_NOTE: usize = 300;
 
 impl ProviderOptions {
     pub(crate) fn from_host_value(value: &gpui_shell::HostValue) -> Result<Self, String> {
@@ -143,7 +166,7 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions`, `commits` or `submit`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit`, `pull`, `resolve` or `react`")
                         })?);
                     }
                     options.operations = Some(operations);
@@ -180,11 +203,62 @@ impl ProviderOptions {
                     options.source = Some(source);
                 }
                 "sign_in" => options.sign_in = Some(sign_in(value)?),
+                "reactions" => options.reactions = reactions(value)?,
+                "token_note" => {
+                    let note = value.as_str().filter(|note| {
+                        !note.trim().is_empty()
+                            && note.chars().count() <= MAX_TOKEN_NOTE
+                            && !note.chars().any(char::is_control)
+                    });
+                    let Some(note) = note else {
+                        return Err(format!(
+                            "`token_note` must be one line of at most {MAX_TOKEN_NOTE} characters"
+                        ));
+                    };
+                    options.token_note = Some(note.to_owned());
+                }
                 other => return Err(format!("unknown provider option `{other}`")),
             }
         }
         Ok(options)
     }
+}
+
+fn reactions(value: &gpui_shell::HostValue) -> Result<Vec<ReactionChoice>, String> {
+    let refused = || {
+        format!(
+            "`reactions` must be at most {MAX_REACTION_CHOICES} different rows of a key, a sign \
+             and a name"
+        )
+    };
+    let rows = value.as_array().ok_or_else(refused)?;
+    let mut choices: Vec<ReactionChoice> = Vec::new();
+    for row in rows {
+        let row = strings(row, "reactions")?;
+        let [key, sign, name] = row.as_slice() else {
+            return Err(refused());
+        };
+        let plain = |text: &str, most: usize| {
+            !text.trim().is_empty()
+                && text.chars().count() <= most
+                && !text.chars().any(char::is_control)
+        };
+        if !is_identity(key)
+            || key.len() > 40
+            || !plain(sign, 8)
+            || !plain(name, 40)
+            || choices.iter().any(|choice| &choice.key == key)
+            || choices.len() == MAX_REACTION_CHOICES
+        {
+            return Err(refused());
+        }
+        choices.push(ReactionChoice {
+            key: key.clone(),
+            sign: sign.clone(),
+            name: name.clone(),
+        });
+    }
+    Ok(choices)
 }
 
 fn sign_in(value: &gpui_shell::HostValue) -> Result<DeviceEndpoints, String> {
@@ -240,6 +314,8 @@ pub struct ForgeProviderContribution {
     api_base: Option<String>,
     source: bool,
     sign_in: Option<DeviceEndpoints>,
+    reactions: Vec<ReactionChoice>,
+    token_note: Option<String>,
 }
 
 impl ForgeProviderContribution {
@@ -257,6 +333,17 @@ impl ForgeProviderContribution {
 
     pub fn supports(&self, capability: ForgeCapability) -> bool {
         self.operations.contains(&capability)
+    }
+
+    /// The reactions a comment can be given, in the order they are offered.
+    pub fn reactions(&self) -> &[ReactionChoice] {
+        &self.reactions
+    }
+
+    /// What a pasted access token must be allowed to do, in the provider's
+    /// words.
+    pub fn token_note(&self) -> Option<&str> {
+        self.token_note.as_deref()
     }
 
     pub fn is_source(&self) -> bool {
@@ -316,6 +403,14 @@ pub(crate) enum ForgeOperation {
     },
     Submitted {
         url: String,
+    },
+    Act {
+        url: String,
+        act: acts::NamedAct,
+    },
+    Acted {
+        url: String,
+        act: acts::NamedAct,
     },
 }
 
@@ -413,6 +508,7 @@ pub(crate) struct ForgeState {
     file_reads: Vec<later::FileRead>,
     file_problems: BTreeMap<(String, String), String>,
     submit: submission::SubmitState,
+    acts: acts::ActState,
 }
 
 impl ForgeState {
@@ -551,6 +647,17 @@ impl ForgeState {
                     .to_owned(),
             );
         }
+        if options
+            .operations
+            .as_ref()
+            .is_some_and(|operations| operations.contains(&ForgeCapability::React))
+            && options.reactions.is_empty()
+        {
+            return Err(
+                "a provider that declares `react` must also declare the `reactions` it takes"
+                    .to_owned(),
+            );
+        }
         if let Some(api) = &options.api_base
             && !(api.starts_with("https://")
                 && api.len() <= 200
@@ -604,6 +711,8 @@ impl ForgeState {
             api_base: options.api_base,
             source: options.source.unwrap_or(true),
             sign_in: options.sign_in,
+            reactions: options.reactions,
+            token_note: options.token_note,
         });
         Ok(session)
     }
@@ -763,6 +872,8 @@ impl ForgeState {
                 submission::operation_json(url, submission)
             }
             ForgeOperation::Submitted { url } => json!({"kind": "submitted", "url": url}),
+            ForgeOperation::Act { url, act } => act.json(url),
+            ForgeOperation::Acted { url, act } => act.acted_json(url),
             ForgeOperation::List => json!({"kind": "list"}),
             ForgeOperation::Waiting { repository } => {
                 json!({"kind": "list", "repository": repository})
@@ -1066,7 +1177,9 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
             ForgeOperation::Threads { review, .. } => Operation::Threads { review },
             ForgeOperation::Reply { text, .. } => Operation::Reply { text },
             ForgeOperation::Submit { submission, .. } => Operation::Submit { submission },
-            ForgeOperation::List
+            ForgeOperation::Act { act, .. } => Operation::Act(act.asked()),
+            ForgeOperation::Acted { .. }
+            | ForgeOperation::List
             | ForgeOperation::Open { .. }
             | ForgeOperation::Written { .. }
             | ForgeOperation::Revisions { .. }

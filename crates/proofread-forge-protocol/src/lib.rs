@@ -1,3 +1,4 @@
+mod acted;
 mod answer;
 mod branch_pull;
 mod comment;
@@ -5,6 +6,7 @@ mod commits;
 mod failure;
 mod fetch;
 mod fields;
+mod graphql;
 mod review;
 mod reviews;
 mod revisions;
@@ -15,12 +17,14 @@ mod waiting;
 pub mod wire;
 mod write;
 
+pub use acted::Acted;
 pub use answer::{Answer, translate_answer};
 pub use branch_pull::{BRANCH_PULL_SCHEMA, BranchPull, translate_branch_pull};
 pub use commits::{CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
 pub use failure::{ForgeFailure, ForgeFailureKind};
 pub use fetch::{BodyUse, ProviderRequest, ProviderResponse, translate_fetch};
 pub use fields::{MAX_REVISION_ID, is_identity};
+pub use graphql::Act;
 pub use review::{ReviewWrite, WrittenComment};
 pub use reviews::{MAX_FILES, REVIEWS_SCHEMA, fetched_content};
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};

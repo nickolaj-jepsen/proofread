@@ -1,7 +1,10 @@
 use crate::comment::MAX_AUTHOR;
 use crate::fields::{is_media_type, optional, short_text, validate_path};
+use crate::graphql;
 use crate::review::ReviewWrite;
-use crate::value::{Operation, Request, Value, as_object, as_string, describe, echo, field, only};
+use crate::value::{
+    Operation, Request, Value, as_object, as_string, describe, echo, field, only, to_json,
+};
 
 pub const WRITE_SCHEMA: &str = "proofread.forge-write/1";
 
@@ -46,29 +49,6 @@ impl PreparedWrite {
     }
 }
 
-/// The answer's body as the JSON that is sent and checked: what is validated
-/// is what goes out (a field a provider names twice is the one that is sent).
-fn to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Boolean(flag) => (*flag).into(),
-        Value::Number(number) => {
-            if number.fract() == 0. && number.abs() < 9e15 {
-                (*number as i64).into()
-            } else {
-                serde_json::Number::from_f64(*number).map_or(serde_json::Value::Null, Into::into)
-            }
-        }
-        Value::String(text) => text.clone().into(),
-        Value::Array(items) => items.iter().map(to_json).collect(),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| (name.clone(), to_json(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-    }
-}
-
 fn carries(value: &serde_json::Value, text: &str) -> bool {
     match value {
         serde_json::Value::String(found) => found == text,
@@ -92,7 +72,7 @@ pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<Prepar
     let method = as_string(field(write, "method", "write")?, "method")?;
     if method != "POST" {
         return Err(format!(
-            "the host sends only the POST of a reply; the provider asked for {method}"
+            "the host sends only a POST; the provider asked for {method}"
         ));
     }
     let path = as_string(field(write, "path", "write")?, "path")?.to_owned();
@@ -121,6 +101,11 @@ pub(crate) fn translate_write(value: &Value, request: &Request) -> Result<Prepar
         && !carries(&body, text)
     {
         return Err("the prepared request does not carry the reviewer's text unchanged".to_owned());
+    }
+    if let Operation::Act(act) = request.operation {
+        graphql::check_path(&path)
+            .and_then(|()| graphql::check_act(&body, act))
+            .map_err(|problem| format!("the prepared change was refused: {problem}"))?;
     }
     let review = match request.operation {
         Operation::Submit { submission } => Some(

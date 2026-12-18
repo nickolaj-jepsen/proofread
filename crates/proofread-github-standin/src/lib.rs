@@ -132,6 +132,43 @@ pub struct Discussion {
     pub review_comments: Vec<ReviewComment>,
     pub conversation: Vec<ConversationComment>,
     pub reviews: Vec<ReviewSummary>,
+    /// Who resolved a thread, by its first comment.
+    pub resolved: BTreeMap<u64, String>,
+    pub reactions: Vec<GivenReaction>,
+    pub edited: Vec<u64>,
+    /// The first line of a comment about several lines.
+    pub starts: BTreeMap<u64, u64>,
+}
+
+#[derive(Clone)]
+pub struct GivenReaction {
+    pub comment: u64,
+    /// GitHub's GraphQL name of it, such as `THUMBS_UP`.
+    pub key: &'static str,
+    pub by: String,
+}
+
+/// GitHub's GraphQL names of its reactions, and what REST calls them.
+const REACTIONS: [(&str, &str); 8] = [
+    ("THUMBS_UP", "+1"),
+    ("THUMBS_DOWN", "-1"),
+    ("LAUGH", "laugh"),
+    ("HOORAY", "hooray"),
+    ("CONFUSED", "confused"),
+    ("HEART", "heart"),
+    ("ROCKET", "rocket"),
+    ("EYES", "eyes"),
+];
+
+/// What a change over GraphQL is answered with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActBehavior {
+    Accept,
+    /// As GitHub refuses a token: status 200, and `errors` in the body.
+    Forbid,
+    Drop,
+    /// Makes the change and hangs up.
+    AcceptThenDrop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,6 +194,20 @@ pub struct Received {
 impl Received {
     pub fn writes(&self) -> bool {
         self.method != "GET"
+            && !self
+                .document()
+                .is_some_and(|text| text.starts_with("query"))
+    }
+
+    /// The GraphQL document this request carries.
+    pub fn document(&self) -> Option<String> {
+        self.graphql()?["query"].as_str().map(str::to_owned)
+    }
+
+    pub fn graphql(&self) -> Option<serde_json::Value> {
+        (self.target == "/graphql")
+            .then(|| serde_json::from_str(self.body.as_deref()?).ok())
+            .flatten()
     }
 }
 
@@ -199,6 +250,8 @@ struct Inner {
     report: Option<Report>,
     content_delay: Duration,
     sign_in: Option<SignIn>,
+    act: ActBehavior,
+    graphql_failure: Option<u16>,
 }
 
 struct SignIn {
@@ -272,6 +325,8 @@ impl GitHub {
             report: None,
             content_delay: Duration::ZERO,
             sign_in: None,
+            act: ActBehavior::Accept,
+            graphql_failure: None,
         }));
         let listener = TcpListener::bind(address)?;
         let address = listener.local_addr()?;
@@ -399,6 +454,14 @@ impl GitHub {
 
     pub fn on_reply(&self, behavior: ReplyBehavior) {
         self.inner.lock().unwrap().reply = behavior;
+    }
+
+    pub fn on_act(&self, behavior: ActBehavior) {
+        self.inner.lock().unwrap().act = behavior;
+    }
+
+    pub fn fail_graphql(&self, status: Option<u16>) {
+        self.inner.lock().unwrap().graphql_failure = status;
     }
 
     pub fn on_review(&self, behavior: ReplyBehavior) {
@@ -1191,14 +1254,273 @@ fn page(inner: &Inner, request: &Received, host: &str, items: Vec<serde_json::Va
     answer
 }
 
+fn reaction_counts(discussion: &Discussion, comment: u64) -> serde_json::Value {
+    let mut counts = serde_json::json!({"total_count": 0});
+    for (key, rest) in REACTIONS {
+        let count = discussion
+            .reactions
+            .iter()
+            .filter(|given| given.comment == comment && given.key == key)
+            .count();
+        counts[rest] = count.into();
+        counts["total_count"] = (counts["total_count"].as_u64().unwrap_or(0) + count as u64).into();
+    }
+    counts
+}
+
+fn reaction_groups(discussion: &Discussion, comment: u64, login: &str) -> serde_json::Value {
+    REACTIONS
+        .iter()
+        .map(|(key, _)| {
+            let by: Vec<&str> = discussion
+                .reactions
+                .iter()
+                .filter(|given| given.comment == comment && given.key == *key)
+                .map(|given| given.by.as_str())
+                .collect();
+            serde_json::json!({
+                "content": key,
+                "viewerHasReacted": by.contains(&login),
+                "reactors": {
+                    "totalCount": by.len(),
+                    "nodes": by.iter().map(|login| serde_json::json!({"login": login}))
+                        .collect::<Vec<_>>(),
+                },
+            })
+        })
+        .collect()
+}
+
+fn thread_json(
+    discussion: &Discussion,
+    created: &[serde_json::Value],
+    root: u64,
+    login: &str,
+) -> serde_json::Value {
+    let by = discussion.resolved.get(&root);
+    let replies = discussion
+        .review_comments
+        .iter()
+        .filter(|comment| comment.id == root || comment.in_reply_to == Some(root))
+        .map(|comment| comment.id)
+        .chain(
+            created
+                .iter()
+                .filter(|comment| comment["in_reply_to_id"] == root)
+                .filter_map(|comment| comment["id"].as_u64()),
+        );
+    let comments: Vec<_> = replies
+        .map(|id| {
+            serde_json::json!({
+                "fullDatabaseId": id.to_string(),
+                "lastEditedAt": discussion.edited.contains(&id).then_some("2026-01-03T00:00:00Z"),
+                "viewerCanReact": true,
+                "reactionGroups": reaction_groups(discussion, id, login),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "id": format!("PRRT_{root}"),
+        "isResolved": by.is_some(),
+        "resolvedBy": by.map(|login| serde_json::json!({"login": login})),
+        "viewerCanResolve": by.is_none(),
+        "viewerCanUnresolve": by.is_some(),
+        "comments": {"nodes": comments},
+    })
+}
+
+/// The documents the bundled provider sends, told apart by the fields they name.
+fn route_graphql(inner: &mut Inner, request: &Received, unlocked: bool) -> Answer {
+    if request.authorization.is_none() || !unlocked {
+        return json_answer(
+            401,
+            serde_json::json!({"message": "This endpoint requires you to be authenticated."}),
+        );
+    }
+    if let Some(status) = inner.graphql_failure {
+        return json_answer(status, serde_json::json!({"message": "Server Error"}));
+    }
+    let Some(sent) = request.graphql() else {
+        return json_answer(400, serde_json::json!({"message": "Problems parsing JSON"}));
+    };
+    let document = sent["query"].as_str().unwrap_or_default();
+    let given = &sent["variables"];
+    let login = inner.login;
+    let node = |name: &str, prefix: &str| -> Option<u64> {
+        given[name]
+            .as_str()?
+            .strip_prefix(prefix)?
+            .trim_end_matches('=')
+            .parse()
+            .ok()
+    };
+    if document.starts_with("query") {
+        if let Some(ids) = given["ids"].as_array() {
+            let nodes: Vec<_> = ids
+                .iter()
+                .filter_map(|id| {
+                    let number = id
+                        .as_str()?
+                        .strip_prefix("PRRC_")?
+                        .trim_end_matches('=')
+                        .parse()
+                        .ok()?;
+                    let discussion = inner.discussions.values().find(|discussion| {
+                        discussion
+                            .review_comments
+                            .iter()
+                            .any(|comment| comment.id == number)
+                    })?;
+                    Some(serde_json::json!({
+                        "id": id,
+                        "reactionGroups": reaction_groups(discussion, number, login),
+                    }))
+                })
+                .collect();
+            return json_answer(200, serde_json::json!({"data": {"nodes": nodes}}));
+        }
+        let key = (
+            given["owner"].as_str().unwrap_or_default().to_owned(),
+            given["repo"].as_str().unwrap_or_default().to_owned(),
+            given["number"].as_u64().unwrap_or_default(),
+        );
+        if !inner.pulls.contains_key(&key) {
+            return json_answer(
+                200,
+                serde_json::json!({"data": null, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest"}]}),
+            );
+        }
+        let discussion = inner.discussions.get(&key).cloned().unwrap_or_default();
+        let roots: Vec<u64> = discussion
+            .review_comments
+            .iter()
+            .filter(|comment| comment.in_reply_to.is_none())
+            .map(|comment| comment.id)
+            .collect();
+        let size = (given["threads"].as_u64().unwrap_or(100) as usize).min(inner.page_size);
+        let start: usize = given["after"]
+            .as_str()
+            .and_then(|after| after.parse().ok())
+            .unwrap_or(0);
+        let end = (start + size).min(roots.len());
+        let nodes: Vec<_> = roots[start.min(end)..end]
+            .iter()
+            .map(|root| thread_json(&discussion, &inner.created, *root, login))
+            .collect();
+        return json_answer(
+            200,
+            serde_json::json!({"data": {"repository": {"pullRequest": {
+                "author": {"login": "ada"},
+                "reviewThreads": {
+                    "pageInfo": {"hasNextPage": end < roots.len(), "endCursor": end.to_string()},
+                    "nodes": nodes,
+                },
+            }}}}),
+        );
+    }
+    match inner.act {
+        ActBehavior::Accept | ActBehavior::AcceptThenDrop => {}
+        ActBehavior::Forbid => {
+            return Answer {
+                ..json_answer(
+                    200,
+                    serde_json::json!({"data": null, "errors": [{
+                        "type": "FORBIDDEN",
+                        "message": "Resource not accessible by personal access token",
+                    }]}),
+                )
+            };
+        }
+        ActBehavior::Drop => {
+            return Answer {
+                hang_up: true,
+                ..(404, "application/json", Vec::new()).into()
+            };
+        }
+    }
+    let created = inner.created.clone();
+    let data = if let Some(root) = node("thread", "PRRT_") {
+        let resolve = document.contains("{\n  resolveReviewThread(");
+        let Some(discussion) = inner.discussions.values_mut().find(|discussion| {
+            discussion
+                .review_comments
+                .iter()
+                .any(|comment| comment.id == root)
+        }) else {
+            return not_found();
+        };
+        if resolve {
+            discussion.resolved.insert(root, login.to_owned());
+        } else {
+            discussion.resolved.remove(&root);
+        }
+        let field = if resolve {
+            "resolveReviewThread"
+        } else {
+            "unresolveReviewThread"
+        };
+        serde_json::json!({field: {"thread": thread_json(discussion, &created, root, login)}})
+    } else if let Some(comment) = node("comment", "PRRC_") {
+        let Some((key, _)) = REACTIONS
+            .iter()
+            .find(|(key, _)| given["reaction"] == *key)
+            .copied()
+        else {
+            return not_found();
+        };
+        let Some(discussion) = inner.discussions.values_mut().find(|discussion| {
+            discussion
+                .review_comments
+                .iter()
+                .any(|held| held.id == comment)
+        }) else {
+            return not_found();
+        };
+        discussion
+            .reactions
+            .retain(|given| !(given.comment == comment && given.key == key && given.by == login));
+        let add = document.contains("addReaction(");
+        if add {
+            discussion.reactions.push(GivenReaction {
+                comment,
+                key,
+                by: login.to_owned(),
+            });
+        }
+        let field = if add { "addReaction" } else { "removeReaction" };
+        serde_json::json!({field: {"subject": {
+            "id": comment_node(comment),
+            "reactionGroups": reaction_groups(discussion, comment, login),
+        }}})
+    } else {
+        return not_found();
+    };
+    Answer {
+        hang_up: inner.act == ActBehavior::AcceptThenDrop,
+        ..json_answer(200, serde_json::json!({"data": data}))
+    }
+}
+
+/// Padded, as GitHub's older ids are.
+fn comment_node(id: u64) -> String {
+    format!("PRRC_{id}==")
+}
+
 fn comment_json(
+    discussion: &Discussion,
     comment: &ReviewComment,
     owner: &str,
     repo: &str,
     number: u64,
 ) -> serde_json::Value {
+    let start = discussion.starts.get(&comment.id);
     let mut value = serde_json::json!({
         "id": comment.id,
+        "node_id": comment_node(comment.id),
+        "start_line": start.filter(|_| comment.line.is_some()),
+        "original_start_line": start,
+        "start_side": start.map(|_| comment.side),
+        "reactions": reaction_counts(discussion, comment.id),
         "path": comment.path,
         "line": comment.line,
         "original_line": comment.original_line,
@@ -1245,6 +1567,9 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
                 serde_json::json!({"message": "Requires authentication"}),
             )
         };
+    }
+    if request.method == "POST" && segments == ["graphql"] {
+        return route_graphql(inner, request, unlocked);
     }
     if request.method == "POST" && segments.first() == Some(&"login") {
         return route_sign_in(inner, request, &segments);
@@ -1455,7 +1780,7 @@ fn route_discussion(
                 let items = discussion
                     .review_comments
                     .iter()
-                    .map(|comment| comment_json(comment, owner, repo, number))
+                    .map(|comment| comment_json(discussion, comment, owner, repo, number))
                     .chain(inner.created.iter().cloned())
                     .collect();
                 return page(inner, request, host, items);
@@ -1614,6 +1939,7 @@ fn route_discussion(
                     .expect("the root exists");
                 let created = serde_json::json!({
                     "id": id,
+                    "node_id": comment_node(id),
                     "in_reply_to_id": root_id,
                     "path": root_comment.path,
                     "line": root_comment.line,

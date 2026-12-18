@@ -954,6 +954,8 @@ mod tests {
                     api_base: Some("https://api.github.com".to_owned()),
                     source: None,
                     sign_in: None,
+                    reactions: Vec::new(),
+                    token_note: None,
                 },
             )
             .expect("declared");
@@ -1344,6 +1346,8 @@ mod tests {
                     api_base: Some("https://api.github.com".to_owned()),
                     source: None,
                     sign_in: None,
+                    reactions: Vec::new(),
+                    token_note: None,
                 },
             )
             .expect("declared again");

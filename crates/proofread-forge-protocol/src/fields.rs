@@ -6,6 +6,10 @@ pub const MAX_REVISION_ID: usize = 64;
 
 pub(crate) const MAX_PATH: usize = 200;
 
+pub(crate) const MAX_HANDLE: usize = 200;
+
+pub(crate) const MAX_REACTION_KEY: usize = 40;
+
 const MAX_REQUEST_PATH: usize = 2048;
 
 const MAX_ACCEPT: usize = 128;
@@ -44,6 +48,17 @@ pub fn is_identity(value: &str) -> bool {
             .chars()
             .next()
             .is_some_and(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// A forge's own name of an object. GitHub's older ones are padded base64.
+pub(crate) fn handle(value: &Value, at: &str) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} handle"))?;
+    if value.chars().count() > MAX_HANDLE || !is_identity(value.trim_end_matches('=')) {
+        return Err(format!(
+            "{at} handle must be a bounded identity of at most {MAX_HANDLE} characters"
+        ));
+    }
+    Ok(value.to_owned())
 }
 
 pub(crate) fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {

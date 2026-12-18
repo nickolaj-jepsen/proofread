@@ -39,6 +39,23 @@ pub struct ThreadComment {
     created_at: String,
     body: String,
     url: Option<String>,
+    handle: Option<String>,
+    edited: bool,
+    may_react: bool,
+    reactions: Vec<Reaction>,
+}
+
+/// One kind of reaction on a comment, with who gave it. A kind nobody gave is
+/// not carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    /// The forge's own name of the reaction.
+    pub key: String,
+    pub count: usize,
+    /// Whether the connected account gave it.
+    pub mine: bool,
+    /// Some of those who gave it; there may be fewer names than `count`.
+    pub names: Vec<String>,
 }
 
 impl ThreadComment {
@@ -55,7 +72,49 @@ impl ThreadComment {
             created_at: created_at.into(),
             body: body.into(),
             url,
+            handle: None,
+            edited: false,
+            may_react: false,
+            reactions: Vec::new(),
         }
+    }
+
+    /// The forge's own name for the comment in a change to it.
+    pub fn with_handle(mut self, handle: Option<String>) -> Self {
+        self.handle = handle;
+        self
+    }
+
+    pub fn with_edited(mut self, edited: bool) -> Self {
+        self.edited = edited;
+        self
+    }
+
+    pub fn with_reactions(mut self, reactions: Vec<Reaction>, may_react: bool) -> Self {
+        self.reactions = reactions;
+        self.may_react = may_react;
+        self
+    }
+
+    pub fn handle(&self) -> Option<&str> {
+        self.handle.as_deref()
+    }
+
+    pub fn is_edited(&self) -> bool {
+        self.edited
+    }
+
+    /// Whether the forge said the connected account may react to it.
+    pub fn may_react(&self) -> bool {
+        self.may_react
+    }
+
+    pub fn reactions(&self) -> &[Reaction] {
+        &self.reactions
+    }
+
+    pub fn set_reactions(&mut self, reactions: Vec<Reaction>) {
+        self.reactions = reactions;
     }
 
     pub fn id(&self) -> &str {
@@ -83,6 +142,7 @@ impl ThreadComment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineAnchor {
     side: Side,
+    start: Option<usize>,
     line: usize,
     revision: String,
 }
@@ -91,16 +151,28 @@ impl LineAnchor {
     pub fn new(side: Side, line: usize, revision: impl Into<String>) -> Self {
         Self {
             side,
+            start: None,
             line,
             revision: revision.into(),
         }
+    }
+
+    /// The first of several lines the thread is about. A start that is not
+    /// before the line says nothing and is left out.
+    pub fn with_start(mut self, start: Option<usize>) -> Self {
+        self.start = start.filter(|start| *start >= 1 && *start < self.line);
+        self
+    }
+
+    pub fn start(&self) -> Option<usize> {
+        self.start
     }
 
     pub fn side(&self) -> Side {
         self.side
     }
 
-    /// The 1-based line number.
+    /// The 1-based line number; of several lines, the last.
     pub fn line(&self) -> usize {
         self.line
     }
@@ -127,6 +199,8 @@ pub enum Placement {
     Line {
         path: String,
         side: Side,
+        /// The first of several lines, where the thread is about more than one.
+        start: Option<usize>,
         line: usize,
     },
     File {
@@ -135,11 +209,23 @@ pub enum Placement {
     Outdated,
 }
 
+/// What the forge said about whether a thread is resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadState {
+    /// The forge's own name for the thread in a change to it.
+    pub handle: String,
+    pub resolved: bool,
+    pub by: Option<String>,
+    /// Whether the connected account may change it.
+    pub may_change: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedThread {
     id: ThreadId,
     location: ThreadLocation,
     comments: Vec<ThreadComment>,
+    state: Option<ThreadState>,
 }
 
 impl SharedThread {
@@ -152,7 +238,31 @@ impl SharedThread {
             id,
             location,
             comments,
+            state: None,
         })
+    }
+
+    pub fn with_state(mut self, state: Option<ThreadState>) -> Self {
+        self.state = state;
+        self
+    }
+
+    pub fn set_state(&mut self, state: ThreadState) {
+        self.state = Some(state);
+    }
+
+    /// `None` when it is not known, which is not the same as unresolved: the
+    /// forge says it only to an account.
+    pub fn state(&self) -> Option<&ThreadState> {
+        self.state.as_ref()
+    }
+
+    pub fn is_resolved(&self) -> bool {
+        self.state.as_ref().is_some_and(|state| state.resolved)
+    }
+
+    pub fn comment_mut(&mut self, id: &str) -> Option<&mut ThreadComment> {
+        self.comments.iter_mut().find(|comment| comment.id == id)
     }
 
     pub fn id(&self) -> &ThreadId {
@@ -202,6 +312,7 @@ impl SharedThread {
                 .map_or(Placement::Outdated, |anchor| Placement::Line {
                     path: path.clone(),
                     side: anchor.side,
+                    start: anchor.start,
                     line: anchor.line,
                 }),
             _ => Placement::Outdated,
@@ -248,10 +359,51 @@ impl Truncation {
     }
 }
 
+/// How many threads there are, and how many of them are unresolved. That is
+/// `None` while the state of any of them is not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadCount {
+    pub total: usize,
+    pub unresolved: Option<usize>,
+}
+
+impl ThreadCount {
+    pub fn of<'a>(threads: impl IntoIterator<Item = &'a SharedThread>) -> Self {
+        let mut total = 0;
+        let mut unresolved = Some(0);
+        for thread in threads {
+            total += 1;
+            unresolved = unresolved
+                .zip(thread.state())
+                .map(|(count, state)| count + usize::from(!state.resolved));
+        }
+        Self { total, unresolved }
+    }
+
+    /// The number to show where there is room for one: the threads that are
+    /// left, or all of them while that is not known.
+    pub fn left(self) -> usize {
+        self.unresolved.unwrap_or(self.total)
+    }
+
+    /// The count in words, such as "3 of 4 threads unresolved". `kind` is what
+    /// goes before "threads", such as "GitHub ".
+    pub fn words(self, kind: &str) -> String {
+        let noun = if self.total == 1 { "thread" } else { "threads" };
+        match (self.unresolved, self.total) {
+            (None, total) | (Some(_), total @ 0) => format!("{total} {kind}{noun}"),
+            (Some(0), total) => format!("{total} {kind}{noun}, resolved"),
+            (Some(open), total) if open == total => format!("{total} unresolved {kind}{noun}"),
+            (Some(open), total) => format!("{open} of {total} {kind}{noun} unresolved"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadSet {
     provider: String,
     review: ReviewId,
+    author: Option<String>,
     threads: Vec<SharedThread>,
     conversation: Vec<ConversationItem>,
     truncated: Truncation,
@@ -268,10 +420,21 @@ impl ThreadSet {
         Self {
             provider: provider.into(),
             review,
+            author: None,
             threads,
             conversation,
             truncated,
         }
+    }
+
+    /// Who opened the review.
+    pub fn with_author(mut self, author: Option<String>) -> Self {
+        self.author = author;
+        self
+    }
+
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
     }
 
     pub fn provider(&self) -> &str {
@@ -373,6 +536,7 @@ mod tests {
             Placement::Line {
                 path: "src/lib.rs".to_owned(),
                 side: Side::Modified,
+                start: None,
                 line: 2
             }
         );
@@ -410,6 +574,7 @@ mod tests {
             Placement::Line {
                 path: "src/lib.rs".to_owned(),
                 side: Side::Modified,
+                start: None,
                 line: 2
             }
         );
@@ -443,10 +608,86 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_about_several_lines_is_placed_with_the_first_of_them() {
+        let lines = |start| LineAnchor::new(Side::Modified, 5, HEAD).with_start(start);
+        let placed = |start| {
+            line_thread(Some(lines(start)), lines(start), "src/lib.rs")
+                .placement(&comparison(), HEAD)
+        };
+        assert!(matches!(
+            placed(Some(3)),
+            Placement::Line {
+                start: Some(3),
+                line: 5,
+                ..
+            }
+        ));
+        for meaningless in [Some(5), Some(9), Some(0), None] {
+            assert!(
+                matches!(placed(meaningless), Placement::Line { start: None, .. }),
+                "{meaningless:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thread_with_no_state_is_not_known_rather_than_unresolved() {
+        let thread = line_thread(None, LineAnchor::new(Side::Modified, 2, HEAD), "src/lib.rs");
+        assert_eq!(thread.state(), None);
+        assert!(!thread.is_resolved());
+        let resolved = thread.with_state(Some(ThreadState {
+            handle: "T1".to_owned(),
+            resolved: true,
+            by: Some("ada".to_owned()),
+            may_change: true,
+        }));
+        assert!(resolved.is_resolved());
+    }
+
+    #[test]
     fn a_published_reply_joins_its_thread_once() {
         let mut thread = line_thread(None, LineAnchor::new(Side::Modified, 2, HEAD), "src/lib.rs");
         thread.push(comment("2000"));
         thread.push(comment("2000"));
         assert_eq!(thread.comments().len(), 2);
+    }
+
+    #[test]
+    fn threads_are_counted_by_what_is_left_once_every_state_is_known() {
+        let thread = |resolved: Option<bool>| {
+            SharedThread::new(
+                ThreadId::new("github", "1"),
+                ThreadLocation::File {
+                    path: "a.rs".to_owned(),
+                },
+                vec![ThreadComment::new("1", "ada", "", "words", None)],
+            )
+            .unwrap()
+            .with_state(resolved.map(|resolved| ThreadState {
+                handle: "T".to_owned(),
+                resolved,
+                by: None,
+                may_change: true,
+            }))
+        };
+        for (states, left, words) in [
+            (vec![], 0, "0 GitHub threads"),
+            (vec![None], 1, "1 GitHub thread"),
+            (vec![Some(true), None], 2, "2 GitHub threads"),
+            (vec![Some(false)], 1, "1 unresolved GitHub thread"),
+            (vec![Some(true)], 0, "1 GitHub thread, resolved"),
+            (
+                vec![Some(false), Some(true), Some(false)],
+                2,
+                "2 of 3 GitHub threads unresolved",
+            ),
+        ] {
+            let threads: Vec<_> = states.iter().copied().map(thread).collect();
+            let count = ThreadCount::of(&threads);
+            assert_eq!(
+                (count.left(), count.words("GitHub ").as_str()),
+                (left, words)
+            );
+        }
     }
 }

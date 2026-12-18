@@ -24,6 +24,7 @@ const RESULT_SCHEMA = "proofread.forge-reviews/2";
 const THREADS_SCHEMA = "proofread.forge-threads/1";
 const WRITE_SCHEMA = "proofread.forge-write/1";
 const COMMENT_SCHEMA = "proofread.forge-comment/1";
+const ACTED_SCHEMA = "proofread.forge-acted/1";
 const SUBMITTED_SCHEMA = "proofread.forge-submitted/1";
 const REVISIONS_SCHEMA = "proofread.forge-revisions/1";
 const COMMITS_SCHEMA = "proofread.forge-commits/1";
@@ -54,6 +55,33 @@ const MAX_TREE_DIRS = 24;
 const MAX_PAGES = 5;
 const MAX_BODY = 7800;
 const MAX_BODY_TOTAL = 300000;
+
+const GRAPHQL = "/graphql";
+// Threads per page of GitHub's answer about their state, and comments of each
+// thread that are described; a comment past them has no "edited" and no
+// reaction of the reviewer's own.
+const STATE_PAGE = 100;
+const STATE_COMMENTS = 50;
+// Comments whose reactions are read with names.
+const MAX_NAMED = 100;
+const REACTION_NAMES = 10;
+// GitHub's own names of its reactions, with the sign and the word for each, and
+// the name its REST answers use.
+const REACTIONS = [
+  ["THUMBS_UP", "\u{1F44D}", "thumbs up", "+1"],
+  ["THUMBS_DOWN", "\u{1F44E}", "thumbs down", "-1"],
+  ["LAUGH", "\u{1F604}", "laugh", "laugh"],
+  ["HOORAY", "\u{1F389}", "hooray", "hooray"],
+  ["CONFUSED", "\u{1F615}", "confused", "confused"],
+  ["HEART", "\u{2764}\u{FE0F}", "heart", "heart"],
+  ["ROCKET", "\u{1F680}", "rocket", "rocket"],
+  ["EYES", "\u{1F440}", "eyes", "eyes"],
+];
+// What an access token needs. GitHub documents no permission for resolving a
+// thread; that a fine-grained token needs the second one is what its users
+// report.
+const TOKEN_NOTE =
+  "A fine-grained token needs \u201cPull requests: read and write\u201d. To resolve threads, GitHub may also ask for \u201cContents: read and write\u201d, which lets the token push code. A classic token needs \u201crepo\u201d.";
 
 const REPOSITORY_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/?$/i;
 const WAITING_SCHEMA = "proofread.forge-waiting/1";
@@ -478,8 +506,34 @@ function commentOf(raw, budget, at) {
   };
 }
 
-function lineAnchor(side, line, revision) {
-  return line && revision ? { side, line, revision: String(revision) } : null;
+function reactionCounts(raw) {
+  return REACTIONS.map(([key, , , rest]) => ({ key, count: raw.reactions?.[rest] ?? 0 })).filter(
+    (reaction) => reaction.count > 0,
+  );
+}
+
+// A comment of a thread: what REST said of it, with what GraphQL added where
+// the comment is in its answer.
+function threadComment(raw, budget, more) {
+  const said = more?.comments.get(String(raw.id));
+  const names = more?.names.get(raw.node_id);
+  const reactions = reactionCounts(raw).map((reaction) => ({
+    ...reaction,
+    ...(said?.mine.has(reaction.key) ? { mine: true } : {}),
+    ...(names?.get(reaction.key)?.length ? { names: names.get(reaction.key) } : {}),
+  }));
+  return {
+    ...commentOf(raw, budget),
+    ...(raw.node_id ? { handle: String(raw.node_id) } : {}),
+    ...(said?.edited ? { edited: true } : {}),
+    ...(reactions.length ? { reactions } : {}),
+    ...(said?.mayReact && raw.node_id ? { may_react: true } : {}),
+  };
+}
+
+function lineAnchor(side, start, line, revision) {
+  if (!line || !revision) return null;
+  return { side, ...(start && start < line ? { start } : {}), line, revision: String(revision) };
 }
 
 function threadLocation(raw) {
@@ -487,14 +541,153 @@ function threadLocation(raw) {
     return { kind: "file", path: shorten(raw.path, 200) };
   }
   const side = raw.side === "LEFT" ? "original" : "modified";
-  const original = lineAnchor(side, raw.original_line ?? raw.line, raw.original_commit_id ?? raw.commit_id);
+  // A range that starts on the other side has no one set of lines.
+  const oneSide = raw.start_side == null || raw.start_side === raw.side;
+  const original = lineAnchor(
+    side,
+    oneSide ? (raw.original_start_line ?? raw.start_line) : null,
+    raw.original_line ?? raw.line,
+    raw.original_commit_id ?? raw.commit_id,
+  );
   if (!original) return { kind: "file", path: shorten(raw.path, 200) };
   return {
     kind: "line",
     path: shorten(raw.path, 200),
-    current: lineAnchor(side, raw.line, raw.commit_id),
+    current: lineAnchor(side, oneSide ? raw.start_line : null, raw.line, raw.commit_id),
     original,
   };
+}
+
+const STATE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String, $threads: Int!, $comments: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      author { __typename login }
+      reviewThreads(first: $threads, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved resolvedBy { login } viewerCanResolve viewerCanUnresolve
+          comments(first: $comments) {
+            nodes {
+              fullDatabaseId lastEditedAt viewerCanReact
+              reactionGroups { content viewerHasReacted }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const NAMES_QUERY = `query($ids: [ID!]!, $names: Int!) {
+  nodes(ids: $ids) {
+    id
+    ... on PullRequestReviewComment {
+      reactionGroups {
+        content
+        reactors(first: $names) { nodes { ... on User { login } ... on Bot { login } } }
+      }
+    }
+  }
+}`;
+
+// GitHub answers a GraphQL request it refuses with 200 and `errors`.
+function graphqlData(response) {
+  if (!response || response.status !== 200 || typeof response.text !== "string") return null;
+  try {
+    const parsed = JSON.parse(response.text);
+    return parsed.errors?.length ? null : (parsed.data ?? null);
+  } catch {
+    return null;
+  }
+}
+
+function stateOf(thread) {
+  const by = shorten(thread.resolvedBy?.login, 100);
+  return {
+    handle: String(thread.id),
+    resolved: thread.isResolved === true,
+    ...(by ? { by } : {}),
+    may_change: (thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve) === true,
+  };
+}
+
+// What only GraphQL says of the threads, and only to an account: which are
+// resolved, what was edited, and which reactions are the reviewer's. Whatever
+// of it could not be read is left out, and the host shows it as not known.
+function readMore(match, reactedTo, responses) {
+  const [, owner, repo, number] = match;
+  const more = { author: null, states: new Map(), comments: new Map(), names: new Map() };
+  const wanted = [];
+  let after = null;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const id = `state${page}`;
+    if (!responses.has(id)) {
+      wanted.push({
+        id,
+        path: GRAPHQL,
+        accept: JSON_ACCEPT,
+        query: STATE_QUERY,
+        variables: {
+          owner,
+          repo,
+          number: Number(number),
+          after,
+          threads: STATE_PAGE,
+          comments: STATE_COMMENTS,
+        },
+      });
+      break;
+    }
+    const pull = graphqlData(responses.get(id))?.repository?.pullRequest;
+    if (!pull) break;
+    // REST, which the comments come from, ends an app's name in [bot].
+    const login = pull.author?.login;
+    const app = login && pull.author.__typename === "Bot" && !login.endsWith("[bot]");
+    more.author = (app ? `${login}[bot]` : login) ?? more.author;
+    for (const thread of pull.reviewThreads?.nodes ?? []) {
+      const comments = thread?.comments?.nodes ?? [];
+      const root = comments[0]?.fullDatabaseId;
+      if (root == null) continue;
+      more.states.set(String(root), stateOf(thread));
+      for (const comment of comments) {
+        more.comments.set(String(comment.fullDatabaseId), {
+          edited: comment.lastEditedAt != null,
+          mayReact: comment.viewerCanReact === true,
+          mine: new Set(
+            (comment.reactionGroups ?? [])
+              .filter((group) => group.viewerHasReacted)
+              .map((group) => group.content),
+          ),
+        });
+      }
+    }
+    after = pull.reviewThreads?.pageInfo?.hasNextPage ? pull.reviewThreads.pageInfo.endCursor : null;
+    if (!after) break;
+  }
+  if (reactedTo.length > 0) {
+    if (!responses.has("names")) {
+      wanted.push({
+        id: "names",
+        path: GRAPHQL,
+        accept: JSON_ACCEPT,
+        query: NAMES_QUERY,
+        variables: { ids: reactedTo.slice(0, MAX_NAMED), names: REACTION_NAMES },
+      });
+    }
+    for (const node of graphqlData(responses.get("names"))?.nodes ?? []) {
+      if (!node?.reactionGroups) continue;
+      more.names.set(
+        node.id,
+        new Map(
+          node.reactionGroups.map((group) => [
+            group.content,
+            (group.reactors?.nodes ?? []).map((who) => shorten(who?.login, 100)).filter(Boolean),
+          ]),
+        ),
+      );
+    }
+  }
+  return { more, wanted };
 }
 
 function readThreads(generation, provider, url, responses) {
@@ -521,6 +714,18 @@ function readThreads(generation, provider, url, responses) {
   const wanted = Object.values(read)
     .map((list) => list.wanted)
     .filter((request) => request !== null);
+  // Asked beside the second round of lists, so a long discussion takes no more
+  // rounds for it.
+  let more = null;
+  if (responses.get("rc1")?.authenticated && read.rc.items.length > 0) {
+    // The names are asked for once, when every comment is known.
+    const reacted = read.rc.wanted
+      ? []
+      : read.rc.items.filter((raw) => raw.node_id && reactionCounts(raw).length > 0);
+    const asked = readMore(match, reacted.map((raw) => String(raw.node_id)), responses);
+    more = asked.more;
+    wanted.push(...asked.wanted);
+  }
   if (wanted.length > 0 || responses.size === 0) {
     return answer(generation, provider, {
       schema: FETCH_SCHEMA,
@@ -541,7 +746,7 @@ function readThreads(generation, provider, url, responses) {
       break;
     }
     if (raw.in_reply_to_id == null) {
-      roots.set(raw.id, { raw, comments: [commentOf(raw, budget)] });
+      roots.set(raw.id, { raw, comments: [threadComment(raw, budget, more)] });
       order.push(raw.id);
     } else {
       replies.push(raw);
@@ -568,7 +773,7 @@ function readThreads(generation, provider, url, responses) {
       cut.threads = true;
       break;
     }
-    thread.comments.push(commentOf(raw, budget));
+    thread.comments.push(threadComment(raw, budget, more));
   }
   const threads = order.map((id) => {
     const thread = roots.get(id);
@@ -576,6 +781,7 @@ function readThreads(generation, provider, url, responses) {
       root: String(id),
       location: threadLocation(thread.raw),
       comments: thread.comments.slice(0, 200),
+      ...(more?.states.has(String(id)) ? { state: more.states.get(String(id)) } : {}),
     };
   });
   const conversation = [];
@@ -601,8 +807,10 @@ function readThreads(generation, provider, url, responses) {
   conversation.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   return answer(generation, provider, {
     schema: THREADS_SCHEMA,
-    threads,
-    conversation,
+    ...(more?.author ? { author: shorten(more.author, 100) } : {}),
+    // As text: the runtime lets one answer hold 1024 field names in all.
+    threads: JSON.stringify(threads),
+    conversation: JSON.stringify(conversation),
     truncated: cut,
   });
 }
@@ -765,7 +973,87 @@ function describeWritten(generation, provider, responses) {
   }
   return answer(generation, provider, {
     schema: COMMENT_SCHEMA,
-    comment: commentOf(parse(written), { left: MAX_BODY_TOTAL }),
+    comment: {
+      ...threadComment(parse(written), { left: MAX_BODY_TOTAL }, null),
+      // Whoever could post it can react to it.
+      may_react: true,
+    },
+  });
+}
+
+const RESOLVE = (field) => `mutation($thread: ID!) {
+  ${field}(input: {threadId: $thread}) {
+    thread { id isResolved resolvedBy { login } viewerCanResolve viewerCanUnresolve }
+  }
+}`;
+
+const REACT = (field) => `mutation($comment: ID!, $reaction: ReactionContent!) {
+  ${field}(input: {subjectId: $comment, content: $reaction}) {
+    subject { id reactionGroups { content viewerHasReacted reactors { totalCount } } }
+  }
+}`;
+
+function prepareAct(generation, provider, operation) {
+  const resolve = operation.kind === "resolve";
+  const query = resolve
+    ? RESOLVE(operation.resolved ? "resolveReviewThread" : "unresolveReviewThread")
+    : REACT(operation.add ? "addReaction" : "removeReaction");
+  const variables = resolve
+    ? { thread: operation.thread }
+    : { comment: operation.comment, reaction: operation.reaction };
+  return answer(generation, provider, {
+    schema: WRITE_SCHEMA,
+    write: {
+      method: "POST",
+      path: GRAPHQL,
+      body: { query, variables },
+      accept: JSON_ACCEPT,
+      destination: resolve ? "A thread on GitHub" : "A comment on GitHub",
+    },
+  });
+}
+
+function describeActed(generation, provider, operation, responses) {
+  const fail = (message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind: "failed", message });
+  const unreadable = "GitHub's answer could not be read, so it is not known whether it made the change.";
+  let parsed;
+  try {
+    parsed = parse(responses.get("acted"));
+  } catch {
+    return fail(unreadable);
+  }
+  const [error] = parsed.errors ?? [];
+  if (error) {
+    const said = shorten(error.message, 200);
+    const why = said ? ` It said: ${said}` : "";
+    if (error.type === "FORBIDDEN" || error.type === "INSUFFICIENT_SCOPES") {
+      const token =
+        operation.of === "resolve"
+          ? " Resolving takes write access to the repository, or being the author of the pull request. A fine-grained token may also need \u201cContents: read and write\u201d."
+          : "";
+      return fail(`GitHub refused this for the connected account.${token}${why}`);
+    }
+    return fail(`GitHub did not make the change.${why}`);
+  }
+  if (operation.of === "resolve") {
+    const thread = (parsed.data?.resolveReviewThread ?? parsed.data?.unresolveReviewThread)?.thread;
+    return thread?.id
+      ? answer(generation, provider, { schema: ACTED_SCHEMA, state: stateOf(thread) })
+      : fail(unreadable);
+  }
+  const subject = (parsed.data?.addReaction ?? parsed.data?.removeReaction)?.subject;
+  if (!subject?.reactionGroups) return fail(unreadable);
+  const known = new Set(REACTIONS.map(([key]) => key));
+  return answer(generation, provider, {
+    schema: ACTED_SCHEMA,
+    reactions: subject.reactionGroups
+      .map((group) => ({
+        key: group.content,
+        count: group.reactors?.totalCount ?? 0,
+        mine: group.viewerHasReacted === true,
+      }))
+      .filter((reaction) => reaction.count > 0 && known.has(reaction.key)),
   });
 }
 
@@ -1041,6 +1329,11 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return prepareReply(generation, provider, operation.url, operation.thread, operation.text, responses);
     case "written":
       return describeWritten(generation, provider, responses);
+    case "resolve":
+    case "react":
+      return prepareAct(generation, provider, operation);
+    case "acted":
+      return describeActed(generation, provider, operation, responses);
     case "submit":
       return prepareSubmission(generation, provider, operation.url, operation, responses);
     case "submitted":
@@ -1066,7 +1359,9 @@ export default class GitHubProvider extends View {
   init(_props, _cx) {
     declare_headless();
     const options = {
-      operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit", "pull"],
+      operations: ["list", "open", "threads", "reply", "resolve", "react", "revisions", "commits", "submit", "pull"],
+      reactions: REACTIONS.map(([key, sign, name]) => [key, sign, name]),
+      token_note: TOKEN_NOTE,
       // Its `list` is the pull requests waiting in a repository, not a source
       // to browse.
       source: false,

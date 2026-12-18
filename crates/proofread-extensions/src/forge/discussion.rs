@@ -140,6 +140,7 @@ pub(super) enum Slot {
     Commits,
     Waiting,
     BranchPull,
+    Act,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +161,7 @@ impl ForgeState {
         self.threads_job = None;
         self.write = None;
         self.write_job = None;
+        self.forget_acts();
         self.forget_revisions();
         self.forget_file_reads();
         self.forget_commits();
@@ -246,6 +248,16 @@ impl ForgeState {
             Vec::new(),
         ));
         true
+    }
+
+    /// Reads the threads again while those that were read stay on show.
+    pub(crate) fn reread_threads(&mut self) -> bool {
+        let held = self.threads.take();
+        let asked = self.request_threads();
+        if matches!(held, Some(ForgeThreads::Loaded(_))) && (asked || self.threads.is_none()) {
+            self.threads = held;
+        }
+        asked
     }
 
     pub(crate) fn prepare_reply(
@@ -362,6 +374,13 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::BranchPull)
+        } else if self
+            .acts
+            .job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Act)
         } else {
             None
         }
@@ -377,6 +396,7 @@ impl ForgeState {
             Slot::Commits => self.commits_job.as_ref(),
             Slot::Waiting => self.waiting_job.as_ref(),
             Slot::BranchPull => self.branch_pull_job.as_ref(),
+            Slot::Act => self.acts.job.as_ref(),
         }
     }
 
@@ -390,6 +410,7 @@ impl ForgeState {
             Slot::Commits => self.commits_job.as_mut(),
             Slot::Waiting => self.waiting_job.as_mut(),
             Slot::BranchPull => self.branch_pull_job.as_mut(),
+            Slot::Act => self.acts.job.as_mut(),
         }
     }
 
@@ -420,6 +441,7 @@ impl ForgeState {
             Slot::Commits,
             Slot::Waiting,
             Slot::BranchPull,
+            Slot::Act,
         ]
         .into_iter()
         .filter_map(|slot| self.job(slot))
@@ -521,7 +543,11 @@ impl ForgeState {
         match self.slot_of(generation) {
             Some(Slot::Threads) => {
                 self.threads_job = None;
-                self.threads = Some(ForgeThreads::Failed(failure));
+                // Threads read before and still shown are better than none.
+                if !matches!(self.threads, Some(ForgeThreads::Loaded(_))) {
+                    self.threads = Some(ForgeThreads::Failed(failure));
+                }
+                self.unknown_acts_stay_unknown();
                 true
             }
             Some(Slot::Write) => {
@@ -541,6 +567,7 @@ impl ForgeState {
                         });
                     }
                     self.write_job = None;
+                    self.reread_threads();
                 }
                 true
             }
@@ -569,6 +596,10 @@ impl ForgeState {
                 if let Some(read) = self.waiting.as_mut() {
                     read.state = ForgeWaiting::Failed(failure);
                 }
+                true
+            }
+            Some(Slot::Act) => {
+                self.fail_act(&failure);
                 true
             }
             Some(Slot::BranchPull) => {
@@ -608,6 +639,7 @@ impl ForgeState {
             job.answered = true;
         }
         self.threads = Some(ForgeThreads::Loaded(set));
+        self.settle_unknown_acts();
         true
     }
 
@@ -621,6 +653,7 @@ impl ForgeState {
         match self.live(token, generation, provider) {
             Some(Slot::Write) => {}
             Some(Slot::Submit) => return self.store_prepared_submission(prepared),
+            Some(Slot::Act) => return self.store_prepared_act(&prepared),
             _ => return false,
         }
         self.touch();
@@ -770,6 +803,7 @@ impl ForgeState {
             thread,
             comment: Some(comment),
         });
+        self.reread_if_outrun();
         true
     }
 }
@@ -778,6 +812,7 @@ impl ForgeState {
 pub(super) enum Write {
     Reply,
     Review,
+    Act,
 }
 
 pub(super) fn explain_rejection(
@@ -805,6 +840,9 @@ pub(super) fn explain_rejection(
         403 if write == Write::Review => format!(
             "{title} does not allow the connected account to submit a review here (HTTP 403)."
         ),
+        403 if write == Write::Act => {
+            format!("{title} does not allow the connected account to change this (HTTP 403).")
+        }
         403 => format!("{title} does not allow the connected account to reply here (HTTP 403)."),
         404 if write == Write::Review => format!(
             "{title} says the pull request no longer exists, or the account cannot see it \
@@ -817,6 +855,7 @@ pub(super) fn explain_rejection(
         422 if write == Write::Review => {
             format!("{title} did not accept this review (HTTP 422). Nothing was published.")
         }
+        422 if write == Write::Act => format!("{title} did not accept this change (HTTP 422)."),
         422 => format!("{title} did not accept this reply (HTTP 422)."),
         status => format!("{title} answered with an error (HTTP {status})."),
     };

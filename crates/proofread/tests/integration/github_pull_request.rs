@@ -918,6 +918,7 @@ fn discussion() -> Discussion {
                 submitted_at: "2026-01-06T00:00:00Z",
             },
         ],
+        ..Discussion::default()
     }
 }
 

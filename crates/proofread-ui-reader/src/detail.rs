@@ -619,7 +619,9 @@ impl ReviewDetail {
 
     pub(crate) fn reveal_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
         let (path, line) = match placement {
-            Placement::Line { path, side, line } => (path, Some((*side, *line))),
+            Placement::Line {
+                path, side, line, ..
+            } => (path, Some((*side, *line))),
             Placement::File { path } => (path, None),
             Placement::Outdated => return false,
         };
@@ -1676,7 +1678,9 @@ impl ReviewDetail {
             .collect();
         on_lines.extend(self.threads.iter().flatten().filter_map(
             |thread| match &thread.placement {
-                Placement::Line { path, side, line } => Some((path.clone(), *side, *line)),
+                Placement::Line {
+                    path, side, line, ..
+                } => Some((path.clone(), *side, *line)),
                 _ => None,
             },
         ));

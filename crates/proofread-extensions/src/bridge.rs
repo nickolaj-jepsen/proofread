@@ -1057,6 +1057,17 @@ impl ComparisonBridge {
         }
     }
 
+    pub(crate) fn start_act(cx: &mut App, job: crate::forge::SendJob) {
+        let owner = cx
+            .try_global::<Self>()
+            .and_then(|bridge| bridge.owner.borrow().clone());
+        if let Some(owner) = owner {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |host, cx| host.start_act_send(job, cx));
+            });
+        }
+    }
+
     pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<BridgeState>>> {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())
     }

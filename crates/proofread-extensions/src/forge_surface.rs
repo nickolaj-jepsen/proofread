@@ -210,7 +210,8 @@ fn render_forge(
                     | Answer::Prepared(_)
                     | Answer::Comment(_)
                     | Answer::Revisions(_)
-                    | Answer::Submitted(_),
+                    | Answer::Submitted(_)
+                    | Answer::Acted(_),
                 ) => {
                     let failure = "The forge provider answered a review request with a \
                                    threads or a prepared write."
@@ -267,6 +268,7 @@ fn answer_side_requests(
             });
         let mut job = None;
         let send;
+        let act;
         {
             let mut state = bridge.borrow_mut();
             match answer {
@@ -294,6 +296,9 @@ fn answer_side_requests(
                 Ok(Answer::Submitted(created)) => {
                     state.store_submitted(payload.token, generation, &provider, created);
                 }
+                Ok(Answer::Acted(acted)) => {
+                    state.store_acted(payload.token, generation, &provider, acted);
+                }
                 Ok(Answer::Fetch(requests)) => {
                     job = state.begin_side_fetch(payload.token, generation, &provider, requests);
                 }
@@ -315,12 +320,16 @@ fn answer_side_requests(
                 }
             }
             send = state.take_pending_send();
+            act = state.take_pending_act();
         }
         if let Some(job) = job {
             crate::bridge::ComparisonBridge::start_fetch(cx, job);
         }
         if let Some(send) = send {
             crate::bridge::ComparisonBridge::start_send(cx, send);
+        }
+        if let Some(act) = act {
+            crate::bridge::ComparisonBridge::start_act(cx, act);
         }
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();

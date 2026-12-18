@@ -180,7 +180,9 @@ impl ReviewDetail {
         shown
             .iter()
             .filter_map(|shown| match &shown.placement {
-                Placement::Line { path, side, line } => Some(DiffAnnotation::line(
+                Placement::Line {
+                    path, side, line, ..
+                } => Some(DiffAnnotation::line(
                     card_id(shown.thread.id()),
                     DiffLinePosition::new(path.clone(), diff_side(*side), *line),
                 )),
@@ -255,7 +257,9 @@ impl ReviewDetail {
             return;
         };
         match placement {
-            Placement::Line { path, side, line } => {
+            Placement::Line {
+                path, side, line, ..
+            } => {
                 let position = DiffLinePosition::new(path, diff_side(side), line);
                 self.scroll.bring_line_to_top(position, cx);
             }

@@ -150,7 +150,12 @@ impl ShownThread {
 
 pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     match (placement, thread.location()) {
-        (Placement::Line { path, side, line }, _) => {
+        (
+            Placement::Line {
+                path, side, line, ..
+            },
+            _,
+        ) => {
             format!("line {line} of {path} ({} side)", side_word(*side))
         }
         (Placement::File { path }, _) => format!("file {path} (file-level)"),
@@ -346,6 +351,7 @@ mod tests {
                     path: "src/reader.rs".to_owned(),
                     side: Side::Modified,
                     line: 4,
+                    start: None,
                 },
             ),
             "src/reader.rs:4"

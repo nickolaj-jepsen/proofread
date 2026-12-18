@@ -5013,6 +5013,7 @@ mod decisive_journey {
             }],
             conversation: vec![],
             reviews: vec![],
+            ..Discussion::default()
         }
     }
 

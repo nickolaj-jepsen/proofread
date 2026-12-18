@@ -146,7 +146,15 @@ fn one(
 ) -> Result<ProviderResponse, Unreachable> {
     use std::io::Read as _;
 
-    let mut builder = client.get(format!("{base}{}", request.path()));
+    let address = format!("{base}{}", request.path());
+    let mut builder = match request.query() {
+        // A GraphQL read: the protocol checked that it changes nothing.
+        Some(query) => client
+            .post(address)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(query.to_owned()),
+        None => client.get(address),
+    };
     if let Some(accept) = request.accept() {
         builder = builder.header(reqwest::header::ACCEPT, accept);
     }

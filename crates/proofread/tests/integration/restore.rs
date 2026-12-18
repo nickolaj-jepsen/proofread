@@ -3386,6 +3386,7 @@ fn pull_request_discussion() -> Discussion {
         }],
         conversation: Vec::new(),
         reviews: Vec::new(),
+        ..Discussion::default()
     }
 }
 
