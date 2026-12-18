@@ -207,7 +207,12 @@ impl Proofread {
         cx.notify();
     }
 
+    /// Where the reviewer set it to start; an open panel stays where it is.
     pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_is_open(cx) {
+            self.focus_finish(window, cx);
+            return;
+        }
         let start = match self.preferences.read(cx).get(&FINISH_ON) {
             FinishOn::GitHub => FinishDestination::GitHub,
             FinishOn::Handoff => FinishDestination::Handoff,
