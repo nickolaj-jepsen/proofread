@@ -10,20 +10,20 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     checkbox::Checkbox,
-    input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
     kbd::Kbd,
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use proofread_comparison::Side;
 use proofread_extensions::{PreparedSubmission, SentReview};
 use proofread_review::{FindingId, SubmittedPlace, Verdict};
 use proofread_review_store::SubmissionAttempt;
+use proofread_ui_text::MarkdownField;
 
 use super::finish_handoff::{HandoffInputs, HandoffPane, HandoffSide};
 use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
@@ -267,11 +267,7 @@ impl FinishPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Summary of your review (optional)")
-                .default_value(summary)
-        });
+        let input = MarkdownField::state("Summary of your review (optional)", summary, window, cx);
         let intents = self.intents.clone();
         let subscription =
             window.subscribe(&input, cx, move |input, event: &InputEvent, window, cx| {
@@ -883,21 +879,10 @@ impl FinishPanel {
                     .into_any_element(),
             );
             body.push(
-                div()
-                    .capture_action(|_: &IndentInline, window, cx| {
-                        window.focus_next(cx);
-                        cx.stop_propagation();
-                    })
-                    .capture_action(|_: &OutdentInline, window, cx| {
-                        window.focus_prev(cx);
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        Textarea::new(&panel.summary)
-                            .accessibility_id("proofread-finish-summary")
-                            .aria_label("Summary of the review")
-                            .h(rems(6.)),
-                    )
+                MarkdownField::new(&panel.summary)
+                    .accessibility_id("proofread-finish-summary")
+                    .aria_label("Summary of the review")
+                    .tab_moves_focus()
                     .into_any_element(),
             );
         }

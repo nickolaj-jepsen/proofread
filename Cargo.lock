@@ -6860,6 +6860,7 @@ dependencies = [
  "proofread-keys",
  "proofread-review-discussion",
  "proofread-theme",
+ "proofread-ui-text",
 ]
 
 [[package]]

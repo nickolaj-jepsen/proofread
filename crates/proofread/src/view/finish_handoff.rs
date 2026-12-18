@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
+    input::{InputEvent, Textarea, TextareaState},
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use proofread_extensions::{HandoffDocument, HandoffFormat};
 use proofread_review::{FindingId, HandoffRepository, HandoffRevisions};
+use proofread_ui_text::MarkdownField;
 
 use super::finish_panel::{
     FinishDestination, FinishEvent, FinishIntents, FinishPanel, SUMMARY_PAUSE,
@@ -39,11 +40,12 @@ impl HandoffPane {
         window: &mut Window,
         cx: &mut Context<FinishPanel>,
     ) -> Self {
-        let outcome = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("What should be done about these findings? (optional)")
-                .default_value(outcome)
-        });
+        let outcome = MarkdownField::state(
+            "What should be done about these findings? (optional)",
+            outcome,
+            window,
+            cx,
+        );
         let preview = cx.new(|cx| TextareaState::new(window, cx));
         let intents = intents.clone();
         let subscription = window.subscribe(
@@ -631,21 +633,10 @@ impl FinishPanel {
                 .into_any_element(),
         );
         body.push(
-            div()
-                .capture_action(|_: &IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
-                })
-                .child(
-                    Textarea::new(&pane.outcome)
-                        .accessibility_id("proofread-finish-handoff-outcome")
-                        .aria_label("Requested outcome of the handoff")
-                        .h(rems(5.)),
-                )
+            MarkdownField::new(&pane.outcome)
+                .accessibility_id("proofread-finish-handoff-outcome")
+                .aria_label("Requested outcome of the handoff")
+                .tab_moves_focus()
                 .into_any_element(),
         );
 

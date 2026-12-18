@@ -14,6 +14,7 @@ use proofread_extensions::{
 use proofread_review_discussion::{
     ConversationKind, Placement, SharedThread, ThreadId, ThreadLocation, ThreadSet,
 };
+use proofread_ui_text::MarkdownField;
 
 use super::*;
 use crate::replies::Replies;
@@ -495,11 +496,7 @@ impl Proofread {
             "Your reply to this {} thread",
             self.opened_provider_title(cx)
         );
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(placeholder)
-                .default_value(text)
-        });
+        let input = MarkdownField::state(placeholder, text, window, cx);
         let thread = id.clone();
         let subscription = cx.subscribe_in(
             &input,

@@ -232,7 +232,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let placeholder = "What did you notice? A question, a note or a defect.";
-        let input = MarkdownField::state(placeholder, window, cx);
+        let input = MarkdownField::state(placeholder, "", window, cx);
         let subscription =
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter {

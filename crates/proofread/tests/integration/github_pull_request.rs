@@ -1542,6 +1542,23 @@ fn open_reply(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+fn a_reply_continues_a_list(cx: &mut TestAppContext) {
+    let (_github, _environment, handle, _view) = reviewer_with_account(cx);
+    start_reply(cx, handle, "- a");
+    press(cx, handle, "enter");
+    type_text(cx, handle, "b");
+    cx.update_window(handle, |_, window, _| {
+        let reply = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Reply text"))
+            .and_then(|input| input.value().map(str::to_owned));
+        assert_eq!(reply.as_deref(), Some("- a\n- b"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestAppContext) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let coverage = cx

@@ -3632,6 +3632,45 @@ mod panel {
     }
 
     #[gpui_kit::test]
+    fn the_summary_continues_a_list_and_keeps_its_other_keys(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let reviewer = reviewer(cx, github, None);
+        let handle = reviewer.handle();
+        begin_submission(cx, handle);
+
+        write_summary(cx, handle, "- a");
+        press(cx, handle, "enter");
+        type_text(cx, handle, "b");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "- a\n- b");
+        })
+        .unwrap();
+
+        press(cx, handle, "ctrl-k");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.find("proofread-picker").visible(), "the palette");
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+
+        // Off a list, Tab still leaves the field for the next control.
+        cx.update_window(handle, |_, window, cx| {
+            window.input("\nplain", cx);
+        })
+        .unwrap();
+        press(cx, handle, "tab");
+        cx.update_window(handle, |_, window, _| {
+            let focused = window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .any(|input| input.focused() == Some(true));
+            assert!(!focused, "Tab moved the keyboard off the summary");
+            assert_eq!(summary_of(window), "- a\n- b\nplain", "and wrote no tab");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn the_single_keys_type_in_the_summary_and_choose_a_verdict_only_while_the_panel_is_open(
         cx: &mut TestAppContext,
     ) {

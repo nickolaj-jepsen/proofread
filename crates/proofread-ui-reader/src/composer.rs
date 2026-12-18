@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
-    input::{Escape, IndentInline, OutdentInline, TextareaState},
+    input::{Escape, TextareaState},
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
@@ -194,21 +194,10 @@ pub fn render(
         // A finding has no use for a tab character, so Tab and Shift+Tab leave
         // the field for the next and the previous control.
         .child(
-            div()
-                .capture_action(|_: &IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
-                })
-                .child(
-                    MarkdownField::new(&view.input)
-                        .accessibility_id("proofread-composer-text")
-                        .aria_label("Finding text")
-                        .h(rems(6.)),
-                ),
+            MarkdownField::new(&view.input)
+                .accessibility_id("proofread-composer-text")
+                .aria_label("Finding text")
+                .tab_moves_focus(),
         )
         .children(view.problem.clone().map(|problem| {
             div()

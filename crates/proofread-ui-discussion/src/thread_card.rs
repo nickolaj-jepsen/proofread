@@ -2,7 +2,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::{Escape, Textarea, TextareaState},
+    input::{Escape, TextareaState},
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use proofread_keys::key_text;
 use proofread_review_discussion::ThreadId;
+use proofread_ui_text::MarkdownField;
 
 use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, ToggleHandler,
@@ -745,10 +746,9 @@ fn reply_area(
                         )
                 }))
                 .child(
-                    Textarea::new(&reply.input)
+                    MarkdownField::new(&reply.input)
                         .accessibility_id("proofread-reply-text")
-                        .aria_label("Reply text")
-                        .h(rems(4.5)),
+                        .aria_label("Reply text"),
                 )
                 .children(problem.clone().map(|problem| {
                     div()

@@ -2481,6 +2481,31 @@ mod composer {
     }
 
     #[gpui_kit::test]
+    fn the_text_field_grows_with_what_is_written(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "one");
+        let height = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                finding_input(window)
+                    .expect("the field")
+                    .bounds()
+                    .size
+                    .height
+            })
+            .expect("measure")
+        };
+        let short = height(cx);
+        write(cx, handle, "\n2\n3\n4\n5\n6\n7\n8\n9\n10");
+        let tall = height(cx);
+        assert!(
+            tall > short,
+            "{tall:?} after ten lines, {short:?} after one"
+        );
+    }
+
+    #[gpui_kit::test]
     fn enter_on_a_bullet_item_starts_the_next_item(cx: &mut TestAppContext) {
         continue_a_list("- one", "two", "- one\n- two", cx);
     }

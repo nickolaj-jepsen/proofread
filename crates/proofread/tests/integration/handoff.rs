@@ -2229,3 +2229,34 @@ fn what_was_handed_off_starts_unticked_in_the_next_handoff(cx: &mut TestAppConte
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_outcome_continues_a_list(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        handle,
+        environment: _environment,
+        view: _view,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_some()
+    });
+    click(cx, handle, "proofread-finish-destination/handoff");
+    cx.update_window(handle, |_, window, cx| focus_outcome(window, cx))
+        .unwrap();
+    type_text(cx, handle, "- a");
+    press(cx, handle, "enter");
+    type_text(cx, handle, "b");
+    cx.update_window(handle, |_, window, _| {
+        let outcome = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Requested outcome of the handoff"))
+            .and_then(|input| input.value().map(str::to_owned));
+        assert_eq!(outcome.as_deref(), Some("- a\n- b"));
+    })
+    .unwrap();
+}
