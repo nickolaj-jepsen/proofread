@@ -7,8 +7,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use gpui_kit::base::StyledExt as _;
@@ -123,11 +123,10 @@ pub fn render(
     });
     let on_a_line = matches!(view.site, Site::Line(_));
     let can_suggest = view.can_suggest;
-    let footer = format!("Markdown · {} saves", proofread_keys::save_text(cx));
-    let keep = SharedString::from(format!(
-        "{} closes and keeps this text",
+    let footer = format!(
+        "Markdown · {} keeps your text",
         proofread_keys::escape_text(cx)
-    ));
+    );
     let save_key = proofread_keys::save_cap(cx);
     let (save, suggest, discard, close) = (
         handlers.save.clone(),
@@ -235,10 +234,6 @@ pub fn render(
                         .aria_label(footer.clone())
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(keep.clone())
-                                .build(window, cx)
-                        })
                         .child(footer),
                 )
                 .child(div().flex_1())

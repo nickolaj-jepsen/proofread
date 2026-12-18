@@ -9,8 +9,8 @@ pub fn option(toggle: Toggle, is_chosen: bool, theme: &Theme) -> Toggle {
     let toggle = toggle.checked(is_chosen).px_1p5().border_color(theme.input);
     if is_chosen {
         toggle
-            .bg(theme.foreground)
-            .text_color(theme.background)
+            .bg(theme.foreground.opacity(0.1))
+            .text_color(theme.foreground)
             .font_semibold()
     } else {
         toggle.text_color(theme.button_foreground)
