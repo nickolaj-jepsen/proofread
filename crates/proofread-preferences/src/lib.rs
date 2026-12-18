@@ -10,7 +10,11 @@ use serde_json::Value;
 
 use files::{Changes, Managed, Outcome, Values};
 pub use files::{Files, Problem, Reading, Save, Written};
-pub use keys::{COVERAGE, Key};
+pub use keys::{
+    CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
+    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME, Theme, UNCHANGED_LINES,
+    UnchangedLines, WRAP_LINES,
+};
 
 /// The layers of every setting, highest first: a change that lasts until
 /// restart, `managed.json`, `preferences.json`, the built-in default.
@@ -23,6 +27,7 @@ pub struct Preferences {
     files: Option<Files>,
     saved: Values,
     saved_problem: Option<Problem>,
+    saved_is_read_only: bool,
     managed: Managed,
     managed_problem: Option<Problem>,
     unsaved: Changes,
@@ -42,6 +47,32 @@ struct UntilRestart {
 enum Declared {
     Managed(Value),
     Saved(Option<Value>),
+}
+
+/// Where a change to a setting goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeping {
+    /// Into `preferences.json`.
+    Saved,
+    /// Nowhere, until restart: `managed.json` declares the setting.
+    Managed,
+    /// Nowhere, until restart: `preferences.json` cannot be written.
+    ReadOnly {
+        /// Whether the file gives the setting a value.
+        declared: bool,
+    },
+    /// Nowhere, until restart: there are no files.
+    Nowhere,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing<T> {
+    pub keeping: Keeping,
+    /// What runs without the change this session made: the value of a file, or
+    /// the default.
+    pub declared: T,
+    /// Whether [`Preferences::reset`] would change what runs.
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +137,31 @@ impl Preferences {
         }
     }
 
+    pub fn standing<T>(&self, key: &Key<T>) -> Standing<T> {
+        let name = key.name;
+        let declared = self.declared_value(name);
+        let keeping = if self.is_managed(key) {
+            Keeping::Managed
+        } else if self.files.is_none() {
+            Keeping::Nowhere
+        } else if self.saved_is_read_only || self.until_restart.contains_key(name) {
+            Keeping::ReadOnly {
+                declared: declared.is_some(),
+            }
+        } else {
+            Keeping::Saved
+        };
+        let running = (key.write)(&self.get(key));
+        Standing {
+            keeping,
+            changed: match keeping {
+                Keeping::Saved => !is_value(name, None, &running),
+                _ => !is_value(name, declared, &running),
+            },
+            declared: declared.and_then(key.read).unwrap_or_else(key.default),
+        }
+    }
+
     pub fn is_managed<T>(&self, key: &Key<T>) -> bool {
         self.managed.values.contains_key(key.name)
     }
@@ -157,6 +213,7 @@ impl Preferences {
             Outcome::Saved(values) => {
                 self.saved = values;
                 self.saved_problem = None;
+                self.saved_is_read_only = false;
                 for name in changes.into_keys() {
                     if !self.managed.values.contains_key(name) {
                         self.until_restart.remove(name);
@@ -165,6 +222,7 @@ impl Preferences {
                 self.drop_overruled();
             }
             Outcome::ReadOnly(values) => {
+                self.saved_is_read_only = true;
                 if let Some(values) = values {
                     self.saved = values;
                     self.drop_overruled();
@@ -199,6 +257,7 @@ impl Preferences {
             }
             Err(problem) => Some(problem),
         };
+        self.saved_is_read_only = reading.read_only;
         self.managed_problem = match reading.managed {
             Ok(managed) => {
                 self.managed = managed;

@@ -477,3 +477,161 @@ fn without_files_a_change_lasts_until_restart() {
     assert_eq!(preferences.get(&COVERAGE), Manual);
     assert!(!preferences.is_saving());
 }
+
+fn reads<T: PartialEq + std::fmt::Debug>(key: &Key<T>, accepted: &[(Value, T)], refused: &[Value]) {
+    let place = Place::new();
+    let written = |value: &Value| {
+        let document = serde_json::json!({"version": 1, (key.name): value});
+        place.write("preferences.json", &document.to_string());
+        place.open().get(key)
+    };
+    for (value, expected) in accepted {
+        assert_eq!(written(value), *expected, "{}: {value}", key.name);
+        assert_eq!(&(key.write)(expected), value, "{}", key.name);
+    }
+    for value in refused.iter().chain(&[Value::Null, serde_json::json!([])]) {
+        assert_eq!(written(value), (key.default)(), "{}: {value}", key.name);
+    }
+}
+
+#[test]
+fn every_setting_reads_what_it_writes_and_refuses_the_rest() {
+    use serde_json::json;
+    reads(
+        &THEME,
+        &[
+            (json!("system"), Theme::System),
+            (json!("light"), Theme::Light),
+            (json!("dark"), Theme::Dark),
+        ],
+        &[json!("Dark"), json!(true)],
+    );
+    let refused = [
+        json!(79),
+        json!(201),
+        json!(-100),
+        json!(100.5),
+        json!("100"),
+    ];
+    reads(
+        &INTERFACE_SIZE,
+        &[(json!(80), 80), (json!(137), 137), (json!(200), 200)],
+        &refused,
+    );
+    reads(
+        &CODE_SIZE,
+        &[(json!(80), 80), (json!(150), 150)],
+        &[json!(79), json!(151), json!("80%")],
+    );
+    reads(
+        &CODE_FONT,
+        &[(json!("Fira Code"), "Fira Code".to_owned())],
+        &[
+            json!(""),
+            json!("  "),
+            json!("a\nb"),
+            json!("x".repeat(5000)),
+        ],
+    );
+    reads(
+        &WRAP_LINES,
+        &[(json!(true), true), (json!(false), false)],
+        &[json!("false"), json!(0)],
+    );
+    reads(
+        &UNCHANGED_LINES,
+        &[
+            (json!(3), UnchangedLines::Three),
+            (json!(10), UnchangedLines::Ten),
+            (json!(25), UnchangedLines::TwentyFive),
+            (json!("whole_file"), UnchangedLines::WholeFile),
+        ],
+        &[json!(0), json!(2), json!(11), json!("3"), json!("all")],
+    );
+    reads(
+        &CHECK_PULL_REQUESTS,
+        &[(json!(true), true), (json!(false), false)],
+        &[json!("no")],
+    );
+    reads(
+        &FINISH_ON,
+        &[
+            (json!("github"), FinishOn::GitHub),
+            (json!("handoff"), FinishOn::Handoff),
+        ],
+        &[json!("gitlab")],
+    );
+    reads(
+        &HANDOFF_FORMAT,
+        &[(json!("markdown/plain"), Some("markdown/plain".to_owned()))],
+        &[json!(""), json!(4)],
+    );
+    reads(
+        &HANDOFF_FOLDER,
+        &[(json!("~/handoffs"), "~/handoffs".to_owned())],
+        &[json!(" ")],
+    );
+}
+
+#[test]
+fn a_setting_tells_where_a_change_goes_and_what_a_reset_brings_back() {
+    let standing = |keeping, declared, changed| Standing {
+        keeping,
+        declared,
+        changed,
+    };
+    let place = Place::new();
+    let mut preferences = place.open();
+    assert_eq!(
+        preferences.standing(&COVERAGE),
+        standing(Keeping::Saved, Manual, false)
+    );
+    preferences.set(&COVERAGE, &Off);
+    assert!(preferences.standing(&COVERAGE).changed, "before the save");
+    save(&mut preferences).unwrap();
+    assert_eq!(
+        preferences.standing(&COVERAGE),
+        standing(Keeping::Saved, Off, true)
+    );
+
+    place.manage("automatic");
+    let mut preferences = place.open();
+    assert_eq!(
+        preferences.standing(&COVERAGE),
+        standing(Keeping::Managed, Automatic, false)
+    );
+    preferences.set(&COVERAGE, &Manual);
+    assert_eq!(
+        preferences.standing(&COVERAGE),
+        standing(Keeping::Managed, Automatic, true),
+        "the default is a change here"
+    );
+
+    let mut preferences = Preferences::open(None);
+    preferences.set(&COVERAGE, &Off);
+    assert_eq!(
+        preferences.standing(&COVERAGE),
+        standing(Keeping::Nowhere, Manual, true)
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_written_is_known_before_a_change() {
+    let place = Place::new();
+    place.prefer("automatic");
+    protect(&place.path("preferences.json"), 0o444);
+    let mut preferences = place.open();
+    let standing = preferences.standing(&COVERAGE);
+    assert_eq!(standing.keeping, Keeping::ReadOnly { declared: true });
+    assert!(!standing.changed, "nothing to undo");
+    assert_eq!(
+        preferences.standing(&WRAP_LINES).keeping,
+        Keeping::ReadOnly { declared: false }
+    );
+    choose(&mut preferences, Off).unwrap();
+    assert!(preferences.standing(&COVERAGE).changed);
+
+    protect(&place.path("preferences.json"), 0o644);
+    place.reload(&mut preferences);
+    assert_eq!(preferences.standing(&WRAP_LINES).keeping, Keeping::Saved);
+}

@@ -63,6 +63,7 @@ pub(crate) struct Managed {
 pub struct Reading {
     pub(crate) preferences: Result<Values, Problem>,
     pub(crate) managed: Result<Managed, Problem>,
+    pub(crate) read_only: bool,
 }
 
 impl Files {
@@ -75,6 +76,7 @@ impl Files {
 
     pub fn read(&self) -> Reading {
         Reading {
+            read_only: writable_target(&self.preferences).is_err_and(|error| is_read_only(&error)),
             preferences: document(&self.preferences).map(|document| known_values(&document)),
             managed: document(&self.managed).map(|document| Managed {
                 by: document
@@ -226,6 +228,13 @@ fn writable_target(path: &Path) -> std::io::Result<PathBuf> {
         || directory.is_some_and(|directory| directory.starts_with(NIX_STORE))
     {
         return Err(ErrorKind::ReadOnlyFilesystem.into());
+    }
+    // The new file is written beside the old one first.
+    let closed = |directory: &Path| {
+        std::fs::metadata(directory).is_ok_and(|found| found.permissions().readonly())
+    };
+    if target.parent().is_some_and(closed) {
+        return Err(ErrorKind::PermissionDenied.into());
     }
     // A rename into a writable directory would replace a write-protected file.
     match std::fs::OpenOptions::new().write(true).open(&target) {
