@@ -3095,6 +3095,8 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
     });
+    // The popover lies over the files until it is closed.
+    press(cx, handle, "escape");
     mark_all(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));

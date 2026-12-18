@@ -382,12 +382,12 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
         assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
+            support::pinned_side(window, "Target").as_deref(),
             Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
             "the target revision is resolved and visible"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
             "the feature revision is resolved and visible"
         );
@@ -486,7 +486,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
             "the comparison starts at the target's tip"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
+            support::pinned_side(window, "Target").as_deref(),
             Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
             "both resolved revisions stay visible in either mode"
         );
@@ -996,7 +996,7 @@ fn a_rewritten_feature_and_a_moved_target_are_announced_in_their_own_words(
             "a rewrite is not called new commits"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
+            support::pinned_side(window, "Target").as_deref(),
             Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
             "the review is still pinned to the target it was read at"
         );
@@ -1035,7 +1035,7 @@ fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
             "the key says plainly why nothing happens"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
             "the review stays where it was"
         );
@@ -1170,7 +1170,7 @@ fn an_update_that_cannot_be_read_leaves_the_old_review_untouched_and_can_be_trie
             "the old comparison is on screen, untouched"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str())
         );
         assert!(window.try_find("proofread-update-summary").is_none());
@@ -1187,7 +1187,7 @@ fn an_update_that_cannot_be_read_leaves_the_old_review_untouched_and_can_be_trie
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&pushed)).as_str())
         );
         assert!(notice(window).is_none());
@@ -1232,7 +1232,7 @@ fn the_update_is_reached_and_chosen_from_the_keyboard_alone(cx: &mut TestAppCont
     })
     .expect("choose Update review");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-branch-feature").as_deref()
+        support::pinned_side(window, "Feature").as_deref()
             == Some(format!("Feature topic · {}", short(&pushed)).as_str())
     });
 }
@@ -1271,7 +1271,7 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
         ensure_comparison(window, cx);
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
             "the review is still at the pinned revision, in the mode just chosen"
         );
@@ -1553,7 +1553,7 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             "the title names both branches"
         );
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
             "the pinned head"
         );
@@ -1562,12 +1562,7 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             Some("Finish review…")
         );
         let line = header_center_y(window, "proofread-branch-title");
-        for id in [
-            "proofread-branch-target",
-            "proofread-branch-feature",
-            "proofread-branch-comparison",
-            "proofread-finish-review",
-        ] {
+        for id in ["proofread-branch-comparison", "proofread-finish-review"] {
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
@@ -1579,7 +1574,7 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             "Finish review… is on the title's line"
         );
         let row = window.find("proofread-review-header-title").bounds();
-        for id in ["proofread-branch-target", "proofread-file-indicator"] {
+        for id in ["proofread-branch-comparison", "proofread-file-indicator"] {
             let centre = window.find(id).bounds().center();
             assert!(
                 centre.y >= row.top() && centre.y <= row.bottom(),
@@ -2232,11 +2227,11 @@ fn choose_and_expect(
         label_of(window, "proofread-branch-title").as_deref() == Some(title)
     });
     cx.update_window(handle, |_, window, _| {
-        match label_of(window, "proofread-branch-feature") {
+        match support::pinned_side(window, "Feature") {
             Some(label) => {
                 assert_eq!(label, feature);
                 assert_eq!(
-                    label_of(window, "proofread-branch-target").as_deref(),
+                    support::pinned_side(window, "Target").as_deref(),
                     Some(target)
                 );
             }
@@ -2478,12 +2473,12 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     .expect("update the review");
     settle_until(cx, handle, |window, _| {
         notice(window).is_none()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .is_some_and(|label| label == format!("Feature topic · {}", short(&t4)))
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-branch-target").as_deref(),
+            support::pinned_side(window, "Target").as_deref(),
             Some(format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)).as_str()),
             "the base is a commit and stays"
         );
@@ -2501,7 +2496,7 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     settle_until(&mut restarted, handle, |window, _| {
         label_of(window, "proofread-branch-title").as_deref()
             == Some(format!("topic from {}", short(&fixture.t1)).as_str())
-            && label_of(window, "proofread-branch-feature").as_deref()
+            && support::pinned_side(window, "Feature").as_deref()
                 == Some(format!("Feature topic · {}", short(&t4)).as_str())
     });
     let _ = (fixture.root, fixture.main_tip);

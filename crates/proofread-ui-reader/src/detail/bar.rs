@@ -25,8 +25,8 @@ impl ReviewDetail {
                 .text_size(proofread_theme::SMALL)
                 .text_color(cx.theme().muted_foreground)
                 .children(note)
+                .child(Self::file_indicator(&nav, true))
                 .children(totals)
-                .child(Self::file_indicator(&nav))
                 .children(self.render_follow_control(cx))
                 .children(self.render_comparison_tools(cx))
                 .child(self.render_view_menu(cx))
@@ -148,7 +148,7 @@ impl ReviewDetail {
             nav.file < nav.file_count,
             cx.listener(|this, _, _, cx| this.show_next_file(cx)),
         ))
-        .child(Self::file_indicator(nav))
+        .child(Self::file_indicator(nav, false))
         .child(div().flex_1())
         .children(self.render_follow_control(cx))
         .children(self.render_comparison_tools(cx))
@@ -156,15 +156,22 @@ impl ReviewDetail {
         .children(self.finding_menu(cx))
     }
 
-    fn file_indicator(nav: &NavState) -> impl IntoElement {
+    /// With `totals` beside it the two read as one fact: `2 of 6 files +82 −21`.
+    fn file_indicator(nav: &NavState, totals: bool) -> impl IntoElement {
         let label = format!("File {} of {}", nav.file, nav.file_count);
+        let shown = if totals {
+            let s = if nav.file_count == 1 { "" } else { "s" };
+            format!("{} of {} file{s}", nav.file, nav.file_count)
+        } else {
+            label.clone()
+        };
         div()
             .id("proofread-file-indicator")
             .role(Role::Status)
             .test_support()
-            .aria_label(label.clone())
+            .aria_label(label)
             .flex_shrink_0()
-            .child(label)
+            .child(shown)
     }
 
     fn render_totals(totals: ChangeTotals, cx: &App) -> impl IntoElement {

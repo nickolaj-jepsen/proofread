@@ -1202,8 +1202,8 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
             label_of(window, "proofread-file-banner/notes-final.txt"),
             selected_row(window),
             file_position(window),
-            label_of(window, "proofread-branch-target"),
-            label_of(window, "proofread-branch-feature"),
+            support::pinned_side(window, "Target"),
+            support::pinned_side(window, "Feature"),
             label_of(window, "proofread-branch-merge-base"),
             label_of(window, "proofread-comparison-target"),
         )
@@ -3933,16 +3933,16 @@ mod narrow_window {
             cx.update_window(handle, |_, window, _| {
                 let header = window.find("proofread-review-header").bounds();
                 let title = window.find("proofread-review-header-title").bounds();
-                let state = window.find("proofread-review-header-state").bounds();
                 assert!(
-                    state.top() >= title.bottom() - px(1.),
-                    "two rows: {title:?} above {state:?}"
+                    window.try_find("proofread-review-header-state").is_none()
+                        && title.bottom() <= header.bottom(),
+                    "the reading controls are over the diff here, so nothing is left for a \
+                     second row: {title:?} in {header:?}"
                 );
                 let controls = [
                     "proofread-branch-title",
                     "proofread-finish-review",
-                    "proofread-branch-target",
-                    "proofread-branch-feature",
+                    "proofread-branch-comparison",
                 ];
                 for id in controls {
                     let bounds = window.find(id).bounds();
@@ -4011,8 +4011,7 @@ mod narrow_window {
                 let controls = [
                     "proofread-branch-title",
                     "proofread-finish-review",
-                    "proofread-branch-target",
-                    "proofread-branch-feature",
+                    "proofread-branch-comparison",
                 ];
                 for id in controls {
                     let bounds = window.find(id).bounds();

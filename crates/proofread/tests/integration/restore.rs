@@ -2519,6 +2519,8 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
         window.find("proofread-branch-mode/tip-to-tip").checked() == Some(true)
             && label_of(window, "proofread-file-indicator").is_some()
     });
+    // The popover lies over the files until it is closed.
+    press(cx, handle, "escape");
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
     press(cx, handle, "n");
@@ -2547,7 +2549,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
                 "the mode the reviewer chose"
             );
             assert_eq!(
-                label_of(window, "proofread-branch-target").as_deref(),
+                support::pinned_side(window, "Target").as_deref(),
                 Some(format!("Target main · {}", short(&reading.main_tip)).as_str())
             );
             assert!(
@@ -2810,13 +2812,13 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-branch-feature").as_deref(),
+                support::pinned_side(window, "Feature").as_deref(),
                 Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
                 "the feature is read at the revision that was pinned"
             );
             assert_ne!(short(&moved), short(&reading.topic_tip));
             assert_eq!(
-                label_of(window, "proofread-branch-target").as_deref(),
+                support::pinned_side(window, "Target").as_deref(),
                 Some(format!("Target main · {}", short(&reading.main_tip)).as_str()),
                 "the target too"
             );
@@ -2887,7 +2889,7 @@ fn a_scoped_branch_review_reopens_scoped_after_a_restart(cx: &mut TestAppContext
                 Some("New since your last read (1 commit)")
             );
             assert_eq!(
-                label_of(window, "proofread-branch-feature").as_deref(),
+                support::pinned_side(window, "Feature").as_deref(),
                 Some(format!("Feature topic · {}", short(&later)).as_str()),
                 "the review itself is the whole branch at its tip"
             );
@@ -3996,7 +3998,7 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
             && label_of(window, "proofread-files-coverage").is_some()
     });
@@ -4066,7 +4068,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-files-coverage").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
     cx.run_until_parked();
@@ -4075,7 +4077,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
         label_of(window, "proofread-files-coverage").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
     restarted
@@ -4147,7 +4149,7 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
     cx.update_window(handle, |_, window, cx| window.click(TITLE_BAR_REVIEW, cx))
         .expect("choose the review in the title bar");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
             && label_of(window, "proofread-files-coverage").is_some()
     });
@@ -4198,7 +4200,7 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
     settle_until(cx, handle, |window| {
         label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main")
             && label_of(window, "proofread-files-coverage").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
 }
@@ -4271,7 +4273,7 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
     });
     support::run_command_via(cx, handle, "continue the review of this commit");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
             && label_of(window, "proofread-files-coverage").is_some()
     });
@@ -4429,7 +4431,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     .expect("try again");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-resume-problem").is_none()
-            && label_of(window, "proofread-branch-feature").is_some_and(|label| {
+            && support::pinned_side(window, "Feature").is_some_and(|label| {
                 label == format!("Feature topic · {}", short(&reading.topic_tip))
             })
     });
@@ -4474,7 +4476,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     cx.run_until_parked();
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
             "the review on screen stayed"
         );
@@ -4553,7 +4555,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     .expect("choose the other saved review");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
     });
@@ -4576,7 +4578,7 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
             "the review on screen stayed"
         );
@@ -4599,7 +4601,7 @@ fn a_dirty_editor_stops_a_new_branch_comparison_and_keeps_its_words(cx: &mut Tes
     start_comparison(cx, handle, "main", "extra");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
             && label_of(window, "proofread-file-indicator").is_some()
@@ -4700,7 +4702,7 @@ fn another_comparison_starts_with_nothing_of_the_last_visit(cx: &mut TestAppCont
     start_comparison(cx, handle, "main", "extra");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
             && label_of(window, "proofread-file-indicator").is_some()
@@ -4882,7 +4884,7 @@ fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) 
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_none()
             && window.try_find("proofread-branch-title").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .as_deref()
                 .is_some_and(|label| label.starts_with("Feature extra · "))
             && label_of(window, "proofread-file-indicator").is_some()
@@ -4967,7 +4969,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     })
     .expect("choose the branch review");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-branch-feature").is_some()
+        support::pinned_side(window, "Feature").is_some()
             && label_of(window, "proofread-files-coverage").is_some()
     });
     drop(github);
@@ -5114,7 +5116,7 @@ fn the_open_tab_of_the_list_column_is_restored_after_a_restart(cx: &mut TestAppC
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label.starts_with("Feature topic"))
             && open_tab(window, "Findings")
     });
@@ -5183,7 +5185,7 @@ fn the_plugin_runs_view_is_restored_as_the_open_tab_after_a_restart(cx: &mut Tes
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label.starts_with("Feature topic"))
             && window.try_find("proofread-plugin-runs-tab").is_some()
     });
@@ -5208,8 +5210,7 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
-        label_of(window, "proofread-branch-feature")
-            .is_some_and(|label| label.starts_with("Feature "))
+        support::pinned_side(window, "Feature").is_some_and(|label| label.starts_with("Feature "))
             && label_of(window, TITLE_BAR_REVIEW).is_some()
     });
     restarted
@@ -5398,9 +5399,9 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
     })
     .expect("choose a branch in the review picker");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-branch-feature")
+        support::pinned_side(window, "Feature")
             .is_some_and(|label| label.starts_with("Feature topic"))
-            && label_of(window, "proofread-branch-target")
+            && support::pinned_side(window, "Target")
                 .is_some_and(|label| label.starts_with("Target main"))
     });
 
@@ -5583,7 +5584,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     .expect("choose the branch again");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_some()
-            && label_of(window, "proofread-branch-feature")
+            && support::pinned_side(window, "Feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
             && label_of(window, TITLE_BAR_REVIEW)
                 .is_some_and(|label| label.contains("topic into main"))
@@ -5603,7 +5604,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
 
     cx.update_window(handle, |_, window, _| {
         assert!(
-            label_of(window, "proofread-branch-target")
+            support::pinned_side(window, "Target")
                 .is_some_and(|label| label.starts_with("Target main")),
             "the branch is reviewed against the default branch"
         );

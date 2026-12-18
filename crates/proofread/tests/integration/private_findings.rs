@@ -1383,10 +1383,10 @@ fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_s
             (
                 on_screen(window),
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-                label_of(window, "proofread-branch-feature"),
+                support::pinned_side(window, "Feature"),
                 label_of(window, "proofread-file-indicator"),
                 support::change_indicator(window),
-                label_of(window, "proofread-branch-target"),
+                support::pinned_side(window, "Target"),
             )
         })
         .expect("before");
@@ -1413,10 +1413,10 @@ fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_s
         let after = (
             on_screen(window),
             finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-            label_of(window, "proofread-branch-feature"),
+            support::pinned_side(window, "Feature"),
             label_of(window, "proofread-file-indicator"),
             support::change_indicator(window),
-            label_of(window, "proofread-branch-target"),
+            support::pinned_side(window, "Target"),
         );
         assert_eq!(
             after.1.as_deref(),
@@ -1555,7 +1555,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
             Some(expected.as_str())
         );
         assert_eq!(
-            label_of(window, "proofread-branch-feature").as_deref(),
+            support::pinned_side(window, "Feature").as_deref(),
             Some(format!("Feature topic · {}", short_id(pushed)).as_str()),
             "the review is pinned to the new revision"
         );
@@ -1877,7 +1877,7 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
         .update_window(reopened, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                label_of(window, "proofread-branch-feature").as_deref(),
+                support::pinned_side(window, "Feature").as_deref(),
                 Some(format!("Feature topic · {}", short_id(pushed)).as_str()),
                 "the updated pins, not the old ones"
             );
@@ -3115,7 +3115,7 @@ mod composer {
         write(cx, handle, "Half a thought");
         let pinned = cx
             .update_window(handle, |_, window, _| {
-                label_of(window, "proofread-branch-feature")
+                support::pinned_side(window, "Feature")
             })
             .expect("the pinned feature");
         let mut files = TOPIC_FILES.to_vec();
@@ -3134,7 +3134,7 @@ mod composer {
                 ),
                 "the update says why it waits"
             );
-            assert_eq!(label_of(window, "proofread-branch-feature"), pinned);
+            assert_eq!(support::pinned_side(window, "Feature"), pinned);
             assert_eq!(input_of(window).as_deref(), Some("Half a thought"));
         })
         .expect("the update waited");
@@ -3145,7 +3145,7 @@ mod composer {
             window.try_find("proofread-update-summary").is_some()
         });
         cx.update_window(handle, |_, window, _| {
-            assert_ne!(label_of(window, "proofread-branch-feature"), pinned);
+            assert_ne!(support::pinned_side(window, "Feature"), pinned);
         })
         .expect("updated");
         let text = data.kept_beside(&data.drafts()[0]);

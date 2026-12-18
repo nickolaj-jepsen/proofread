@@ -146,19 +146,21 @@ impl Proofread {
                         .child(title)
                         .children(status)
                         .children(update)
+                        .children(comparison)
                         .child(div().flex_1().min_w_0())
                         .child(finish),
                 )
-                .child(
-                    row("proofread-review-header-state")
-                        .flex_wrap()
-                        .gap_y_1()
-                        .overflow_hidden()
-                        .children(facts)
-                        .children(comparison)
-                        .child(div().flex_1())
-                        .children(reading),
-                )
+                .when(!facts.is_empty() || reading.is_some(), |header| {
+                    header.child(
+                        row("proofread-review-header-state")
+                            .flex_wrap()
+                            .gap_y_1()
+                            .overflow_hidden()
+                            .children(facts)
+                            .child(div().flex_1())
+                            .children(reading),
+                    )
+                })
         };
         Some(header.into_any_element())
     }
@@ -204,11 +206,12 @@ pub(super) fn forge_header_identity(
         parts.push(format!("{} into {}", feature.name(), target.name()));
     }
     let full = feature.map(|head| head.id().to_owned());
+    let shown = parts.join(" · ");
     if let Some(head) = feature {
         parts.push(format!("at {}", head.short_id()));
     }
     let mut facts = Vec::new();
-    if !parts.is_empty() {
+    if !shown.is_empty() {
         let line = parts.join(" · ");
         facts.push(
             div()
@@ -227,7 +230,7 @@ pub(super) fn forge_header_identity(
                 })
                 .text_size(proofread_theme::SMALL)
                 .text_color(muted)
-                .child(line)
+                .child(shown)
                 .into_any_element(),
         );
     }

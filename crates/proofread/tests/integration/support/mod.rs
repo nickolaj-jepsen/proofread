@@ -643,3 +643,15 @@ pub fn match_files_to_head(repository: &git2::Repository) {
         .reset(&head, git2::ResetType::Hard, None)
         .expect("check the fixture's HEAD out");
 }
+
+/// The revision a branch review is pinned to on `side` ("Feature" or
+/// "Target"), in the words of the header's Comparison button.
+pub fn pinned_side(window: &gpui_kit::Window, side: &str) -> Option<String> {
+    let button = window.try_find("proofread-branch-comparison")?;
+    let words = button.label()?.strip_prefix("Comparison: ")?.to_owned();
+    let (feature, target) = words.split_once(", Target ")?;
+    match side {
+        "Feature" => Some(feature.to_owned()),
+        _ => Some(format!("{side} {target}")),
+    }
+}

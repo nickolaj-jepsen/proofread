@@ -296,42 +296,19 @@ pub(crate) fn header_identity(
                 .child(on)
                 .into_any_element(),
         );
-    } else if !review.pinned_by_id() {
-        let muted = cx.theme().muted_foreground;
-        let side = |id: &'static str, words: String, shown: String| {
-            div()
-                .id(id)
-                .role(Role::Label)
-                .test_support()
-                .flex_shrink_0()
-                .aria_label(words)
-                .text_size(proofread_theme::SMALL)
-                .text_color(muted)
-                .child(shown)
-                .into_any_element()
-        };
-        facts.extend([
-            side(
-                "proofread-branch-feature",
-                format!(
-                    "Feature {} · {}",
-                    review_name::shown(request.head().name()),
-                    request.head().short_id()
-                ),
-                format!("Head {}", request.head().short_id()),
-            ),
-            side(
-                "proofread-branch-target",
-                format!(
-                    "Target {} · {}",
-                    review_name::shown(request.base().name()),
-                    request.base().short_id()
-                ),
-                format!("Target {}", request.base().short_id()),
-            ),
-        ]);
     }
     (title, facts)
+}
+
+/// The review's two sides in words, the feature first.
+fn revisions(request: &BranchRequest) -> [String; 2] {
+    [("Feature", request.head()), ("Target", request.base())].map(|(side, revision)| {
+        format!(
+            "{side} {} · {}",
+            review_name::shown(revision.name()),
+            revision.short_id()
+        )
+    })
 }
 
 pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
@@ -355,7 +332,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         .flex_shrink_0()
         .flex()
         .items_center()
-        .px_3()
+        .px(proofread_theme::INSET)
         .py_1()
         .border_b_1()
         .border_color(cx.theme().border)
@@ -406,16 +383,16 @@ pub(crate) fn comparison_menu(
     let (sides, sides_in_full) = shown_sides(review);
     let pinned = review.pinned_by_id();
     let mode = request.mode();
+    let [feature, target] = revisions(&request);
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     Popover::new("proofread-branch-comparison-popover")
         .anchor(gpui_kit::Anchor::TopLeft)
         .trigger(
             Button::new("proofread-branch-comparison")
-                .small()
                 .ghost()
                 .label("Comparison…")
-                .accessibility_label("Comparison: merge base, ids and base")
+                .accessibility_label(format!("Comparison: {feature}, {target}"))
                 .tooltip("The merge base, the whole ids, and what the review is compared from"),
         )
         .content(move |_, _, _| {
@@ -482,6 +459,23 @@ pub(crate) fn comparison_menu(
                 .flex_col()
                 .gap_2()
                 .min_w(gpui_kit::rems(16.))
+                .when(!pinned, |this| {
+                    this.children(
+                        [
+                            ("proofread-branch-feature", &feature),
+                            ("proofread-branch-target", &target),
+                        ]
+                        .map(|(id, words)| {
+                            div()
+                                .id(id)
+                                .role(Role::Label)
+                                .test_support()
+                                .aria_label(words.clone())
+                                .text_color(foreground)
+                                .child(words.clone())
+                        }),
+                    )
+                })
                 .child(
                     div()
                         .id("proofread-comparison-target")
