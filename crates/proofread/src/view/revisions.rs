@@ -38,8 +38,14 @@ impl Proofread {
             self.local
                 .update(cx, |local, cx| local.tick_uncommitted(cx));
         }
-        if self.review.branch.is_some() || self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY) {
+        let minute = self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY);
+        if self.review.branch.is_some() || minute {
             self.check_for_revisions(false, cx);
+        }
+        if self.review.branch.is_some() && minute {
+            // A check that finds nothing new draws nothing, and ages on screen
+            // ("2 minutes ago") have to go on counting.
+            cx.notify();
         }
     }
 
@@ -59,6 +65,7 @@ impl Proofread {
         if !self.reviewing_a_moving_source(cx) || self.review.pending_update.is_some() {
             return;
         }
+        let before = self.review.revisions.shown();
         if explicit {
             self.review.revisions.explicit = true;
             self.review.revisions.checked = None;
@@ -82,7 +89,9 @@ impl Proofread {
         } else {
             self.check_forge_revisions(explicit, cx);
         }
-        cx.notify();
+        if explicit || self.review.revisions.shown() != before {
+            cx.notify();
+        }
     }
 
     pub(super) fn on_tips_checked(
@@ -102,14 +111,18 @@ impl Proofread {
             return;
         }
         let uncommitted = branch.of_uncommitted();
+        let before = self.review.revisions.shown();
         let explicit = std::mem::take(&mut self.review.revisions.explicit);
         let catch_up = std::mem::take(&mut self.review.catch_up);
+        let asked = explicit || catch_up || self.review.new_since;
         let tips = match result {
             Ok(tips) => tips,
             Err(problem) => {
                 self.review.revisions.check =
                     Progress::Failed(format!("Could not check for new revisions: {problem}"));
-                cx.notify();
+                if asked || self.review.revisions.shown() != before {
+                    cx.notify();
+                }
                 return;
             }
         };
@@ -173,7 +186,9 @@ impl Proofread {
             }
             self.review.new_since = false;
         }
-        cx.notify();
+        if asked || self.review.revisions.shown() != before {
+            cx.notify();
+        }
     }
 
     pub(super) fn continue_new_since(&mut self, cx: &mut Context<Self>) {

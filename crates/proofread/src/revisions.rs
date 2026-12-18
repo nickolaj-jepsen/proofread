@@ -314,6 +314,15 @@ impl Revisions {
         self.check = Progress::Idle;
     }
 
+    /// What a check can change on screen.
+    pub(crate) fn shown(&self) -> (Option<Behind>, Progress, Option<String>) {
+        (
+            self.behind.clone(),
+            self.check.clone(),
+            self.checked.clone(),
+        )
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }

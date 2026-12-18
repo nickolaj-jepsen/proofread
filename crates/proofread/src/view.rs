@@ -7117,6 +7117,76 @@ mod stale_reads {
     }
 
     #[gpui_kit::test]
+    fn a_periodic_check_draws_the_window_only_for_something_new(cx: &mut TestAppContext) {
+        let repository = Repository::new();
+        let (handle, view) = open_window_with_state(cx, &repository);
+        open_repository(cx, handle, &view, &repository);
+        let topic = repository.request("main", "topic");
+        change_to_branch(cx, handle, &view, topic.clone());
+        wait_for_commit(cx, &view, &topic.comparison_id());
+        let drawn = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let drawn = drawn.clone();
+            cx.observe(&view, move |_, _| drawn.set(drawn.get() + 1))
+        });
+        let mut notified = |act: &mut dyn FnMut(&mut Proofread, &mut Context<Proofread>)| {
+            drawn.set(0);
+            view.update(cx, |view, cx| act(view, cx));
+            cx.run_until_parked();
+            drawn.get() > 0
+        };
+        let (base, head) = (topic.base().clone(), topic.head().clone());
+
+        assert!(
+            !notified(&mut |view, cx| view.check_for_revisions(false, cx)),
+            "a check that finds the branches where they were"
+        );
+        {
+            let on_disk =
+                git2::Repository::open(repository.directory.path()).expect("a repository");
+            let tip = on_disk
+                .revparse_single("refs/heads/topic")
+                .and_then(|tip| tip.peel_to_commit())
+                .expect("the feature's tip");
+            on_disk
+                .commit(
+                    Some("refs/heads/topic"),
+                    &signature(1_709_550_000),
+                    &signature(1_709_550_000),
+                    "Go on",
+                    &tip.tree().expect("its tree"),
+                    &[&tip],
+                )
+                .expect("a newer commit");
+        }
+        assert!(
+            notified(&mut |view, cx| view.check_for_revisions(false, cx)),
+            "the feature moved"
+        );
+        assert!(
+            !notified(&mut |view, cx| view.check_for_revisions(false, cx)),
+            "the same move again"
+        );
+        let failed = || Err("the disk is gone".to_owned());
+        assert!(
+            notified(&mut |view, cx| view.on_tips_checked(&base, &head, failed(), cx)),
+            "a check that failed"
+        );
+        assert!(
+            !notified(&mut |view, cx| view.on_tips_checked(&base, &head, failed(), cx)),
+            "the same failure again"
+        );
+        assert!(
+            notified(&mut |view, cx| view.check_for_revisions(false, cx)),
+            "the failure is over"
+        );
+        assert!(
+            notified(&mut |view, cx| view.check_for_revisions(true, cx)),
+            "a check the reviewer asked for"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_close_waits_for_the_newest_record_of_the_review(cx: &mut TestAppContext) {
         let repository = Repository::new();
         let (handle, view) = open_window_with_state(cx, &repository);
