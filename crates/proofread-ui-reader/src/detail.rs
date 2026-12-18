@@ -364,6 +364,7 @@ pub struct ReviewDetail {
     composer_drawn: Drawn,
     crossed: Option<Crossing>,
     coverage: Option<CoverageView>,
+    seen_under: Option<CoverageMode>,
     visit: Option<Visit>,
     collapsed_by_mark: std::collections::HashSet<FileId>,
     restoring: bool,
@@ -497,6 +498,7 @@ impl ReviewDetail {
             notice: None,
             crossed: None,
             coverage: None,
+            seen_under: None,
             visit: None,
             collapsed_by_mark: Default::default(),
             restoring: false,
@@ -639,6 +641,17 @@ impl ReviewDetail {
             // from what is on screen now.
             if self.coverage.as_ref().map(|view| view.mode) != coverage.as_ref().map(|v| v.mode) {
                 self.visit = None;
+            }
+            if let Some(view) = &coverage
+                && self
+                    .seen_under
+                    .replace(view.mode)
+                    .is_some_and(|before| before != view.mode)
+            {
+                self.scroll.forget_ends();
+                self.ends_seen.clear();
+                self.ends_carried.clear();
+                self.scrolled_out.clear();
             }
             self.coverage = coverage;
             if self.reconcile_collapses(cx) && restoring {
@@ -3017,7 +3030,7 @@ impl ReviewDetail {
         }
         for (path, visible) in &settled.ends {
             if *visible {
-                self.note_end_seen(path);
+                self.note_end_seen(path, cx);
             }
             self.end_painted(path, *visible, cx);
         }
@@ -3050,7 +3063,7 @@ impl ReviewDetail {
         }
     }
 
-    fn note_end_seen(&mut self, path: &str) {
+    fn note_end_seen(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -3064,7 +3077,10 @@ impl ReviewDetail {
         else {
             return;
         };
-        self.ends_seen.insert(file.file.clone(), change);
+        let newly_seen = self.ends_seen.insert(file.file.clone(), change).is_none();
+        if newly_seen && self.collecting_automatically() {
+            cx.notify();
+        }
     }
 
     /// Automatic coverage in a continuous scroll: a file is marked once its end

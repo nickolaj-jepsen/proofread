@@ -3602,24 +3602,34 @@ fn a_managed_mode_wins_and_a_change_over_it_stands_until_the_declaration_changes
 ) {
     let fixture = fixture();
     let data = Data::preferring("automatic");
-    support::declare(data.dir.path(), "managed.json", "off");
+    support::declare(data.dir.path(), "managed.json", "manual");
     let saved = std::fs::read_to_string(data.saved_preferences()).expect("the document");
     let (handle, view) = data.open_view(data.sources(), cx);
     review_topic(cx, handle, &fixture);
     let counts = |window: &Window| sees_part(window, "Not reviewed");
-    cx.update_window(handle, |_, window, _| assert!(!counts(window)))
-        .expect("the managed mode");
+    cx.update_window(handle, |_, window, _| {
+        assert!(counts(window) && rule(window).is_none());
+    })
+    .expect("the managed mode");
 
-    choose(cx, &view, CoverageMode::Manual);
-    settle_until(cx, handle, |window, _| counts(window));
+    // Neither the default nor what a file says, so that only the change shows this.
+    choose(cx, &view, CoverageMode::Off);
+    settle_until(cx, handle, |window, _| !counts(window));
     support::refocus(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(counts(window), "the declaration is the same");
+        assert!(!counts(window), "the declaration is the same");
     })
     .expect("the focus is back");
     compare(cx, handle, "main", "extra");
-    settle_until(cx, handle, |window, _| counts(window));
+    settle_until(cx, handle, |window, _| {
+        sees(window, LIB) && !sees(window, BINARY)
+    });
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!counts(window), "the next review keeps the change");
+    })
+    .expect("another review");
 
     support::declare(data.dir.path(), "managed.json", "automatic");
     support::refocus(cx, handle);
@@ -3629,6 +3639,52 @@ fn a_managed_mode_wins_and_a_change_over_it_stands_until_the_declaration_changes
         saved,
         "nothing managed is saved"
     );
+}
+
+#[gpui_kit::test]
+fn in_one_scroll_only_what_is_read_after_the_switch_to_automatic_is_marked(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    for before in [CoverageMode::Manual, CoverageMode::Off] {
+        let data = Data::preferring(before.token());
+        let mut app = cx.new_app();
+        let (handle, view) = data.open_view(data.sources(), &mut app);
+        review_reading(&mut app, handle, &fixture, Scroll::Continuous);
+        if before == CoverageMode::Manual {
+            open_file(&mut app, handle, SHORT_A2);
+            press(&mut app, handle, "r");
+            open_file(&mut app, handle, &reviewed(SHORT_A2));
+            press(&mut app, handle, "u");
+            settle_frames(&mut app, handle);
+        }
+        open_file(&mut app, handle, LONG_B);
+        settle_frames(&mut app, handle);
+        let marks = coverage_text(&data);
+
+        choose(&mut app, &view, CoverageMode::Automatic);
+        settle_frames(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(rule(window).as_deref(), Some("End not shown yet"));
+            assert_eq!(total(window), None, "{before:?}: {:#?}", rows(window));
+        })
+        .expect("nothing is marked by the switch");
+        assert_eq!(coverage_text(&data), marks, "{before:?}");
+
+        scroll_until(&mut app, handle, 200., "the next file", |window| {
+            selected_row(window).as_deref() == Some(LONG_C)
+        });
+        settle_frames(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            assert!(sees(window, &automatically(LONG_B)), "{:#?}", rows(window));
+            assert_eq!(
+                total(window).as_deref(),
+                Some("1 of 7 reviewed · 1 automatically"),
+                "{before:?}"
+            );
+        })
+        .expect("a file read after the switch is marked");
+    }
 }
 
 #[gpui_kit::test]
