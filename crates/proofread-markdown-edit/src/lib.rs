@@ -1,3 +1,7 @@
+mod spans;
+
+pub use spans::{Span, Style, spans};
+
 use std::ops::Range;
 
 /// A change to a field's text: `range` is replaced by `insert`, then the

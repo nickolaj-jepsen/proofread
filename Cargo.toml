@@ -52,6 +52,9 @@ gpui-shell = { version = "=1.0.0", default-features = false, features = ["gpui-p
 # The reviewer's own time zone, for a day told where they are. The version the
 # lock already holds through gpui-kit.
 jiff = "1.0.3"
+# Parses what a reviewer writes, to style it as they type. The version the
+# lock already holds through gpui-kit.
+markdown = "1.0.0"
 # The local Git backend. The Rust git2 library links libgit2 from the Nix
 # environment; default features are off so no ssh, https, or credential
 # machinery is compiled in. Proofread reads local objects only.
