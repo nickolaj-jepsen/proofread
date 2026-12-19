@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::settings_declared::declared_setting;
+use super::settings_managed::{MANAGED, managed_page};
 use super::settings_pages::SETTINGS;
 use super::settings_plugins::{PLUGINS, plugin_setting};
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
@@ -776,6 +777,17 @@ impl Proofread {
                 format!("Settings: {name}…"),
                 CommandChoice {
                     target: CommandTarget::Setting(id),
+                    key: None,
+                    unavailable: None,
+                    current: false,
+                },
+            ));
+        }
+        if let Some(name) = managed_page(self.preferences.read(cx).layers()) {
+            choices.push((
+                format!("Settings: {name}…"),
+                CommandChoice {
+                    target: CommandTarget::Setting(MANAGED),
                     key: None,
                     unavailable: None,
                     current: false,

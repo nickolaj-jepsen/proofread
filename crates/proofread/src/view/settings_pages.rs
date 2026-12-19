@@ -21,6 +21,7 @@ use proofread_ui_reader::chosen;
 
 use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::settings_declared::{Declared, Field};
+use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
 use super::*;
@@ -55,6 +56,8 @@ pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
     ),
     (ACCOUNTS, "Accounts", "accounts and access tokens"),
 ];
+
+pub(super) const MANAGED_FILE: &str = "managed.json";
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -130,6 +133,8 @@ pub(super) struct SettingsPages {
     pub(super) plugins: Plugins,
     pub(super) declared: Declared,
     pub(super) secrets: Secrets,
+    /// Whether the files have a page of their own, before those of the plugins.
+    pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
     /// Whether a page is too narrow for a control beside its name.
@@ -185,7 +190,9 @@ impl SettingsPages {
                 }
             }),
         ];
+        let has_managed_page = managed_page(preferences.read(cx).layers()).is_some();
         let mut this = Self {
+            has_managed_page,
             this: cx.weak_entity(),
             app,
             preferences,
@@ -216,6 +223,7 @@ impl SettingsPages {
     ) {
         let at = match at {
             Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
+            Some(at) if at == MANAGED && !self.has_managed_page => None,
             at => at.map(|at| self.known_plugin(at)),
         };
         if let Some(id) = &at {
@@ -266,6 +274,7 @@ impl SettingsPages {
             self.fonts
                 .update(cx, |fonts, cx| fonts.set_selected_value(&font, window, cx));
         }
+        self.follow_managed_page(cx);
         self.follow_declared(window, cx);
         cx.notify();
     }
@@ -750,10 +759,7 @@ impl SettingsPages {
             "handoff-format",
             &HANDOFF_FORMAT,
             offered.about(|plugin| extensions.plugin_name(plugin)),
-            |id| match id {
-                Some(id) => format_words(&formats, id),
-                None => "The first format".to_owned(),
-            },
+            |id| format_choice_words(&formats, id.as_deref()),
             self.choice(
                 "handoff-format",
                 &HANDOFF_FORMAT,
@@ -874,6 +880,20 @@ impl Render for SettingsPages {
             LIST_WIDTH
         };
         let problems = self.problems(cx);
+        let mut settings = Settings::new("proofread-settings")
+            .state(&self.state)
+            .small()
+            .sidebar_width(list.to_pixels(rem))
+            .sidebar_size_range(NARROW_LIST_WIDTH.to_pixels(rem)..at_base(260.).to_pixels(rem))
+            .page(self.appearance(cx))
+            .page(self.reviewing(cx))
+            .page(self.finishing(cx))
+            .page(self.accounts_page(cx));
+        if let Some(managed) = self.managed(cx) {
+            settings = settings.page(managed);
+        }
+        let settings =
+            settings.section(SettingSection::new("Plugins").pages(self.plugin_pages(cx)));
         let theme = cx.theme();
         div()
             .id("proofread-settings-pages")
@@ -899,22 +919,7 @@ impl Render for SettingsPages {
                         .child(words),
                 )
             })
-            .child(
-                div().flex_1().min_h_0().child(
-                    Settings::new("proofread-settings")
-                        .state(&self.state)
-                        .small()
-                        .sidebar_width(list.to_pixels(rem))
-                        .sidebar_size_range(
-                            NARROW_LIST_WIDTH.to_pixels(rem)..at_base(260.).to_pixels(rem),
-                        )
-                        .page(self.appearance(cx))
-                        .page(self.reviewing(cx))
-                        .page(self.finishing(cx))
-                        .page(self.accounts_page(cx))
-                        .section(SettingSection::new("Plugins").pages(self.plugin_pages(cx))),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(settings))
     }
 }
 
@@ -988,6 +993,14 @@ fn title_of(id: &str) -> &'static str {
         .unwrap_or_default()
 }
 
+/// Who says what is in `managed.json`, as "Set by Home Manager".
+pub(super) fn done_by(done: &str, managed_by: Option<&str>) -> String {
+    match managed_by {
+        Some(by) => format!("{done} by {by}"),
+        None => format!("{done} in {MANAGED_FILE}"),
+    }
+}
+
 /// Says when a change does not last, and who decided the value it stands over.
 pub(super) fn standing_note<T>(
     standing: &Standing<T>,
@@ -1001,7 +1014,7 @@ pub(super) fn standing_note<T>(
     };
     let source = match standing.keeping {
         Keeping::Saved => return None,
-        Keeping::Managed => managed_by.unwrap_or("managed.json"),
+        Keeping::Managed => managed_by.unwrap_or(MANAGED_FILE),
         Keeping::ReadOnly { declared: true } => "preferences.json",
         Keeping::ReadOnly { declared: false } => {
             return Some(format!("preferences.json is read-only. {lasts}"));
@@ -1010,8 +1023,8 @@ pub(super) fn standing_note<T>(
     };
     Some(if standing.changed {
         format!("{} in {source}. {lasts}", words(&standing.declared))
-    } else if standing.keeping == Keeping::Managed && managed_by.is_some() {
-        format!("Set by {source}. {lasts}")
+    } else if standing.keeping == Keeping::Managed {
+        format!("{}. {lasts}", done_by("Set", managed_by))
     } else {
         format!("Set in {source}. {lasts}")
     })
@@ -1116,7 +1129,7 @@ pub(super) fn stepper<S: Fn(&mut App) + 'static>(
 
 const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 
-fn theme_words(theme: Theme) -> &'static str {
+pub(super) fn theme_words(theme: Theme) -> &'static str {
     match theme {
         Theme::System => "System",
         Theme::Light => "Light",
@@ -1124,7 +1137,7 @@ fn theme_words(theme: Theme) -> &'static str {
     }
 }
 
-fn percent(size: &u16) -> String {
+pub(super) fn percent(size: &u16) -> String {
     format!("{size}%")
 }
 
@@ -1132,7 +1145,7 @@ pub(super) fn on_or_off(is_on: &bool) -> String {
     if *is_on { "On" } else { "Off" }.to_owned()
 }
 
-fn lines_words(lines: UnchangedLines) -> &'static str {
+pub(super) fn lines_words(lines: UnchangedLines) -> &'static str {
     match lines {
         UnchangedLines::Three => "3 lines",
         UnchangedLines::Ten => "10 lines",
@@ -1141,7 +1154,7 @@ fn lines_words(lines: UnchangedLines) -> &'static str {
     }
 }
 
-fn start_words(start: FinishOn) -> &'static str {
+pub(super) fn start_words(start: FinishOn) -> &'static str {
     match start {
         FinishOn::GitHub => "GitHub review",
         FinishOn::Handoff => "Agent handoff",
@@ -1154,7 +1167,7 @@ const COVERAGE_MODES: [CoverageMode; 3] = [
     CoverageMode::Off,
 ];
 
-fn coverage_words(mode: CoverageMode) -> &'static str {
+pub(super) fn coverage_words(mode: CoverageMode) -> &'static str {
     match mode {
         CoverageMode::Automatic => "Also when read",
         CoverageMode::Off => "Off",
@@ -1204,7 +1217,10 @@ fn coverage_choice(
         .into_any_element()
 }
 
-fn format_words(formats: &[HandoffFormat], id: &str) -> String {
+pub(super) fn format_choice_words(formats: &[HandoffFormat], id: Option<&str>) -> String {
+    let Some(id) = id else {
+        return "The first format".to_owned();
+    };
     formats
         .iter()
         .find(|format| format.id() == id)

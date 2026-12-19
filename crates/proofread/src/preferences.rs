@@ -38,8 +38,16 @@ impl TextChoices {
     }
 }
 
+/// A plugin's switch as it was when what runs was last made to agree with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Followed {
+    is_on: bool,
+    is_managed: bool,
+}
+
 pub struct AppPreferences {
     layers: Preferences,
+    switches: BTreeMap<String, Followed>,
     stale: bool,
     /// The one reader and writer: a read that began before a save could put the
     /// older value back.
@@ -53,6 +61,7 @@ impl AppPreferences {
         let files = directory.map(|directory| Files::in_directory(&directory));
         cx.new(|_| Self {
             layers: Preferences::open(files),
+            switches: BTreeMap::new(),
             stale: false,
             work: None,
             save_problem: None,
@@ -127,6 +136,49 @@ impl AppPreferences {
         let values_of =
             |entry: &PluginEntry| (entry.id().to_owned(), self.layers.plugin_values(entry.id()));
         plugins.iter().map(values_of).collect()
+    }
+
+    fn switch_of(&self, id: &str) -> Followed {
+        let key = plugin_on(id);
+        Followed {
+            is_on: self.layers.get(&key),
+            is_managed: self.layers.standing(&key).keeping == Keeping::Managed,
+        }
+    }
+
+    /// Whether the plugin is to run now. What `managed.json` says of it since
+    /// Proofread started counts from the next start, or once it is applied.
+    pub(crate) fn plugin_runs(&self, id: &str) -> bool {
+        self.switches
+            .get(id)
+            .map_or_else(|| self.switch_of(id).is_on, |followed| followed.is_on)
+    }
+
+    /// The plugin is made to agree with its switch, as a person asked.
+    pub(crate) fn apply_plugin_switch(&mut self, id: &str) {
+        self.switches.insert(id.to_owned(), self.switch_of(id));
+    }
+
+    /// Takes up the switches that were changed in `preferences.json`, and tells
+    /// which were turned on.
+    pub(crate) fn follow_plugin_switches(&mut self, ids: &[String]) -> Vec<String> {
+        self.switches.retain(|id, _| ids.contains(id));
+        let mut turned_on = Vec::new();
+        for id in ids {
+            let now = self.switch_of(id);
+            if let Some(before) = self.switches.get(id)
+                && before.is_on != now.is_on
+            {
+                if before.is_managed || now.is_managed {
+                    continue;
+                }
+                if now.is_on {
+                    turned_on.push(id.clone());
+                }
+            }
+            self.switches.insert(id.clone(), now);
+        }
+        turned_on
     }
 
     pub(crate) fn forget_plugin(&mut self, id: &str, cx: &mut Context<Self>) {

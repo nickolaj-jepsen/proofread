@@ -105,6 +105,7 @@ mod runs;
 mod settings;
 mod settings_accounts;
 mod settings_declared;
+mod settings_managed;
 mod settings_pages;
 mod settings_plugins;
 mod settings_secrets;
@@ -406,8 +407,6 @@ pub struct Proofread {
     errand: Option<accounts::AccountErrand>,
     /// What finished behind the settings and waits for them to close.
     held: std::collections::VecDeque<settings::Held>,
-    /// Which plugins were on when what runs was last made to agree with it.
-    followed_switches: std::collections::BTreeMap<String, bool>,
     history_scroll: VirtualListScrollHandle,
     history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     files_scroll: VirtualListScrollHandle,
@@ -510,7 +509,9 @@ impl Proofread {
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
         let source = preferences::setting_source(&preferences);
+        let declared = preferences.read(cx).layers().declared_plugins().clone();
         extensions.update(cx, |host, cx| {
+            host.begin_with_declared(declared);
             host.set_setting_source(source);
             host.refresh_settings(cx);
         });
@@ -692,9 +693,11 @@ impl Proofread {
                 this.local
                     .update(cx, |local, cx| local.count_uncommitted(cx));
                 this.preferences.update(cx, AppPreferences::reload);
+                this.extensions.update(cx, ExtensionHost::read_secret_files);
             }
         });
         let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
+            this.follow_declared_plugins(cx);
             this.apply_preferences(window, cx);
             this.follow_plugin_switches(window, cx);
             this.complete_deferred_close(cx);
@@ -738,7 +741,6 @@ impl Proofread {
             settings: None,
             errand: None,
             held: std::collections::VecDeque::new(),
-            followed_switches: std::collections::BTreeMap::new(),
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),

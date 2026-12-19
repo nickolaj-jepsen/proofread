@@ -14,6 +14,7 @@ use proofread_preferences::{
 use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
+use super::settings_managed::Difference;
 use super::settings_pages::{
     About, CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off,
     stepper,
@@ -481,6 +482,34 @@ impl SettingsPages {
                 self.folder_row(Field::Plugin(place), name, &key, help, text_words, cx)
             }
             SettingKind::Secret => self.secret_row(entry, setting, cx),
+        }
+    }
+
+    /// None for a secret, which is in no settings file.
+    pub(super) fn declared_difference(
+        &self,
+        entry: &PluginEntry,
+        setting: &PluginSetting,
+        cx: &App,
+    ) -> Option<Difference> {
+        let (id, key) = (entry.id(), setting.key());
+        let name = RowName {
+            id: declared_setting(id, key),
+            title: format!("{}: {}", entry.name(), setting.title()).into(),
+        };
+        match setting.kind() {
+            SettingKind::Switch => self.difference(name, &plugin_switch(id, key), on_or_off, cx),
+            SettingKind::Choice(options) => {
+                let words = |value: &Option<String>| title_among(options, value.as_deref());
+                self.difference(name, &plugin_text(id, key), words, cx)
+            }
+            SettingKind::Number(range) => {
+                self.difference(name, &plugin_number(id, key), number_words(range), cx)
+            }
+            SettingKind::Text | SettingKind::Folder => {
+                self.difference(name, &plugin_text(id, key), text_words, cx)
+            }
+            SettingKind::Secret => None,
         }
     }
 

@@ -11,6 +11,7 @@ use crate::support::plugins::*;
 
 mod declared;
 mod in_use;
+mod managed;
 mod secrets;
 
 const VIEWER: &str = "dev.proofread.example.text-viewer";

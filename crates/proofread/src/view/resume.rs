@@ -719,7 +719,8 @@ impl Proofread {
             };
             let host = self.extensions.read(cx);
             let id = host.plugin_of_provider(&pull.provider)?.to_owned();
-            (!self.plugin_is_on(&id, cx) && host.may_run(&id)).then(|| (host.plugin_name(&id), id))
+            (!self.preferences.read(cx).plugin_runs(&id) && host.may_run(&id))
+                .then(|| (host.plugin_name(&id), id))
         });
         let number = self.review.resume.as_ref().and_then(|resume| {
             let SavedSubject::PullRequest(pull) = resume.review.subject() else {

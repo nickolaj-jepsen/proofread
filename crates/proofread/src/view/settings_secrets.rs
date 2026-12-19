@@ -5,12 +5,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Paste};
 use gpui_kit::component::setting::SettingItem;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::{Focusable as _, SharedString};
-use proofread_extensions::PluginEntry;
+use proofread_extensions::{PluginEntry, SecretFile, SecretStanding};
 use proofread_preferences::{PluginSetting, SettingKind, plugin_text};
 use proofread_theme::{SMALL, at_base};
 
 use super::settings_declared::{Place, about, declared_setting};
-use super::settings_pages::{About, RowName, SettingsPages, element_id};
+use super::settings_pages::{About, MANAGED_FILE, RowName, SettingsPages, done_by, element_id};
 use super::*;
 
 const FIELD_WIDTH: Rems = at_base(170.);
@@ -190,7 +190,7 @@ impl SettingsPages {
         let mut settled = None;
         if let Some(form) = &mut self.secrets.form {
             let now = standing(&form.place);
-            if !is_known(&form.place) {
+            if !is_known(&form.place) || now.file.is_some() {
                 self.secrets.form = None;
             } else if form.is_sent && !now.is_changing {
                 if now.problem.is_some() {
@@ -207,6 +207,83 @@ impl SettingsPages {
         }
     }
 
+    /// What is said of a value that stands in a settings file, and whether it
+    /// can be deleted from there.
+    fn values_not_used(&self, (id, key): &Place, cx: &App) -> (Vec<String>, bool) {
+        let layers = self.preferences.read(cx).layers();
+        let is_saved = layers.saved_plugin_settings(id).contains(&key.as_str());
+        let said = [
+            (MANAGED_FILE, layers.is_in_managed(id, key)),
+            ("preferences.json", is_saved),
+        ]
+        .into_iter()
+        .filter(|(_, is_there)| *is_there)
+        .map(|(file, _)| {
+            format!("{file} holds a value for it, which is not used and not kept secret.")
+        });
+        (said.collect(), is_saved && !layers.is_read_only())
+    }
+
+    /// Whoever wrote `managed.json` says where it is, so nothing is entered or
+    /// removed here.
+    fn secret_from_file(
+        &self,
+        place: Place,
+        setting: &PluginSetting,
+        file: &SecretFile,
+        standing: &SecretStanding,
+        cx: &App,
+    ) -> SettingItem {
+        let set_by = done_by("set", self.preferences.read(cx).layers().managed_by());
+        let from = match &file.path {
+            Some(path) => format!("Read from {path}, {set_by}."),
+            None => format!("Read from a file, {set_by}."),
+        };
+        let kept = file
+            .has_entered
+            .then(|| "The one entered here before is kept, and not used.".to_owned());
+        let is_wanted = !standing.is_set && !file.is_being_read;
+        let help = [about(setting, !is_wanted), from].into_iter().chain(kept);
+        let help: Vec<String> = help.filter(|part| !part.is_empty()).collect();
+        let (not_used, is_deletable) = self.values_not_used(&place, cx);
+        let problems: Vec<String> = standing
+            .problem
+            .clone()
+            .into_iter()
+            .chain(not_used)
+            .collect();
+        let about = About {
+            help: help.join(" "),
+            problem: (!problems.is_empty()).then(|| problems.join("\n")),
+        };
+        let id = declared_setting(&place.0, &place.1);
+        let title: SharedString = setting.title().to_owned().into();
+        let name = RowName {
+            id: id.clone(),
+            title: title.clone(),
+        };
+        let is_set = standing.is_set;
+        let this = self.this.clone();
+        self.plain_row(name, about, None, move |_, _, cx| {
+            let (this, place) = (this.clone(), place.clone());
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(state_of(&id, is_set, cx))
+                .when(is_deletable, |row| {
+                    row.child(forget_button(&id, &title, move |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.delete_from_preferences(place.clone(), window, cx);
+                        })
+                        .ok();
+                    }))
+                })
+                .into_any_element()
+        })
+    }
+
     pub(super) fn secret_row(
         &self,
         entry: &PluginEntry,
@@ -217,19 +294,14 @@ impl SettingsPages {
         let id = declared_setting(&place.0, &place.1);
         let title: SharedString = setting.title().to_owned().into();
         let standing = self.extensions.read(cx).secret(&place.0, &place.1);
+        if let Some(file) = &standing.file {
+            return self.secret_from_file(place, setting, file, &standing, cx);
+        }
         let form = self.secrets.form.as_ref().filter(|it| it.place == place);
         let said = form
             .and_then(|form| form.refused.clone())
             .or(standing.problem.clone());
-        let preferences = self.preferences.read(cx).layers();
-        let is_in_preferences = preferences
-            .saved_plugin_settings(&place.0)
-            .contains(&place.1.as_str());
-        let not_used = is_in_preferences.then(|| {
-            "preferences.json holds a value for it, which is not used and not kept secret."
-                .to_owned()
-        });
-        let is_deletable = is_in_preferences && !preferences.is_read_only();
+        let (not_used, is_deletable) = self.values_not_used(&place, cx);
         let kept = if standing.is_exposed {
             WHO_READS_IT
         } else {
@@ -260,33 +332,13 @@ impl SettingsPages {
                             .ok();
                     }
                 };
-                let (state, set) = if is_set {
-                    ("Set", "Replace")
-                } else {
-                    ("Not set", "Set")
-                };
+                let set = if is_set { "Replace" } else { "Set" };
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .id(element_id("proofread-secret-state", &place_id(&place)))
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(state)
-                            .map(|shown| {
-                                if is_set {
-                                    shown.child(Tag::secondary().small().child(state))
-                                } else {
-                                    shown
-                                        .text_size(SMALL)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(state)
-                                }
-                            }),
-                    )
+                    .child(state_of(&place_id(&place), is_set, cx))
                     .child(
                         button("proofread-secret-set")
                             .outline()
@@ -306,15 +358,11 @@ impl SettingsPages {
                         )
                     })
                     .when(is_deletable, |row| {
-                        row.child(
-                            button("proofread-secret-forget")
-                                .ghost()
-                                .label("Delete it from preferences.json")
-                                .accessibility_label(format!(
-                                    "Delete {title} from preferences.json"
-                                ))
-                                .on_click(act(Self::delete_from_preferences)),
-                        )
+                        row.child(forget_button(
+                            &place_id(&place),
+                            &title,
+                            act(Self::delete_from_preferences),
+                        ))
                     })
                     .into_any_element()
             });
@@ -380,6 +428,38 @@ impl SettingsPages {
                 .into_any_element()
         })
     }
+}
+
+fn state_of(id: &str, is_set: bool, cx: &App) -> impl IntoElement {
+    let state = if is_set { "Set" } else { "Not set" };
+    div()
+        .id(element_id("proofread-secret-state", id))
+        .role(Role::Status)
+        .test_support()
+        .aria_label(state)
+        .map(|shown| {
+            if is_set {
+                shown.child(Tag::secondary().small().child(state))
+            } else {
+                shown
+                    .text_size(SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(state)
+            }
+        })
+}
+
+fn forget_button(
+    id: &str,
+    title: &str,
+    forget: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(element_id("proofread-secret-forget", id))
+        .small()
+        .ghost()
+        .label("Delete it from preferences.json")
+        .accessibility_label(format!("Delete {title} from preferences.json"))
+        .on_click(forget)
 }
 
 fn place_id((id, key): &Place) -> SharedString {

@@ -36,6 +36,11 @@ impl Computer {
 impl Session {
     /// Scrolls the page to the control and clicks it.
     pub(super) fn reach(&mut self, id: &str) {
+        self.scroll_to(id);
+        self.click(id);
+    }
+
+    pub(super) fn scroll_to(&mut self, id: &str) {
         for step in 0..80 {
             let is_seen = self.act(|window, _| {
                 let pages = window.find("proofread-settings-pages").bounds();
@@ -44,7 +49,7 @@ impl Session {
                 })
             });
             if is_seen {
-                return self.click(id);
+                return;
             }
             let by = gpui_kit::px(if step < 30 { 60. } else { -40. });
             self.act(|window, cx| {

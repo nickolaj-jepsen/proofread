@@ -21,6 +21,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
     (
+        "icons/layers.svg",
+        include_bytes!("../assets/icons/layers.svg"),
+    ),
+    (
         "icons/list-checks.svg",
         include_bytes!("../assets/icons/list-checks.svg"),
     ),
@@ -117,6 +121,7 @@ mod tests {
             IconName::FileDiff,
             IconName::ThumbsUp,
             IconName::FaceSlightlySmilingPlus,
+            IconName::Layers,
             IconName::ListChecks,
             IconName::Send,
         ] {

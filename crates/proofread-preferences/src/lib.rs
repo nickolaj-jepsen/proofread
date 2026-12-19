@@ -204,6 +204,12 @@ impl Preferences {
         self.managed.is_there || self.managed_problem.is_some()
     }
 
+    /// Whether `managed.json` could be read since the start, so that its last
+    /// good values count.
+    pub fn is_managed_known(&self) -> bool {
+        self.managed.is_there
+    }
+
     pub fn managed_problem(&self) -> Option<&Problem> {
         self.managed_problem.as_ref()
     }

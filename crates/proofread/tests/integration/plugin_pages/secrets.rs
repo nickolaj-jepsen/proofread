@@ -5,8 +5,8 @@ use gpui_kit::test::TestQueryExt as _;
 use super::declared::{SETTINGS, SETTINGS_FOLDER, setting};
 use super::*;
 
-const SECRET: &str = "made-up-key-0123456789";
-const API_KEY: &str = "api_key";
+pub(super) const SECRET: &str = "made-up-key-0123456789";
+pub(super) const API_KEY: &str = "api_key";
 
 fn files_under(folder: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -15,7 +15,7 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_type().expect("its type").is_dir() {
                 folders.push(entry.path());
-            } else {
+            } else if !entry.path().is_dir() {
                 files.push(entry.path());
             }
         }
@@ -28,12 +28,12 @@ impl Computer {
         self.root().join("data/plugin-secrets")
     }
 
-    fn secret(&self, id: &str) -> PathBuf {
+    pub(super) fn secret(&self, id: &str) -> PathBuf {
         self.secrets().join(id).join(API_KEY)
     }
 
     /// Every file that holds the text, in whatever folder of this computer.
-    fn files_with(&self, text: &str) -> Vec<PathBuf> {
+    pub(super) fn files_with(&self, text: &str) -> Vec<PathBuf> {
         let mut files = files_under(self.root());
         files.retain(|file| {
             let bytes = std::fs::read(file).expect("a file");
@@ -46,11 +46,11 @@ impl Computer {
 }
 
 impl Session {
-    fn secret_part(&mut self, part: &str, id: &str) -> Option<String> {
+    pub(super) fn secret_part(&mut self, part: &str, id: &str) -> Option<String> {
         self.label(&format!("proofread-secret-{part}/{}", setting(id, API_KEY)))
     }
 
-    fn reach_secret(&mut self, part: &str, id: &str) {
+    pub(super) fn reach_secret(&mut self, part: &str, id: &str) {
         self.reach(&format!("proofread-secret-{part}/{}", setting(id, API_KEY)));
     }
 
@@ -59,7 +59,7 @@ impl Session {
         type_text(&mut self.cx, self.handle, text);
     }
 
-    fn enter_secret(&mut self, id: &str, text: &str) {
+    pub(super) fn enter_secret(&mut self, id: &str, text: &str) {
         self.type_secret(id, text);
         self.reach_secret("save", id);
         self.saved();
@@ -67,7 +67,7 @@ impl Session {
     }
 
     /// What the window says anywhere, to people and to assistive technology.
-    fn says_anywhere(&mut self, text: &str) -> bool {
+    pub(super) fn says_anywhere(&mut self, text: &str) -> bool {
         self.act(|window, _| {
             window.elements().iter().any(|element| {
                 [element.label(), element.value(), element.description()]

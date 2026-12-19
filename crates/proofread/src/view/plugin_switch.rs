@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use proofread_extensions::{PluginFolder, PluginStatus, PluginTerms, Removal, Sending};
 use proofread_preferences::{PluginSetting, SettingKind, plugin_on};
 use proofread_workspace_store::{SavedReview, SavedSubject};
@@ -64,37 +62,45 @@ impl PluginUse {
 }
 
 impl Proofread {
-    pub(super) fn plugin_is_on(&self, id: &str, cx: &App) -> bool {
-        self.preferences.read(cx).get(&plugin_on(id))
-    }
-
+    /// As a person asks, so it counts at once, also over `managed.json`.
     fn set_plugin_on(&self, id: &str, is_on: bool, cx: &mut Context<Self>) {
         self.preferences.update(cx, |preferences, cx| {
             preferences.set(&plugin_on(id), &is_on, cx);
+            preferences.apply_plugin_switch(id);
         });
     }
 
-    fn plugin_switches(&self, cx: &App) -> BTreeMap<String, bool> {
+    fn plugin_ids(&self, cx: &App) -> Vec<String> {
         let entries = self.extensions.read(cx).entries().iter();
-        entries
-            .map(|entry| (entry.id().to_owned(), self.plugin_is_on(entry.id(), cx)))
-            .collect()
+        entries.map(|entry| entry.id().to_owned()).collect()
     }
 
     /// The switches as they are count as followed: what they let run is loaded.
-    pub(super) fn begin_to_follow_plugin_switches(&mut self, cx: &App) {
-        self.followed_switches = self.plugin_switches(cx);
+    pub(super) fn begin_to_follow_plugin_switches(&mut self, cx: &mut Context<Self>) {
+        let ids = self.plugin_ids(cx);
+        self.preferences
+            .update(cx, |it, _| it.follow_plugin_switches(&ids));
     }
 
-    /// Makes what runs agree with the switches that changed, wherever they
-    /// were. A plugin that was on and is not loaded waits to be asked for.
+    /// What `managed.json` says of the plugins now is known, and nothing is
+    /// loaded or stopped for it.
+    pub(super) fn follow_declared_plugins(&self, cx: &mut Context<Self>) {
+        let layers = self.preferences.read(cx).layers();
+        let declared = layers.declared_plugins().clone();
+        self.extensions
+            .update(cx, |host, cx| host.follow_declared(&declared, cx));
+    }
+
+    /// Makes what runs agree with the switches that changed in
+    /// `preferences.json`. A plugin that was on and is not loaded waits to be
+    /// asked for.
     pub(super) fn follow_plugin_switches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.plugin_switches(cx);
-        let before = std::mem::replace(&mut self.followed_switches, now.clone());
-        for (id, is_on) in now {
-            if is_on && before.get(&id) == Some(&false) {
-                self.load_unless_loaded(&id, window, cx);
-            }
+        let ids = self.plugin_ids(cx);
+        let turned_on = self
+            .preferences
+            .update(cx, |it, _| it.follow_plugin_switches(&ids));
+        for id in turned_on {
+            self.load_unless_loaded(&id, window, cx);
         }
         self.stop_unused_plugins(cx);
     }
@@ -112,8 +118,9 @@ impl Proofread {
     pub(super) fn stop_unused_plugins(&mut self, cx: &mut Context<Self>) {
         let stopping: Vec<String> = {
             let host = self.extensions.read(cx);
+            let preferences = self.preferences.read(cx);
             let off = host.entries().iter().map(|entry| entry.id()).filter(|id| {
-                host.status(id) != PluginStatus::NotLoaded && !self.plugin_is_on(id, cx)
+                host.status(id) != PluginStatus::NotLoaded && !preferences.plugin_runs(id)
             });
             off.filter(|id| self.plugin_use(id, cx).is_none())
                 .map(str::to_owned)
@@ -128,6 +135,38 @@ impl Proofread {
         self.forget_plugin_question(cx);
         self.set_plugin_on(id, true, cx);
         self.load_unless_loaded(id, window, cx);
+    }
+
+    /// Puts the switch back to what the files say of it.
+    pub(super) fn undo_plugin_switch(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layers = self.preferences.read(cx).layers();
+        if layers.standing(&plugin_on(id)).declared {
+            self.turn_plugin_on(id, window, cx);
+        } else {
+            self.ask_about_plugin(id, PluginAsk::TurnOff, window, cx);
+        }
+    }
+
+    /// One question can stand at a time, so what has to be asked comes last and
+    /// the others of that kind stay as they are.
+    pub(super) fn undo_plugin_switches(
+        &mut self,
+        ids: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layers = self.preferences.read(cx).layers();
+        let (asks, at_once): (Vec<&String>, Vec<&String>) = ids.iter().partition(|id| {
+            !layers.standing(&plugin_on(id)).declared && !self.plugin_use(id, cx).is_none()
+        });
+        for id in at_once.into_iter().chain(asks.into_iter().take(1)) {
+            self.undo_plugin_switch(id, window, cx);
+        }
     }
 
     /// Kept as off, so that it is not asked about again at the next start.
