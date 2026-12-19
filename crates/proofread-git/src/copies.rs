@@ -38,14 +38,7 @@ pub(crate) fn store_path(repository: &git2::Repository) -> PathBuf {
 /// While it is there no Proofread deletes the copy.
 #[derive(Debug)]
 pub struct CopyInUse {
-    id: String,
     _lock: File,
-}
-
-impl CopyInUse {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
 }
 
 /// `None` when there is no such copy, or no way to say that it is used.
@@ -70,7 +63,7 @@ fn hold(repository: &git2::Repository, id: Oid) -> Option<CopyInUse> {
     }
     let file = open_to_lock(&folder.join(&id)).ok()?;
     file.lock_shared().ok()?;
-    Some(CopyInUse { id, _lock: file })
+    Some(CopyInUse { _lock: file })
 }
 
 /// Which of the copies that this process came upon last it holds, of each
@@ -149,8 +142,6 @@ fn object_file(id: &str) -> PathBuf {
 /// The copies one repository holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copies {
-    /// The same for every worktree of the repository.
-    pub repository: PathBuf,
     pub count: usize,
     /// What they take on the disk, in bytes.
     pub size: u64,
@@ -205,9 +196,7 @@ pub fn read_copies(
     if store.files.is_empty() {
         return Ok(None);
     }
-    let place = folder_path(&repository);
     Ok(Some(Copies {
-        repository: place.parent().map(Path::to_path_buf).unwrap_or_default(),
         count: store.copies.len(),
         size: store.files.values().sum(),
         old,

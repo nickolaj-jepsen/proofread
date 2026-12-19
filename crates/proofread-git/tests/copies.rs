@@ -107,7 +107,6 @@ fn a_copy_that_is_used_is_not_old_until_it_is_let_go() {
     assert_eq!(listed.count(), 1);
     // Opened after the question was asked.
     let used = use_copy(fixture.path(), first.head().id()).expect("it is there");
-    assert_eq!(used.id(), first.head().id());
     assert!(found(&fixture, &[]).old.is_empty());
     let cleared = clear_copies(fixture.path(), &listed, &kept(NONE)).expect("nothing to do");
     assert_eq!((cleared.copies, cleared.size, cleared.failed), (0, 0, 0));
