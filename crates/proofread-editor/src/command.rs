@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::programs::{is_workspace, opens_workspaces};
 use crate::{Start, find_program};
 
 const FILE: &str = "{file}";
@@ -73,6 +74,11 @@ impl Command {
 
     pub fn find(&self, path: Option<&OsStr>) -> Option<PathBuf> {
         find_program(&self.program, path)
+    }
+
+    /// Whether its program would not show this file, but do what it says.
+    pub fn obeys(&self, file: &Path) -> bool {
+        opens_workspaces(&self.program) && is_workspace(file)
     }
 
     /// Without a line it is the first.

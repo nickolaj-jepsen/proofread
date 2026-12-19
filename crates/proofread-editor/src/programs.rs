@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::{Start, find_program};
 
 /// An editor whose arguments are known from its documentation.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Editor {
     pub id: &'static str,
     pub title: &'static str,
@@ -13,7 +13,7 @@ pub struct Editor {
     line: LineArgument,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LineArgument {
     /// `--goto <file>:<line>`, in which only the colons count.
     Goto,
@@ -64,6 +64,11 @@ impl Editor {
             .find(|program| !is_of_zfs(program))
     }
 
+    /// Whether it would not show this file, but do what it says.
+    pub fn obeys(&self, file: &Path) -> bool {
+        self.line == LineArgument::Goto && is_workspace(file)
+    }
+
     pub fn start(&self, program: PathBuf, file: &Path, line: Option<usize>) -> Start {
         let bare = || vec![file.as_os_str().to_owned()];
         let with_line = |line: usize| {
@@ -90,6 +95,37 @@ impl Editor {
         };
         Start { program, arguments }
     }
+}
+
+/// Others that are built from the same code as Visual Studio Code.
+const OF_THE_SAME_CODE: &[&str] = &[
+    "code-insiders",
+    "code-oss",
+    "codium-insiders",
+    "cursor",
+    "positron",
+    "trae",
+    "vscodium",
+    "windsurf",
+];
+
+pub(crate) fn opens_workspaces(program: &str) -> bool {
+    let name = Path::new(program).file_name();
+    let mut of_goto = EDITORS.iter().filter(|it| it.line == LineArgument::Goto);
+    OF_THE_SAME_CODE
+        .iter()
+        .any(|it| name == Some(OsStr::new(it)))
+        || of_goto.any(|it| it.programs.iter().any(|it| name == Some(OsStr::new(it))))
+}
+
+/// Visual Studio Code has no way to be asked for such a file as a text: it
+/// opens the folders that the file lists, which may be on another machine, with
+/// the settings in it. Whether it trims a name before that is not documented.
+pub(crate) fn is_workspace(file: &Path) -> bool {
+    const ENDING: &[u8] = b".code-workspace";
+    let name = file.as_os_str().as_encoded_bytes().trim_ascii_end();
+    let start = name.len().checked_sub(ENDING.len());
+    start.is_some_and(|start| name[start..].eq_ignore_ascii_case(ENDING))
 }
 
 /// A path that is not text has it too: nobody knows how it would be read.
@@ -187,6 +223,33 @@ mod tests {
         }
         fn is_own(argument: &str) -> bool {
             ["--goto", "--line", "3"].contains(&argument)
+        }
+    }
+
+    #[test]
+    fn a_workspace_is_not_for_an_editor_that_opens_what_it_lists() {
+        for (file, is_one) in [
+            ("/w/a.code-workspace", true),
+            ("/w/.code-workspace", true),
+            ("/w/a:1.Code-Workspace ", true),
+            ("/w/a.code-workspace.txt", false),
+            ("/w/code-workspace", false),
+            ("/w/.code-workspace/a", false),
+        ] {
+            let file = Path::new(file);
+            for editor in EDITORS {
+                let is_of_them = ["vscode", "vscodium"].contains(&editor.id);
+                assert_eq!(
+                    editor.obeys(file),
+                    is_one && is_of_them,
+                    "{} {file:?}",
+                    editor.id
+                );
+            }
+            let command = |text| crate::Command::parse(text).expect("a usable command");
+            assert_eq!(command("/opt/bin/cursor -g {file}").obeys(file), is_one);
+            assert_eq!(command("code {file}").obeys(file), is_one);
+            assert!(!command("encode {file}").obeys(file));
         }
     }
 
