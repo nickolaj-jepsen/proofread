@@ -1467,7 +1467,8 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
                 picker_labels(window),
                 [
                     "Review pull request… · Ctrl+Shift+P",
-                    "Settings: check an open pull request for new commits…"
+                    "Settings: check an open pull request for new commits…",
+                    "Settings: notify me of new commits on a pull request…"
                 ],
                 "{base_font}"
             );
