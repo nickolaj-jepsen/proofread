@@ -203,7 +203,7 @@ impl ReviewDetail {
             return;
         };
         if visible != Some(true) {
-            self.scroll.bring_line_to_top(position, cx);
+            self.go_to_line(position, cx);
         }
     }
 

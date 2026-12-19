@@ -672,7 +672,7 @@ impl ReviewDetail {
         self.open_file(path, cx);
         if let Some((side, line)) = line {
             let position = DiffLinePosition::new(path.clone(), diff_side(side), line);
-            self.scroll.bring_line_to_top(position, cx);
+            self.go_to_line(position, cx);
         }
         true
     }
@@ -1135,7 +1135,7 @@ impl ReviewDetail {
                     diff_side(line.side()),
                     line.line(),
                 );
-                self.scroll.bring_line_to_top(position, cx);
+                self.go_to_line(position, cx);
             }
             _ => self.scroll.bring_file_to_top(&path, cx),
         }
@@ -1405,7 +1405,12 @@ impl ReviewDetail {
         let Some((index, change, found)) = resolve_position(&shown.files, position) else {
             return false;
         };
-        self.scroll.select(index, change, position.header);
+        let file = &shown.files[index];
+        if self.waits_as_generated(&file.file, &file.path) {
+            self.scroll.select(index, 0, true);
+        } else {
+            self.scroll.select(index, change, position.header);
+        }
         found
     }
 
@@ -2148,16 +2153,10 @@ fn file_header(
                         .text_color(theme.muted_foreground)
                         .child(info.brief.clone())
                 }))
-                .children(info.filter(|info| info.is_generated).map(|_| {
-                    div()
-                        .id(format!("proofread-file-generated/{path}"))
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label("Generated file")
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child("Generated")
-                }))
+                .children(
+                    info.filter(|info| info.is_generated)
+                        .map(|_| generated::label(&path, cx)),
+                )
                 .children(info.filter(|info| info.draft_waiting).map(|_| {
                     div()
                         .id(format!("proofread-file-draft-waiting/{path}"))
@@ -3552,10 +3551,15 @@ impl ReviewDetail {
             .p_4()
             .text_size(proofread_theme::BODY)
             .text_color(theme.muted_foreground)
-            .children(
-                self.selected()
-                    .map(|file| Self::render_selected_path(&file.path, "proofread-selected-path", cx)),
-            )
+            .children(self.selected().map(|file| {
+                let is_generated = self.put_away.is_generated(&file.file);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Self::render_selected_path(&file.path, "proofread-selected-path", cx))
+                    .children(is_generated.then(|| generated::label(&file.path, cx)))
+            }))
             .child(div().text_color(theme.foreground).child(summary))
             .child(format!(
                 "There is no text diff for this file. {} next file · {} previous file · {} go to a file",

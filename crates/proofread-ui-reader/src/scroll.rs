@@ -304,16 +304,27 @@ impl ReadingScroll {
                     .is_some_and(|file| self.collapsed.contains(&file.path) != *collapsed)
             })
             .collect();
-        let at_top = if placed_next {
+        if placed_next {
             let place = self.file.saturating_sub(1)..=self.file;
-            [place.clone(), place]
-        } else {
-            self.may_be_at_top(cx)
-        };
-        if !placed_next && changes.iter().all(|(_, collapsed)| !collapsed) {
-            self.open_around_top(&changes, &at_top, cx);
+            self.collapse_around(&changes, &[place.clone(), place], cx);
             return;
         }
+        let (closing, opening): (Vec<_>, Vec<_>) =
+            changes.into_iter().partition(|(_, collapsed)| *collapsed);
+        if !closing.is_empty() {
+            self.collapse_around(&closing, &self.may_be_at_top(cx), cx);
+        }
+        if !opening.is_empty() {
+            self.open_around_top(&opening, &self.may_be_at_top(cx), cx);
+        }
+    }
+
+    fn collapse_around<T: 'static>(
+        &mut self,
+        changes: &[(usize, bool)],
+        at_top: &[RangeInclusive<usize>; 2],
+        cx: &mut Context<T>,
+    ) {
         let together = |a: usize, b: usize| {
             !at_top
                 .iter()
@@ -758,6 +769,8 @@ impl ReadingScroll {
             .update(cx, |state, cx| state.scroll_to_file(path, cx));
     }
 
+    /// The Kit opens the line's file if it is collapsed, which the caller has
+    /// done before, so that it is known to be open.
     pub(crate) fn bring_line_to_top<T: 'static>(
         &mut self,
         line: DiffLinePosition,
@@ -770,8 +783,6 @@ impl ReadingScroll {
             file: self.file,
             frames: 0,
         });
-        let path = line.path().to_string();
-        self.collapse(&path, false, cx);
         self.place_line(line, cx);
     }
 
@@ -1537,8 +1548,13 @@ mod tests {
             draw(cx);
         }
         reading.update(cx, |reading, cx| {
-            for (file, collapsed) in changes {
-                reading.one_by_one.collapse(&path(*file), *collapsed, cx);
+            // Those that close come first, as together.
+            let mut in_turn = changes.clone();
+            if !round.placed_next {
+                in_turn.sort_by_key(|(_, collapsed)| !collapsed);
+            }
+            for (file, collapsed) in in_turn {
+                reading.one_by_one.collapse(&path(file), collapsed, cx);
             }
             reading
                 .together
@@ -1615,7 +1631,8 @@ mod tests {
         const MANY: usize = 150;
         cx.update(gpui_kit::component::init);
         let (reading, cx) = cx.add_window_view(|_, cx| unread_panes(cx));
-        let mut rebuilds = |unread_yet: bool, collapsed: bool, placed_next: bool| {
+        let mut rebuilds = |unread_yet: bool, collapsed: bool, placed_next: bool, other: usize| {
+            let goes = |file: usize| if file < other { collapsed } else { !collapsed };
             reading.update(cx, |reading, cx| {
                 *reading = unread_panes(cx);
                 let scroll = &mut reading.together;
@@ -1625,7 +1642,7 @@ mod tests {
                         .collect(),
                 );
                 for file in 0..MANY {
-                    scroll.note_toggled(&path(file), !collapsed);
+                    scroll.note_toggled(&path(file), !goes(file));
                 }
                 scroll.select(MANY / 2, 0, true);
                 scroll.show(Layout::Continuous, cx);
@@ -1633,15 +1650,17 @@ mod tests {
             });
             draw(cx);
             reading.update(cx, |reading, cx| {
-                let changes: Vec<_> = (0..MANY).map(|file| (file, collapsed)).collect();
+                let changes: Vec<_> = (0..MANY).map(|file| (file, goes(file))).collect();
                 let before = reading.together.rebuilds.get();
                 reading.together.collapse_many(&changes, placed_next, cx);
                 reading.together.rebuilds.get() - before
             })
         };
-        let opened = rebuilds(false, false, false);
+        let opened = rebuilds(false, false, false, MANY);
         assert!(opened <= 12, "{opened} rebuilds to open files side by side");
-        let restored = rebuilds(true, true, true);
+        let mixed = rebuilds(false, false, false, MANY - 1);
+        assert!(mixed <= 13, "{mixed} rebuilds when another file closes");
+        let restored = rebuilds(true, true, true, MANY);
         assert!(restored <= 4, "{restored} rebuilds to restore a review");
     }
 }

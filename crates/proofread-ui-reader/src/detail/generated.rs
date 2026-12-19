@@ -79,6 +79,18 @@ impl PutAway {
     }
 }
 
+pub(super) fn label(path: &str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(format!("proofread-file-generated/{path}"))
+        .role(Role::Status)
+        .test_support()
+        .aria_label("Generated file")
+        .flex_shrink_0()
+        .text_size(proofread_theme::SMALL)
+        .text_color(cx.theme().muted_foreground)
+        .child("Generated")
+}
+
 impl ReviewDetail {
     /// What counts as generated. The open review follows at once.
     pub fn set_generated(&mut self, rules: Generated, cx: &mut Context<Self>) {
@@ -113,6 +125,11 @@ impl ReviewDetail {
             self.note_put_away(path, true);
             self.scroll.collapse(path, false, cx);
         }
+    }
+
+    pub(super) fn go_to_line(&mut self, line: DiffLinePosition, cx: &mut Context<Self>) {
+        self.open_file(line.path(), cx);
+        self.scroll.bring_line_to_top(line, cx);
     }
 
     fn note_put_away(&mut self, path: &str, is_open: bool) {

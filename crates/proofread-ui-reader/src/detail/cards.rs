@@ -140,7 +140,7 @@ impl ReviewDetail {
                     diff_side(line.side()),
                     line.line(),
                 );
-                self.scroll.bring_line_to_top(position, cx);
+                self.go_to_line(position, cx);
             }
             _ => {
                 if let Some(path) = file_level_path(&finding) {

@@ -379,7 +379,7 @@ impl ReviewDetail {
                 path, side, line, ..
             } => {
                 let position = DiffLinePosition::new(path, diff_side(side), line);
-                self.scroll.bring_line_to_top(position, cx);
+                self.go_to_line(position, cx);
             }
             Placement::File { path } => self.scroll.bring_file_to_top(&path, cx),
             Placement::Outdated => {}

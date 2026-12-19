@@ -262,6 +262,11 @@ impl Reading {
 
     /// Through the file list, where a row's words begin with what happened.
     fn go_to(&mut self, path: &str) {
+        self.click_row(path);
+        assert_eq!(self.path().as_deref(), Some(path));
+    }
+
+    fn click_row(&mut self, path: &str) {
         self.act(|window, cx| {
             let rows = window.find_all_by_role(Role::ListItem).into_iter();
             let row = rows
@@ -272,7 +277,22 @@ impl Reading {
             window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
             window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
         });
-        assert_eq!(self.path().as_deref(), Some(path));
+    }
+
+    /// The branch moves on, in another file, and the review follows it.
+    fn update(&mut self) {
+        self.update_to(&proposed("Notes\nMore\nAnd more\n"));
+    }
+
+    fn update_to(&mut self, files: &[(&str, String)]) {
+        let git = git2::Repository::open(self.repository.path()).expect("the repository");
+        commit(&git, "topic", files);
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        self.until(|window| window.try_find("proofread-revision-update").is_some());
+        self.click("proofread-revision-update");
+        self.until(|window| window.try_find("proofread-revision-update").is_none());
     }
 
     fn set_patterns(&mut self, lines: &[&str]) {
@@ -368,15 +388,7 @@ fn a_generated_file_opened_by_hand_stays_open_after_an_update(
     reading.click_named(&format!("Expand {LOCK}"));
     assert!(!reading.is_closed(LOCK), "{scroll:?}");
 
-    let git = git2::Repository::open(reading.repository.path()).expect("the repository");
-    commit(&git, "topic", &proposed("Notes\nMore\nAnd more\n"));
-    reading
-        .cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(6));
-    reading.until(|window| window.try_find("proofread-revision-update").is_some());
-    reading.click("proofread-revision-update");
-    reading.until(|window| window.try_find("proofread-revision-update").is_none());
+    reading.update();
     reading.go_to(LOCK);
     assert!(!reading.is_closed(LOCK), "as the reviewer left it");
     reading.go_to(GONE);
@@ -427,6 +439,64 @@ fn going_to_something_in_a_generated_file_opens_it(cx: &mut TestAppContext, scro
     );
 }
 in_both_scrolls!(going_to_something_in_a_generated_file_opens_it);
+
+fn a_generated_file_entered_with_the_keyboard_is_open_as_one_opened_by_hand(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
+    let mut reading = Reading::of(cx, scroll, "");
+    reading.go_to(LOCK);
+    assert!(reading.is_closed(LOCK));
+    reading.press("enter");
+    reading.press("down");
+    assert!(!reading.is_closed(LOCK), "for the line in it");
+    reading.press("r");
+    reading.go_to(LOCK);
+    assert!(reading.is_closed(LOCK), "its mark closes it as any file");
+    reading.press("u");
+    assert!(!reading.is_closed(LOCK));
+
+    reading.update();
+    reading.go_to(LOCK);
+    assert!(!reading.is_closed(LOCK), "as the reviewer left it");
+    reading.go_to(GONE);
+    assert!(reading.is_closed(GONE), "never entered");
+}
+in_both_scrolls!(a_generated_file_entered_with_the_keyboard_is_open_as_one_opened_by_hand);
+
+fn the_next_change_after_an_update_is_the_first_of_a_closed_file(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
+    let mut reading = Reading::of(cx, scroll, "");
+    reading.go_to(LOCK);
+    reading.update();
+    assert_eq!(reading.path().as_deref(), Some(LOCK));
+    assert!(reading.is_closed(LOCK));
+    reading.press("n");
+    assert_eq!(reading.path().as_deref(), Some(LOCK));
+    assert!(!reading.is_closed(LOCK));
+    let at = reading.act(|window, _| support::change_indicator(window));
+    assert!(
+        at.as_deref().is_some_and(|at| at.contains("1 of 2")),
+        "{at:?}"
+    );
+}
+in_both_scrolls!(the_next_change_after_an_update_is_the_first_of_a_closed_file);
+
+fn a_generated_file_without_a_text_diff_says_so_too(cx: &mut TestAppContext, scroll: Scroll) {
+    const BINARY: &str = "bun.lockb";
+    let mut reading = Reading::of(cx, scroll, "");
+    let mut files = proposed("Notes\nMore\n");
+    files.push((BINARY, "\0\u{1}\0".repeat(20)));
+    reading.update_to(&files);
+    reading.click_row(BINARY);
+    let is_alone = reading.act(|window, _| window.try_find("proofread-selected-no-text").is_some());
+    assert_eq!(is_alone, matches!(scroll, Scroll::Single));
+    let said = format!("proofread-file-generated/{BINARY}");
+    assert_eq!(reading.label(&said).as_deref(), Some("Generated file"));
+}
+in_both_scrolls!(a_generated_file_without_a_text_diff_says_so_too);
 
 fn a_generated_file_passed_by_is_not_marked_automatically(cx: &mut TestAppContext, scroll: Scroll) {
     let mut reading = Reading::of(cx, scroll, r#""coverage": "automatic""#);
