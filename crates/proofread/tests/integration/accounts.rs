@@ -1188,6 +1188,33 @@ fn the_search_and_the_palette_find_accounts_by_either_name(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_field_is_in_view_under_the_reason_for_it(cx: &mut TestAppContext) {
+    let github = github();
+    let person = Person::new(cx, &github, None);
+    person.read_pull_request(cx);
+    person.press(cx, "s");
+    person.click(cx, "proofread-finish-connect");
+    cx.simulate_window_resize(
+        person.handle,
+        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
+    );
+    for _ in 0..10 {
+        person.press(cx, "ctrl-=");
+    }
+    person.frame(cx, |window| {
+        let pages = window.find("proofread-settings-pages").bounds();
+        let field = window.find(FIELD);
+        assert!(shows(window, "proofread-account-reason"));
+        assert_eq!(field.focused(), Some(true));
+        assert!(
+            field.visible() && field.bounds().bottom() < pages.bottom(),
+            "{:?} in {pages:?}",
+            field.bounds()
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn the_account_fits_small_windows_and_the_largest_interface(cx: &mut TestAppContext) {
     for (zoomed, kept) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut cx = cx.new_app();

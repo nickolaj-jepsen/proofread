@@ -619,15 +619,13 @@ impl AccountRow {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(format!("{}. {}", reason.title, reason.about))
-                        .flex()
-                        .flex_col()
                         .px(proofread_theme::INSET)
                         .py_2()
                         .rounded(theme.radius)
                         .bg(theme.accent)
                         .text_color(theme.accent_foreground)
-                        .child(div().font_medium().child(reason.title))
-                        .child(div().text_size(SMALL).child(reason.about)),
+                        .font_medium()
+                        .child(reason.title),
                 )
             });
         // The controls come first, so that they are in view where little is.
@@ -637,6 +635,11 @@ impl AccountRow {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .children(
+                        self.reason
+                            .as_ref()
+                            .map(|reason| self.words(reason.about.clone(), cx)),
+                    )
                     .when(self.origin.is_some() && !self.account.is_kept, |about| {
                         about.child(self.words(WITHOUT_AN_ACCOUNT, cx))
                     })
