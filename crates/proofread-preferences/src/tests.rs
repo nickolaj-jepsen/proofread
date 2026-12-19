@@ -850,3 +850,67 @@ fn a_removed_plugin_leaves_no_value_behind() {
     preferences.forget_plugin_settings(PLUGIN);
     assert!(preferences.next_save().is_none(), "there is nothing left");
 }
+
+#[test]
+fn only_managed_json_says_where_a_plugin_and_its_secrets_come_from() {
+    let place = Place::new();
+    let said = |folder: &str| {
+        serde_json::json!({"version": 1, "managed_by": " Home Manager ", "plugins": {
+            PLUGIN: {"folder": folder, "on": false, "secret_files": {"pass": "~/pass", "bad": 3}},
+            "dev.example.bare": {"on": true},
+            "dev.example.odd": {"folder": ["/a"], "secret_files": "/a"},
+        }})
+        .to_string()
+    };
+    place.write("preferences.json", &said("/store/one"));
+    assert!(place.open().declared_plugins().is_empty());
+
+    place.write("managed.json", &said("/store/one"));
+    let mut preferences = place.open_declared();
+    let one = DeclaredPlugin {
+        folder: Some("/store/one".into()),
+        secret_files: BTreeMap::from([
+            ("bad".to_owned(), String::new()),
+            ("pass".to_owned(), "~/pass".to_owned()),
+        ]),
+    };
+    let only = BTreeMap::from([(PLUGIN.to_owned(), one)]);
+    assert_eq!(preferences.declared_plugins(), &only);
+    assert_eq!(preferences.managed_by(), Some("Home Manager"));
+    assert!(!preferences.get(&plugin_on(PLUGIN)));
+
+    place.write("managed.json", "{");
+    assert!(place.reload(&mut preferences));
+    assert_eq!(preferences.declared_plugins(), &only, "the last good ones");
+
+    place.write("managed.json", &said("store/one"));
+    assert!(place.reload(&mut preferences));
+    assert_eq!(preferences.declared_plugins()[PLUGIN].folder, None);
+}
+
+#[test]
+fn it_is_known_whether_there_is_a_managed_json() {
+    let place = Place::new();
+    let mut preferences = place.open();
+    assert!(!preferences.has_managed());
+    place.write("managed.json", "{");
+    assert!(place.reload(&mut preferences));
+    assert!(preferences.has_managed() && preferences.managed_problem().is_some());
+    place.write("managed.json", r#"{"version": 1}"#);
+    assert!(place.reload(&mut preferences));
+    assert!(preferences.has_managed() && preferences.managed_problem().is_none());
+    std::fs::remove_file(place.path("managed.json")).unwrap();
+    assert!(place.reload(&mut preferences));
+    assert!(!preferences.has_managed());
+}
+
+#[test]
+fn a_secrets_value_in_managed_json_does_not_count() {
+    let place = Place::new();
+    place.write_plugin("managed.json", serde_json::json!({"pass": "typed here"}));
+    let preferences = place.open_declared();
+    assert!(preferences.is_in_managed(PLUGIN, "pass"));
+    assert!(!preferences.is_in_managed(PLUGIN, "rows"));
+    assert!(!preferences.plugin_values(PLUGIN).contains_key("pass"));
+    assert!(!format!("{:?}", preferences.differences()).contains("typed"));
+}

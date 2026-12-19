@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
 use proofread_coverage::CoverageMode;
 use serde_json::{Map, Value};
+
+use crate::files::DeclaredPlugin;
 
 /// Longer than any font, plugin or folder name somebody would give.
 const MAX_TEXT: usize = 4096;
@@ -209,6 +213,8 @@ pub static HANDOFF_FOLDER: Key<String> = Key {
 const PLUGINS: &str = "plugins";
 const PLUGIN_ON: &str = "on";
 const PLUGIN_SETTINGS: &str = "settings";
+const PLUGIN_FOLDER: &str = "folder";
+const PLUGIN_SECRET_FILES: &str = "secret_files";
 
 /// Whether a plugin runs: `plugins.<id>.on` in a document.
 pub fn plugin_on(id: &str) -> Key<bool> {
@@ -279,6 +285,31 @@ pub(crate) fn plugin_values(document: &Map<String, Value>) -> impl Iterator<Item
                 });
             on.into_iter().chain(settings)
         })
+}
+
+/// Read from `managed.json` alone. A folder that is no full path would be
+/// another one for each place that Proofread is started from, so it is none.
+pub(crate) fn declared_plugins(document: &Map<String, Value>) -> BTreeMap<String, DeclaredPlugin> {
+    let plugins = document.get(PLUGINS).and_then(Value::as_object);
+    let declared = plugins.into_iter().flatten().map(|(id, plugin)| {
+        let folder = plugin.get(PLUGIN_FOLDER).and_then(Value::as_str);
+        let files = plugin.get(PLUGIN_SECRET_FILES).and_then(Value::as_object);
+        let files = files.into_iter().flatten().map(|(key, file)| {
+            let file = file.as_str().unwrap_or_default();
+            (key.clone(), file.to_owned())
+        });
+        let declared = DeclaredPlugin {
+            folder: folder
+                .map(Path::new)
+                .filter(|folder| folder.is_absolute())
+                .map(Path::to_path_buf),
+            secret_files: files.collect(),
+        };
+        (id.clone(), declared)
+    });
+    declared
+        .filter(|(_, declared)| *declared != DeclaredPlugin::default())
+        .collect()
 }
 
 /// The keys that lead to a value, and its own.

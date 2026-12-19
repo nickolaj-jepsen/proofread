@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_text, replace_keeping_permissions};
 use serde_json::{Map, Value};
 
-use crate::keys::{KEYS, Name, plugin_values, write_value};
+use crate::keys::{KEYS, Name, declared_plugins, plugin_values, text, write_value};
 
 const VERSION: u64 = 1;
 
@@ -55,8 +55,21 @@ impl std::error::Error for Problem {}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Managed {
+    pub(crate) is_there: bool,
     pub(crate) by: Option<String>,
     pub(crate) values: Values,
+    pub(crate) plugins: BTreeMap<String, DeclaredPlugin>,
+}
+
+/// What only `managed.json` can say of a plugin, as it is written there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredPlugin {
+    /// The folder it was installed from. A plugin that is this folder counts
+    /// as approved.
+    pub folder: Option<PathBuf>,
+    /// Where the secrets are that it asks for, by the keys of their settings.
+    /// Empty for what is not text.
+    pub secret_files: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -78,12 +91,15 @@ impl Files {
         Reading {
             read_only: writable_target(&self.preferences).is_err_and(|error| is_read_only(&error)),
             preferences: document(&self.preferences).map(|document| known_values(&document)),
-            managed: document(&self.managed).map(|document| Managed {
-                by: document
-                    .get("managed_by")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                values: known_values(&document),
+            managed: found(&self.managed).map(|document| {
+                let is_there = document.is_some();
+                let document = document.unwrap_or_default();
+                Managed {
+                    is_there,
+                    by: document.get("managed_by").and_then(text),
+                    values: known_values(&document),
+                    plugins: declared_plugins(&document),
+                }
             }),
         }
     }
@@ -161,9 +177,13 @@ impl Save {
 
 /// A missing document is an empty one.
 fn document(path: &Path) -> Result<Map<String, Value>, Problem> {
+    found(path).map(Option::unwrap_or_default)
+}
+
+fn found(path: &Path) -> Result<Option<Map<String, Value>>, Problem> {
     let text = match read_text(path, DOCUMENT_MAX_BYTES) {
         Ok(Some(text)) => text,
-        Ok(None) => return Ok(Map::new()),
+        Ok(None) => return Ok(None),
         Err(error) => return Err(Problem::new(path, format!("cannot be read: {error}"))),
     };
     let document = match serde_json::from_str(&text) {
@@ -172,7 +192,7 @@ fn document(path: &Path) -> Result<Map<String, Value>, Problem> {
         Err(error) => return Err(Problem::new(path, format!("is not valid JSON: {error}"))),
     };
     match document.get("version") {
-        Some(version) if version.as_u64() == Some(VERSION) => Ok(document),
+        Some(version) if version.as_u64() == Some(VERSION) => Ok(Some(document)),
         Some(version) => Err(Problem::new(
             path,
             format!("has version {version}, and this build reads version {VERSION}"),

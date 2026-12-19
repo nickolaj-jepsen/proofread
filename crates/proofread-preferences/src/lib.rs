@@ -14,7 +14,7 @@ pub use declaration::{
     SettingOption,
 };
 use files::{Changes, Managed, Outcome, Values};
-pub use files::{Files, Problem, Reading, Save, Written};
+pub use files::{DeclaredPlugin, Files, Problem, Reading, Save, Written};
 use keys::Name;
 pub use keys::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
@@ -185,6 +185,27 @@ impl Preferences {
             _ => None,
         });
         saved.collect()
+    }
+
+    /// Whether `managed.json` gives the setting a value, also one that does not
+    /// count.
+    pub fn is_in_managed(&self, id: &str, key: &str) -> bool {
+        let name = Name::PluginSetting(id.to_owned(), key.to_owned());
+        self.managed.values.contains_key(&name)
+    }
+
+    /// What `managed.json` says of the plugins besides their settings.
+    pub fn declared_plugins(&self) -> &BTreeMap<String, DeclaredPlugin> {
+        &self.managed.plugins
+    }
+
+    /// Whether there is a `managed.json`, also one that cannot be read.
+    pub fn has_managed(&self) -> bool {
+        self.managed.is_there || self.managed_problem.is_some()
+    }
+
+    pub fn managed_problem(&self) -> Option<&Problem> {
+        self.managed_problem.as_ref()
     }
 
     /// Whether `preferences.json` was found to be one that cannot be written.
