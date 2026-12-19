@@ -20,9 +20,9 @@
 //!
 //! `key`, `type` and `title` are needed, and so is what the example gives a
 //! number and a choice, but for `unit`. `description`, `default` and `required`
-//! are not. A switch without a default is off, and a secret has none. A key is
-//! a to z, 0 to 9 and `_`, and starts with a letter. Fields that are not known
-//! are ignored.
+//! are not. A switch without a default is off, and a secret has none. A number
+//! is `min`, a whole count of steps from it, or `max`. A key is a to z, 0 to 9
+//! and `_`, and starts with a letter. Fields that are not known are ignored.
 //!
 //! The plugin reads the values with `claim_settings` and `read_setting`.
 
@@ -38,7 +38,7 @@ pub const PLUGIN_FILE: &str = "proofread-plugin.json";
 pub const MAX_PLUGIN_FILE: usize = 64 * 1024;
 
 /// How many settings one plugin can have.
-pub const MAX_PLUGIN_SETTINGS: usize = 32;
+const MAX_PLUGIN_SETTINGS: usize = 32;
 
 const VERSION: u64 = 1;
 
@@ -47,6 +47,9 @@ const MAX_TITLE: usize = 80;
 const MAX_DESCRIPTION: usize = 300;
 const MAX_UNIT: usize = 16;
 const MAX_OPTIONS: usize = 32;
+
+/// The part of a step that a number can be off it by how it was computed.
+const STEP_NOISE: f64 = 1e-6;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginSettings {
@@ -240,7 +243,7 @@ impl SettingKind {
         })
     }
 
-    fn accepts(&self, value: &Value) -> bool {
+    pub fn accepts(&self, value: &Value) -> bool {
         let is_text = || text(value).is_some_and(|usable| Some(usable.as_str()) == value.as_str());
         match self {
             Self::Switch => value.is_boolean(),
@@ -256,7 +259,7 @@ impl SettingKind {
 }
 
 /// Whether a text names a folder in full.
-pub fn is_folder(text: &str) -> bool {
+fn is_folder(text: &str) -> bool {
     text == "~" || text.starts_with("~/") || Path::new(text).is_absolute()
 }
 
@@ -286,11 +289,24 @@ impl NumberRange {
 
     fn holds(&self, number: f64) -> bool {
         (self.min..=self.max).contains(&number)
+            && (self.nearest(number) - number).abs() <= self.step * STEP_NOISE
     }
 
     /// The nearest number it accepts.
-    pub fn clamp(&self, number: f64) -> f64 {
-        number.clamp(self.min, self.max)
+    pub fn nearest(&self, number: f64) -> f64 {
+        let number = number.clamp(self.min, self.max);
+        let on_a_step = self.after(((number - self.min) / self.step).round());
+        if self.max - number < (on_a_step - number).abs() {
+            self.max
+        } else {
+            on_a_step
+        }
+    }
+
+    fn after(&self, steps: f64) -> f64 {
+        let number = self.min + steps * self.step;
+        // What adding tenths leaves behind.
+        ((number * 1e9).round() / 1e9).clamp(self.min, self.max)
     }
 
     /// The next number a step away from `from`, `None` at the end. Without a
@@ -299,13 +315,14 @@ impl NumberRange {
         let Some(from) = from else {
             return Some(self.min);
         };
-        let next = if up {
-            from + self.step
+        // The most need not be on a step: the way down from it leads to the
+        // last one before it.
+        let steps = (from - self.min) / self.step;
+        let next = self.after(if up {
+            (steps + STEP_NOISE).floor() + 1.
         } else {
-            from - self.step
-        };
-        // What adding tenths leaves behind.
-        let next = self.clamp((next * 1e9).round() / 1e9);
+            (steps - STEP_NOISE).ceil() - 1.
+        });
         (next != from).then_some(next)
     }
 
@@ -601,8 +618,35 @@ mod tests {
         }
         assert_eq!(seen, ["0 s", "0.3 s", "0.6 s", "0.9 s", "1 s"]);
         assert_eq!(range.step(Some(0.0), false), None);
-        assert!(setting.accepts(&json!(0.25)));
-        assert!(!setting.accepts(&json!(1.5)));
+        assert_eq!(range.step(Some(1.0), false), Some(0.9));
+        assert_eq!(range.step(Some(0.9), false), Some(0.6));
+    }
+
+    #[test]
+    fn a_number_is_on_a_step_or_at_an_end() {
+        let setting = one(json!({"key": "a", "type": "number", "title": "T",
+            "min": 0, "max": 1, "step": 0.3}));
+        let SettingKind::Number(range) = setting.kind() else {
+            panic!("{setting:?}");
+        };
+        for (typed, nearest) in [
+            (0.1, 0.),
+            (0.4, 0.3),
+            (0.93, 0.9),
+            (0.97, 1.),
+            (7., 1.),
+            (-7., 0.),
+        ] {
+            assert_eq!(range.nearest(typed), nearest, "{typed}");
+            assert!(setting.accepts(&json!(nearest)), "{nearest}");
+            assert!(!setting.accepts(&json!(typed)), "{typed}");
+        }
+        assert!(setting.accepts(&json!(0.1 + 0.2)), "0.30000000000000004");
         assert!(!setting.accepts(&json!("1")));
+        assert!(
+            refused(json!({"key": "a", "type": "number", "title": "T",
+                "min": 0, "max": 9, "step": 1, "default": 1.5}))
+            .contains("its default")
+        );
     }
 }

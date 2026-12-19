@@ -95,7 +95,11 @@ fn a_value_its_key_does_not_accept_falls_to_the_layer_below() {
         );
         let preferences = place.open();
         assert_eq!(preferences.get(&COVERAGE), Automatic, "{bad}");
-        assert!(!preferences.is_managed(&COVERAGE), "{bad}");
+        assert_eq!(
+            preferences.standing(&COVERAGE).keeping,
+            Keeping::Saved,
+            "{bad}"
+        );
         assert_eq!(preferences.problems().count(), 0, "{bad}");
     }
     place.prefer("sometimes");
@@ -787,7 +791,7 @@ fn a_plugins_setting_goes_through_the_layers_like_any_other() {
 fn a_value_the_plugin_does_not_accept_counts_as_not_set_and_stays_in_the_file() {
     let place = Place::new();
     let bad = serde_json::json!({
-        "rows": 99, "order": "size", "wrap": "yes", "note": "fine", "pass": "typed here", "old": 1
+        "rows": 2.5, "order": "size", "wrap": "yes", "note": "fine", "pass": "typed here", "old": 1
     });
     place.write_plugin("preferences.json", bad.clone());
     let mut preferences = place.open_declared();
@@ -813,7 +817,7 @@ fn a_value_the_plugin_does_not_accept_counts_as_not_set_and_stays_in_the_file() 
     );
     assert!(place.reload(&mut preferences));
     assert_eq!(preferences.get(&order()).as_deref(), Some("age"));
-    assert!(!preferences.is_managed(&order()));
+    assert_eq!(preferences.standing(&order()).keeping, Keeping::Saved);
     assert_eq!(preferences.get(&rows()), Some(4.0));
 }
 

@@ -10,15 +10,15 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 pub use declaration::{
-    MAX_PLUGIN_FILE, MAX_PLUGIN_SETTINGS, NumberRange, PLUGIN_FILE, PluginSetting, PluginSettings,
-    SettingKind, SettingOption, is_folder,
+    MAX_PLUGIN_FILE, NumberRange, PLUGIN_FILE, PluginSetting, PluginSettings, SettingKind,
+    SettingOption,
 };
 use files::{Changes, Managed, Outcome, Values};
 pub use files::{Files, Problem, Reading, Save, Written};
 use keys::Name;
 pub use keys::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
-    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, MAX_TEXT, THEME, Theme, UNCHANGED_LINES,
+    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME, Theme, UNCHANGED_LINES,
     UnchangedLines, WRAP_LINES, plugin_number, plugin_on, plugin_switch, plugin_text,
 };
 
@@ -211,7 +211,7 @@ impl Preferences {
             }
             return;
         }
-        if self.files.is_none() || self.is_declared_managed(&key.name) {
+        if self.files.is_none() || self.is_managed(&key.name) {
             let over = self.declared(name);
             self.until_restart
                 .insert(name.clone(), UntilRestart { value, over });
@@ -224,7 +224,7 @@ impl Preferences {
     pub fn reset<T>(&mut self, key: &Key<T>) {
         let undone =
             self.on_its_way(&key.name).is_none() && self.until_restart.remove(&key.name).is_some();
-        if !undone && self.files.is_some() && !self.is_declared_managed(&key.name) {
+        if !undone && self.files.is_some() && !self.is_managed(&key.name) {
             self.unsaved.insert(key.name.clone(), None);
         }
     }
@@ -232,7 +232,7 @@ impl Preferences {
     pub fn standing<T>(&self, key: &Key<T>) -> Standing<T> {
         let name = &key.name;
         let declared = self.declared_value(name);
-        let keeping = if self.is_declared_managed(&key.name) {
+        let keeping = if self.is_managed(&key.name) {
             Keeping::Managed
         } else if self.files.is_none() {
             Keeping::Nowhere
@@ -256,11 +256,7 @@ impl Preferences {
         }
     }
 
-    pub fn is_managed<T>(&self, key: &Key<T>) -> bool {
-        self.is_declared_managed(&key.name)
-    }
-
-    fn is_declared_managed(&self, name: &Name) -> bool {
+    fn is_managed(&self, name: &Name) -> bool {
         self.managed_value(name).is_some()
     }
 
@@ -318,7 +314,7 @@ impl Preferences {
                 self.saved_problem = None;
                 self.saved_is_read_only = false;
                 for name in changes.into_keys() {
-                    if !self.is_declared_managed(&name) {
+                    if !self.is_managed(&name) {
                         self.until_restart.remove(&name);
                     }
                 }
@@ -331,7 +327,7 @@ impl Preferences {
                     self.drop_overruled();
                 }
                 for (name, value) in changes {
-                    if self.is_declared_managed(&name) {
+                    if self.is_managed(&name) {
                         continue;
                     }
                     self.until_restart.remove(&name);
@@ -398,7 +394,7 @@ impl Preferences {
     /// for a reset. The change until restart under it stays, in case the save
     /// fails.
     fn on_its_way(&self, name: &Name) -> Option<Option<&Value>> {
-        if self.is_declared_managed(name) {
+        if self.is_managed(name) {
             return None;
         }
         let changes = [Some(&self.unsaved), self.saving.as_ref()]

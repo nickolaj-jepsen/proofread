@@ -518,10 +518,10 @@ fn steps(range: &NumberRange) -> f64 {
     (range.max - range.min) / range.step
 }
 
-/// The nearest number in the range.
+/// The nearest number it accepts.
 fn number_in(typed: &str, range: &NumberRange) -> Result<f64, String> {
     match typed.replace(',', ".").parse::<f64>() {
-        Ok(number) if number.is_finite() => Ok(range.clamp(number)),
+        Ok(number) if number.is_finite() => Ok(range.nearest(number)),
         _ => Err(format!(
             "It has to be a number from {} to {}.",
             range.min, range.max
@@ -560,7 +560,7 @@ mod tests {
             unit: None,
         };
         assert_eq!(number_in("20", &range), Ok(20.));
-        assert_eq!(number_in("2,5", &range), Ok(2.5));
+        assert_eq!(number_in("2,4", &range), Ok(2.));
         assert_eq!(number_in("9000", &range), Ok(500.));
         assert_eq!(number_in("-3", &range), Ok(1.));
         for typed in ["many", "NaN", "inf", ""] {

@@ -4,7 +4,7 @@ use proofread_coverage::CoverageMode;
 use serde_json::{Map, Value};
 
 /// Longer than any font, plugin or folder name somebody would give.
-pub const MAX_TEXT: usize = 4096;
+const MAX_TEXT: usize = 4096;
 
 /// Every whole number up to here is one that JSON and a plugin read alike.
 pub(crate) const MAX_NUMBER: f64 = 9_007_199_254_740_991.0;
