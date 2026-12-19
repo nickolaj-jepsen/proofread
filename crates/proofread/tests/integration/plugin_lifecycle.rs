@@ -330,7 +330,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
         let entry = &host.entries()[0];
         let requests = entry.requests().expect("its requests");
         assert_eq!(requests.len(), 1, "{requests:?}");
-        assert_eq!(requests[0].words(), "Keep saved data of its own");
+        assert_eq!(entry.words_of(&requests[0]), "Keep saved data of its own");
     });
 }
 

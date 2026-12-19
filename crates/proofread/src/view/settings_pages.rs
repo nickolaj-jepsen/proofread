@@ -24,6 +24,7 @@ use super::finish_handoff::existing_folder;
 use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::settings_declared::Declared;
 use super::settings_plugins::Plugins;
+use super::settings_secrets::Secrets;
 use super::*;
 use crate::MarkReviewedAndNext;
 use crate::preferences::Zoom;
@@ -100,6 +101,7 @@ pub(super) struct SettingsPages {
     pub(super) accounts: Accounts,
     pub(super) plugins: Plugins,
     pub(super) declared: Declared,
+    pub(super) secrets: Secrets,
     pub(super) state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
     folder: Entity<InputState>,
@@ -178,6 +180,7 @@ impl SettingsPages {
             accounts: Accounts::default(),
             plugins: Plugins::default(),
             declared: Declared::default(),
+            secrets: Secrets::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             folder,
@@ -457,6 +460,17 @@ impl SettingsPages {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
+        self.plain_row(name, about, reset, control)
+    }
+
+    /// A row whose value is not one of the preferences.
+    pub(super) fn plain_row(
+        &self,
+        name: RowName,
+        about: String,
+        reset: Option<Reset>,
+        control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> SettingItem {
         let field = self.field(name.id.clone(), name.title.clone(), about.clone());
         let field = SettingField::render(move |options, window, cx| {
             let stacked = options.layout() == Axis::Vertical;

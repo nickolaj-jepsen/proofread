@@ -29,7 +29,7 @@ const NUMBER_WIDTH: Rems = at_base(80.);
 /// With more steps than these a number is typed.
 const MOST_STEPS: f64 = 40.;
 
-type Place = (String, String);
+pub(super) type Place = (String, String);
 
 pub(super) fn declared_setting(id: &str, key: &str) -> SharedString {
     format!("{PREFIX}{id}/{key}").into()
@@ -118,6 +118,7 @@ impl SettingsPages {
             self.look_for_declared_folder(&place, cx);
         }
         self.follow_declared(window, cx);
+        self.follow_secrets(cx);
     }
 
     /// The fields show a value that was changed elsewhere.
@@ -441,7 +442,7 @@ impl SettingsPages {
                 };
                 self.row(name, &key, about, text_words, control, cx)
             }
-            SettingKind::Secret => return None,
+            SettingKind::Secret => self.secret_row(entry, setting, cx),
         })
     }
 
@@ -491,7 +492,7 @@ enum Choice {
     Text(String),
 }
 
-fn about(setting: &PluginSetting, is_set: bool) -> String {
+pub(super) fn about(setting: &PluginSetting, is_set: bool) -> String {
     let is_wanted = setting.is_required() && !is_set;
     [
         is_wanted.then_some("Required, and not set."),

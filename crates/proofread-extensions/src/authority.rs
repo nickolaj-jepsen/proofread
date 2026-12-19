@@ -3,10 +3,14 @@ use std::path::{Path, PathBuf};
 
 use gpui_shell::plugin::PluginManifest;
 use proofread_atomic_file::read_text;
-use proofread_preferences::{MAX_PLUGIN_FILE, PLUGIN_FILE, PluginSettings};
+use proofread_preferences::{
+    MAX_PLUGIN_FILE, PLUGIN_FILE, PluginSetting, PluginSettings, SettingKind,
+};
 use serde_json::Value;
 
 const MANIFEST: &str = "gpui-shell.json";
+
+const SECRET: &str = "secret";
 
 const ANY_COMMAND: &str = "fs.execute: *";
 
@@ -30,7 +34,18 @@ impl Request {
                 && approved.iter().any(|request| request.0 == ANY_COMMAND))
     }
 
-    pub fn words(&self) -> String {
+    /// The setting whose secret it asks to read.
+    pub(crate) fn secret(&self) -> Option<&str> {
+        let (kind, key) = self.0.split_once(": ")?;
+        (kind == SECRET).then_some(key)
+    }
+
+    /// `declared` is what the plugin says of its settings, and names them.
+    pub fn words(&self, declared: &PluginSettings) -> String {
+        if let Some(key) = self.secret() {
+            let title = declared.setting(key).map_or(key, PluginSetting::title);
+            return format!("Read what you enter under “{title}”");
+        }
         let (kind, value) = self.0.split_once(": ").unwrap_or((&self.0, ""));
         match kind {
             "storage" if value.is_empty() => "Keep saved data of its own".to_owned(),
@@ -78,6 +93,15 @@ pub struct RequestedAuthority {
 impl RequestedAuthority {
     pub fn requests(&self) -> &[Request] {
         &self.requests
+    }
+
+    fn and_secrets(mut self, declared: &PluginSettings) -> Self {
+        let settings = declared.settings().iter();
+        let secrets = settings.filter(|setting| *setting.kind() == SettingKind::Secret);
+        self.requests
+            .extend(secrets.map(|setting| Request::new(format!("{SECRET}: {}", setting.key()))));
+        self.requests.sort();
+        self
     }
 
     pub(crate) fn beyond(&self, approved: &BTreeSet<Request>) -> Vec<Request> {
@@ -135,14 +159,15 @@ pub(crate) fn find_folders<'a>(
         ) else {
             continue;
         };
-        found
-            .entry(manifest.id().to_owned())
-            .or_insert_with(|| FoundFolder {
-                requests: requested_authority(fields.get("capabilities")),
-                settings: declared_settings(&root),
+        found.entry(manifest.id().to_owned()).or_insert_with(|| {
+            let settings = declared_settings(&root);
+            FoundFolder {
+                requests: requested_authority(fields.get("capabilities")).and_secrets(&settings),
+                settings,
                 manifest,
                 root,
-            });
+            }
+        });
     }
     found
 }
@@ -357,7 +382,7 @@ mod tests {
         requested_authority(Some(&capabilities))
             .requests()
             .iter()
-            .map(Request::words)
+            .map(|request| request.words(&PluginSettings::default()))
             .collect()
     }
 
@@ -491,6 +516,28 @@ mod tests {
         assert_eq!(
             claimed_ids(place.path()),
             BTreeSet::from(["same".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_secret_is_asked_for_by_the_name_the_person_sees() {
+        let place = tempfile::TempDir::new().expect("a temporary directory");
+        let folder = place.path().join("one");
+        write_manifest(&folder, "one", "1.0.0");
+        let declared = json!({"version": 1, "settings": [
+            {"key": "api_key", "type": "secret", "title": "API key"},
+            {"key": "address", "type": "text", "title": "Address"},
+        ]});
+        std::fs::write(folder.join(PLUGIN_FILE), declared.to_string()).expect("its settings");
+        let found = &find_folders([place.path()])["same"];
+        let requests = found.requests.requests();
+        assert_eq!(
+            requests,
+            ["network: one", "secret: api_key", "storage"].map(Request::new)
+        );
+        assert_eq!(
+            requests[1].words(&found.settings),
+            "Read what you enter under “API key”"
         );
     }
 

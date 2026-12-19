@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "key": "address",
+      "type": "text",
+      "title": "Service address",
+      "description": "An https address.",
+      "required": true
+    },
+    {
+      "key": "scope",
+      "type": "choice",
+      "title": "What to look at",
+      "options": [
+        { "value": "changed", "title": "Changed lines" },
+        { "value": "files", "title": "Whole files" }
+      ],
+      "default": "changed"
+    },
+    {
+      "key": "attempts",
+      "type": "number",
+      "title": "Try again",
+      "description": "When the service does not answer.",
+      "min": 0,
+      "max": 5,
+      "step": 1,
+      "unit": "times",
+      "default": 2
+    },
+    {
+      "key": "keep_answers",
+      "type": "switch",
+      "title": "Keep its answers",
+      "default": true
+    },
+    {
+      "key": "answers_folder",
+      "type": "folder",
+      "title": "Keep them in",
+      "default": "~"
+    },
+    {
+      "key": "api_key",
+      "type": "secret",
+      "title": "API key"
+    }
+  ]
+}

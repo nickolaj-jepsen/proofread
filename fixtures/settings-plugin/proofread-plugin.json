@@ -47,6 +47,11 @@
       "key": "folder",
       "type": "folder",
       "title": "Templates"
+    },
+    {
+      "key": "api_key",
+      "type": "secret",
+      "title": "API key"
     }
   ]
 }

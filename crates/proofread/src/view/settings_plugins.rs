@@ -5,7 +5,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::{Div, SharedString, WeakEntity};
 use proofread_extensions::{
     ExtensionHost, ForgeCapability, PluginApproval, PluginEntry, PluginOrigin, PluginStatus,
-    PluginTerms, Request,
+    PluginTerms,
 };
 use proofread_preferences::plugin_on;
 use proofread_theme::{BODY, SMALL};
@@ -77,6 +77,8 @@ struct Shown {
     is_on: bool,
     status: PluginStatus,
     approval: PluginApproval,
+    /// What it asks for beyond what was approved.
+    new_requests: Vec<String>,
     /// None while it is not loaded.
     provides: Option<Vec<String>>,
     /// None when they could not be read.
@@ -141,16 +143,9 @@ impl Shown {
         }
     }
 
-    fn new_requests(&self) -> &[Request] {
-        match &self.approval {
-            PluginApproval::Given { new, .. } => new,
-            _ => &[],
-        }
-    }
-
     fn wants_attention(&self) -> bool {
         self.asks()
-            || !self.new_requests().is_empty()
+            || !self.new_requests.is_empty()
             || self.failure.is_some()
             || self.is_changed
             || self.is_missing
@@ -406,11 +401,17 @@ impl SettingsPages {
             path: entry.root().display().to_string(),
             is_on,
             status,
+            new_requests: match host.approval(id) {
+                PluginApproval::Given { new, .. } => {
+                    new.iter().map(|request| entry.words_of(request)).collect()
+                }
+                _ => Vec::new(),
+            },
             approval: host.approval(id),
             provides: host.provides(id),
             requests: entry
                 .requests()
-                .map(|requests| requests.iter().map(Request::words).collect()),
+                .map(|requests| requests.iter().map(|it| entry.words_of(it)).collect()),
             failure: host
                 .failure_of(id)
                 .map(|failure| failure.message().to_owned()),
@@ -798,8 +799,7 @@ impl SettingsPages {
             _ => None,
         };
         let failed = plugin.failure.is_some();
-        let grew = (!plugin.new_requests().is_empty()).then(|| {
-            let new: Vec<String> = plugin.new_requests().iter().map(Request::words).collect();
+        let grew = (!plugin.new_requests.is_empty()).then(|| {
             let runs = if plugin.is_loaded() && !plugin.is_changed {
                 " It is running with these."
             } else {
@@ -807,7 +807,7 @@ impl SettingsPages {
             };
             (
                 format!("Version {} asks for more than you approved", plugin.version),
-                format!("New: {}.{runs}", new.join(", ")),
+                format!("New: {}.{runs}", plugin.new_requests.join(", ")),
             )
         });
         let reload = (plugin.is_changed).then(|| {

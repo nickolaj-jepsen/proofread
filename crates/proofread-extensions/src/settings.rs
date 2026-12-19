@@ -7,8 +7,10 @@
 use std::collections::BTreeMap;
 
 use gpui_shell::HostValue;
-use proofread_preferences::PluginSettings;
+use proofread_preferences::{PluginSettings, SettingKind};
 use serde_json::Value;
+
+use crate::secrets::Secret;
 
 pub const CLAIM_SETTINGS_FUNCTION: &str = "claim_settings";
 pub const READ_SETTING_FUNCTION: &str = "read_setting";
@@ -21,6 +23,7 @@ pub type SettingValues = BTreeMap<String, Value>;
 struct Claim {
     declared: PluginSettings,
     values: SettingValues,
+    secrets: BTreeMap<String, Secret>,
     handle: Option<String>,
 }
 
@@ -36,6 +39,7 @@ impl SettingsState {
         plugin: &str,
         declared: PluginSettings,
         values: SettingValues,
+        secrets: BTreeMap<String, Secret>,
     ) {
         self.loading = Some(plugin.to_owned());
         self.running.insert(
@@ -43,6 +47,7 @@ impl SettingsState {
             Claim {
                 declared,
                 values,
+                secrets,
                 handle: None,
             },
         );
@@ -64,6 +69,7 @@ impl SettingsState {
         plugin: &str,
         declared_now: &PluginSettings,
         mut values: SettingValues,
+        secrets: BTreeMap<String, Secret>,
     ) -> bool {
         let Some(claim) = self.running.get_mut(plugin) else {
             return false;
@@ -78,8 +84,9 @@ impl SettingsState {
                 .map(|setting| values.get(setting.key()).cloned())
                 .collect()
         };
-        let is_changed = reads(&values) != reads(&claim.values);
+        let is_changed = reads(&values) != reads(&claim.values) || secrets != claim.secrets;
         claim.values = values;
+        claim.secrets = secrets;
         is_changed
     }
 
@@ -116,6 +123,10 @@ impl SettingsState {
                 proofread_preferences::PLUGIN_FILE
             )
         })?;
+        if *setting.kind() == SettingKind::Secret {
+            let secret = claim.secrets.get(key);
+            return Ok(secret.map_or(HostValue::Null, |secret| HostValue::from(secret.text())));
+        }
         let value = claim
             .values
             .get(key)
@@ -174,8 +185,17 @@ mod tests {
         BTreeMap::from([("rows".to_owned(), json!(rows))])
     }
 
+    fn follow(
+        state: &mut SettingsState,
+        plugin: &str,
+        declared: &PluginSettings,
+        values: SettingValues,
+    ) -> bool {
+        state.follow(plugin, declared, values, BTreeMap::new())
+    }
+
     fn load(state: &mut SettingsState, plugin: &str, rows: i64) -> String {
-        state.begin_load(plugin, declared(3), values(rows));
+        state.begin_load(plugin, declared(3), values(rows), BTreeMap::new());
         let handle = state.claim().expect("a handle while it loads");
         state.finish_load();
         handle
@@ -190,7 +210,7 @@ mod tests {
                 .unwrap_err()
                 .contains("while a plugin is loading")
         );
-        state.begin_load("one", declared(3), values(1));
+        state.begin_load("one", declared(3), values(1), BTreeMap::new());
         let handle = state.claim().expect("a handle");
         assert_eq!(handle.len(), 64);
         assert!(state.claim().unwrap_err().contains("already called"));
@@ -216,6 +236,38 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_read_as_text_with_the_handle_of_its_own_plugin() {
+        let asks = PluginSettings::parse(
+            &json!({"version": 1, "settings": [
+                {"key": "api_key", "type": "secret", "title": "API key"},
+            ]})
+            .to_string(),
+        );
+        let secrets = |text: &str| {
+            let secret = Secret::entered(text).expect("a secret");
+            BTreeMap::from([("api_key".to_owned(), secret)])
+        };
+        let mut state = SettingsState::default();
+        state.begin_load(
+            "one",
+            asks.clone(),
+            SettingValues::new(),
+            secrets("made-up"),
+        );
+        let one = state.claim().expect("a handle");
+        state.finish_load();
+        state.begin_load("two", asks.clone(), SettingValues::new(), BTreeMap::new());
+        let two = state.claim().expect("a handle");
+        state.finish_load();
+        assert_eq!(state.read(&one, "api_key"), Ok(HostValue::from("made-up")));
+        assert_eq!(state.read(&two, "api_key"), Ok(HostValue::Null));
+        // The preferences are no place for one.
+        let in_the_file = BTreeMap::from([("api_key".to_owned(), json!("from the file"))]);
+        assert!(state.follow("one", &asks, in_the_file, BTreeMap::new()));
+        assert_eq!(state.read(&one, "api_key"), Ok(HostValue::Null));
+    }
+
+    #[test]
     fn a_handle_ends_with_its_plugin_and_another_load_gives_another() {
         let mut state = SettingsState::default();
         let old = load(&mut state, "one", 1);
@@ -230,12 +282,17 @@ mod tests {
     fn new_values_are_followed_and_only_a_difference_counts() {
         let mut state = SettingsState::default();
         let handle = load(&mut state, "one", 1);
-        assert!(!state.follow("one", &declared(3), values(1)));
-        assert!(state.follow("one", &declared(3), values(4)));
+        assert!(!follow(&mut state, "one", &declared(3), values(1)));
+        assert!(follow(&mut state, "one", &declared(3), values(4)));
         assert_eq!(state.read(&handle, "rows"), Ok(HostValue::from(4.0)));
-        assert!(state.follow("one", &declared(3), SettingValues::new()));
+        assert!(follow(
+            &mut state,
+            "one",
+            &declared(3),
+            SettingValues::new()
+        ));
         assert_eq!(state.read(&handle, "rows"), Ok(HostValue::from(3.0)));
-        assert!(!state.follow("two", &declared(3), values(4)));
+        assert!(!follow(&mut state, "two", &declared(3), values(4)));
     }
 
     #[test]
@@ -243,10 +300,10 @@ mod tests {
         let mut state = SettingsState::default();
         let handle = load(&mut state, "one", 5);
         let none = PluginSettings::default();
-        assert!(!state.follow("one", &none, SettingValues::new()));
+        assert!(!follow(&mut state, "one", &none, SettingValues::new()));
         assert_eq!(state.read(&handle, "rows"), Ok(HostValue::from(5.0)));
         let odd = BTreeMap::from([("rows".to_owned(), json!("many"))]);
-        assert!(state.follow("one", &declared(3), odd));
+        assert!(follow(&mut state, "one", &declared(3), odd));
         assert_eq!(state.read(&handle, "rows"), Ok(HostValue::from(3.0)));
     }
 }

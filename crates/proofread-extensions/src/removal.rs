@@ -23,6 +23,7 @@ pub struct Removal {
     pub(crate) data: PathBuf,
     /// The size of its saved data, if it has any.
     pub(crate) data_size: Option<u64>,
+    pub(crate) secrets: Vec<String>,
 }
 
 impl Removal {
@@ -36,6 +37,12 @@ impl Removal {
 
     pub fn data_size(&self) -> Option<u64> {
         self.data_size
+    }
+
+    /// The keys of the secrets that are kept for it, also of those that it no
+    /// longer declares.
+    pub fn secrets(&self) -> &[String] {
+        &self.secrets
     }
 }
 
@@ -99,17 +106,19 @@ const LATE_WRITES: [Duration; 3] = [Duration::from_millis(100); 3];
 /// Deletes a plugin's data until it stays deleted. `all` is the folder that
 /// holds every plugin's data.
 pub(crate) fn delete_data(all: &Path, path: &Path) -> Result<(), String> {
-    let mut deleted = delete_data_once(all, path);
+    let mut deleted = delete_all_of(all, path);
     for wait in LATE_WRITES {
         std::thread::sleep(wait);
-        deleted = delete_data_once(all, path);
+        deleted = delete_all_of(all, path);
     }
     deleted
 }
 
-fn delete_data_once(all: &Path, path: &Path) -> Result<(), String> {
+/// Deletes what is kept for one plugin. `all` is the folder that holds that of
+/// every plugin.
+pub(crate) fn delete_all_of(all: &Path, path: &Path) -> Result<(), String> {
     if !is_child(all, path) {
-        return Err("It is not where plugins keep their data.".to_owned());
+        return Err("It is not where it is kept for plugins.".to_owned());
     }
     let deleted = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -226,7 +235,7 @@ mod tests {
             assert!(folder_of(&place.plugins, &path).is_err(), "{path:?}");
             let deleted = delete_folder(&place.plugins, &path, &PluginFolder::Own);
             assert!(deleted.is_err(), "{path:?}");
-            let deleted = delete_data_once(&place.plugins, &path);
+            let deleted = delete_all_of(&place.plugins, &path);
             assert!(deleted.is_err(), "{path:?}");
         }
         assert!(elsewhere.join("inner/main.js").is_file());

@@ -53,6 +53,7 @@ In the data directory:
 | `accounts/<provider id>.json` | What was last known of that account: its name, whether the token was accepted, and the review or repository it was refused for. Never the token |
 | `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings before any of it runs |
 | `plugin-approvals.json` | The plugins you approved, each with its folder, its version and what it asked for. Mode `0600` |
+| `plugin-secrets/<plugin id>/<key>` | A key or password you entered for a plugin, at most 64 KB. Mode `0600` in a `0700` directory |
 | `gpui-shell/plugins/<id>/` | What a plugin saved |
 
 In the config directory:

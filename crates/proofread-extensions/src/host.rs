@@ -35,11 +35,13 @@ use crate::group;
 use crate::group::{GroupContext, GroupingState};
 use crate::handoff;
 use crate::handoff::{HandoffFormat, HandoffState};
+use crate::secrets::SecretState;
 use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
 mod installed;
+mod secrets;
 
 use installed::{ApprovalState, Discovery, Failures, Running, discover};
 pub use installed::{DiscoveryProblem, PluginApproval, PluginTerms, Removed, Sending};
@@ -107,6 +109,11 @@ impl PluginEntry {
         self.requests.as_ref().map(RequestedAuthority::requests)
     }
 
+    /// What it asks for in words, with its settings as its page names them.
+    pub fn words_of(&self, request: &Request) -> String {
+        request.words(&self.settings)
+    }
+
     /// What can be set for it, as its folder says.
     pub fn settings(&self) -> &PluginSettings {
         &self.settings
@@ -116,6 +123,11 @@ impl PluginEntry {
         Some(PluginTerms {
             root: self.root.clone(),
             requests: self.requests()?.to_vec(),
+            words: self
+                .requests()?
+                .iter()
+                .map(|it| self.words_of(it))
+                .collect(),
         })
     }
 
@@ -182,6 +194,7 @@ pub struct ExtensionHost {
     forge: Rc<RefCell<ForgeState>>,
     settings: Rc<RefCell<SettingsState>>,
     values: Option<SettingSource>,
+    secrets: SecretState,
     settings_revision: u64,
     preparation: Option<Task<()>>,
     fetch: Option<Task<()>>,
@@ -239,7 +252,8 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      unloaded. */\n\
      export function claim_settings(): string;\n\
      /** The value a setting declared in proofread-plugin.json has now: what was chosen, else its \
-     default, else null. A folder is a full path. Call it whenever the value is needed, as the \
+     default, else null. A folder is a full path, and a secret its text: keep it out of \
+     what you draw, save and log. Call it whenever the value is needed, as the \
      view is drawn again after a change. A key that is not declared is an error. */\n\
      export function read_setting(handle: string, \
      key: string): boolean | number | string | null;\n";
@@ -379,7 +393,8 @@ impl ExtensionHost {
             Ok(runtime) => (Some(runtime), None),
             Err(problem) => (None, Some(problem)),
         };
-        Self {
+        let mut host = Self {
+            secrets: SecretState::in_data_home(sources.data_home()),
             approvals: ApprovalState::read(&sources),
             sources,
             runtime,
@@ -408,7 +423,9 @@ impl ExtensionHost {
             submitting: None,
             journal: None,
             sign_in: None,
-        }
+        };
+        host.read_secrets();
+        host
     }
 
     pub fn entries(&self) -> &[PluginEntry] {
@@ -438,8 +455,9 @@ impl ExtensionHost {
             .iter()
             .filter(|entry| {
                 let values = values.remove(&entry.id).unwrap_or_default();
+                let secrets = self.secrets_of(&entry.id);
                 let mut state = self.settings.borrow_mut();
-                state.follow(&entry.id, &entry.settings, values)
+                state.follow(&entry.id, &entry.settings, values, secrets)
             })
             .map(|entry| entry.id.clone())
             .collect();

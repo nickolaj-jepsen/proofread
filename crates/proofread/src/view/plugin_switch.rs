@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use proofread_extensions::{PluginFolder, PluginStatus, PluginTerms, Removal, Sending};
-use proofread_preferences::{PluginSetting, plugin_on};
+use proofread_preferences::{PluginSetting, SettingKind, plugin_on};
 use proofread_workspace_store::{SavedReview, SavedSubject};
 
 use super::settings_plugins::plugin_setting;
@@ -473,6 +473,40 @@ impl Proofread {
         Some(format!("Its settings: {}", named.join(", ")))
     }
 
+    /// Names what is kept secret for the plugin: what was found when its folder
+    /// was looked at, and what was entered since.
+    fn kept_secrets(&self, id: &str, removal: &Removal, cx: &App) -> Option<String> {
+        let host = self.extensions.read(cx);
+        let entry = host.entries().iter().find(|entry| entry.id() == id)?;
+        let declared = entry.settings();
+        let is_kept = |key: &str| {
+            removal.secrets().iter().any(|kept| kept == key) || host.secret(id, key).is_set
+        };
+        let mut named: Vec<&str> = declared
+            .settings()
+            .iter()
+            .filter(|setting| *setting.kind() == SettingKind::Secret && is_kept(setting.key()))
+            .map(PluginSetting::title)
+            .collect();
+        let is_secret = |key: &String| {
+            let setting = declared.setting(key);
+            setting.is_some_and(|setting| *setting.kind() == SettingKind::Secret)
+        };
+        if !removal.secrets().iter().all(is_secret) {
+            named.push("what older versions asked for");
+        }
+        let (last, others) = named.split_last()?;
+        let what = if others.is_empty() {
+            (*last).to_owned()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        Some(format!(
+            "What you entered to be kept secret: {what}. It still works at its service until you \
+             revoke it there"
+        ))
+    }
+
     fn plugin_question(
         &self,
         id: &str,
@@ -524,7 +558,11 @@ impl Proofread {
         let goes = match &ask {
             PluginAsk::Remove(removal) => {
                 about.push("This is deleted and cannot be brought back:".to_owned());
-                deleted(removal, self.chosen_settings(id, cx))
+                deleted(
+                    removal,
+                    self.chosen_settings(id, cx),
+                    self.kept_secrets(id, removal, cx),
+                )
             }
             _ => Vec::new(),
         };
@@ -552,7 +590,7 @@ impl Proofread {
     }
 }
 
-fn deleted(removal: &Removal, settings: Option<String>) -> Vec<String> {
+fn deleted(removal: &Removal, settings: Option<String>, secrets: Option<String>) -> Vec<String> {
     let path = removal.path().display();
     let folder = match removal.folder() {
         PluginFolder::Own => format!("Its folder, {path}"),
@@ -567,6 +605,7 @@ fn deleted(removal: &Removal, settings: Option<String>) -> Vec<String> {
     [
         Some(folder),
         settings,
+        secrets,
         data,
         Some("Your approval, and whether it is on".to_owned()),
     ]

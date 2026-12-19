@@ -3,15 +3,15 @@
 
 use super::*;
 
-const SETTINGS: &str = "dev.proofread.example.settings";
-const SETTINGS_FOLDER: &str = "settings-plugin";
+pub(super) const SETTINGS: &str = "dev.proofread.example.settings";
+pub(super) const SETTINGS_FOLDER: &str = "settings-plugin";
 
-fn setting(id: &str, key: &str) -> String {
+pub(super) fn setting(id: &str, key: &str) -> String {
     format!("plugin-setting/{id}/{key}")
 }
 
 impl Computer {
-    fn declare(&self, folder: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    pub(super) fn declare(&self, folder: &str, change: impl FnOnce(&mut serde_json::Value)) {
         let path = self.folder(folder).join("proofread-plugin.json");
         let text = std::fs::read_to_string(&path).expect("what it declares");
         let mut declared = serde_json::from_str(&text).expect("a document");
@@ -19,7 +19,7 @@ impl Computer {
         std::fs::write(&path, declared.to_string()).expect("change what it declares");
     }
 
-    fn kept(&self, id: &str) -> serde_json::Value {
+    pub(super) fn kept(&self, id: &str) -> serde_json::Value {
         let text = self.preferences();
         if text.is_empty() {
             return serde_json::Value::Null;
@@ -28,14 +28,14 @@ impl Computer {
         document["plugins"][id]["settings"].clone()
     }
 
-    fn write_preferences(&self, values: &str) {
+    pub(super) fn write_preferences(&self, values: &str) {
         support::write_preferences(&self.workspace(), values);
     }
 }
 
 impl Session {
     /// Scrolls the page to the control and clicks it.
-    fn reach(&mut self, id: &str) {
+    pub(super) fn reach(&mut self, id: &str) {
         for step in 0..80 {
             let is_seen = self.act(|window, _| {
                 let pages = window.find("proofread-settings-pages").bounds();
@@ -58,7 +58,7 @@ impl Session {
         panic!("{id} did not come into view");
     }
 
-    fn about(&mut self, id: &str, key: &str) -> String {
+    pub(super) fn about(&mut self, id: &str, key: &str) -> String {
         let field = format!("proofread-setting-field/{}", setting(id, key));
         self.act(|window, _| {
             let field = window.find(field);
@@ -66,37 +66,37 @@ impl Session {
         })
     }
 
-    fn has(&mut self, id: &str) -> bool {
+    pub(super) fn has(&mut self, id: &str) -> bool {
         self.act(|window, _| window.try_find(id.to_owned()).is_some())
     }
 
-    fn control(&mut self, key: &str) -> String {
+    pub(super) fn control(&mut self, key: &str) -> String {
         format!("proofread-setting/{}", setting(SETTINGS, key))
     }
 
-    fn type_setting(&mut self, id: &str, key: &str, text: &str) {
+    pub(super) fn type_setting(&mut self, id: &str, key: &str, text: &str) {
         self.reach(&format!("proofread-setting/{}", setting(id, key)));
         press(&mut self.cx, self.handle, "ctrl-a");
         type_text(&mut self.cx, self.handle, text);
     }
 
-    fn enter_setting(&mut self, id: &str, key: &str, text: &str) {
+    pub(super) fn enter_setting(&mut self, id: &str, key: &str, text: &str) {
         self.type_setting(id, key, text);
         press(&mut self.cx, self.handle, "enter");
     }
 
-    fn typed(&mut self, key: &str) -> Option<String> {
+    pub(super) fn typed(&mut self, key: &str) -> Option<String> {
         let field = self.control(key);
         self.act(|window, _| window.find(field).value().map(str::to_owned))
     }
 
-    fn choose(&mut self, key: &str, option: usize) {
+    pub(super) fn choose(&mut self, key: &str, option: usize) {
         let button = self.control(key);
         self.reach(&button);
         self.act(|window, cx| window.within("popup-menu").click(option, cx));
     }
 
-    fn can_reset(&mut self, key: &str) -> bool {
+    pub(super) fn can_reset(&mut self, key: &str) -> bool {
         self.has(&format!(
             "proofread-setting-reset/{}",
             setting(SETTINGS, key)
@@ -104,7 +104,7 @@ impl Session {
     }
 
     /// The document of the example, which holds what it read.
-    fn handoff_says(&mut self, line: &str) {
+    pub(super) fn handoff_says(&mut self, line: &str) {
         self.until(|window| preview_of(window).lines().any(|it| it == line));
     }
 }

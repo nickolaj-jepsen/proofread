@@ -107,6 +107,7 @@ mod settings_accounts;
 mod settings_declared;
 mod settings_pages;
 mod settings_plugins;
+mod settings_secrets;
 mod sidebar;
 mod switcher;
 mod uncommitted;

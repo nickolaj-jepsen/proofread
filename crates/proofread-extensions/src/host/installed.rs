@@ -13,6 +13,7 @@ use crate::approvals::{Approval, Approvals, ApprovalsFile};
 use crate::authority::{Request, claimed_ids, find_folders};
 use crate::forge::{ForgeCapability, ForgeSubmission, ForgeWrite};
 use crate::removal::{Removal, delete_data, delete_folder, folder_of, size_of};
+use crate::secrets::{self, SecretFiles};
 use crate::sources::ExtensionSources;
 
 /// More files than these are not looked at for a change.
@@ -61,6 +62,8 @@ pub enum PluginApproval {
 pub struct PluginTerms {
     pub(super) root: PathBuf,
     pub(super) requests: Vec<Request>,
+    /// As they were shown: a secret goes by the name of its setting.
+    pub(super) words: Vec<String>,
 }
 
 /// What a plugin asks a person to wait for before it is stopped.
@@ -413,20 +416,25 @@ impl ExtensionHost {
         self.approvals.work.is_some()
     }
 
-    fn start_approval_work(&mut self, cx: &mut Context<Self>) {
+    /// Starts the one task that writes and deletes what is kept of plugins.
+    pub(super) fn start_approval_work(&mut self, cx: &mut Context<Self>) {
         let plugins = self.sources.plugin_dir().to_owned();
         let all_data = self.all_data();
         let state = &mut self.approvals;
-        if state.work.is_some() || (state.unsaved.is_empty() && state.removals.is_empty()) {
+        let has_work =
+            !state.unsaved.is_empty() || !state.removals.is_empty() || self.secrets.is_to_save();
+        if state.work.is_some() || !has_work {
             return;
         }
+        let secrets = self.secrets.begin_to_save();
+        let files = self.secrets.files.clone();
         let mut changes = std::mem::take(&mut state.unkept);
         changes.append(&mut state.unsaved);
         state.saving = changes.clone();
         let removals = std::mem::take(&mut state.removals);
         let file = state.file.clone();
         state.work = Some(cx.spawn(async move |this, cx| {
-            let (saved, removed) = cx
+            let (saved, kept, removed) = cx
                 .background_spawn(async move {
                     // The approval goes first: what is left of a folder must
                     // not run.
@@ -434,19 +442,26 @@ impl ExtensionHost {
                         Some(file) => file.save(&changes),
                         None => Err("There is no folder to keep it in".to_owned()),
                     };
+                    let kept = secrets::save(files.as_ref(), &secrets);
                     let removed: Vec<Removed> = removals
                         .into_iter()
-                        .map(|(id, name, removal)| Removed {
-                            left: carry_out(&plugins, all_data.as_deref(), &removal),
-                            id,
-                            name,
+                        .map(|(id, name, removal)| {
+                            let mut left = carry_out(&plugins, all_data.as_deref(), &removal);
+                            left.extend(files.as_ref().and_then(|files| secrets_left(files, &id)));
+                            Removed { id, name, left }
                         })
                         .collect();
-                    (saved, removed)
+                    (saved, kept, removed)
                 })
                 .await;
-            this.update(cx, |this, cx| this.finish_approval_work(saved, removed, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                let is_changed = this.secrets.finish_saving(kept);
+                this.finish_approval_work(saved, removed, cx);
+                if is_changed {
+                    this.refresh_settings(cx);
+                }
+            })
+            .ok();
         }));
     }
 
@@ -472,6 +487,7 @@ impl ExtensionHost {
         let has_removed = !removed.is_empty();
         for mut end in removed {
             state.removing.remove(&end.id);
+            self.secrets.forget(&end.id);
             // It stays known as taken back: the file still approves it.
             if state.unkept.contains_key(&end.id) {
                 end.left
@@ -502,6 +518,7 @@ impl ExtensionHost {
         let found = discover(&self.sources, &mut self.manager);
         self.entries = found.entries;
         self.problems = found.problems;
+        self.read_secrets();
         for mut entry in before {
             if self.manager.plugin(&entry.id).is_none() || self.entry(&entry.id).is_some() {
                 continue;
@@ -546,10 +563,16 @@ impl ExtensionHost {
             .map(|entry| entry.root.clone());
         let plugins = self.sources.plugin_dir().to_owned();
         let data = self.all_data().map(|all| all.join(id));
+        let (files, id) = (self.secrets.files.clone(), id.to_owned());
         move || {
             let path = path.ok_or("It is part of Proofread.")?;
             let data = data.ok_or("There is no data folder.")?;
+            let secrets = files.map_or_else(|| Ok(Vec::new()), |files| files.keys_of(&id));
+            let secrets = secrets.map_err(|error| {
+                format!("What is kept secret for it cannot be looked at: {error}.")
+            })?;
             Ok(Removal {
+                secrets,
                 folder: folder_of(&plugins, &path)?,
                 path,
                 data_size: size_of(&data),
@@ -572,6 +595,7 @@ impl ExtensionHost {
         self.refresh_loaded_view(cx);
         self.approvals.removed = None;
         self.approvals.removing.insert(id.to_owned());
+        self.secrets.drop_changes_of(id);
         self.approvals.removals.push((id.to_owned(), name, removal));
         self.change_approval(id, None, cx);
         cx.notify();
@@ -668,9 +692,10 @@ impl ExtensionHost {
         self.has_run.insert(id.to_owned());
         let settings = self.entry(id).map(|entry| entry.settings.clone());
         let values = self.setting_values(cx).remove(id).unwrap_or_default();
+        let secrets = self.secrets_of(id);
         self.settings
             .borrow_mut()
-            .begin_load(id, settings.unwrap_or_default(), values);
+            .begin_load(id, settings.unwrap_or_default(), values, secrets);
         self.bridge.borrow_mut().name_plugin(id, &name);
         self.bridge.borrow_mut().begin_load(id);
         self.forge.borrow_mut().begin_load(id);
@@ -863,6 +888,13 @@ fn carry_out(plugins: &Path, all_data: Option<&Path>, removal: &Removal) -> Vec<
         .map_or(Ok(()), |all| delete_data(all, &removal.data))
         .map_err(|why| format!("{}: {why}", removal.data.display()));
     [folder, data].into_iter().filter_map(Result::err).collect()
+}
+
+/// Why what is kept secret for a plugin is not all gone.
+fn secrets_left(files: &SecretFiles, id: &str) -> Option<String> {
+    let why = files.delete_all_of(id).err()?;
+    let folder = files.folder(id)?;
+    Some(format!("{}: {why}", folder.display()))
 }
 
 pub(super) type Failures = BTreeMap<String, super::LoadFailure>;

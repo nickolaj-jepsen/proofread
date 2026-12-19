@@ -11,6 +11,11 @@ import {
 const FORMAT = "settings";
 const MEDIA_TYPE = "text/markdown";
 
+// The text itself has no place in a document.
+function describeSecret(secret) {
+  return secret === null ? "none" : `${secret.length} characters`;
+}
+
 export default class ExampleSettings extends View {
   init(_props, _cx) {
     declare_headless();
@@ -25,6 +30,7 @@ export default class ExampleSettings extends View {
       file_name: "settings.md",
       text: ["greeting", "tone", "rows", "wait", "signed", "folder"]
         .map((key) => `${read(key)}\n`)
+        .concat(`api_key: ${describeSecret(read_setting(settings, "api_key"))}\n`)
         .join(""),
     });
   }
