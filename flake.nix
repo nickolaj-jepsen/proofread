@@ -208,6 +208,7 @@
                 cp -r --no-preserve=mode ${./plugins} $out/share/proofread/plugins
 
                 wrapProgram $out/bin/proofread \
+                  --run ${pkgs.lib.escapeShellArg (builtins.readFile ./nix/session-environment.sh)} \
                   --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
                   --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
                   --set-default PROOFREAD_BUNDLED_PLUGINS "$out/share/proofread/plugins" \

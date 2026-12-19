@@ -201,6 +201,8 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-review-id": leaf_rule(),
     # The Markdown field's editing rules: text in, an edit out, drawn by nothing.
     "proofread-markdown-edit": leaf_rule(),
+    # What starts another program knows nothing of Proofread.
+    "proofread-editor": leaf_rule(),
     "proofread-review-discussion": {
         **leaf_rule("proofread-comparison", "proofread-review-id"),
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},

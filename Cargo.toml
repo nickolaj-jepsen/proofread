@@ -6,6 +6,7 @@ members = [
     "crates/proofread-clock",
     "crates/proofread-comparison",
     "crates/proofread-coverage",
+    "crates/proofread-editor",
     "crates/proofread-extensions",
     "crates/proofread-forge-protocol",
     "crates/proofread-forge-transport",

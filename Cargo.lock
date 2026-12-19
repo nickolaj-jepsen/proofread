@@ -6663,6 +6663,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofread-editor"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "proofread-extensions"
 version = "0.1.0"
 dependencies = [

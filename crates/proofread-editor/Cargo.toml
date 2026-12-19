@@ -1,0 +1,14 @@
+[package]
+name = "proofread-editor"
+description = "Opening a file in the reviewer's editor: which editors are there, the arguments each takes, what a custom command means, which file on disk is meant, and the start itself."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
