@@ -192,7 +192,7 @@ fn render_record(record: &SubmissionAttempt, settle: &SettleHandler, cx: &App) -
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.muted)
+        .bg(theme.group_box)
         .child(
             gpui_kit::base::h_flex()
                 .gap_1()

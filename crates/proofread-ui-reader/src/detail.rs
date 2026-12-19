@@ -47,8 +47,8 @@ use crate::pick::LinePick;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
 use crate::{
-    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
+    DETAIL_KEY_CONTEXT, GoToFile, ShowNextFile, ShowPreviousFile, SwitchDiffLayout,
+    SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
 };
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
@@ -2055,8 +2055,8 @@ struct HeaderInfo {
     reason: Option<String>,
     note: Option<String>,
     brief: String,
-    changes: usize,
-    current: usize,
+    has_changes: bool,
+    selected_change: Option<String>,
     /// What the current change is inside, such as `fn load`.
     scope: Option<String>,
     /// Where the current change moved to or from.
@@ -2065,9 +2065,6 @@ struct HeaderInfo {
     /// The lines selected in this file, in words, while a finding can be
     /// written on them.
     selection: Option<String>,
-    selected: bool,
-    file_before: bool,
-    file_after: bool,
     reading: Option<String>,
     retry: Option<FileId>,
     coverage: Option<HeaderCoverage>,
@@ -2094,6 +2091,8 @@ fn file_header(
     owner: Option<ReviewKey>,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
+    use gpui_kit::prelude::FluentBuilder as _;
+
     let theme = cx.theme();
     let path = file.path().to_string();
     let name = match info.and_then(|info| info.old_path.as_deref()) {
@@ -2101,7 +2100,7 @@ fn file_header(
         None => path.clone(),
     };
     let counts =
-        file.additions() + file.deletions() > 0 || info.is_none_or(|info| info.changes > 0);
+        file.additions() + file.deletions() > 0 || info.is_none_or(|info| info.has_changes);
     let note = info.and_then(|info| info.note.clone());
     let mut header = div()
         .relative()
@@ -2111,17 +2110,6 @@ fn file_header(
         .flex_col()
         // To the pane's inset, past the Kit's own three quarters of a rem.
         .pr(rems(proofread_theme::INSET.0 - 0.75))
-        .child(
-            // The Kit paints the heading's surface and offers no colour for it:
-            // this covers its padding, its collapse button and the row.
-            div()
-                .absolute()
-                .top(rems(-0.25))
-                .bottom(rems(-0.25))
-                .left(rems(-1.75))
-                .right(rems(-0.75))
-                .bg(proofread_theme::look(cx).band),
-        )
         .child(collapse_target(&path, detail, cx))
         .child(sentinels.header_sentinel(&path))
         .child(
@@ -2138,6 +2126,10 @@ fn file_header(
                         .role(Role::Label)
                         .test_support()
                         .aria_label(name.clone())
+                        .when_some(
+                            info.and_then(|info| info.selected_change.clone()),
+                            |path, position| path.aria_description(position),
+                        )
                         .min_w_0()
                         .truncate()
                         .font_medium()
@@ -2279,10 +2271,6 @@ fn file_header(
                         .map(|lines| write_on_selection(&path, &lines, detail, owner.clone())),
                 )
                 .children(
-                    info.filter(|info| info.changes > 0)
-                        .map(|info| change_controls(&path, info, detail)),
-                )
-                .children(
                     info.and_then(|info| info.coverage.as_ref())
                         .map(|coverage| {
                             reviewed_control(&path, coverage, detail, owner.clone(), cx)
@@ -2345,13 +2333,12 @@ fn file_header(
     header.into_any_element()
 }
 
-/// The Kit's collapse button is 17 pixels in a heading twice as high. This
-/// lies over it and takes the clicks of the heading's whole start; the button
-/// keeps its name and the keyboard.
+/// Behind the header content, over the Kit's padding and chevron. The Kit's
+/// button still owns keyboard activation and the accessible expand/collapse label.
 fn collapse_target(path: &str, detail: &Entity<ReviewDetail>, cx: &App) -> impl IntoElement {
     let detail = detail.clone();
     let file = path.to_owned();
-    let hover = cx.theme().foreground.opacity(0.06);
+    let foreground = cx.theme().foreground;
     div()
         .id(format!("proofread-file-collapse/{path}"))
         .test_support()
@@ -2359,11 +2346,16 @@ fn collapse_target(path: &str, detail: &Entity<ReviewDetail>, cx: &App) -> impl 
         .top(rems(-0.25))
         .bottom(rems(-0.25))
         .left(rems(-1.75))
-        .w(rems(1.75))
-        .occlude()
-        .hover(move |style| style.bg(hover))
-        .on_click(move |_, _, cx| {
-            detail.update(cx, |detail, cx| detail.toggle_collapsed(&file, cx));
+        .right(rems(-0.75))
+        .block_mouse_except_scroll()
+        .bg(proofread_theme::look(cx).band)
+        .hover(move |style| style.bg(foreground.opacity(0.13)))
+        .active(move |style| style.bg(foreground.opacity(0.18)))
+        .on_click(move |_, window, cx| {
+            detail.update(cx, |detail, cx| {
+                detail.focus_diff(window, cx);
+                detail.toggle_collapsed(&file, cx);
+            });
         })
 }
 
@@ -2580,76 +2572,6 @@ fn coverage_notes(
         );
     }
     notes
-}
-
-fn change_controls(
-    path: &str,
-    info: &HeaderInfo,
-    detail: &Entity<ReviewDetail>,
-) -> impl IntoElement {
-    let label = format!("Change {} of {}", info.current + 1, info.changes);
-    let step = |id: &'static str,
-                icon: IconName,
-                name: &'static str,
-                tooltip: &'static str,
-                action: &'static dyn gpui_kit::Action,
-                delta: isize| {
-        let detail = detail.clone();
-        let path = path.to_owned();
-        Button::new(ElementId::Name(format!("{id}/{path}").into()))
-            .icon(Icon::new(icon))
-            .small()
-            .ghost()
-            .accessibility_label(format!("{name} in {path}"))
-            .tooltip_with_action(tooltip, action, Some(DETAIL_KEY_CONTEXT))
-            .on_click(move |_, _, cx| {
-                let path = path.clone();
-                detail.update(cx, |detail, cx| detail.step_in_file(&path, delta, cx));
-            })
-    };
-    let back = match (info.current, info.file_before) {
-        (0, true) => "Previous change, in the file before",
-        (0, false) => "This is the first change of the review",
-        _ => "Previous change",
-    };
-    let on = match (info.current + 1 == info.changes, info.file_after) {
-        (true, true) => "Next change, in the next file",
-        (true, false) => "This is the last change of the review",
-        _ => "Next change",
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(proofread_theme::SMALL)
-        .child(
-            div()
-                .id(format!("proofread-file-change/{path}"))
-                .role(if info.selected {
-                    Role::Status
-                } else {
-                    Role::Label
-                })
-                .test_support()
-                .aria_label(label.clone())
-                .child(label),
-        )
-        .child(step(
-            "proofread-file-previous-change",
-            IconName::ChevronUp,
-            "Previous change",
-            back,
-            &ShowPreviousChange,
-            -1,
-        ))
-        .child(step(
-            "proofread-file-next-change",
-            IconName::ChevronDown,
-            "Next change",
-            on,
-            &ShowNextChange,
-            1,
-        ))
 }
 
 impl ReviewDetail {
@@ -2972,8 +2894,9 @@ impl ReviewDetail {
             reason: entry.change().reason().map(str::to_owned),
             note,
             brief: entry.change().brief().to_owned(),
-            changes: file.changes.len(),
-            current,
+            has_changes: !file.changes.is_empty(),
+            selected_change: (index == selected && !file.changes.is_empty())
+                .then(|| format!("Change {} of {}", current + 1, file.changes.len())),
             scope: file.scopes.get(current).cloned().flatten(),
             moved: file
                 .changes
@@ -2983,9 +2906,6 @@ impl ReviewDetail {
             selection: selection
                 .filter(|range| range.path().as_ref() == file.path)
                 .map(selection::words),
-            selected: index == selected,
-            file_before: self.listed_neighbour(index, false).is_some(),
-            file_after: self.listed_neighbour(index, true).is_some(),
             reading: file
                 .unsupported
                 .is_some()
@@ -3200,17 +3120,6 @@ impl ReviewDetail {
                 event: DetailEvent::AllowAnalyzers(file),
             });
         }
-    }
-
-    fn step_in_file(&mut self, path: &str, delta: isize, cx: &mut Context<Self>) {
-        let Some(index) = self.scroll.index_of(path) else {
-            return;
-        };
-        if index != self.scroll.file() {
-            self.scroll.select(index, 0, true);
-            self.clear_line_selection(cx);
-        }
-        self.step_change(delta, cx);
     }
 
     pub fn files_near_the_view(&self) -> Vec<FileId> {

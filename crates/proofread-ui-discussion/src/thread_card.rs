@@ -1244,7 +1244,7 @@ fn reply_area(
                         .rounded(theme.radius)
                         .border_1()
                         .border_color(theme.border)
-                        .bg(theme.muted)
+                        .bg(theme.group_box)
                         .child(
                             div()
                                 .id("proofread-reply-confirm-text")

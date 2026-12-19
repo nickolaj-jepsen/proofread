@@ -538,9 +538,17 @@ mod tests {
                     pair[0].0
                 );
             }
+            // The Kit draws folds at 35% of the muted surface.
+            let fold = over(colour("muted.background"), 0.35, code);
+            let distance = oklab_distance(fold, code);
+            assert!(
+                distance >= 0.05,
+                "{name}: fold and code are only {distance:.3} apart in OKLab"
+            );
             let band = over(own("band"), 1., code);
             let mut read = surfaces.to_vec();
             read.push(("band", band));
+            read.push(("fold", fold));
             for (surface, fill) in read {
                 for fill in [fill, over(colour("list.hover.background"), 1., fill)] {
                     for key in ["foreground", "muted.foreground"] {

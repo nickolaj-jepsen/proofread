@@ -423,7 +423,8 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the previous file's source is no longer in the viewport"
         );
 
-        support::click_next_change(window, cx);
+        window.click("proofread-main-area", cx);
+        window.press("n", cx);
         window.render_frame(cx);
         assert_eq!(
             support::change_indicator(window).as_deref(),
@@ -435,14 +436,14 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
 
         for _ in 0..2 {
-            support::click_next_change(window, cx);
+            window.press("n", cx);
             window.render_frame(cx);
         }
         assert_eq!(
             support::change_indicator(window).as_deref(),
             Some("Change 4 of 4")
         );
-        support::click_next_change(window, cx);
+        window.press("n", cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
@@ -457,7 +458,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the deleted file's removed source is visible"
         );
 
-        support::click_next_change(window, cx);
+        window.press("n", cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
@@ -505,6 +506,37 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         assert!(visible_label(window, DELETED_FILE_LINE));
     })
     .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_pinned_file_header_scrolls_and_can_be_closed_and_reopened_in_place(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1120.), px(520.)));
+    cx.update_window(handle, |_, window, cx| {
+        open_sample(window, cx);
+        let header = "proofread-file-collapse/crates/proofread/src/lib.rs";
+        let first = "//! Proofread's application composition boundary.";
+        assert!(visible_label(window, first));
+        let at = window.find(header).bounds().center() - window.find("diff-body").bounds().origin;
+        window.scroll(
+            header,
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            !visible_label(window, first),
+            "wheel moves the code under the header"
+        );
+        window.click_at("diff-body", at, cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, "Expand crates/proofread/src/lib.rs"));
+        window.click_at("diff-body", at, cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, first));
+    })
+    .expect("toggle the pinned header");
 }
 
 #[gpui_kit::test]

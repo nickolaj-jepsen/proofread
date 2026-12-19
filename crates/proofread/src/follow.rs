@@ -215,7 +215,7 @@ pub(crate) fn body(
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
-                .bg(theme.muted)
+                .bg(theme.group_box)
                 .child(
                     div()
                         .flex()

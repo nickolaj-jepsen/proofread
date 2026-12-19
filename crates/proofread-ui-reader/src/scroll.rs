@@ -601,6 +601,12 @@ impl ReadingScroll {
         is_there.then(|| placed.line.clone())
     }
 
+    /// For a clicked header: if the file's own row is above the viewport or
+    /// already scrolled out of the list, the click was on the pinned copy.
+    pub(crate) fn header_is_pinned(&self, path: &str) -> bool {
+        self.out_of_view.get(path).is_none_or(|share| *share > 0.)
+    }
+
     /// How many rows of this file the header pinned over them covers, beginning
     /// with the one the diff names as the top one.
     pub(crate) fn covered_rows(&self, path: &str, cx: &App) -> usize {

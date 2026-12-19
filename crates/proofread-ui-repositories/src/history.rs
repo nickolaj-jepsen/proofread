@@ -206,7 +206,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
         .px(proofread_theme::INSET)
         .pt_2()
         .pb_1()
-        .bg(theme.muted)
+        .bg(theme.group_box)
         .text_color(theme.foreground)
         .child(
             div()

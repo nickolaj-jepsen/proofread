@@ -356,11 +356,10 @@ pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
 fn current_change(window: &Window) -> Option<(String, String)> {
     window.elements().into_iter().find_map(|element| {
         let path = match element.path().last()? {
-            gpui_kit::ElementId::Name(name) => name.strip_prefix("proofread-file-change/")?,
+            gpui_kit::ElementId::Name(name) => name.strip_prefix("proofread-file-path/")?,
             _ => return None,
         };
-        (element.role() == Some(Role::Status))
-            .then(|| Some((path.to_owned(), element.label()?.to_owned())))?
+        Some((path.to_owned(), element.description()?.to_owned()))
     })
 }
 
@@ -393,26 +392,6 @@ pub fn read_path(window: &Window) -> Option<String> {
         .try_find("proofread-selected-path")
         .and_then(|path| path.label().map(str::to_owned))
         .or_else(|| current_change(window).map(|(path, _)| path))
-}
-
-#[allow(dead_code)]
-pub fn click_next_change(window: &mut Window, cx: &mut App) {
-    window.render_frame(cx);
-    let (path, _) = current_change(window).expect("a file with changes is being read");
-    let step = format!("Next change in {path}");
-    let body = window.find("diff-body").bounds();
-    // While the header is pinned, its own row may still be laid out above the
-    // diff: the one a reviewer sees is inside it.
-    let center = window
-        .find_all_by_label(&step)
-        .into_iter()
-        .map(|button| button.bounds().center())
-        .rfind(|center| body.contains(center))
-        .unwrap_or_else(|| panic!("`{step}` is on screen"));
-    window.pointer_move(center, None, cx);
-    window.pointer_down(center, MouseButton::Left, cx);
-    window.pointer_up(center, MouseButton::Left, cx);
-    window.render_frame(cx);
 }
 
 #[allow(dead_code)]

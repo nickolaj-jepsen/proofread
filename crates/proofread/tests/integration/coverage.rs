@@ -585,6 +585,21 @@ fn a_click_beside_a_small_control_still_reaches_it(cx: &mut TestAppContext) {
         .expect("toggled once by one click");
     }
 
+    // The path, counts and the space to their right all toggle the same file.
+    for (part, open) in [
+        ("path", true),
+        ("counts", false),
+        ("collapse", true),
+        ("path", false),
+    ] {
+        click_id(cx, handle, &format!("proofread-file-{part}/src/lib.rs"));
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(is_open(window, "src/lib.rs"), open, "clicked {part}");
+            assert!(sees(window, &reviewed(LIB)), "the mark did not change");
+        })
+        .expect("toggled the file without changing its mark");
+    }
+
     // The heading's Reviewed, above its words.
     let edge = cx
         .update_window(handle, |_, window, _| {

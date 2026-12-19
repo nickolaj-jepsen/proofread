@@ -1195,7 +1195,7 @@ impl FinishPanel {
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.muted)
+                    .bg(theme.group_box)
                     .px_2()
                     .py_1()
                     .text_size(proofread_theme::SMALL)

@@ -205,7 +205,7 @@ impl Render for PluginSlot {
                     .p_3()
                     .border_t_1()
                     .border_color(theme.border)
-                    .bg(theme.muted)
+                    .bg(theme.group_box)
                     .child(
                         div()
                             .id("proofread-plugin-error-title")

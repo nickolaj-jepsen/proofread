@@ -3696,20 +3696,13 @@ mod continuous_scroll {
                 label_of(window, "proofread-file-counts/src/lib.rs").as_deref(),
                 Some("1 lines added, 0 removed")
             );
-            assert_eq!(
-                label_of(window, "proofread-file-change/src/lib.rs").as_deref(),
-                Some("Change 1 of 1")
-            );
-            assert!(
-                window
-                    .try_find("proofread-file-next-change/src/lib.rs")
-                    .is_some()
-            );
-            assert!(
-                window
-                    .try_find("proofread-file-previous-change/src/lib.rs")
-                    .is_some()
-            );
+            for part in ["change", "next-change", "previous-change"] {
+                assert!(
+                    window
+                        .try_find(format!("proofread-file-{part}/src/lib.rs"))
+                        .is_none()
+                );
+            }
         })
         .expect("read the headers");
     }

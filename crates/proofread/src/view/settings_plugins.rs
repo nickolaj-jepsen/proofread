@@ -1504,7 +1504,7 @@ fn strip(id: &str, title: &str, about: &str, settle: Option<Button>, cx: &App) -
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.muted)
+        .bg(theme.group_box)
         .child(
             div()
                 .flex()
@@ -1576,7 +1576,7 @@ fn ask(question: &PluginQuestion, app: &WeakEntity<Proofread>, cx: &App) -> AnyE
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
-        .bg(theme.muted)
+        .bg(theme.group_box)
         .text_size(BODY)
         .child(div().font_medium().child(question.title.clone()))
         .when(!question.about.is_empty(), |body| {

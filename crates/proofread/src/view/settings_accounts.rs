@@ -1143,7 +1143,7 @@ impl AccountRow {
                                 div()
                                     .px_1()
                                     .rounded(theme.radius)
-                                    .bg(theme.muted)
+                                    .bg(theme.group_box)
                                     .text_size(SMALL)
                                     .text_color(theme.muted_foreground)
                                     .child(badge),

@@ -469,7 +469,7 @@ impl Proofread {
             .py_0p5()
             .border_t_1()
             .border_color(theme.border)
-            .bg(theme.muted)
+            .bg(theme.group_box)
             .text_size(proofread_theme::SMALL)
             .text_color(theme.foreground)
             .child(
@@ -551,7 +551,7 @@ impl Proofread {
             .rounded(theme.radius)
             .border_1()
             .border_color(if alert { theme.danger } else { theme.border })
-            .bg(theme.muted)
+            .bg(theme.group_box)
             .text_size(proofread_theme::SMALL)
             .text_color(if alert {
                 theme.danger

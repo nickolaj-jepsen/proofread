@@ -111,6 +111,9 @@ impl ReviewDetail {
             diff.set_file_collapsed(path, collapsed, cx);
         });
         self.note_toggled(path, collapsed);
+        if collapsed && self.scroll.header_is_pinned(path) {
+            self.scroll.bring_file_to_top(path, cx);
+        }
         cx.notify();
     }
 
