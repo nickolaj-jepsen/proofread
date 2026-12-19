@@ -8,6 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use super::settings_declared::declared_setting;
 use super::settings_pages::SETTINGS;
 use super::settings_plugins::{PLUGINS, plugin_setting};
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
@@ -33,6 +34,7 @@ pub(super) enum CommandTarget {
     ConnectAccount(String),
     Setting(&'static str),
     Plugin(String),
+    PluginSetting(String, String),
     ComparisonTool(proofread_extensions::ComparisonToolSelection),
 }
 
@@ -790,6 +792,18 @@ impl Proofread {
                     current: false,
                 },
             ));
+            for setting in entry.settings().settings() {
+                let key = setting.key().to_owned();
+                choices.push((
+                    format!("Settings: {}: {}…", entry.name(), setting.title()),
+                    CommandChoice {
+                        target: CommandTarget::PluginSetting(entry.id().to_owned(), key),
+                        key: None,
+                        unavailable: None,
+                        current: false,
+                    },
+                ));
+            }
         }
         choices
     }
@@ -806,6 +820,9 @@ impl Proofread {
             CommandTarget::Setting(id) => self.open_settings(Some(id.into()), window, cx),
             CommandTarget::Plugin(id) => {
                 self.open_settings(Some(plugin_setting(&id)), window, cx);
+            }
+            CommandTarget::PluginSetting(id, key) => {
+                self.open_settings(Some(declared_setting(&id, &key)), window, cx);
             }
             CommandTarget::ConnectAccount(provider) => {
                 self.open_account(&provider, None, window, cx)

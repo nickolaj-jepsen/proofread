@@ -103,7 +103,7 @@ The other keys:
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
 | `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
-| `plugins` | `{ "<plugin id>": { "on": false } }`. It does not approve a plugin | On |
+| `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. It does not approve a plugin. The keys are those its `proofread-plugin.json` declares | On, and what the plugin declares |
 
 ## Remote repositories
 
@@ -193,7 +193,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 
 ## Plugins
 
-A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the two bundled ones (GitHub, the Markdown handoff) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`.
+A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the two bundled ones (GitHub, the Markdown handoff) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`. What can be set for it is in a `proofread-plugin.json` beside its manifest; `crates/proofread-preferences/src/declaration.rs` describes the file: at most 64 KB and 32 settings.
 
 A plugin is trusted with the review data it is given: the contracts are not a sandbox. To try one without touching your own data, inside `nix develop`:
 

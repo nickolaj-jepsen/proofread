@@ -22,6 +22,7 @@ use proofread_ui_reader::chosen;
 
 use super::finish_handoff::existing_folder;
 use super::settings_accounts::{ACCOUNTS, Accounts};
+use super::settings_declared::Declared;
 use super::settings_plugins::Plugins;
 use super::*;
 use crate::MarkReviewedAndNext;
@@ -63,15 +64,31 @@ const NARROW_LIST_WIDTH: Rems = at_base(112.);
 /// Under this a page stands its controls below their names.
 const ROW_WIDTH: Rems = at_base(600.);
 
-const FOLDER_WIDTH: Rems = at_base(220.);
+pub(super) const FOLDER_WIDTH: Rems = at_base(220.);
 
-const CHOOSER_UNAVAILABLE: &str = "Choosing a folder needs your desktop's file chooser, and it \
+pub(super) const CHOOSER_UNAVAILABLE: &str = "Choosing a folder needs your desktop's file chooser, and it \
      could not be opened here. Type the folder instead.";
 
 /// Draws the button that puts a changed setting back.
 type Reset = Rc<dyn Fn(&App) -> AnyElement>;
 
 type Fonts = SelectState<SearchableVec<SharedString>>;
+
+/// What a row is known by and what it is called.
+#[derive(Clone)]
+pub(super) struct RowName {
+    pub(super) id: SharedString,
+    pub(super) title: SharedString,
+}
+
+impl From<&'static str> for RowName {
+    fn from(id: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            title: title_of(id).into(),
+        }
+    }
+}
 
 pub(super) struct SettingsPages {
     pub(super) this: gpui_kit::WeakEntity<Self>,
@@ -82,6 +99,7 @@ pub(super) struct SettingsPages {
     pub(super) extensions: Entity<ExtensionHost>,
     pub(super) accounts: Accounts,
     pub(super) plugins: Plugins,
+    pub(super) declared: Declared,
     pub(super) state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
     folder: Entity<InputState>,
@@ -131,6 +149,7 @@ impl SettingsPages {
             cx.observe_in(&extensions, window, |this, _, window, cx| {
                 this.follow_accounts(window, cx);
                 this.read_plugins(cx);
+                this.read_declared(window, cx);
             }),
             cx.subscribe(&fonts, |this, _, event, cx| {
                 let SelectEvent::Confirm(chosen) = event;
@@ -140,13 +159,14 @@ impl SettingsPages {
             }),
             cx.subscribe(&folder, |this, _, event, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.keep_typed(cx);
+                    this.keep_folder(cx);
                 }
             }),
             // The folder can have been made or removed meanwhile.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.look_for_folder(cx);
+                    this.look_for_declared_folders(cx);
                 }
             }),
         ];
@@ -157,6 +177,7 @@ impl SettingsPages {
             extensions,
             accounts: Accounts::default(),
             plugins: Plugins::default(),
+            declared: Declared::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             folder,
@@ -173,6 +194,7 @@ impl SettingsPages {
         this.look_for_folder(cx);
         this.read_accounts(window, cx);
         this.read_plugins(cx);
+        this.read_declared(window, cx);
         this
     }
 
@@ -224,6 +246,11 @@ impl SettingsPages {
 
     /// Text counts once it is entered or the field is left.
     pub(super) fn keep_typed(&mut self, cx: &mut Context<Self>) {
+        self.keep_typed_for_plugins(cx);
+        self.keep_folder(cx);
+    }
+
+    fn keep_folder(&mut self, cx: &mut Context<Self>) {
         let typed = self.folder.read(cx).value().trim().to_owned();
         if typed == self.folder_set {
             self.look_for_folder(cx);
@@ -237,7 +264,7 @@ impl SettingsPages {
         }
     }
 
-    fn set<T>(&self, key: &Key<T>, value: &T, cx: &mut Context<Self>) {
+    pub(super) fn set<T>(&self, key: &Key<T>, value: &T, cx: &mut Context<Self>) {
         self.preferences
             .update(cx, |preferences, cx| preferences.set(key, value, cx));
     }
@@ -260,6 +287,7 @@ impl SettingsPages {
             }
             self.look_for_folder(cx);
         }
+        self.follow_declared(window, cx);
         cx.notify();
     }
 
@@ -296,7 +324,13 @@ impl SettingsPages {
         }));
     }
 
-    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `None` in the end when the chooser could not be opened.
+    pub(super) fn choose_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
+    ) {
         let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -308,16 +342,14 @@ impl SettingsPages {
                 return;
             };
             this.update(cx, |this, cx| {
-                let folder = match chosen {
-                    Ok(paths) => paths.and_then(|paths| paths.into_iter().next()),
-                    Err(_) => {
-                        this.chooser_failed = true;
-                        None
+                match chosen {
+                    Ok(paths) => {
+                        let folder = paths.and_then(|paths| paths.into_iter().next());
+                        if let Some(folder) = folder.as_deref().and_then(|folder| folder.to_str()) {
+                            then(this, Some(folder.to_owned()), cx);
+                        }
                     }
-                };
-                if let Some(folder) = folder.as_deref().and_then(|folder| folder.to_str()) {
-                    this.set(&HANDOFF_FOLDER, &folder.to_owned(), cx);
-                    this.look_for_folder(cx);
+                    Err(_) => then(this, None, cx),
                 }
                 cx.notify();
             })
@@ -326,18 +358,29 @@ impl SettingsPages {
         .detach();
     }
 
+    fn take_folder(&mut self, chosen: Option<String>, cx: &mut Context<Self>) {
+        match chosen {
+            Some(folder) => {
+                self.set(&HANDOFF_FOLDER, &folder, cx);
+                self.look_for_folder(cx);
+            }
+            None => self.chooser_failed = true,
+        }
+    }
+
     /// What is said of a value that is not simply saved, and the way back from
     /// a changed one.
     fn standing<T: PartialEq + 'static>(
         &self,
-        id: &'static str,
-        key: &'static Key<T>,
+        name: &RowName,
+        key: &Key<T>,
         words: impl Fn(&T) -> String,
         cx: &App,
     ) -> (Option<String>, Option<Reset>) {
-        let title = title_of(id);
+        let RowName { id, title } = name.clone();
+        let key = key.clone();
         let preferences = self.preferences.read(cx);
-        let standing = preferences.layers().standing(key);
+        let standing = preferences.layers().standing(&key);
         let note = standing_note(&standing, preferences.layers().managed_by(), words);
         let undo = if standing.keeping == Keeping::Saved {
             "Reset"
@@ -347,8 +390,8 @@ impl SettingsPages {
         let preferences = self.preferences.clone();
         let reset = standing.changed.then(|| -> Reset {
             Rc::new(move |cx| {
-                let preferences = preferences.clone();
-                Button::new(element_id("proofread-setting-reset", id))
+                let (preferences, key) = (preferences.clone(), key.clone());
+                Button::new(element_id("proofread-setting-reset", &id))
                     .ghost()
                     .small()
                     .icon(IconName::Undo2)
@@ -356,7 +399,7 @@ impl SettingsPages {
                     .accessibility_label(format!("{undo}: {title}"))
                     .text_color(cx.theme().muted_foreground)
                     .on_click(move |_, _, cx| {
-                        preferences.update(cx, |preferences, cx| preferences.reset(key, cx));
+                        preferences.update(cx, |preferences, cx| preferences.reset(&key, cx));
                     })
                     .into_any_element()
             })
@@ -397,23 +440,24 @@ impl SettingsPages {
         }
     }
 
-    fn row<T: PartialEq + 'static>(
+    pub(super) fn row<T: PartialEq + 'static>(
         &self,
-        id: &'static str,
-        key: &'static Key<T>,
+        name: impl Into<RowName>,
+        key: &Key<T>,
         about: impl Into<String>,
         words: impl Fn(&T) -> String,
         control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &App,
     ) -> SettingItem {
-        let (note, reset) = self.standing(id, key, words, cx);
+        let name = name.into();
+        let (note, reset) = self.standing(&name, key, words, cx);
         let about = [Some(about.into()), note]
             .into_iter()
             .flatten()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        let field = self.field(id.into(), title_of(id).into(), about.clone());
+        let field = self.field(name.id.clone(), name.title.clone(), about.clone());
         let field = SettingField::render(move |options, window, cx| {
             let stacked = options.layout() == Axis::Vertical;
             field(
@@ -435,8 +479,8 @@ impl SettingsPages {
         } else {
             Axis::Horizontal
         };
-        let item = SettingItem::new(title_of(id), field)
-            .id(row_id(id))
+        let item = SettingItem::new(name.title, field)
+            .id(row_id(&name.id))
             .layout(layout);
         if about.is_empty() {
             item
@@ -450,7 +494,7 @@ impl SettingsPages {
         const ID: &str = "coverage";
         let running = self.preferences.read(cx).get(&COVERAGE);
         let words = |mode: &CoverageMode| coverage_words(*mode).to_owned();
-        let (note, reset) = self.standing(ID, &COVERAGE, words, cx);
+        let (note, reset) = self.standing(&ID.into(), &COVERAGE, words, cx);
         let field = self.field(
             ID.into(),
             title_of(ID).into(),
@@ -773,7 +817,9 @@ impl SettingsPages {
                             .label("Choose folder…")
                             .on_click(move |_, window, cx| {
                                 pages
-                                    .update(cx, |pages, cx| pages.choose_folder(window, cx))
+                                    .update(cx, |pages, cx| {
+                                        pages.choose_folder(window, cx, Self::take_folder);
+                                    })
                                     .ok();
                             }),
                     )
@@ -794,55 +840,57 @@ impl SettingsPages {
             )
     }
 
-    fn switch(
+    pub(super) fn switch(
         &self,
-        id: &'static str,
-        key: &'static Key<bool>,
+        name: impl Into<RowName>,
+        key: &Key<bool>,
         is_on: bool,
     ) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static {
         let preferences = self.preferences.clone();
+        let (name, key) = (name.into(), key.clone());
         move |_, _, _| {
-            let preferences = preferences.clone();
-            Switch::new(element_id("proofread-setting", id))
+            let (preferences, key) = (preferences.clone(), key.clone());
+            Switch::new(element_id("proofread-setting", &name.id))
                 .checked(is_on)
-                .accessibility_label(title_of(id))
+                .accessibility_label(name.title.clone())
                 .on_change(move |is_on, _, cx| {
-                    preferences.update(cx, |preferences, cx| preferences.set(key, is_on, cx));
+                    preferences.update(cx, |preferences, cx| preferences.set(&key, is_on, cx));
                 })
                 .into_any_element()
         }
     }
 
-    fn choice<T: Clone + 'static>(
+    pub(super) fn choice<T: Clone + 'static>(
         &self,
-        id: &'static str,
-        key: &'static Key<T>,
+        name: impl Into<RowName>,
+        key: &Key<T>,
         shown: SharedString,
         options: Vec<(SharedString, T, bool)>,
     ) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static {
         let preferences = self.preferences.clone();
+        let (name, key) = (name.into(), key.clone());
         move |_, _, _| {
-            let preferences = preferences.clone();
+            let (preferences, key) = (preferences.clone(), key.clone());
             let options = options.clone();
-            Button::new(element_id("proofread-setting", id))
+            Button::new(element_id("proofread-setting", &name.id))
                 .small()
                 .outline()
                 .dropdown_caret(true)
                 .label(shown.clone())
-                .accessibility_label(format!("{}: {shown}", title_of(id)))
+                .accessibility_label(format!("{}: {shown}", name.title))
                 .disabled(options.is_empty())
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
                     options
                         .iter()
                         .fold(menu, |menu, (label, value, is_chosen)| {
-                            let preferences = preferences.clone();
+                            let (preferences, key) = (preferences.clone(), key.clone());
                             let value = value.clone();
                             menu.item(
                                 PopupMenuItem::new(label.clone())
                                     .checked(*is_chosen)
                                     .on_click(move |_, _, cx| {
                                         preferences.update(cx, |preferences, cx| {
-                                            preferences.set(key, &value, cx);
+                                            preferences.set(&key, &value, cx);
                                         });
                                     }),
                             )
@@ -924,7 +972,7 @@ impl Render for SettingsPages {
     }
 }
 
-fn element_id(prefix: &str, id: &str) -> ElementId {
+pub(super) fn element_id(prefix: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{prefix}/{id}").into())
 }
 
@@ -1077,9 +1125,9 @@ fn code_preview(wrap: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn stepper<S: Fn(&mut App) + 'static>(
-    id: &'static str,
-    name: &'static str,
+pub(super) fn stepper<S: Fn(&mut App) + 'static>(
+    id: &str,
+    name: &str,
     value: String,
     smaller: Option<S>,
     larger: Option<S>,
@@ -1134,7 +1182,7 @@ fn percent(size: &u16) -> String {
     format!("{size}%")
 }
 
-fn on_or_off(is_on: &bool) -> String {
+pub(super) fn on_or_off(is_on: &bool) -> String {
     if *is_on { "On" } else { "Off" }.to_owned()
 }
 

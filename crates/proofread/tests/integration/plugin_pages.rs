@@ -9,6 +9,7 @@ use crate::support;
 use crate::support::Asked;
 use crate::support::plugins::*;
 
+mod declared;
 mod in_use;
 
 const VIEWER: &str = "dev.proofread.example.text-viewer";

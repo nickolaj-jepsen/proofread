@@ -177,6 +177,21 @@ impl Preferences {
         }
     }
 
+    /// The keys of what `preferences.json` holds of a plugin's settings, also
+    /// those it no longer declares.
+    pub fn saved_plugin_settings(&self, id: &str) -> Vec<&str> {
+        let saved = self.saved.keys().filter_map(|name| match name {
+            Name::PluginSetting(of, key) if of == id => Some(key.as_str()),
+            _ => None,
+        });
+        saved.collect()
+    }
+
+    /// Whether `preferences.json` was found to be one that cannot be written.
+    pub fn is_read_only(&self) -> bool {
+        self.saved_is_read_only
+    }
+
     pub fn get<T>(&self, key: &Key<T>) -> T {
         self.running(&key.name)
             .and_then(key.read)

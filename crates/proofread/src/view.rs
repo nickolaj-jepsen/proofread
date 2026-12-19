@@ -104,6 +104,7 @@ mod revisions;
 mod runs;
 mod settings;
 mod settings_accounts;
+mod settings_declared;
 mod settings_pages;
 mod settings_plugins;
 mod sidebar;
@@ -507,6 +508,11 @@ impl Proofread {
         let groups_focus = cx.focus_handle().tab_stop(true);
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
+        let source = preferences::setting_source(&preferences);
+        extensions.update(cx, |host, cx| {
+            host.set_setting_source(source);
+            host.refresh_settings(cx);
+        });
         let is_on = {
             let preferences = preferences.read(cx);
             let off: Vec<String> = extensions
@@ -605,6 +611,7 @@ impl Proofread {
             cx,
         );
         let subscription = cx.observe(&extensions, |this, _, cx| {
+            this.follow_plugin_settings(cx);
             this.push_reader_plugin_inputs(cx);
             this.detail.update(cx, |_, cx| cx.notify());
             this.review.group_problem = None;
@@ -3343,6 +3350,9 @@ impl Proofread {
                     }
                     commands::CommandTarget::Plugin(id) => {
                         format!("proofread-command/plugin/{id}")
+                    }
+                    commands::CommandTarget::PluginSetting(id, key) => {
+                        format!("proofread-command/plugin-setting/{id}/{key}")
                     }
                     commands::CommandTarget::ConnectAccount(provider) => {
                         format!("proofread-command/connect-account/{provider}")

@@ -80,6 +80,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
     ),
     ("fixtures/analyzer-plugin", &["analyzer:example-analyzer"]),
     ("plugins/markdown-handoff", &["handoff-format:markdown"]),
+    ("fixtures/settings-plugin", &["handoff-format:settings"]),
 ];
 
 impl Environment {

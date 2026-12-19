@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use proofread_extensions::{PluginFolder, PluginStatus, PluginTerms, Removal, Sending};
-use proofread_preferences::plugin_on;
+use proofread_preferences::{PluginSetting, plugin_on};
 use proofread_workspace_store::{SavedReview, SavedSubject};
 
 use super::settings_plugins::plugin_setting;
@@ -328,9 +328,9 @@ impl Proofread {
                     host.approve(id, &terms, window, cx);
                 });
             }
-            PluginAsk::Remove(_) => self.preferences.update(cx, |preferences, cx| {
-                preferences.reset(&plugin_on(id), cx);
-            }),
+            PluginAsk::Remove(_) => self
+                .preferences
+                .update(cx, |preferences, cx| preferences.forget_plugin(id, cx)),
         }
     }
 
@@ -452,6 +452,27 @@ impl Proofread {
         }
     }
 
+    /// Names what was chosen on the plugin's page and goes with it.
+    fn chosen_settings(&self, id: &str, cx: &App) -> Option<String> {
+        let layers = self.preferences.read(cx).layers();
+        let saved = layers.saved_plugin_settings(id);
+        if saved.is_empty() || layers.is_read_only() {
+            return None;
+        }
+        let host = self.extensions.read(cx);
+        let entry = host.entries().iter().find(|entry| entry.id() == id)?;
+        let declared = entry.settings().settings().iter();
+        let mut named: Vec<&str> = declared
+            .filter(|setting| saved.contains(&setting.key()))
+            .map(PluginSetting::title)
+            .collect();
+        let is_declared = |key: &&&str| entry.settings().setting(key).is_some();
+        if saved.iter().filter(is_declared).count() < saved.len() {
+            named.push("what older versions left");
+        }
+        Some(format!("Its settings: {}", named.join(", ")))
+    }
+
     fn plugin_question(
         &self,
         id: &str,
@@ -503,7 +524,7 @@ impl Proofread {
         let goes = match &ask {
             PluginAsk::Remove(removal) => {
                 about.push("This is deleted and cannot be brought back:".to_owned());
-                deleted(removal)
+                deleted(removal, self.chosen_settings(id, cx))
             }
             _ => Vec::new(),
         };
@@ -531,7 +552,7 @@ impl Proofread {
     }
 }
 
-fn deleted(removal: &Removal) -> Vec<String> {
+fn deleted(removal: &Removal, settings: Option<String>) -> Vec<String> {
     let path = removal.path().display();
     let folder = match removal.folder() {
         PluginFolder::Own => format!("Its folder, {path}"),
@@ -545,6 +566,7 @@ fn deleted(removal: &Removal) -> Vec<String> {
         .map(|size| format!("What it saved, {}", bytes(size)));
     [
         Some(folder),
+        settings,
         data,
         Some("Your approval, and whether it is on".to_owned()),
     ]

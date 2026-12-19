@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Task};
+use proofread_extensions::{PluginEntry, SettingValues};
 use proofread_preferences::{
     CODE_FONT, CODE_SIZE, Files, INTERFACE_SIZE, Keeping, Key, Preferences, Problem, Theme,
+    plugin_on,
 };
 use proofread_theme::Appearance;
 
@@ -106,6 +109,29 @@ impl AppPreferences {
 
     pub fn reset<T>(&mut self, key: &Key<T>, cx: &mut Context<Self>) {
         self.layers.reset(key);
+        self.changed(cx);
+    }
+
+    /// Takes up what the plugins declare now, and tells what each would read.
+    pub(crate) fn plugin_values(
+        &mut self,
+        plugins: &[PluginEntry],
+        cx: &mut Context<Self>,
+    ) -> BTreeMap<String, SettingValues> {
+        let declared = plugins
+            .iter()
+            .map(|entry| (entry.id().to_owned(), entry.settings().clone()));
+        if self.layers.declare(declared.collect()) {
+            cx.notify();
+        }
+        let values_of =
+            |entry: &PluginEntry| (entry.id().to_owned(), self.layers.plugin_values(entry.id()));
+        plugins.iter().map(values_of).collect()
+    }
+
+    pub(crate) fn forget_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.layers.reset(&plugin_on(id));
+        self.layers.forget_plugin_settings(id);
         self.changed(cx);
     }
 

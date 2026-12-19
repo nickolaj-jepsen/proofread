@@ -17,10 +17,18 @@ pub(super) struct HandoffUi {
     format: Option<SwitchedFormat>,
     subject: Option<Result<Subject, String>>,
     revisions: Option<HandoffRevisions>,
-    /// The format and the request the host was last asked about. It is asked
-    /// again only when what the reviewer has decided differs, so a failure is
-    /// never retried in a loop.
-    asked: Option<(String, HandoffRequest)>,
+    /// What the host was last asked about. It is asked again only when what
+    /// the reviewer has decided differs, so a failure is never retried in a
+    /// loop.
+    asked: Option<Asked>,
+}
+
+#[derive(PartialEq)]
+struct Asked {
+    format: String,
+    request: HandoffRequest,
+    /// The plugins' settings as they were: they decide the document too.
+    settings: u64,
 }
 
 /// Chosen in the panel for this review, over the setting as it was then.
@@ -239,10 +247,14 @@ impl Proofread {
         .map_err(|problem| problem.message())
     }
 
-    fn wanted_handoff(&self, cx: &App) -> Option<(String, HandoffRequest)> {
+    fn wanted_handoff(&self, cx: &App) -> Option<Asked> {
         let request = self.desired_handoff().ok()?;
         let format = self.handoff_format(cx)?;
-        Some((format.id().to_owned(), request))
+        Some(Asked {
+            format: format.id().to_owned(),
+            request,
+            settings: self.extensions.read(cx).settings_revision(),
+        })
     }
 
     fn current_handoff(&self, cx: &App) -> Option<HandoffDocument> {
@@ -317,8 +329,8 @@ impl Proofread {
         let wanted = self.wanted_handoff(cx);
         if self.review.handoff.asked != wanted {
             match &wanted {
-                Some((format, request)) => {
-                    let (format, request) = (format.clone(), request.clone());
+                Some(asked) => {
+                    let (format, request) = (asked.format.clone(), asked.request.clone());
                     self.extensions.update(cx, |host, cx| {
                         let _ = host.prepare_handoff(&format, request, cx);
                     });

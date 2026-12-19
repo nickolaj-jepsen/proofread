@@ -12,6 +12,7 @@ use proofread_theme::{BODY, SMALL};
 
 use super::plugin_switch::{PluginAsk, PluginQuestion};
 use super::settings_accounts::{account_setting, answers, sentence};
+use super::settings_declared::plugin_and_key;
 use super::settings_pages::{SettingsPages, foot, heading, row_id, standing_note, under_heading};
 use super::*;
 
@@ -261,6 +262,14 @@ impl SettingsPages {
 
     /// What is named stands for all plugins once it is gone.
     pub(super) fn known_plugin(&self, at: SharedString) -> SharedString {
+        if let Some((id, key)) = plugin_and_key(&at) {
+            let is_known = self.declared.has(id, key);
+            return if is_known {
+                at
+            } else {
+                self.known_plugin(plugin_setting(id))
+            };
+        }
         let is_known = at
             .strip_prefix(PREFIX)
             .is_none_or(|id| self.plugins.order.iter().any(|known| known == id));
@@ -670,6 +679,14 @@ impl SettingsPages {
         };
         let mut items = vec![self.plugin_top(&plugin)];
         items.extend(self.plugin_account(&plugin, cx));
+        let settings = self.declared_settings(&plugin.id, plugin.is_waiting(), cx);
+        // What it asks for comes before it is trusted with anything.
+        let (before, after) = if plugin.is_waiting() {
+            (Vec::new(), settings)
+        } else {
+            (settings, Vec::new())
+        };
+        items.extend(before);
         let provides = match &plugin.provides {
             Some(provides) if provides.is_empty() => {
                 vec!["Nothing besides what it draws itself.".to_owned()]
@@ -702,6 +719,7 @@ impl SettingsPages {
         if !(plugin.is_bundled() && asks_for_nothing) {
             items.extend(section("Asks for", asks));
         }
+        items.extend(after);
         if !plugin.is_bundled() {
             items.extend(self.plugin_end(&plugin));
         }
@@ -1197,7 +1215,7 @@ fn whole_page(items: Vec<SettingItem>) -> SettingGroup {
     SettingGroup::new().items(items)
 }
 
-fn section(title: &'static str, rows: Vec<SettingItem>) -> Vec<SettingItem> {
+pub(super) fn section(title: &'static str, rows: Vec<SettingItem>) -> Vec<SettingItem> {
     under_heading(title, true, rows)
 }
 
@@ -1238,7 +1256,7 @@ fn lines(id: &str, words: Vec<String>) -> SettingItem {
     .keywords(found_by)
 }
 
-fn status(id: impl Into<SharedString>, words: String, cx: &App) -> AnyElement {
+pub(super) fn status(id: impl Into<SharedString>, words: String, cx: &App) -> AnyElement {
     div()
         .id(id.into())
         .role(Role::Status)
@@ -1251,7 +1269,7 @@ fn status(id: impl Into<SharedString>, words: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn alert(id: impl Into<SharedString>, words: String, cx: &App) -> AnyElement {
+pub(super) fn alert(id: impl Into<SharedString>, words: String, cx: &App) -> AnyElement {
     div()
         .id(id.into())
         .role(Role::Alert)

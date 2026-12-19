@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "key": "greeting",
+      "type": "text",
+      "title": "Greeting",
+      "description": "The first line of the document.",
+      "required": true
+    },
+    {
+      "key": "tone",
+      "type": "choice",
+      "title": "Tone",
+      "options": [
+        { "value": "plain", "title": "Plain" },
+        { "value": "warm", "title": "Warm" }
+      ],
+      "default": "plain"
+    },
+    {
+      "key": "rows",
+      "type": "number",
+      "title": "Rows",
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "unit": "rows",
+      "default": 3
+    },
+    {
+      "key": "wait",
+      "type": "number",
+      "title": "Wait",
+      "min": 0,
+      "max": 600,
+      "step": 1,
+      "unit": "seconds"
+    },
+    {
+      "key": "signed",
+      "type": "switch",
+      "title": "Sign it",
+      "default": false
+    },
+    {
+      "key": "folder",
+      "type": "folder",
+      "title": "Templates"
+    }
+  ]
+}
