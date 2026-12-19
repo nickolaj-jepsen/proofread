@@ -17,9 +17,9 @@ use crate::analyzer::{
 };
 
 #[derive(Clone)]
-struct AnalyzerPayload {
-    analyzer: String,
-    token: u64,
+pub(crate) struct AnalyzerPayload {
+    pub(crate) analyzer: String,
+    pub(crate) token: u64,
     compute: u64,
 }
 
@@ -123,6 +123,8 @@ fn render_surface(
         );
     };
 
+    crate::unseen::keep_analyzer(payload, compute, window, cx);
+
     // One coherent snapshot, released before the plugin runs.
     let (title, ask): (Option<String>, Option<PendingAsk>) = {
         let state = bridge.borrow();
@@ -151,14 +153,34 @@ fn render_surface(
         );
     };
 
+    let pending = answer_ask(&bridge, payload, compute, ask, window, cx);
+    let text = if pending {
+        format!("The {title} analyzer is working.")
+    } else {
+        format!("The {title} analyzer answered.")
+    };
+    message("proofread-plugin-analyzer-answered", &text, false, cx)
+}
+
+/// Tells whether the plugin still works on it.
+pub(crate) fn answer_ask(
+    bridge: &std::rc::Rc<std::cell::RefCell<crate::bridge::BridgeState>>,
+    payload: &AnalyzerPayload,
+    compute: &ComponentDataCallback,
+    ask: PendingAsk,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let arguments = [
         ComponentCallbackArgument::Number(ask.generation as f64),
         ComponentCallbackArgument::Number(f64::from(ANALYZER_CONTRACT_VERSION)),
         ComponentCallbackArgument::String(ask.json),
     ];
-    let answer = compute
-        .snapshot_with(&arguments, window, cx)
-        .map_err(|error| crate::failure::message_of(&error));
+    let answer = compute.snapshot_with(&arguments, window, cx);
+    if answer.as_ref().is_err_and(crate::unseen::is_outdated) {
+        return true;
+    }
+    let answer = answer.map_err(|error| crate::failure::message_of(&error));
     let pending = matches!(answer, Ok(ComponentDataValue::Null));
     let changed = bridge
         .borrow_mut()
@@ -168,12 +190,7 @@ fn render_surface(
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();
     }
-    let text = if pending {
-        format!("The {title} analyzer is working.")
-    } else {
-        format!("The {title} analyzer answered.")
-    };
-    message("proofread-plugin-analyzer-answered", &text, false, cx)
+    pending
 }
 
 fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {

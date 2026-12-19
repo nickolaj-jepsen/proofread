@@ -26,6 +26,7 @@ mod settings;
 mod slot;
 mod sources;
 mod surface;
+mod unseen;
 
 pub use action::{
     ACTION_COMPONENT, ACTION_CONTRACT_VERSION, ACTION_EFFECTS, ACTION_HOST_FUNCTION,
@@ -82,6 +83,7 @@ pub use secrets::{SecretFile, SecretStanding};
 pub use settings::SettingValues;
 pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;
+pub use unseen::UnseenChecks;
 
 use gpui_kit::{App, Rems, rems};
 

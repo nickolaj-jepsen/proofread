@@ -15,9 +15,9 @@ use gpui_shell::{
 use crate::forge::{Answer, COMPONENT, ForgeBridge, ForgeRequest, ForgeStep, translate_answer};
 
 #[derive(Clone)]
-struct ForgePayload {
-    provider: String,
-    token: u64,
+pub(crate) struct ForgePayload {
+    pub(crate) provider: String,
+    pub(crate) token: u64,
     compute: u64,
 }
 
@@ -120,7 +120,11 @@ fn render_forge(
         );
     };
 
-    answer_side_requests(&bridge, payload, compute, window, cx);
+    crate::unseen::keep_forge(payload, compute, window, cx);
+    let waiting = bridge
+        .borrow()
+        .side_requests(&payload.provider, payload.token);
+    answer_requests(&bridge, payload, compute, waiting, window, cx);
 
     let (step, title) = {
         let state = bridge.borrow();
@@ -241,21 +245,26 @@ fn render_forge(
     }
 }
 
-fn answer_side_requests(
+/// Tells how many it answered.
+pub(crate) fn answer_requests(
     bridge: &std::rc::Rc<std::cell::RefCell<crate::forge::ForgeState>>,
     payload: &ForgePayload,
     compute: &ComponentDataCallback,
+    requests: Vec<ForgeRequest>,
     window: &mut Window,
     cx: &mut App,
-) {
-    let waiting = bridge
-        .borrow()
-        .side_requests(&payload.provider, payload.token);
-    for request in waiting {
+) -> usize {
+    let mut answered = 0;
+    for request in requests {
         let (operation, responses) = bridge.borrow().request_payload(&request);
         let generation = request.generation();
         let provider = request.provider().to_owned();
-        let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
+        let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx);
+        if answer.as_ref().is_err_and(crate::unseen::is_outdated) {
+            continue;
+        }
+        answered += 1;
+        let answer = answer
             .map_err(|error| {
                 format!(
                     "The forge provider failed: {}",
@@ -338,6 +347,7 @@ fn answer_side_requests(
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();
     }
+    answered
 }
 
 /// The runtime's callback arguments carry no objects, so structure crosses as

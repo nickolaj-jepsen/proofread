@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Context, Task};
+use gpui_kit::{App, AppContext as _, Context, Subscription, Task};
 use gpui_shell::plugin::PluginManager;
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
@@ -39,6 +39,7 @@ use crate::secrets::SecretState;
 use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
 use crate::surface;
+use crate::unseen::UnseenChecks;
 
 mod declared;
 mod installed;
@@ -211,6 +212,8 @@ pub struct ExtensionHost {
     side_fetches: BTreeMap<u64, Task<()>>,
     file_reads: BTreeMap<u64, Task<()>>,
     analysis_timeouts: BTreeMap<u64, Task<()>>,
+    /// While a run works: a plugin says itself when it has got on with it.
+    watched_runs: Vec<Subscription>,
     /// The reply being sent. Dropping it stops waiting for the answer; it does
     /// not recall a request the forge may already have received.
     sending: Option<Task<()>>,
@@ -285,6 +288,7 @@ impl ExtensionHost {
         let bridge = ComparisonBridge::install(cx);
         let owner = cx.entity().downgrade();
         ComparisonBridge::attach_owner(cx, owner);
+        crate::unseen::install(cx);
         let forge = ForgeBridge::install(cx);
         forge.borrow_mut().configure(
             AccountStore::in_data_home(sources.data_home()),
@@ -431,6 +435,7 @@ impl ExtensionHost {
             side_fetches: BTreeMap::new(),
             file_reads: BTreeMap::new(),
             analysis_timeouts: BTreeMap::new(),
+            watched_runs: Vec::new(),
             sending: None,
             acting: None,
             submitting: None,
@@ -742,6 +747,10 @@ impl ExtensionHost {
             });
         });
         self.analysis_timeouts.insert(generation, timeout);
+        let views = self.loaded.iter().map(|loaded| loaded.view.clone());
+        self.watched_runs = views
+            .map(|view| cx.observe(&view, |_, _, cx| crate::unseen::ask(cx)))
+            .collect();
         self.refresh_loaded_view(cx);
         cx.notify();
         Ok(generation)
@@ -752,7 +761,26 @@ impl ExtensionHost {
         for end in &ends {
             self.analysis_timeouts.remove(&end.generation);
         }
+        if self.pending_analyses().is_empty() {
+            self.watched_runs.clear();
+        }
         ends
+    }
+
+    /// Whether the window is the active one, as it may not be drawn when not.
+    pub fn set_window_active(&mut self, is_active: bool, cx: &mut Context<Self>) {
+        crate::unseen::set_active(is_active, cx);
+    }
+
+    pub fn set_unseen_checks(&mut self, checks: UnseenChecks, cx: &mut Context<Self>) {
+        crate::unseen::set_checks(checks, cx);
+    }
+
+    /// How often a plugin was asked outside of a frame. Only tests ask, where
+    /// every window is drawn.
+    #[doc(hidden)]
+    pub fn unseen_answers(&self, cx: &App) -> usize {
+        crate::unseen::answered(cx)
     }
 
     pub fn has_analysis_ends(&self) -> bool {
@@ -1572,6 +1600,8 @@ impl ExtensionHost {
         for view in views {
             view.update(cx, |view, cx| view.refresh(cx));
         }
+        crate::unseen::release(cx);
+        crate::unseen::ask(cx);
     }
 
     pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {

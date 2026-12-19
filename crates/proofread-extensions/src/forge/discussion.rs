@@ -2,6 +2,7 @@ use proofread_review_discussion::{ThreadComment, ThreadId, ThreadSet};
 
 use super::commits::ForgeCommits;
 use super::*;
+use crate::unseen::UnseenChecks;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeThreads {
@@ -462,6 +463,36 @@ impl ForgeState {
         .filter(|job| !job.fetching && !job.answered && job.request.provider == provider)
         .map(|job| job.request.clone())
         .collect()
+    }
+
+    /// Those that are answered while nobody sees the window: what `checks` ask
+    /// for, and what had begun by request `left_at`.
+    pub(crate) fn unseen_requests(
+        &self,
+        provider: &str,
+        token: u64,
+        checks: UnseenChecks,
+        left_at: u64,
+    ) -> Vec<ForgeRequest> {
+        let mut requests = self.side_requests(provider, token);
+        requests.retain(|request| {
+            let is_on = match self.slot_of(request.generation) {
+                Some(Slot::Revisions) => checks.revisions,
+                Some(Slot::Waiting) => checks.waiting,
+                _ => return false,
+            };
+            is_on || request.generation <= left_at
+        });
+        requests
+    }
+
+    pub(crate) fn last_request(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn is_session(&self, provider: &str, token: u64) -> bool {
+        self.provider(provider)
+            .is_some_and(|entry| entry.session == token)
     }
 
     pub(crate) fn begin_side_fetch(
@@ -966,6 +997,8 @@ mod tests {
                         ForgeCapability::Open,
                         ForgeCapability::Threads,
                         ForgeCapability::Reply,
+                        ForgeCapability::Revisions,
+                        ForgeCapability::List,
                     ]),
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
@@ -1010,6 +1043,49 @@ mod tests {
     }
 
     const REPLY_PATH: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";
+
+    #[test]
+    fn a_hidden_window_goes_on_with_what_is_asked_for_and_never_sends() {
+        let (mut state, token) = replying_state();
+        state.connect_account("github", "ghp_token").unwrap();
+        let unseen = |state: &ForgeState, revisions, waiting, left_at| -> Vec<String> {
+            let checks = UnseenChecks { revisions, waiting };
+            let requests = state.unseen_requests("github", token, checks, left_at);
+            let named = requests.iter().map(|it| match &it.operation {
+                ForgeOperation::Revisions { .. } => "revisions".to_owned(),
+                ForgeOperation::Waiting { .. } => "waiting".to_owned(),
+                other => format!("{other:?}"),
+            });
+            named.collect()
+        };
+        let left_at = state.last_request();
+        assert!(state.request_revision_check());
+        let checked = state.last_request();
+        assert!(state.request_waiting("github", "https://github.com/octo/proofread"));
+        let thread = ThreadId::new("github", "1001");
+        state.prepare_reply(&thread, "1001", "Thanks!").unwrap();
+
+        assert!(unseen(&state, false, false, left_at).is_empty());
+        assert_eq!(unseen(&state, true, false, left_at), ["revisions"]);
+        assert_eq!(unseen(&state, false, true, left_at), ["waiting"]);
+        assert_eq!(
+            unseen(&state, false, false, checked),
+            ["revisions"],
+            "it had begun"
+        );
+        let mut all = unseen(&state, true, true, u64::MAX);
+        all.sort();
+        assert_eq!(all, ["revisions", "waiting"], "the reply waits");
+        let other = UnseenChecks {
+            revisions: true,
+            waiting: true,
+        };
+        assert_eq!(
+            state.unseen_requests("github", token + 1, other, u64::MAX),
+            [],
+            "a plugin that was loaded before"
+        );
+    }
 
     #[test]
     fn a_provider_cannot_make_the_host_send_anything_by_itself() {
