@@ -333,11 +333,17 @@ pub(crate) fn rows_below(shown: &[bool], rows: &[usize], from: usize, count: usi
 }
 
 /// Where the first change is from this row on, or the first of all when there
-/// is none below it.
+/// is none below it. Of removed lines it is what replaces them, if anything.
 pub(crate) fn change_from(lines: &[PatchLine], rows: &[usize], top: usize) -> Option<Spot> {
     let changed = (0..lines.len()).filter(|index| lines[*index].changed);
-    let first = changed.min_by_key(|index| (rows[*index] < top, rows[*index], *index));
-    in_newest(lines, first?)
+    let first = changed.min_by_key(|index| (rows[*index] < top, rows[*index], *index))?;
+    let hunk = lines[first].hunk;
+    let mut run = { lines[first..].iter() }.take_while(|line| line.changed && line.hunk == hunk);
+    let replacing = run.find_map(|line| line.modified).map(|line| Spot {
+        side: Side::Modified,
+        line,
+    });
+    replacing.or_else(|| in_newest(lines, first))
 }
 
 #[cfg(test)]
@@ -370,6 +376,11 @@ mod tests {
         // The removed line is in row 1, and what replaces it in row 2.
         assert_eq!([0, 1, 2, 3, 6, 7].map(from), [2, 2, 2, 11, 11, 2].map(Some));
         assert_eq!(change_from(&[], &[], 0), None);
+        let several = patch_lines("@@ -1,5 +1,4 @@\n a\n-b\n-c\n+B\n d\n-e\n");
+        let from = |row| change_from(&several, &super::rows(&several, false), row);
+        let new = |line| Some(spot(Side::Modified, line));
+        assert_eq!(from(0), new(2), "what replaces both, not the line above");
+        assert_eq!(from(4), new(3), "nothing replaces the last");
     }
 
     /// Names the top lines as the diff does, for the view that starts at each
