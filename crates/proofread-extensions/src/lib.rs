@@ -17,6 +17,7 @@ mod group_surface;
 mod handoff;
 mod handoff_surface;
 mod host;
+mod orphans;
 mod removal;
 mod request;
 mod secret_files;
@@ -72,6 +73,7 @@ pub use host::{
     LoadFailure, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, PluginTerms, Removed,
     Sending, SettingSource, SubmissionJournal,
 };
+pub use orphans::{OrphanLook, OrphanedSecrets};
 pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,
 };

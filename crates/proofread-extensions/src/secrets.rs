@@ -126,7 +126,7 @@ impl SecretFiles {
         replace_privately(&file, secret.text().as_bytes())
     }
 
-    fn delete(&self, place: &Place) -> io::Result<()> {
+    pub(crate) fn delete(&self, place: &Place) -> io::Result<()> {
         let file = self.file(place)?;
         delete_leftovers(&file, Duration::ZERO)?;
         match fs::remove_file(file) {
@@ -150,6 +150,30 @@ impl SecretFiles {
         let keys = names.iter().map(|name| replaced_by(name).unwrap_or(name));
         let keys: BTreeSet<&str> = keys.filter(|key| is_name(key)).collect();
         Ok(keys.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Whoever something is kept for, in folders of their own.
+    pub(crate) fn plugins(&self) -> io::Result<Vec<String>> {
+        if !fs::symlink_metadata(&self.0)?.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut plugins = Vec::new();
+        for entry in fs::read_dir(&self.0)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().ok();
+            if let Some(name) = name.filter(|name| is_name(name))
+                && entry.file_type()?.is_dir()
+            {
+                plugins.push(name);
+            }
+        }
+        plugins.sort();
+        Ok(plugins)
+    }
+
+    /// Only goes when nothing is in it.
+    pub(crate) fn forget_empty(&self, plugin: &str) {
+        self.folder(plugin).map(fs::remove_dir);
     }
 
     pub(crate) fn delete_all_of(&self, plugin: &str) -> Result<(), String> {

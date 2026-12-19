@@ -8,7 +8,7 @@ use proofread_preferences::{
 };
 use serde_json::Value;
 
-const MANIFEST: &str = "gpui-shell.json";
+pub(crate) const MANIFEST: &str = "gpui-shell.json";
 
 const SECRET: &str = "secret";
 

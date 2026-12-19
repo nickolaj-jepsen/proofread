@@ -2,11 +2,13 @@
 //! what `managed.json` names a file for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use gpui_kit::{AppContext as _, Context, Task};
 use proofread_preferences::{PluginSetting, SettingKind};
 
 use super::{ExtensionHost, PluginEntry};
+use crate::orphans::OrphanLook;
 use crate::secret_files::Places;
 use crate::secrets::{Place, Secret, SecretStanding};
 
@@ -52,6 +54,20 @@ impl ExtensionHost {
     /// now.
     pub fn unasked_secrets(&self, id: &str) -> Vec<String> {
         self.secrets.unasked_of(id).map(str::to_owned).collect()
+    }
+
+    /// Finds and deletes what is kept for a plugin that is gone. One that
+    /// `managed.json` installs is not, wherever its folder is now.
+    pub fn look_for_orphaned_secrets(&self) -> Option<OrphanLook> {
+        let entries = self.entries.iter().map(|entry| &entry.id);
+        let known = entries.chain(self.declared.keys()).cloned().collect();
+        let bundled = self.sources.bundled_dir();
+        let directories = bundled.into_iter().chain([self.sources.plugin_dir()]);
+        Some(OrphanLook {
+            directories: directories.map(Path::to_owned).collect(),
+            files: self.secrets.files.clone()?,
+            known,
+        })
     }
 
     fn place_of(&self, id: &str, key: &str) -> Result<Place, String> {
