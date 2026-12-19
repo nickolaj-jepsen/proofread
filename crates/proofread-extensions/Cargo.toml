@@ -9,12 +9,14 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+getrandom = "0.3"
 gpui-kit.workspace = true
 gpui-shell.workspace = true
 proofread-atomic-file = { path = "../proofread-atomic-file" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
 proofread-forge-transport = { path = "../proofread-forge-transport" }
+proofread-preferences = { path = "../proofread-preferences" }
 proofread-review = { path = "../proofread-review" }
 proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }

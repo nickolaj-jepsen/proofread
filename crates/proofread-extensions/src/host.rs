@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{App, AppContext as _, Context, Task};
 use gpui_shell::plugin::PluginManager;
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
@@ -13,6 +13,7 @@ use proofread_forge_protocol::ProviderResponse;
 use proofread_forge_transport::accounts::{AccountStore, KeptAccount, Secret};
 use proofread_forge_transport::device::{self, Poll};
 use proofread_forge_transport::exchange;
+use proofread_preferences::PluginSettings;
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
@@ -34,6 +35,7 @@ use crate::group;
 use crate::group::{GroupContext, GroupingState};
 use crate::handoff;
 use crate::handoff::{HandoffFormat, HandoffState};
+use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
@@ -73,6 +75,7 @@ pub struct PluginEntry {
     root: PathBuf,
     stamp: u64,
     requests: Option<RequestedAuthority>,
+    settings: PluginSettings,
     has_data: bool,
     is_missing: bool,
     broken: Option<String>,
@@ -102,6 +105,11 @@ impl PluginEntry {
     /// What it asks the runtime for. None when that could not be read.
     pub fn requests(&self) -> Option<&[Request]> {
         self.requests.as_ref().map(RequestedAuthority::requests)
+    }
+
+    /// What can be set for it, as its folder says.
+    pub fn settings(&self) -> &PluginSettings {
+        &self.settings
     }
 
     pub fn terms(&self) -> Option<PluginTerms> {
@@ -172,6 +180,9 @@ pub struct ExtensionHost {
     told: Option<String>,
     bridge: Rc<RefCell<BridgeState>>,
     forge: Rc<RefCell<ForgeState>>,
+    settings: Rc<RefCell<SettingsState>>,
+    values: Option<SettingSource>,
+    settings_revision: u64,
     preparation: Option<Task<()>>,
     fetch: Option<Task<()>>,
     /// The requests made for discussions and replies, by request generation.
@@ -208,6 +219,9 @@ struct SignInRun {
 pub type SubmissionJournal =
     std::rc::Rc<dyn Fn(&crate::forge::SubmissionAttempt) -> Result<(), String>>;
 
+/// Tells the value of every setting of the plugins there are, by their ids.
+pub type SettingSource = Rc<dyn Fn(&[PluginEntry], &mut App) -> BTreeMap<String, SettingValues>>;
+
 pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_tool(id: string, title: string, \
      mediaType: string, sourceMediaTypes?: string[]): number;\n\
      export function register_forge_provider(id: string, title: string, \
@@ -219,7 +233,16 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      mediaType: string): number;\n\
      export function register_analyzer(id: string, title: string): number;\n\
      export function register_file_filter(id: string, title: string): number;\n\
-     export function register_finding_action(id: string, title: string): number;\n";
+     export function register_finding_action(id: string, title: string): number;\n\
+     /** Returns the handle read_setting takes. Call it once, while the plugin loads, and \
+     give it to nobody: whoever has it reads this plugin's settings. It ends when the plugin is \
+     unloaded. */\n\
+     export function claim_settings(): string;\n\
+     /** The value a setting declared in proofread-plugin.json has now: what was chosen, else its \
+     default, else null. A folder is a full path. Call it whenever the value is needed, as the \
+     view is drawn again after a change. A key that is not declared is an error. */\n\
+     export function read_setting(handle: string, \
+     key: string): boolean | number | string | null;\n";
 
 impl ExtensionHost {
     pub fn new(sources: ExtensionSources, cx: &mut Context<Self>) -> Self {
@@ -248,6 +271,8 @@ impl ExtensionHost {
             .borrow_mut()
             .configure_sign_in(sources.forge_sign_in_origins().clone());
 
+        let settings = Rc::new(RefCell::new(SettingsState::default()));
+
         let components = match surface::registry() {
             Ok(components) => components,
             Err(error) => {
@@ -270,6 +295,8 @@ impl ExtensionHost {
         let module_analyzer = bridge.clone();
         let module_filter = bridge.clone();
         let module_action = bridge.clone();
+        let module_claim = settings.clone();
+        let module_read = settings.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -309,6 +336,14 @@ impl ExtensionHost {
                 action::ACTION_HOST_FUNCTION,
                 move |arguments: &HostArguments| action::register_action(&module_action, arguments),
             )
+            .function(
+                settings::CLAIM_SETTINGS_FUNCTION,
+                move |arguments: &HostArguments| settings::claim(&module_claim, arguments),
+            )
+            .function(
+                settings::READ_SETTING_FUNCTION,
+                move |arguments: &HostArguments| settings::read(&module_read, arguments),
+            )
             .declarations(HOST_MODULE_DECLARATIONS);
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -326,7 +361,10 @@ impl ExtensionHost {
 
         let runtime =
             ShellRuntime::new_with_components(cx, components).map_err(|error| format!("{error:#}"));
-        Self::with_runtime(sources, manager, found, bridge, forge, runtime)
+        Self {
+            settings,
+            ..Self::with_runtime(sources, manager, found, bridge, forge, runtime)
+        }
     }
 
     fn with_runtime(
@@ -357,6 +395,9 @@ impl ExtensionHost {
             told: None,
             bridge,
             forge,
+            settings: Rc::default(),
+            values: None,
+            settings_revision: 0,
             preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
@@ -376,6 +417,61 @@ impl ExtensionHost {
 
     pub fn problems(&self) -> &[DiscoveryProblem] {
         &self.problems
+    }
+
+    /// Asked for before a plugin loads, so none of its code runs without them.
+    pub fn set_setting_source(&mut self, source: SettingSource) {
+        self.values = Some(source);
+    }
+
+    fn setting_values(&self, cx: &mut Context<Self>) -> BTreeMap<String, SettingValues> {
+        let source = self.values.clone();
+        source.map_or_else(BTreeMap::new, |source| source(&self.entries, cx))
+    }
+
+    /// Hands what is set now to the plugins that run, and draws those again
+    /// that would read another value.
+    pub fn refresh_settings(&mut self, cx: &mut Context<Self>) {
+        let mut values = self.setting_values(cx);
+        let changed: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                let values = values.remove(&entry.id).unwrap_or_default();
+                let mut state = self.settings.borrow_mut();
+                state.follow(&entry.id, &entry.settings, values)
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.settings_revision += 1;
+        // What it wrote before no longer says what it would write.
+        let wrote = match self.handoff_state() {
+            HandoffState::Unavailable | HandoffState::Idle => None,
+            HandoffState::Preparing { format, .. } | HandoffState::Ready { format, .. } => {
+                Some(format)
+            }
+            HandoffState::Failed { format, .. } => format,
+        };
+        let is_outdated = self.handoff_formats().iter().any(|format| {
+            wrote.as_deref() == Some(format.id()) && changed.iter().any(|id| id == format.plugin())
+        });
+        if is_outdated {
+            self.bridge.borrow_mut().forget_handoff();
+        }
+        for loaded in &self.loaded {
+            if changed.contains(&loaded.id) {
+                loaded.view.update(cx, |view, cx| view.refresh(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Another number once a plugin that runs would read another value.
+    pub fn settings_revision(&self) -> u64 {
+        self.settings_revision
     }
 
     pub fn plugin_dir(&self) -> &Path {
@@ -1450,6 +1546,7 @@ impl ExtensionHost {
         self.failures.remove(id);
         self.bridge.borrow_mut().unload(id);
         self.forge.borrow_mut().unload(id);
+        self.settings.borrow_mut().release(id);
         let is_left = self.sign_in.as_ref().is_some_and(|run| {
             self.forge.borrow().sign_in_target(&run.target.provider) != Some(run.target.clone())
         });

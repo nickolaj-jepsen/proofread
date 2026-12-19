@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context, Task, Window};
 use gpui_shell::plugin::{ManifestError, ManifestProblem, PluginManager, PluginManifest};
+use proofread_preferences::PluginSettings;
 
 use super::{ExtensionHost, ForgeSignIn, PluginEntry, PluginOrigin, PluginStatus};
 use crate::approvals::{Approval, Approvals, ApprovalsFile};
@@ -157,13 +158,13 @@ pub(super) fn discover(sources: &ExtensionSources, manager: &mut PluginManager) 
         match result {
             Ok(manifest) => {
                 let folder = folders.remove(manifest.id());
-                let (root, requests) = match folder {
+                let (root, requests, settings) = match folder {
                     Some(folder) if folder.manifest == manifest => {
-                        (folder.root, Some(folder.requests))
+                        (folder.root, Some(folder.requests), folder.settings)
                     }
                     // It changed between the two readings.
-                    Some(folder) => (folder.root, None),
-                    None => (PathBuf::new(), None),
+                    Some(folder) => (folder.root, None, folder.settings),
+                    None => (PathBuf::new(), None, PluginSettings::default()),
                 };
                 let is_bundled = bundled.is_some_and(|bundled| root.starts_with(bundled));
                 if !is_bundled && reserved.contains(manifest.id()) {
@@ -172,7 +173,10 @@ pub(super) fn discover(sources: &ExtensionSources, manager: &mut PluginManager) 
                     continue;
                 }
                 let has_data = manager.data_dir(manifest.id()).exists();
-                entries.push(entry_for(&manifest, is_bundled, root, requests, has_data));
+                entries.push(PluginEntry {
+                    settings,
+                    ..entry_for(&manifest, is_bundled, root, requests, has_data)
+                });
             }
             Err(error) => problems.push(problem_for(&error)),
         }
@@ -199,6 +203,7 @@ fn entry_for(
         stamp: stamp(&root),
         root,
         requests,
+        settings: PluginSettings::default(),
         has_data,
         is_missing: false,
         broken: None,
@@ -661,6 +666,11 @@ impl ExtensionHost {
         // bound to; module evaluation and the view's `init` run inside
         // `PluginManager::load`, before it returns.
         self.has_run.insert(id.to_owned());
+        let settings = self.entry(id).map(|entry| entry.settings.clone());
+        let values = self.setting_values(cx).remove(id).unwrap_or_default();
+        self.settings
+            .borrow_mut()
+            .begin_load(id, settings.unwrap_or_default(), values);
         self.bridge.borrow_mut().name_plugin(id, &name);
         self.bridge.borrow_mut().begin_load(id);
         self.forge.borrow_mut().begin_load(id);
@@ -672,6 +682,7 @@ impl ExtensionHost {
             window,
             cx,
         );
+        self.settings.borrow_mut().finish_load();
         let result = result.and_then(|()| {
             let is_listed = self
                 .manager
@@ -703,6 +714,7 @@ impl ExtensionHost {
             Err(error) => {
                 self.bridge.borrow_mut().fail_load(id);
                 self.forge.borrow_mut().fail_load(id);
+                self.settings.borrow_mut().release(id);
                 self.sync_loaded();
                 self.fail(id, crate::failure::message_of(&error));
             }

@@ -19,6 +19,7 @@ mod handoff_surface;
 mod host;
 mod removal;
 mod request;
+mod settings;
 mod slot;
 mod sources;
 mod surface;
@@ -67,12 +68,13 @@ pub use handoff::{
 pub use host::{
     ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, ForgeSignIn, HOST_MODULE_DECLARATIONS,
     LoadFailure, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, PluginTerms, Removed,
-    Sending, SubmissionJournal,
+    Sending, SettingSource, SubmissionJournal,
 };
 pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,
 };
 pub use removal::{PluginFolder, Removal};
+pub use settings::{CLAIM_SETTINGS_FUNCTION, READ_SETTING_FUNCTION, SettingValues};
 pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;
 

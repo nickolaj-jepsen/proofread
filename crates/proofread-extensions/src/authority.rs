@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use gpui_shell::plugin::PluginManifest;
+use proofread_atomic_file::read_text;
+use proofread_preferences::{MAX_PLUGIN_FILE, PLUGIN_FILE, PluginSettings};
 use serde_json::Value;
 
 const MANIFEST: &str = "gpui-shell.json";
@@ -94,6 +96,21 @@ pub(crate) struct FoundFolder {
     /// was listed.
     pub(crate) manifest: PluginManifest,
     pub(crate) requests: RequestedAuthority,
+    pub(crate) settings: PluginSettings,
+}
+
+/// What can be set for the plugin in a folder: nothing without a file that
+/// says so.
+fn declared_settings(root: &Path) -> PluginSettings {
+    match read_text(&root.join(PLUGIN_FILE), MAX_PLUGIN_FILE) {
+        Ok(Some(source)) => PluginSettings::parse(&source),
+        Ok(None) => PluginSettings::default(),
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+            let most = MAX_PLUGIN_FILE / 1024;
+            PluginSettings::unreadable(&format!("is larger than {most} KB"))
+        }
+        Err(error) => PluginSettings::unreadable(&format!("cannot be read: {error}")),
+    }
 }
 
 /// gpui-shell publishes readers for some granted classes but no way to
@@ -122,6 +139,7 @@ pub(crate) fn find_folders<'a>(
             .entry(manifest.id().to_owned())
             .or_insert_with(|| FoundFolder {
                 requests: requested_authority(fields.get("capabilities")),
+                settings: declared_settings(&root),
                 manifest,
                 root,
             });

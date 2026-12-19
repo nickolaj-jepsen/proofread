@@ -1,5 +1,30 @@
 //! The settings a plugin declares, in `proofread-plugin.json` beside its
 //! manifest. Reading it runs none of the plugin's code.
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "settings": [
+//!     { "key": "address", "type": "text", "title": "Service address",
+//!       "description": "An https address.", "required": true },
+//!     { "key": "wrap", "type": "switch", "title": "Wrap lines", "default": true },
+//!     { "key": "rows", "type": "number", "title": "Rows", "min": 1, "max": 9, "step": 1,
+//!       "unit": "rows", "default": 3 },
+//!     { "key": "order", "type": "choice", "title": "Order", "default": "file",
+//!       "options": [{ "value": "file", "title": "File" }, { "value": "age", "title": "Age" }] },
+//!     { "key": "notes", "type": "folder", "title": "Notes folder", "default": "~" },
+//!     { "key": "api_key", "type": "secret", "title": "API key" }
+//!   ]
+//! }
+//! ```
+//!
+//! `key`, `type` and `title` are needed, and so is what the example gives a
+//! number and a choice, but for `unit`. `description`, `default` and `required`
+//! are not. A switch without a default is off, and a secret has none. A key is
+//! a to z, 0 to 9 and `_`, and starts with a letter. Fields that are not known
+//! are ignored.
+//!
+//! The plugin reads the values with `claim_settings` and `read_setting`.
 
 use std::path::Path;
 
@@ -10,7 +35,7 @@ use crate::keys::{MAX_NUMBER, number_value, text};
 pub const PLUGIN_FILE: &str = "proofread-plugin.json";
 
 /// The largest such file that is read, in bytes.
-pub const MAX_PLUGIN_FILE: u64 = 64 * 1024;
+pub const MAX_PLUGIN_FILE: usize = 64 * 1024;
 
 /// How many settings one plugin can have.
 pub const MAX_PLUGIN_SETTINGS: usize = 32;
