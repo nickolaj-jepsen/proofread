@@ -171,9 +171,13 @@ fn find_line(file: &ChangedFile, anchor: &LineContext) -> Found {
         Side::Original => file.original(),
         Side::Modified => file.modified(),
     };
-    let Some(lines) = text_lines(side) else {
-        return Found::NoText;
-    };
+    match text_lines(side) {
+        Some(lines) => find_among(lines, anchor),
+        None => Found::NoText,
+    }
+}
+
+fn find_among<'a>(lines: impl IntoIterator<Item = &'a str>, anchor: &LineContext) -> Found {
     let clip = |text: &str| {
         text.chars()
             .take(crate::draft::MAX_LINE_CHARS)
@@ -193,6 +197,15 @@ fn find_line(file: &ChangedFile, anchor: &LineContext) -> Found {
         (None, _) => Found::None,
         (Some((index, _)), None) => Found::One(index),
         (Some(_), Some(_)) => Found::Several,
+    }
+}
+
+/// The one-based number of the line in another text of the file, where it and
+/// the lines around it are found at exactly one place.
+pub fn line_in_text(text: &str, anchor: &LineContext) -> Option<usize> {
+    match find_among(text.lines(), anchor) {
+        Found::One(index) => Some(index + 1),
+        _ => None,
     }
 }
 
@@ -410,6 +423,24 @@ mod tests {
     }
 
     const BEFORE: &str = "a\nb\nc\nd\ne\nf\ng\n";
+
+    #[test]
+    fn a_line_is_found_in_another_text_only_at_exactly_one_place() {
+        let first = first();
+        let anchor = anchor_at(&first, &first.files()[0], Side::Modified, 4).expect("the line");
+        assert_eq!((anchor.text(), anchor.line()), ("d", 4));
+        for (text, place) in [
+            (BEFORE.to_owned(), Some(4)),
+            (BEFORE.replace('\n', "\r\n"), Some(4)),
+            (format!("new\n{BEFORE}"), Some(5)),
+            (format!("{BEFORE}{BEFORE}"), None),
+            (BEFORE.replace('d', "D"), None),
+            (BEFORE.replace('c', "C"), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(line_in_text(&text, &anchor), place, "{text:?}");
+        }
+    }
 
     fn first() -> Comparison {
         comparison(

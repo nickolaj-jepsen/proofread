@@ -9,7 +9,7 @@ mod run;
 mod submission;
 
 pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide};
-pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
+pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry, line_in_text};
 pub use draft::{
     ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,
     Finding, FindingOrigin, FindingTarget, Inclusion, LineContext, MAX_FINDING_CHARS, MAX_FINDINGS,
