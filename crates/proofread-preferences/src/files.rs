@@ -190,7 +190,7 @@ fn known_values(document: &Map<String, Value>) -> Values {
         .filter_map(|key| {
             let value = document.get(key.name())?;
             key.accepts(value)
-                .then(|| (Name::from(key.name().to_owned()), value.clone()))
+                .then(|| (Name::Own(key.name()), value.clone()))
         })
         .chain(plugin_values(document))
         .collect()

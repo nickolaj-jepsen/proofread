@@ -481,7 +481,7 @@ fn without_files_a_change_lasts_until_restart() {
 fn reads<T: PartialEq + std::fmt::Debug>(key: &Key<T>, accepted: &[(Value, T)], refused: &[Value]) {
     let place = Place::new();
     let written = |value: &Value| {
-        let document = serde_json::json!({"version": 1, (key.name.clone()): value});
+        let document = serde_json::json!({"version": 1, (key.name.to_string()): value});
         place.write("preferences.json", &document.to_string());
         place.open().get(key)
     };
@@ -704,4 +704,145 @@ fn a_reset_takes_out_what_held_only_the_plugins_switch() {
     preferences.reset(&plugin_on("a"));
     save(&mut preferences).expect("saved");
     assert_eq!(place.saved(), serde_json::json!({"version": 1}));
+}
+
+const SETTINGS: &str = r#"{"version": 1, "settings": [
+    {"key": "wrap", "type": "switch", "title": "Wrap"},
+    {"key": "rows", "type": "number", "title": "Rows", "min": 1, "max": 9, "step": 1, "default": 3},
+    {"key": "order", "type": "choice", "title": "Order", "default": "file",
+     "options": [{"value": "file", "title": "File"}, {"value": "age", "title": "Age"}]},
+    {"key": "note", "type": "text", "title": "Note"},
+    {"key": "pass", "type": "secret", "title": "Pass"}
+]}"#;
+
+const PLUGIN: &str = "dev.example.settings";
+
+impl Place {
+    fn open_declared(&self) -> Preferences {
+        let mut preferences = self.open();
+        declare(&mut preferences, SETTINGS);
+        preferences
+    }
+
+    fn write_plugin(&self, name: &str, settings: Value) {
+        let document = serde_json::json!({
+            "version": 1, "plugins": {PLUGIN: {"settings": settings}}
+        });
+        self.write(name, &document.to_string());
+    }
+}
+
+fn declare(preferences: &mut Preferences, source: &str) {
+    let declared = PluginSettings::parse(source);
+    assert!(declared.problems().is_empty(), "{:?}", declared.problems());
+    preferences.declare(BTreeMap::from([(PLUGIN.to_owned(), declared)]));
+}
+
+fn rows() -> Key<Option<f64>> {
+    plugin_number(PLUGIN, "rows")
+}
+
+fn order() -> Key<Option<String>> {
+    plugin_text(PLUGIN, "order")
+}
+
+#[test]
+fn a_plugins_setting_goes_through_the_layers_like_any_other() {
+    let place = Place::new();
+    let mut preferences = place.open_declared();
+    assert_eq!(preferences.get(&rows()), Some(3.0));
+    assert!(!preferences.standing(&rows()).changed);
+    preferences.set(&rows(), &Some(3.0));
+    assert!(!preferences.is_saving(), "the default is not a change");
+    preferences.set(&rows(), &Some(5.0));
+    preferences.set(&plugin_switch(PLUGIN, "wrap"), &true);
+    save(&mut preferences).expect("saved");
+    assert_eq!(
+        place.saved(),
+        serde_json::json!({"version": 1, "plugins": {
+            PLUGIN: {"settings": {"rows": 5, "wrap": true}}
+        }})
+    );
+    assert_eq!(place.open_declared().get(&rows()), Some(5.0));
+
+    place.write_plugin("managed.json", serde_json::json!({"rows": 7}));
+    let mut managed = place.open_declared();
+    assert_eq!(managed.get(&rows()), Some(7.0));
+    assert_eq!(managed.standing(&rows()).keeping, Keeping::Managed);
+    managed.set(&rows(), &Some(8.0));
+    assert_eq!(managed.get(&rows()), Some(8.0));
+    assert!(managed.next_save().is_none());
+    assert_eq!(
+        managed.differences()[0].key,
+        "plugins.dev.example.settings.settings.rows"
+    );
+
+    preferences.reset(&rows());
+    preferences.reset(&plugin_switch(PLUGIN, "wrap"));
+    save(&mut preferences).expect("saved");
+    assert_eq!(place.saved(), serde_json::json!({"version": 1}));
+}
+
+#[test]
+fn a_value_the_plugin_does_not_accept_counts_as_not_set_and_stays_in_the_file() {
+    let place = Place::new();
+    let bad = serde_json::json!({
+        "rows": 99, "order": "size", "wrap": "yes", "note": "fine", "pass": "typed here", "old": 1
+    });
+    place.write_plugin("preferences.json", bad.clone());
+    let mut preferences = place.open_declared();
+    assert_eq!(
+        preferences.plugin_values(PLUGIN),
+        BTreeMap::from([
+            ("note".to_owned(), "fine".into()),
+            ("order".to_owned(), "file".into()),
+            ("rows".to_owned(), 3.into()),
+            ("wrap".to_owned(), false.into()),
+        ])
+    );
+    assert!(!preferences.standing(&order()).changed);
+    preferences.set(&order(), &Some("age".to_owned()));
+    save(&mut preferences).expect("saved");
+    let mut now = bad;
+    now["order"] = "age".into();
+    assert_eq!(place.saved()["plugins"][PLUGIN]["settings"], now);
+
+    place.write_plugin(
+        "managed.json",
+        serde_json::json!({"order": "size", "rows": 4}),
+    );
+    assert!(place.reload(&mut preferences));
+    assert_eq!(preferences.get(&order()).as_deref(), Some("age"));
+    assert!(!preferences.is_managed(&order()));
+    assert_eq!(preferences.get(&rows()), Some(4.0));
+}
+
+#[test]
+fn a_value_outlasts_an_update_that_does_not_declare_it() {
+    let place = Place::new();
+    place.write_plugin("preferences.json", serde_json::json!({"rows": 5}));
+    let mut preferences = place.open_declared();
+    declare(&mut preferences, r#"{"version": 1}"#);
+    assert_eq!(preferences.get(&rows()), None);
+    preferences.set(&plugin_on(PLUGIN), &false);
+    save(&mut preferences).expect("saved");
+    declare(&mut preferences, SETTINGS);
+    assert_eq!(preferences.get(&rows()), Some(5.0));
+}
+
+#[test]
+fn a_removed_plugin_leaves_no_value_behind() {
+    let place = Place::new();
+    place.write_plugin("preferences.json", serde_json::json!({"rows": 5, "old": 1}));
+    let mut preferences = place.open_declared();
+    preferences.set(&order(), &Some("age".to_owned()));
+    let during = preferences.next_save().expect("a save");
+    preferences.forget_plugin_settings(PLUGIN);
+    assert_eq!(preferences.get(&rows()), Some(3.0));
+    assert_eq!(preferences.get(&order()).as_deref(), Some("file"));
+    preferences.finish_save(during.run()).expect("saved");
+    save(&mut preferences).expect("saved");
+    assert_eq!(place.saved(), serde_json::json!({"version": 1}));
+    preferences.forget_plugin_settings(PLUGIN);
+    assert!(preferences.next_save().is_none(), "there is nothing left");
 }

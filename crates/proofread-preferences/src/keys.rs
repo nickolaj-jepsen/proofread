@@ -1,12 +1,37 @@
-use std::borrow::Cow;
+use std::fmt;
 
 use proofread_coverage::CoverageMode;
 use serde_json::{Map, Value};
 
 /// Longer than any font, plugin or folder name somebody would give.
-const MAX_TEXT: usize = 4096;
+pub const MAX_TEXT: usize = 4096;
 
-pub(crate) type Name = Cow<'static, str>;
+/// Every whole number up to here is one that JSON and a plugin read alike.
+pub(crate) const MAX_NUMBER: f64 = 9_007_199_254_740_991.0;
+
+/// Where a value stands in a document.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Name {
+    Own(&'static str),
+    PluginOn(String),
+    /// Everything chosen on a plugin's page. It sorts before the settings in
+    /// it, so a value written after they were all taken out stays.
+    PluginSettings(String),
+    PluginSetting(String, String),
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Own(name) => formatter.write_str(name),
+            Self::PluginOn(id) => write!(formatter, "{PLUGINS}.{id}.{PLUGIN_ON}"),
+            Self::PluginSettings(id) => write!(formatter, "{PLUGINS}.{id}.{PLUGIN_SETTINGS}"),
+            Self::PluginSetting(id, key) => {
+                write!(formatter, "{PLUGINS}.{id}.{PLUGIN_SETTINGS}.{key}")
+            }
+        }
+    }
+}
 
 pub struct Key<T: 'static> {
     pub(crate) name: Name,
@@ -15,8 +40,17 @@ pub struct Key<T: 'static> {
     pub(crate) write: fn(&T) -> Value,
 }
 
+impl<T> Clone for Key<T> {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            ..*self
+        }
+    }
+}
+
 pub static COVERAGE: Key<CoverageMode> = Key {
-    name: Cow::Borrowed("coverage"),
+    name: Name::Own("coverage"),
     default: CoverageMode::default,
     read: |value| CoverageMode::from_token(value.as_str()?),
     write: |mode| mode.token().into(),
@@ -31,7 +65,7 @@ pub enum Theme {
 }
 
 pub static THEME: Key<Theme> = Key {
-    name: Cow::Borrowed("theme"),
+    name: Name::Own("theme"),
     default: Theme::default,
     read: |value| match value.as_str()? {
         "system" => Some(Theme::System),
@@ -51,14 +85,14 @@ pub static THEME: Key<Theme> = Key {
 
 /// In percent.
 pub static INTERFACE_SIZE: Key<u16> = Key {
-    name: Cow::Borrowed("interface_size"),
+    name: Name::Own("interface_size"),
     default: || 100,
     read: |value| percent(value, 80, 200),
     write: |size| (*size).into(),
 };
 
 pub static CODE_FONT: Key<String> = Key {
-    name: Cow::Borrowed("code_font"),
+    name: Name::Own("code_font"),
     default: || "JetBrains Mono".to_owned(),
     read: text,
     write: |font| font.as_str().into(),
@@ -68,14 +102,14 @@ pub static CODE_FONT: Key<String> = Key {
 pub const CODE_SIZES: [u16; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 
 pub static CODE_SIZE: Key<u16> = Key {
-    name: Cow::Borrowed("code_size"),
+    name: Name::Own("code_size"),
     default: || 100,
     read: |value| percent(value, CODE_SIZES[0], CODE_SIZES[CODE_SIZES.len() - 1]),
     write: |size| (*size).into(),
 };
 
 pub static WRAP_LINES: Key<bool> = Key {
-    name: Cow::Borrowed("wrap_lines"),
+    name: Name::Own("wrap_lines"),
     default: || true,
     read: Value::as_bool,
     write: |wrap| (*wrap).into(),
@@ -107,7 +141,7 @@ impl UnchangedLines {
 const WHOLE_FILE: &str = "whole_file";
 
 pub static UNCHANGED_LINES: Key<UnchangedLines> = Key {
-    name: Cow::Borrowed("unchanged_lines"),
+    name: Name::Own("unchanged_lines"),
     default: UnchangedLines::default,
     read: |value| {
         let count = match value.as_str() {
@@ -126,7 +160,7 @@ pub static UNCHANGED_LINES: Key<UnchangedLines> = Key {
 };
 
 pub static CHECK_PULL_REQUESTS: Key<bool> = Key {
-    name: Cow::Borrowed("check_pull_requests"),
+    name: Name::Own("check_pull_requests"),
     default: || true,
     read: Value::as_bool,
     write: |check| (*check).into(),
@@ -140,7 +174,7 @@ pub enum FinishOn {
 }
 
 pub static FINISH_ON: Key<FinishOn> = Key {
-    name: Cow::Borrowed("finish_on"),
+    name: Name::Own("finish_on"),
     default: FinishOn::default,
     read: |value| match value.as_str()? {
         "github" => Some(FinishOn::GitHub),
@@ -158,7 +192,7 @@ pub static FINISH_ON: Key<FinishOn> = Key {
 
 /// A format's id. Without one the first that is there is used.
 pub static HANDOFF_FORMAT: Key<Option<String>> = Key {
-    name: Cow::Borrowed("handoff_format"),
+    name: Name::Own("handoff_format"),
     default: || None,
     read: |value| text(value).map(Some),
     write: |format| format.as_deref().into(),
@@ -166,7 +200,7 @@ pub static HANDOFF_FORMAT: Key<Option<String>> = Key {
 
 /// `~` is the home folder.
 pub static HANDOFF_FOLDER: Key<String> = Key {
-    name: Cow::Borrowed("handoff_folder"),
+    name: Name::Own("handoff_folder"),
     default: || "~".to_owned(),
     read: text,
     write: |folder| folder.as_str().into(),
@@ -174,71 +208,112 @@ pub static HANDOFF_FOLDER: Key<String> = Key {
 
 const PLUGINS: &str = "plugins";
 const PLUGIN_ON: &str = "on";
+const PLUGIN_SETTINGS: &str = "settings";
 
 /// Whether a plugin runs: `plugins.<id>.on` in a document.
 pub fn plugin_on(id: &str) -> Key<bool> {
     Key {
-        name: format!("{PLUGINS}.{id}.{PLUGIN_ON}").into(),
+        name: Name::PluginOn(id.to_owned()),
         default: || true,
         read: Value::as_bool,
         write: |on| (*on).into(),
     }
 }
 
-fn plugin_of(name: &str) -> Option<&str> {
-    name.strip_prefix(PLUGINS)?
-        .strip_prefix('.')?
-        .strip_suffix(PLUGIN_ON)?
-        .strip_suffix('.')
+/// `plugins.<id>.settings.<key>` in a document, for a setting the plugin
+/// declares as a switch.
+pub fn plugin_switch(id: &str, key: &str) -> Key<bool> {
+    Key {
+        name: Name::PluginSetting(id.to_owned(), key.to_owned()),
+        default: || false,
+        read: Value::as_bool,
+        write: |on| (*on).into(),
+    }
 }
 
-/// What the document says of every plugin. One bad entry hides no other.
+/// For a text, a choice or a folder. `None` is a setting with no value.
+pub fn plugin_text(id: &str, key: &str) -> Key<Option<String>> {
+    Key {
+        name: Name::PluginSetting(id.to_owned(), key.to_owned()),
+        default: || None,
+        read: |value| value.as_str().map(|text| Some(text.to_owned())),
+        write: |text| text.as_deref().into(),
+    }
+}
+
+pub fn plugin_number(id: &str, key: &str) -> Key<Option<f64>> {
+    Key {
+        name: Name::PluginSetting(id.to_owned(), key.to_owned()),
+        default: || None,
+        read: |value| value.as_f64().map(Some),
+        write: |number| number.map_or(Value::Null, number_value),
+    }
+}
+
+/// What the document says of every plugin. One bad entry hides no other, and a
+/// setting is taken as it is: only the plugin's declaration tells what is good.
 pub(crate) fn plugin_values(document: &Map<String, Value>) -> impl Iterator<Item = (Name, Value)> {
     document
         .get(PLUGINS)
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(|(id, plugin)| {
-            let on = plugin.get(PLUGIN_ON)?;
-            let key = plugin_on(id);
-            key.accepts(on).then(|| (key.name, on.clone()))
+        .flat_map(|(id, plugin)| {
+            let on = plugin
+                .get(PLUGIN_ON)
+                .filter(|on| on.is_boolean())
+                .map(|on| (Name::PluginOn(id.clone()), on.clone()));
+            let settings = plugin
+                .get(PLUGIN_SETTINGS)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| {
+                    let value = match value {
+                        Value::Number(number) => {
+                            number.as_f64().map_or_else(|| value.clone(), number_value)
+                        }
+                        value => value.clone(),
+                    };
+                    (Name::PluginSetting(id.clone(), key.clone()), value)
+                });
+            on.into_iter().chain(settings)
         })
 }
 
+/// The keys that lead to a value, and its own.
+fn path(name: &Name) -> (Vec<&str>, &str) {
+    match name {
+        Name::Own(name) => (Vec::new(), name),
+        Name::PluginOn(id) => (vec![PLUGINS, id], PLUGIN_ON),
+        Name::PluginSettings(id) => (vec![PLUGINS, id], PLUGIN_SETTINGS),
+        Name::PluginSetting(id, key) => (vec![PLUGINS, id, PLUGIN_SETTINGS], key),
+    }
+}
+
 /// `None` removes the value, and what held nothing else.
-pub(crate) fn write_value(document: &mut Map<String, Value>, name: &str, value: Option<Value>) {
-    let Some(id) = plugin_of(name) else {
-        match value {
-            Some(value) => {
-                document.insert(name.to_owned(), value);
-            }
-            None => {
-                document.shift_remove(name);
-            }
-        }
-        return;
-    };
+pub(crate) fn write_value(document: &mut Map<String, Value>, name: &Name, value: Option<Value>) {
+    let (holders, name) = path(name);
     match value {
         Some(value) => {
-            let plugin = object_at(object_at(document, PLUGINS), id);
-            plugin.insert(PLUGIN_ON.to_owned(), value);
+            let holder = holders.into_iter().fold(document, object_at);
+            holder.insert(name.to_owned(), value);
         }
-        None => {
-            let Some(plugins) = document.get_mut(PLUGINS).and_then(Value::as_object_mut) else {
-                return;
-            };
-            let Some(plugin) = plugins.get_mut(id).and_then(Value::as_object_mut) else {
-                return;
-            };
-            plugin.shift_remove(PLUGIN_ON);
-            if plugin.is_empty() {
-                plugins.shift_remove(id);
-            }
-            if plugins.is_empty() {
-                document.shift_remove(PLUGINS);
-            }
-        }
+        None => remove_value(document, &holders, name),
+    }
+}
+
+fn remove_value(document: &mut Map<String, Value>, holders: &[&str], name: &str) {
+    let Some((first, rest)) = holders.split_first() else {
+        document.shift_remove(name);
+        return;
+    };
+    let Some(holder) = document.get_mut(*first).and_then(Value::as_object_mut) else {
+        return;
+    };
+    remove_value(holder, rest, name);
+    if holder.is_empty() {
+        document.shift_remove(*first);
     }
 }
 
@@ -251,7 +326,7 @@ fn object_at<'a>(holder: &'a mut Map<String, Value>, name: &str) -> &'a mut Map<
     held.as_object_mut().expect("an object was put there")
 }
 
-/// Besides these only [`plugin_on`] is read from a file. `version` and
+/// Besides these only what the plugins have is read from a file. `version` and
 /// `managed_by` are taken by the documents themselves.
 pub(crate) static KEYS: &[&dyn Known] = &[
     &THEME,
@@ -272,21 +347,33 @@ fn percent(value: &Value, least: u16, most: u16) -> Option<u16> {
     (least..=most).contains(&value).then_some(value)
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     let text = value.as_str()?.trim();
     let usable = !text.is_empty() && text.len() <= MAX_TEXT && !text.chars().any(char::is_control);
     usable.then(|| text.to_owned())
 }
 
+/// `3.0` is written and compared as `3`.
+pub(crate) fn number_value(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() <= MAX_NUMBER {
+        (number as i64).into()
+    } else {
+        number.into()
+    }
+}
+
 pub(crate) trait Known: Sync {
-    fn name(&self) -> &str;
+    fn name(&self) -> &'static str;
     fn accepts(&self, value: &Value) -> bool;
     fn default_value(&self) -> Value;
 }
 
 impl<T: 'static> Known for Key<T> {
-    fn name(&self) -> &str {
-        &self.name
+    fn name(&self) -> &'static str {
+        match self.name {
+            Name::Own(name) => name,
+            _ => unreachable!("KEYS holds no plugin's"),
+        }
     }
 
     fn accepts(&self, value: &Value) -> bool {
@@ -298,11 +385,14 @@ impl<T: 'static> Known for Key<T> {
     }
 }
 
-pub(crate) fn default_value(name: &str) -> Value {
-    if let Some(id) = plugin_of(name) {
-        return plugin_on(id).default_value();
+/// A plugin's setting has the default its declaration gives it.
+pub(crate) fn default_value(name: &Name) -> Value {
+    match name {
+        Name::Own(name) => KEYS
+            .iter()
+            .find(|key| key.name() == *name)
+            .map_or(Value::Null, |key| key.default_value()),
+        Name::PluginOn(id) => plugin_on(id).default_value(),
+        Name::PluginSettings(_) | Name::PluginSetting(..) => Value::Null,
     }
-    KEYS.iter()
-        .find(|key| key.name() == name)
-        .map_or(Value::Null, |key| key.default_value())
 }

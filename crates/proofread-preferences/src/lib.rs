@@ -1,3 +1,4 @@
+mod declaration;
 mod files;
 mod keys;
 
@@ -8,13 +9,17 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+pub use declaration::{
+    MAX_PLUGIN_FILE, MAX_PLUGIN_SETTINGS, NumberRange, PLUGIN_FILE, PluginSetting, PluginSettings,
+    SettingKind, SettingOption, is_folder,
+};
 use files::{Changes, Managed, Outcome, Values};
 pub use files::{Files, Problem, Reading, Save, Written};
 use keys::Name;
 pub use keys::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
-    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME, Theme, UNCHANGED_LINES,
-    UnchangedLines, WRAP_LINES, plugin_on,
+    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, MAX_TEXT, THEME, Theme, UNCHANGED_LINES,
+    UnchangedLines, WRAP_LINES, plugin_number, plugin_on, plugin_switch, plugin_text,
 };
 
 /// The layers of every setting, highest first: a change that lasts until
@@ -34,6 +39,7 @@ pub struct Preferences {
     unsaved: Changes,
     saving: Option<Changes>,
     until_restart: BTreeMap<Name, UntilRestart>,
+    plugins: BTreeMap<String, PluginSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,10 +107,80 @@ impl Preferences {
         self.files.as_ref()
     }
 
+    /// Takes up what the plugins declare now: a value in a file counts only
+    /// while its plugin's declaration accepts it. Returns whether anything is
+    /// different.
+    pub fn declare(&mut self, plugins: BTreeMap<String, PluginSettings>) -> bool {
+        let is_new = self.plugins != plugins;
+        self.plugins = plugins;
+        is_new
+    }
+
+    fn setting(&self, name: &Name) -> Option<&PluginSetting> {
+        match name {
+            Name::PluginSetting(id, key) => self.plugins.get(id)?.setting(key),
+            _ => None,
+        }
+    }
+
+    /// The other keys were looked at when their document was read.
+    fn accepts(&self, name: &Name, value: &Value) -> bool {
+        !matches!(name, Name::PluginSetting(..))
+            || self
+                .setting(name)
+                .is_some_and(|setting| setting.accepts(value))
+    }
+
+    fn default_value(&self, name: &Name) -> Value {
+        self.setting(name)
+            .and_then(PluginSetting::default_value)
+            .cloned()
+            .unwrap_or_else(|| keys::default_value(name))
+    }
+
+    fn default_of<T>(&self, key: &Key<T>) -> T {
+        self.setting(&key.name)
+            .and_then(PluginSetting::default_value)
+            .and_then(key.read)
+            .unwrap_or_else(key.default)
+    }
+
+    /// The running value of everything the plugin declares that has one, as
+    /// it is written in a document.
+    pub fn plugin_values(&self, id: &str) -> BTreeMap<String, Value> {
+        self.plugins
+            .get(id)
+            .into_iter()
+            .flat_map(PluginSettings::settings)
+            .filter_map(|setting| {
+                let name = Name::PluginSetting(id.to_owned(), setting.key().to_owned());
+                let value = self.running(&name).or(setting.default_value())?;
+                Some((setting.key().to_owned(), value.clone()))
+            })
+            .collect()
+    }
+
+    /// Takes everything chosen on a plugin's page out of `preferences.json`,
+    /// also what it no longer declares.
+    pub fn forget_plugin_settings(&mut self, id: &str) {
+        let is_its = |name: &Name| matches!(name, Name::PluginSetting(of, _) if of == id);
+        self.unsaved.retain(|name, _| !is_its(name));
+        self.until_restart.retain(|name, _| !is_its(name));
+        let is_held = self.saved.keys().any(is_its)
+            || self
+                .saving
+                .as_ref()
+                .is_some_and(|saving| saving.keys().any(is_its));
+        if is_held && self.files.is_some() {
+            self.unsaved
+                .insert(Name::PluginSettings(id.to_owned()), None);
+        }
+    }
+
     pub fn get<T>(&self, key: &Key<T>) -> T {
         self.running(&key.name)
             .and_then(key.read)
-            .unwrap_or_else(key.default)
+            .unwrap_or_else(|| self.default_of(key))
     }
 
     /// A value that is to be saved is in [`Preferences::next_save`] afterwards.
@@ -114,13 +190,13 @@ impl Preferences {
         let on_its_way = self.on_its_way(name);
         let is_saving = on_its_way.is_some();
         let below = on_its_way.unwrap_or_else(|| self.declared_value(name));
-        if is_value(name, below, &value) {
+        if self.is_value(name, below, &value) {
             if !is_saving {
                 self.until_restart.remove(name);
             }
             return;
         }
-        if self.files.is_none() || self.is_managed(key) {
+        if self.files.is_none() || self.is_declared_managed(&key.name) {
             let over = self.declared(name);
             self.until_restart
                 .insert(name.clone(), UntilRestart { value, over });
@@ -133,7 +209,7 @@ impl Preferences {
     pub fn reset<T>(&mut self, key: &Key<T>) {
         let undone =
             self.on_its_way(&key.name).is_none() && self.until_restart.remove(&key.name).is_some();
-        if !undone && self.files.is_some() && !self.is_managed(key) {
+        if !undone && self.files.is_some() && !self.is_declared_managed(&key.name) {
             self.unsaved.insert(key.name.clone(), None);
         }
     }
@@ -141,7 +217,7 @@ impl Preferences {
     pub fn standing<T>(&self, key: &Key<T>) -> Standing<T> {
         let name = &key.name;
         let declared = self.declared_value(name);
-        let keeping = if self.is_managed(key) {
+        let keeping = if self.is_declared_managed(&key.name) {
             Keeping::Managed
         } else if self.files.is_none() {
             Keeping::Nowhere
@@ -156,15 +232,26 @@ impl Preferences {
         Standing {
             keeping,
             changed: match keeping {
-                Keeping::Saved => !is_value(name, None, &running),
-                _ => !is_value(name, declared, &running),
+                Keeping::Saved => !self.is_value(name, None, &running),
+                _ => !self.is_value(name, declared, &running),
             },
-            declared: declared.and_then(key.read).unwrap_or_else(key.default),
+            declared: declared
+                .and_then(key.read)
+                .unwrap_or_else(|| self.default_of(key)),
         }
     }
 
     pub fn is_managed<T>(&self, key: &Key<T>) -> bool {
-        self.managed.values.contains_key(&key.name)
+        self.is_declared_managed(&key.name)
+    }
+
+    fn is_declared_managed(&self, name: &Name) -> bool {
+        self.managed_value(name).is_some()
+    }
+
+    fn managed_value(&self, name: &Name) -> Option<&Value> {
+        let value = self.managed.values.get(name)?;
+        self.accepts(name, value).then_some(value)
     }
 
     /// The tool that wrote `managed.json`, if it says.
@@ -185,7 +272,7 @@ impl Preferences {
                 key: key.to_string(),
                 declared: match &change.over {
                     Declared::Managed(value) | Declared::Saved(Some(value)) => value.clone(),
-                    Declared::Saved(None) => keys::default_value(key),
+                    Declared::Saved(None) => self.default_value(key),
                 },
                 running: change.value.clone(),
             })
@@ -216,7 +303,7 @@ impl Preferences {
                 self.saved_problem = None;
                 self.saved_is_read_only = false;
                 for name in changes.into_keys() {
-                    if !self.managed.values.contains_key(&name) {
+                    if !self.is_declared_managed(&name) {
                         self.until_restart.remove(&name);
                     }
                 }
@@ -229,12 +316,12 @@ impl Preferences {
                     self.drop_overruled();
                 }
                 for (name, value) in changes {
-                    if self.managed.values.contains_key(&name) {
+                    if self.is_declared_managed(&name) {
                         continue;
                     }
                     self.until_restart.remove(&name);
                     if let Some(value) = value
-                        && !is_value(&name, self.declared_value(&name), &value)
+                        && !self.is_value(&name, self.declared_value(&name), &value)
                     {
                         let over = self.declared(&name);
                         self.until_restart
@@ -276,44 +363,61 @@ impl Preferences {
         self.until_restart = changes;
     }
 
-    fn declared(&self, name: &str) -> Declared {
-        match self.managed.values.get(name) {
+    fn declared(&self, name: &Name) -> Declared {
+        match self.managed_value(name) {
             Some(value) => Declared::Managed(value.clone()),
-            None => Declared::Saved(self.saved.get(name).cloned()),
+            None => Declared::Saved(self.saved_value(name).cloned()),
         }
     }
 
-    fn declared_value(&self, name: &str) -> Option<&Value> {
-        let managed = self.managed.values.get(name);
-        managed.or_else(|| self.saved.get(name))
+    fn saved_value(&self, name: &Name) -> Option<&Value> {
+        let value = self.saved.get(name)?;
+        self.accepts(name, value).then_some(value)
+    }
+
+    fn declared_value(&self, name: &Name) -> Option<&Value> {
+        self.managed_value(name).or_else(|| self.saved_value(name))
     }
 
     /// What a save that has not ended makes of the key: a value, or nothing
     /// for a reset. The change until restart under it stays, in case the save
     /// fails.
-    fn on_its_way(&self, name: &str) -> Option<Option<&Value>> {
-        if self.managed.values.contains_key(name) {
+    fn on_its_way(&self, name: &Name) -> Option<Option<&Value>> {
+        if self.is_declared_managed(name) {
             return None;
         }
-        self.unsaved
-            .get(name)
-            .or_else(|| self.saving.as_ref()?.get(name))
-            .map(Option::as_ref)
+        let changes = [Some(&self.unsaved), self.saving.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|changes| changes.contains_key(name) || forgets(changes, name))?;
+        Some(
+            changes
+                .get(name)
+                .and_then(Option::as_ref)
+                .filter(|value| self.accepts(name, value)),
+        )
     }
 
-    fn running(&self, name: &str) -> Option<&Value> {
+    fn running(&self, name: &Name) -> Option<&Value> {
         self.on_its_way(name).unwrap_or_else(|| {
             self.until_restart
                 .get(name)
                 .map(|change| &change.value)
+                .filter(|value| self.accepts(name, value))
                 .or_else(|| self.declared_value(name))
         })
     }
+
+    fn is_value(&self, name: &Name, found: Option<&Value>, value: &Value) -> bool {
+        match found {
+            Some(found) => found == value,
+            None => self.default_value(name) == *value,
+        }
+    }
 }
 
-fn is_value(name: &str, found: Option<&Value>, value: &Value) -> bool {
-    match found {
-        Some(found) => found == value,
-        None => keys::default_value(name) == *value,
-    }
+/// Whether the changes take out everything the setting's plugin has.
+fn forgets(changes: &Changes, name: &Name) -> bool {
+    matches!(name, Name::PluginSetting(id, _)
+        if changes.contains_key(&Name::PluginSettings(id.clone())))
 }
