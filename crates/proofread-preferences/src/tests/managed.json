@@ -8,6 +8,7 @@
   "wrap_lines": false,
   "coverage": "automatic",
   "unchanged_lines": "whole_file",
+  "generated_files": ["api/client/", "*.snap", "!Cargo.lock"],
   "editor": "command",
   "editor_command": "foot vim +{line} {file}",
   "check_pull_requests": false,

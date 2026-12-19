@@ -61,9 +61,9 @@ enum Undo {
 /// In the words of the row: what the file says, and what runs.
 fn difference_words<T>(
     standing: &Standing<T>,
-    running: &T,
     managed_by: Option<&str>,
     words: impl Fn(&T) -> String,
+    running: impl Fn(&T) -> String,
 ) -> Option<String> {
     let declared = words(&standing.declared);
     let declared = match standing.keeping {
@@ -73,7 +73,7 @@ fn difference_words<T>(
         Keeping::ReadOnly { declared: true } => format!("{declared} in {PREFERENCES_FILE}"),
         Keeping::ReadOnly { declared: false } => format!("{declared} by default"),
     };
-    Some(format!("{declared}, {} now", words(running)))
+    Some(format!("{declared}, {} now", running(&standing.declared)))
 }
 
 impl SettingsPages {
@@ -84,12 +84,26 @@ impl SettingsPages {
         words: impl Fn(&T) -> String,
         cx: &App,
     ) -> Option<Difference> {
+        let running = |_: &T, running: &T| words(running);
+        self.difference_between(name, key, &words, running, cx)
+    }
+
+    /// `running` says what runs by what the file says and what runs.
+    pub(super) fn difference_between<T: 'static>(
+        &self,
+        name: impl Into<RowName>,
+        key: &Key<T>,
+        words: impl Fn(&T) -> String,
+        running: impl Fn(&T, &T) -> String,
+        cx: &App,
+    ) -> Option<Difference> {
         let preferences = self.preferences.read(cx);
         let layers = preferences.layers();
-        let running = preferences.get(key);
+        let runs = preferences.get(key);
         let key = key.clone();
+        let now = |declared: &T| running(declared, &runs);
         Some(Difference {
-            words: difference_words(&layers.standing(&key), &running, layers.managed_by(), words)?,
+            words: difference_words(&layers.standing(&key), layers.managed_by(), words, now)?,
             name: name.into(),
             undo: Undo::Setting(Rc::new(move |preferences, cx| preferences.reset(&key, cx))),
         })
@@ -117,6 +131,7 @@ impl SettingsPages {
                 |it| lines_words(*it).to_owned(),
                 cx,
             ),
+            self.patterns_difference(cx),
             self.difference("editor", &EDITOR, |it| editor_words(*it).to_owned(), cx),
             self.difference(
                 "editor-command",

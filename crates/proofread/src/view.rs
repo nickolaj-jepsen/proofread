@@ -108,6 +108,7 @@ mod settings_accounts;
 mod settings_declared;
 mod settings_editor;
 mod settings_files;
+mod settings_generated;
 mod settings_keyboard;
 mod settings_managed;
 mod settings_pages;

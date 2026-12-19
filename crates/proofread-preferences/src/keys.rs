@@ -170,6 +170,18 @@ pub static CHECK_PULL_REQUESTS: Key<bool> = Key {
     write: |check| (*check).into(),
 };
 
+/// Which files start collapsed, besides the well-known ones: a pattern a line.
+/// As they were written. The one who uses them says what is wrong with them.
+pub static GENERATED_FILES: Key<Vec<String>> = Key {
+    name: Name::Own("generated_files"),
+    default: Vec::new,
+    read: |value| {
+        let lines = value.as_array()?.iter();
+        lines.map(|line| line.as_str().map(str::to_owned)).collect()
+    },
+    write: |lines| lines.as_slice().into(),
+};
+
 /// The editor that files are opened in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorChoice {
@@ -418,6 +430,7 @@ pub(crate) static KEYS: &[&dyn Known] = &[
     &WRAP_LINES,
     &COVERAGE,
     &UNCHANGED_LINES,
+    &GENERATED_FILES,
     &EDITOR,
     &EDITOR_COMMAND,
     &CHECK_PULL_REQUESTS,

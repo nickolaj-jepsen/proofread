@@ -6,6 +6,7 @@ mod device_files;
 mod editor;
 mod follow_file;
 mod forge_reviews;
+mod generated_files;
 mod github_pull_request;
 mod handoff;
 mod initial_state;

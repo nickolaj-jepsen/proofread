@@ -1,5 +1,8 @@
 use proofread_extensions::SettingSource;
-use proofread_preferences::{COVERAGE, SettingKind, THEME, UNCHANGED_LINES, WRAP_LINES};
+use proofread_generated::Generated;
+use proofread_preferences::{
+    COVERAGE, GENERATED_FILES, SettingKind, THEME, UNCHANGED_LINES, WRAP_LINES,
+};
 
 use super::open_repository::expand_home;
 use super::*;
@@ -62,9 +65,11 @@ impl Proofread {
         let preferences = self.preferences.read(cx);
         let wrap = preferences.get(&WRAP_LINES);
         let lines = preferences.get(&UNCHANGED_LINES).count();
+        let generated = Generated::with(&preferences.get(&GENERATED_FILES));
         self.detail.update(cx, |detail, cx| {
             detail.set_wrap(wrap, cx);
             detail.set_context_lines(lines, cx);
+            detail.set_generated(generated, cx);
         });
     }
 }

@@ -554,6 +554,17 @@ fn every_setting_reads_what_it_writes_and_refuses_the_rest() {
         &[json!(0), json!(2), json!(11), json!("3"), json!("all")],
     );
     reads(
+        &GENERATED_FILES,
+        &[
+            (json!([]), Vec::new()),
+            (
+                json!(["dist/", "", "//", "!Cargo.lock"]),
+                ["dist/", "", "//", "!Cargo.lock"].map(str::to_owned).into(),
+            ),
+        ],
+        &[json!("dist/"), json!(["dist/", 3]), json!({"dist/": true})],
+    );
+    reads(
         &CHECK_PULL_REQUESTS,
         &[(json!(true), true), (json!(false), false)],
         &[json!("no")],

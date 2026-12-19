@@ -14,6 +14,7 @@ proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
 proofread-editor = { path = "../proofread-editor" }
 proofread-extensions = { path = "../proofread-extensions" }
+proofread-generated = { path = "../proofread-generated" }
 proofread-git = { path = "../proofread-git" }
 proofread-keys = { path = "../proofread-keys" }
 proofread-preferences = { path = "../proofread-preferences" }

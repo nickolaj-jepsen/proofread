@@ -14,8 +14,8 @@ use proofread_extensions::HandoffFormat;
 use proofread_keys::key_text;
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
-    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, Standing, THEME, Theme,
-    UNCHANGED_LINES, UnchangedLines, WRAP_LINES,
+    GENERATED_FILES, HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, Standing, THEME,
+    Theme, UNCHANGED_LINES, UnchangedLines, WRAP_LINES,
 };
 use proofread_theme::{CodeFont, SMALL, at_base};
 use proofread_ui_reader::chosen;
@@ -26,6 +26,7 @@ use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW, Editors};
 use super::settings_files::{
     COPIES_ROW, DeviceFiles, FILES, PREFERENCES_ROW, REVIEWS_ROW, VERSION_ROW,
 };
+use super::settings_generated::{GENERATED_ROW, Patterns};
 use super::settings_keyboard::{KEYBOARD, Shortcuts};
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
@@ -36,7 +37,7 @@ use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 18] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 19] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -48,6 +49,7 @@ pub(super) const SETTINGS: [(&str, &str, &str); 18] = [
         "Unchanged lines around a change",
         "unchanged lines around a change",
     ),
+    (GENERATED_ROW, "Generated files", "generated files"),
     (EDITOR_ROW, "Open files in", "editor to open files in"),
     (EDITOR_COMMAND_ROW, "Command", "command to open files with"),
     (
@@ -162,6 +164,7 @@ pub(super) struct SettingsPages {
     pub(super) shortcuts: Shortcuts,
     pub(super) editors: Editors,
     pub(super) files: DeviceFiles,
+    pub(super) patterns: Patterns,
     /// Whether the files have a page of their own, before those of the plugins.
     pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
@@ -222,6 +225,7 @@ impl SettingsPages {
             }),
         ];
         let has_managed_page = managed_page(preferences.read(cx).layers()).is_some();
+        let patterns = preferences.read(cx).get(&GENERATED_FILES);
         let mut this = Self {
             has_managed_page,
             this: cx.weak_entity(),
@@ -235,6 +239,7 @@ impl SettingsPages {
             shortcuts: Shortcuts::new(window, cx),
             editors: Editors::default(),
             files: DeviceFiles::default(),
+            patterns: Patterns::new(&patterns, window, cx),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             is_stacked: false,
@@ -326,6 +331,7 @@ impl SettingsPages {
         self.follow_managed_page(cx);
         self.follow_editor(cx);
         self.follow_declared(window, cx);
+        self.follow_patterns(window, cx);
         cx.notify();
     }
 
@@ -784,7 +790,7 @@ impl SettingsPages {
         opening.push(updates);
         self.page("Reviewing", IconName::ListChecks)
             .group(SettingGroup::new().item(self.marking(cx)))
-            .group(headed("Changes", vec![context]))
+            .group(headed("Changes", vec![context, self.patterns_row(cx)]))
             .group(headed("Opening and updating", opening))
     }
 

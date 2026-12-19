@@ -217,6 +217,7 @@ impl SettingsPages {
         for at in fields {
             self.keep_typed_at(&at, cx);
         }
+        self.keep_patterns(cx);
     }
 
     fn keep_typed_at(&mut self, at: &Field, cx: &mut Context<Self>) {

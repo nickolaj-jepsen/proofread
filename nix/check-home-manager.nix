@@ -55,6 +55,11 @@ let
       wrap_lines = false;
       coverage = "automatic";
       unchanged_lines = "whole_file";
+      generated_files = [
+        "api/client/"
+        "*.snap"
+        "!Cargo.lock"
+      ];
       editor = "command";
       editor_command = "foot vim +{line} {file}";
       check_pull_requests = false;
@@ -144,7 +149,12 @@ let
         managed_by = "Home Manager";
         wrap_lines = false;
       };
-    "a value that Proofread does not take is refused" = isRefused { settings.theme = "blue"; };
+    "a value that Proofread does not take is refused" =
+      lib.all (settings: isRefused { inherit settings; })
+        [
+          { theme = "blue"; }
+          { generated_files = "dist/"; }
+        ];
     "a secret's path is taken as agenix and sops-nix give it" =
       lib.all (path: !isRefused (secretFile path))
         [

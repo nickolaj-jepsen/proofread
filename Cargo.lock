@@ -6598,6 +6598,7 @@ dependencies = [
  "proofread-coverage",
  "proofread-editor",
  "proofread-extensions",
+ "proofread-generated",
  "proofread-git",
  "proofread-github-standin",
  "proofread-keys",

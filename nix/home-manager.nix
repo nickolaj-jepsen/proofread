@@ -157,6 +157,7 @@ in
             25
             "whole_file"
           ]) "The unchanged lines shown around a change.";
+          generated_files = setting (types.listOf types.str) "Patterns of files that start collapsed, besides the well-known names. One that starts with ! keeps its files open.";
           editor = setting (types.enum [
             "vscode"
             "vscodium"

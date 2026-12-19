@@ -105,6 +105,7 @@ The other keys:
 | `code_size` | 80 to 150, in percent of the interface | 100 |
 | `wrap_lines` | `true`, `false` | `true` |
 | `unchanged_lines` | `3`, `10`, `25`, `"whole_file"` | `3` |
+| `generated_files` | A list of [patterns](#generated-files) | None |
 | `editor` | `"vscode"`, `"vscodium"`, `"zed"`, `"idea"`, or `"command"` for what `editor_command` says | None. It is not guessed |
 | `editor_command` | See [below](#the-editors-command) | None |
 | `check_pull_requests` | `true`, `false` | `true` |
@@ -132,6 +133,18 @@ programs.proofread = {
   };
 };
 ```
+
+### Generated files
+
+Lock files and other well-known generated names start collapsed: `KNOWN` in `crates/proofread-generated/src/known.rs` lists them. `generated_files` adds to them, and each entry is a pattern in the style of a `.gitignore`:
+
+- `*` stands for any characters but `/`, and `?` for one. `**` between slashes stands for any folders, also none.
+- A pattern with a `/` at its start or in it is read from the top of the repository. Any other is a name in any folder.
+- A pattern takes in everything in a folder that it matches. With a `/` at its end it matches only folders.
+- One that starts with `!` keeps its files open. The last pattern that matches a file decides, and the built-in names stand before yours.
+- An entry that is empty or starts with `#` says nothing. Nothing else has a meaning: no backslash, and no `[`.
+
+A pattern has at most 256 characters, and at most 500 count. A renamed file is matched by its new path. Names and paths alone decide: no content is read, and no `.gitattributes`.
 
 ### The editor's command
 
