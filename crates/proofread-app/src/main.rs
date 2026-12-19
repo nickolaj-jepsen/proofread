@@ -32,7 +32,7 @@ fn main() {
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn notice_service() -> Result<proofread::NoticeService, String> {
     let takes = notify_rust::get_capabilities()
-        .map_err(|_| "No notification service answers on this desktop.".to_owned())?;
+        .map_err(|_| "no notification service answers on this desktop".to_owned())?;
     Ok(proofread::NoticeService {
         reads_markup: takes.iter().any(|it| it == "body-markup"),
     })

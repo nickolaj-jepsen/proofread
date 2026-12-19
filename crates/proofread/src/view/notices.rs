@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
-use proofread_extensions::{ForgeWaiting, UnseenChecks};
+use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, UnseenChecks};
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, NOTIFY_BRANCH, NOTIFY_PULL_REQUEST, NOTIFY_REVIEW_REQUESTS, NOTIFY_RUNS,
 };
 use proofread_workspace_store::SavedSubject;
 
 use super::*;
-use crate::notices::{Clicked, Commits, Happening, Notice, Notices, Requests, RequestsOf, Target};
+use crate::notices::{
+    Asking, Clicked, Commits, Extent, Happening, Notice, Notices, Requests, RequestsOf, Target,
+};
 use crate::revisions::{Behind, MoveKind, Origin};
 
 /// How many local checks pass between two looks for review requests: about
@@ -26,7 +28,7 @@ pub(super) struct Telling {
     pub(super) notices: Entity<Notices>,
     switches: Switches,
     requests: Requests,
-    /// The account that was refused: it is not asked with again.
+    /// What the forge refused to list: it is not asked again with that account.
     refused: Option<RequestsOf>,
     /// The newest revision of each review that the reviewer was told of, here
     /// or in the window.
@@ -73,12 +75,12 @@ impl Proofread {
         let checks = preferences.get(&CHECK_PULL_REQUESTS);
         let now = Switches {
             requests: preferences.get(&NOTIFY_REVIEW_REQUESTS),
-            pull_request: preferences.get(&NOTIFY_PULL_REQUEST),
+            pull_request: checks && preferences.get(&NOTIFY_PULL_REQUEST),
             branch: preferences.get(&NOTIFY_BRANCH),
             runs: preferences.get(&NOTIFY_RUNS),
         };
         let unseen = UnseenChecks {
-            revisions: checks && now.pull_request,
+            revisions: now.pull_request,
             waiting: now.requests,
         };
         self.extensions
@@ -100,24 +102,58 @@ impl Proofread {
                 .notices
                 .update(cx, |notices, cx| notices.look_for_service(cx));
         }
+        self.follow_asking(cx);
+    }
+
+    /// For the page of the switches, which says why nothing can come.
+    pub(super) fn follow_asking(&mut self, cx: &mut Context<Self>) {
+        let host = self.extensions.read(cx);
+        let asking = match self.waiting_provider(cx) {
+            Some((id, _)) if !host.forge_account_connected(&id) => Asking::NoAccount,
+            Some((id, repository))
+                if self.telling.refused.as_ref()
+                    == Some(&self.requests_of(&id, &repository, cx)) =>
+            {
+                Asking::Refused
+            }
+            Some(_) => Asking::Goes,
+            None => {
+                let providers = host.forge_providers().into_iter();
+                let mut listing = providers
+                    .filter(|it| it.supports(ForgeCapability::List))
+                    .peekable();
+                if listing.peek().is_some()
+                    && listing.all(|it| !host.forge_account_connected(it.id()))
+                {
+                    Asking::NoAccount
+                } else {
+                    Asking::Goes
+                }
+            }
+        };
+        self.telling
+            .notices
+            .update(cx, |notices, cx| notices.set_asking(asking, cx));
+    }
+
+    /// About every five minutes. What is listed stands until there is an answer.
+    pub(super) fn ask_for_requests(&mut self, cx: &mut Context<Self>) {
+        if let Some(of) = self.requests_to_ask_for(cx) {
+            self.extensions.update(cx, |host, cx| {
+                host.poll_forge_waiting(&of.provider, &of.repository, cx);
+            });
+        }
     }
 
     /// Only with an account: without one there is nobody to ask about.
-    pub(super) fn ask_for_requests(&mut self, cx: &mut Context<Self>) {
+    fn requests_to_ask_for(&self, cx: &App) -> Option<RequestsOf> {
         if !self.telling.switches.requests {
-            return;
+            return None;
         }
-        let Some((id, repository)) = self.waiting_provider(cx) else {
-            return;
-        };
+        let (id, repository) = self.waiting_provider(cx)?;
         let of = self.requests_of(&id, &repository, cx);
-        let host = self.extensions.read(cx);
-        if !host.forge_account_connected(&id) || self.telling.refused.as_ref() == Some(&of) {
-            return;
-        }
-        self.extensions.update(cx, |host, cx| {
-            host.request_forge_waiting(&id, &repository, cx)
-        });
+        let is_connected = self.extensions.read(cx).forge_account_connected(&id);
+        (is_connected && self.telling.refused.as_ref() != Some(&of)).then_some(of)
     }
 
     fn requests_of(&self, provider: &str, repository: &str, cx: &App) -> RequestsOf {
@@ -128,7 +164,12 @@ impl Proofread {
         }
     }
 
-    pub(super) fn tell_of_requests(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_requests(&mut self, cx: &mut Context<Self>) {
+        self.tell_of_requests(cx);
+        self.follow_asking(cx);
+    }
+
+    fn tell_of_requests(&mut self, cx: &mut Context<Self>) {
         if !self.telling.switches.requests {
             return;
         }
@@ -137,13 +178,18 @@ impl Proofread {
         };
         let of = self.requests_of(read.provider(), read.repository(), cx);
         if self.telling.requests.begin_for_account(&of) {
-            self.ask_for_requests(cx);
+            // What is listed can be of the account before, so it does not stand.
+            if let Some(of) = self.requests_to_ask_for(cx) {
+                self.extensions.update(cx, |host, cx| {
+                    host.request_forge_waiting(&of.provider, &of.repository, cx)
+                });
+            }
             return;
         }
         let list = match read.state() {
             ForgeWaiting::Loading => return,
             ForgeWaiting::Failed(failure) => {
-                if failure.kind().is_about_the_account() {
+                if failure.kind() != ForgeFailureKind::Unreachable {
                     self.telling.refused = Some(of);
                 }
                 return;
@@ -152,7 +198,14 @@ impl Proofread {
         };
         self.telling.refused = None;
         let listed = list.reviews().iter().map(|review| review.url().to_owned());
-        let new = self.telling.requests.follow(of, listed, list.is_full());
+        let extent = if list.is_incomplete() {
+            Extent::Incomplete
+        } else if list.is_full() {
+            Extent::Full
+        } else {
+            Extent::Whole
+        };
+        let new = self.telling.requests.follow(of, listed, extent);
         let place = repository_of(read.repository()).to_owned();
         for review in list.reviews() {
             if new.contains(review.url()) {
@@ -248,7 +301,8 @@ impl Proofread {
         Some((what, repository.to_owned(), target))
     }
 
-    /// Never over something that is written or asked.
+    /// Never over something that is written or asked, or while a plugin works on
+    /// the open review: its answer would be thrown away.
     fn show_target(
         &mut self,
         target: Option<&Target>,
@@ -261,6 +315,7 @@ impl Proofread {
             || self.composer_open()
             || self.discussion_editor_open()
             || self.finish_is_open(cx)
+            || !self.review.analyzers.running_of(None).is_empty()
             || self.review.pending_update.is_some();
         let Some(target) = target.filter(|_| !is_busy) else {
             return;

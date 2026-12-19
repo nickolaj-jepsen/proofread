@@ -1,13 +1,16 @@
 //! What the desktop is asked to show while the reviewer is in another window.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, AppContext as _, Context, EventEmitter, Global, SharedString, SystemNotification, Task,
+    App, Context, EventEmitter, FutureExt as _, Global, SharedString, SystemNotification, Task,
 };
 use proofread_review_id::ReviewKey;
+
+use crate::host::{Mailbox, mailbox};
 
 /// What happens within this time is told as one.
 const JOINED: Duration = Duration::from_secs(2);
@@ -23,7 +26,10 @@ const LINES: usize = 3;
 const NAME_LENGTH: usize = 80;
 
 const LAST_AWAY: &str = "No more are sent until you open Proofread.";
-const LAST_OF_DAY: &str = "No more are sent today.";
+const LAST_OF_DAY: &str = "No more are sent for now: 40 in 24 hours is the most.";
+
+/// How long the notification service has to answer.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How the desktop's notification service reads what it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,15 +37,17 @@ pub struct NoticeService {
     pub reads_markup: bool,
 }
 
-type Probe = Arc<dyn Fn() -> Result<NoticeService, String> + Send + Sync>;
+type Answer = Result<NoticeService, String>;
+
+type Probe = Arc<dyn Fn() -> Answer + Send + Sync>;
 
 struct ServiceProbe(Probe);
 
 impl Global for ServiceProbe {}
 
 /// Asks `probe` for the notification service before each notification, as the
-/// toolkit does not tell that none took it. It may take its time: it runs in
-/// the background.
+/// toolkit does not tell that none took it. It may take its time, on a thread
+/// of its own. Why none can be shown is said in the middle of a sentence.
 pub fn probe_notice_service(
     probe: impl Fn() -> Result<NoticeService, String> + Send + Sync + 'static,
     cx: &mut App,
@@ -218,12 +226,33 @@ impl Allowance {
     }
 }
 
+/// What can come of asking for review requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asking {
+    #[default]
+    Goes,
+    NoAccount,
+    /// Not asked again with this account.
+    Refused,
+}
+
 /// Which pull requests asked for this account's review when last looked.
 #[derive(Default)]
 pub(crate) struct Requests {
     of: Option<RequestsOf>,
-    /// Nothing before the first list, which says what waits already.
-    known: Option<BTreeSet<String>>,
+    /// Each with whether the last list left it out. Nothing before the first
+    /// list, which says what waits already.
+    known: Option<BTreeMap<String, bool>>,
+}
+
+/// How much of what waits a list tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Extent {
+    Whole,
+    /// As many as a list can hold.
+    Full,
+    /// The forge has not looked everywhere.
+    Incomplete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,13 +283,14 @@ impl Requests {
         is_another
     }
 
-    /// The addresses that came since the last list. From a list that is full,
-    /// one that is missing may only have been left out.
+    /// The addresses that came since the last list. One that is missing may only
+    /// have been left out, which the forge does not always tell: it has gone
+    /// once two whole lists in a row are without it.
     pub(crate) fn follow(
         &mut self,
         of: RequestsOf,
         addresses: impl IntoIterator<Item = String>,
-        is_full: bool,
+        extent: Extent,
     ) -> BTreeSet<String> {
         let listed: BTreeSet<String> = addresses.into_iter().collect();
         if self.of.as_ref() != Some(&of) {
@@ -268,15 +298,19 @@ impl Requests {
             self.known = None;
         }
         let Some(known) = &mut self.known else {
-            self.known = Some(listed);
+            if extent != Extent::Incomplete {
+                self.known = Some(listed.into_iter().map(|it| (it, false)).collect());
+            }
             return BTreeSet::new();
         };
-        let new = listed.difference(known).cloned().collect();
-        if is_full {
-            known.extend(listed);
-        } else {
-            *known = listed;
+        if extent == Extent::Whole {
+            known.retain(|address, was_missing| {
+                let is_missing = !listed.contains(address);
+                !(std::mem::replace(was_missing, is_missing) && is_missing)
+            });
         }
+        let mut new = listed;
+        new.retain(|address| known.insert(address.clone(), false).is_none());
         new
     }
 }
@@ -291,7 +325,10 @@ pub(crate) struct Notices {
     allowance: Allowance,
     number: u64,
     targets: VecDeque<(SharedString, Target)>,
+    /// One at a time: a service that hangs holds the thread that asks it.
+    asked: Option<(JoinHandle<()>, Arc<Mailbox<Answer>>)>,
     problem: Option<String>,
+    asking: Asking,
 }
 
 impl EventEmitter<Clicked> for Notices {}
@@ -317,7 +354,9 @@ impl Notices {
             allowance: Allowance::default(),
             number: 0,
             targets: VecDeque::new(),
+            asked: None,
             problem: None,
+            asking: Asking::default(),
         }
     }
 
@@ -329,9 +368,20 @@ impl Notices {
         }
     }
 
-    /// Why the last one could not be shown.
+    /// Why none can be shown, as of the last time that was looked at.
     pub(crate) fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
+    }
+
+    pub(crate) fn asking(&self) -> Asking {
+        self.asking
+    }
+
+    pub(crate) fn set_asking(&mut self, asking: Asking, cx: &mut Context<Self>) {
+        if self.asking != asking {
+            self.asking = asking;
+            cx.notify();
+        }
     }
 
     /// Finds out whether one could be shown.
@@ -360,7 +410,20 @@ impl Notices {
                 cx.background_executor().timer(after).await;
             }
             let service = match probe {
-                Some(probe) => cx.background_spawn(async move { probe() }).await,
+                Some(probe) => {
+                    let Ok(answer) = this.update(cx, |this, _| this.ask_service(probe)) else {
+                        return;
+                    };
+                    let answer = answer.next();
+                    let answer = answer.with_timeout(ANSWERS_WITHIN, cx.background_executor());
+                    let answer = answer.await;
+                    if answer.is_ok() {
+                        this.update(cx, |this, _| this.asked = None).ok();
+                    }
+                    answer.ok().flatten().unwrap_or_else(|| {
+                        Err("the notification service did not answer".to_owned())
+                    })
+                }
                 None => Ok(NoticeService {
                     reads_markup: cfg!(any(target_os = "linux", target_os = "freebsd")),
                 }),
@@ -369,7 +432,22 @@ impl Notices {
         }));
     }
 
-    fn send(&mut self, service: Result<NoticeService, String>, cx: &mut Context<Self>) {
+    fn ask_service(&mut self, probe: Probe) -> Arc<Mailbox<Answer>> {
+        if let Some((thread, answer)) = &self.asked
+            && !thread.is_finished()
+        {
+            return answer.clone();
+        }
+        let (sender, answer) = mailbox();
+        let answer = Arc::new(answer);
+        let thread = std::thread::Builder::new()
+            .name("proofread-notices".to_owned())
+            .spawn(move || sender.send(probe()));
+        self.asked = thread.ok().map(|thread| (thread, answer.clone()));
+        answer
+    }
+
+    fn send(&mut self, service: Answer, cx: &mut Context<Self>) {
         self.sending = None;
         let waiting = std::mem::take(&mut self.waiting);
         let service = match service {
@@ -575,32 +653,58 @@ mod tests {
     #[test]
     fn only_a_request_that_comes_later_is_new() {
         let mut requests = Requests::default();
-        let mut follow = |of: RequestsOf, listed: &[&str], is_full| -> Vec<String> {
+        let mut follow = |of: RequestsOf, listed: &[&str], extent| -> Vec<String> {
             let listed = listed.iter().map(|it| (*it).to_owned());
-            requests.follow(of, listed, is_full).into_iter().collect()
+            requests.follow(of, listed, extent).into_iter().collect()
         };
-        assert!(follow(of("a", 1), &["1", "2"], false).is_empty());
-        assert_eq!(follow(of("a", 1), &["2", "3"], false), ["3"]);
-        assert!(follow(of("a", 1), &["2", "3"], false).is_empty());
+        assert!(follow(of("a", 1), &["1", "2"], Extent::Whole).is_empty());
+        assert_eq!(follow(of("a", 1), &["2", "3"], Extent::Whole), ["3"]);
+        assert!(follow(of("a", 1), &["2", "3"], Extent::Whole).is_empty());
         assert_eq!(
-            follow(of("a", 1), &["1", "2", "3"], false),
+            follow(of("a", 1), &["1", "2", "3"], Extent::Whole),
             ["1"],
             "asked again"
         );
-        assert!(follow(of("a", 1), &["1", "2"], true).is_empty());
+        assert!(follow(of("a", 1), &["1", "2"], Extent::Full).is_empty());
         assert!(
-            follow(of("a", 1), &["2", "3"], true).is_empty(),
+            follow(of("a", 1), &["2", "3"], Extent::Full).is_empty(),
             "left out of a full list"
         );
         assert!(
-            follow(of("b", 1), &["7"], false).is_empty(),
+            follow(of("b", 1), &["7"], Extent::Whole).is_empty(),
             "another repository"
         );
         assert!(
-            follow(of("b", 2), &["8"], false).is_empty(),
+            follow(of("b", 2), &["8"], Extent::Whole).is_empty(),
             "another account"
         );
-        assert_eq!(follow(of("b", 2), &["8", "9"], false), ["9"]);
+        assert_eq!(follow(of("b", 2), &["8", "9"], Extent::Whole), ["9"]);
+    }
+
+    #[test]
+    fn a_request_that_a_list_leaves_out_is_not_new_when_it_is_back() {
+        let mut requests = Requests::default();
+        let mut follow = |listed: &[&str], extent| -> Vec<String> {
+            let listed = listed.iter().map(|it| (*it).to_owned());
+            let new = requests.follow(of("a", 1), listed, extent);
+            new.into_iter().collect()
+        };
+        assert!(follow(&["1"], Extent::Incomplete).is_empty());
+        assert!(
+            follow(&["1", "2"], Extent::Whole).is_empty(),
+            "the first list that says what waits already"
+        );
+        assert_eq!(follow(&["1", "3"], Extent::Incomplete), ["3"]);
+        assert!(follow(&["1"], Extent::Incomplete).is_empty());
+        assert!(follow(&["1", "2", "3"], Extent::Whole).is_empty());
+        assert!(follow(&["1", "3"], Extent::Whole).is_empty());
+        assert!(
+            follow(&["1", "2", "3"], Extent::Whole).is_empty(),
+            "left out once, by a forge that does not say so"
+        );
+        follow(&["1", "3"], Extent::Whole);
+        follow(&["1", "3"], Extent::Whole);
+        assert_eq!(follow(&["1", "2"], Extent::Whole), ["2"], "asked again");
     }
 
     #[test]
@@ -608,7 +712,7 @@ mod tests {
         let mut requests = Requests::default();
         let mut follow = |of, listed: &str| {
             let is_another = requests.begin_for_account(&of);
-            let new = requests.follow(of, [listed.to_owned()], false);
+            let new = requests.follow(of, [listed.to_owned()], Extent::Whole);
             (is_another, new.len())
         };
         assert_eq!(follow(of("a", 1), "1"), (false, 0));

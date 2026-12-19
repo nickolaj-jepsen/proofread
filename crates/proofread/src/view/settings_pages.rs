@@ -187,6 +187,8 @@ pub(super) struct SettingsPages {
     pub(super) editors: Editors,
     pub(super) files: DeviceFiles,
     pub(super) patterns: Patterns,
+    /// Since the page of the notifications was last opened.
+    pub(super) has_looked_for_service: bool,
     /// Whether the files have a page of their own, before those of the plugins.
     pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
@@ -245,6 +247,7 @@ impl SettingsPages {
                     this.look_for_folders(cx);
                     this.look_for_editors(cx);
                     this.look_at_files_again(cx);
+                    this.has_looked_for_service = false;
                 }
             }),
         ];
@@ -265,6 +268,7 @@ impl SettingsPages {
             editors: Editors::default(),
             files: DeviceFiles::default(),
             patterns: Patterns::new(&patterns, window, cx),
+            has_looked_for_service: false,
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             is_stacked: false,
@@ -972,6 +976,7 @@ impl Render for SettingsPages {
         };
         let problems = self.problems(cx);
         self.look_at_shown_files(cx);
+        self.look_for_shown_service(cx);
         let mut settings = Settings::new("proofread-settings")
             .state(&self.state)
             .small()
@@ -1099,7 +1104,7 @@ pub(super) fn under_drawn_heading(
 }
 
 /// Found by this word too.
-fn also(mut row: SettingItem, word: &'static str) -> SettingItem {
+pub(super) fn also(mut row: SettingItem, word: &'static str) -> SettingItem {
     if let SettingItem::Item { keywords, .. } = &mut row {
         keywords.push(word.into());
     }

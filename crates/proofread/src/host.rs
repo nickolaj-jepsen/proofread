@@ -324,7 +324,7 @@ pub(crate) struct Mailbox<T> {
     shared: Arc<Mutex<Shared<T>>>,
 }
 
-struct Sender<T> {
+pub(crate) struct Sender<T> {
     shared: Arc<Mutex<Shared<T>>>,
 }
 
@@ -334,7 +334,7 @@ struct Shared<T> {
     waker: Option<Waker>,
 }
 
-fn mailbox<T>() -> (Sender<T>, Mailbox<T>) {
+pub(crate) fn mailbox<T>() -> (Sender<T>, Mailbox<T>) {
     let shared = Arc::new(Mutex::new(Shared {
         queue: VecDeque::new(),
         closed: false,
@@ -355,7 +355,7 @@ fn lock<T>(shared: &Mutex<Shared<T>>) -> std::sync::MutexGuard<'_, Shared<T>> {
 }
 
 impl<T> Sender<T> {
-    fn send(&self, message: T) {
+    pub(crate) fn send(&self, message: T) {
         let waker = {
             let mut shared = lock(&self.shared);
             shared.queue.push_back(message);

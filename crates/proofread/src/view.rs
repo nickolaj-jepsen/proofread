@@ -636,7 +636,7 @@ impl Proofread {
             this.advance_forge_update(cx);
             this.sync_discussion(cx);
             this.sync_waiting(cx);
-            this.tell_of_requests(cx);
+            this.follow_requests(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
             this.stop_unused_plugins(cx);

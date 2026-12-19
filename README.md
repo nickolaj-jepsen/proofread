@@ -118,6 +118,8 @@ The other keys:
 | `notify_runs` | `true`, `false` | `false` |
 | `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. The keys are those its `proofread-plugin.json` declares. A secret is not read from here: enter it on the plugin's page in the settings | On, and what the plugin declares |
 
+At most 5 notifications are sent until the window is used again, and 40 in 24 hours. What happens within 2 seconds is sent as one.
+
 Only `managed.json` can say these of a plugin, beside `on` and `settings`:
 
 | Key | Value |

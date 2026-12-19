@@ -1,15 +1,18 @@
 use crate::support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, InputEvent as _, MouseButton, MouseDownEvent,
     MouseUpEvent, Role, SystemNotificationResponse, TestAppContext, VisualTestContext, Window,
 };
 use proofread::{ExtensionSources, NoticeService, Proofread, StateStore};
-use proofread_github_standin::{GitHub, PrFile, PullRequest, Waiting};
+use proofread_github_standin::{Discussion, GitHub, PrFile, PullRequest, ReviewComment, Waiting};
 use proofread_preferences::{CHECK_PULL_REQUESTS, Key, NOTIFY_BRANCH, NOTIFY_REVIEW_REQUESTS};
 use tempfile::TempDir;
 
@@ -24,6 +27,11 @@ const HEADS: [&str; 3] = [
 
 const ALL: &str = r#""notify_review_requests": true, "notify_pull_request": true,
     "notify_branch": true, "notify_runs": true"#;
+
+/// An analyzer that works on and on.
+const NEVER_ANSWERS: &str = "never";
+
+const PROBLEM: &str = "proofread-settings-notices-problem";
 
 const REQUESTED: &str = "Your review was requested";
 
@@ -99,6 +107,58 @@ fn commit(repository: &Path, branch: &str, text: &str) {
         .expect("a commit");
 }
 
+/// Stands in for the question to the desktop's notification service, which is
+/// asked on a thread.
+struct Service {
+    answers: Arc<AtomicBool>,
+    hangs: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
+    answered: Arc<AtomicUsize>,
+}
+
+impl Service {
+    /// One that nobody answers for yet.
+    fn of(cx: &mut TestAppContext) -> Self {
+        let service = Self {
+            answers: Arc::default(),
+            hangs: Arc::default(),
+            asked: Arc::default(),
+            answered: Arc::default(),
+        };
+        let (answers, hangs) = (service.answers.clone(), service.hangs.clone());
+        let (asked, answered) = (service.asked.clone(), service.answered.clone());
+        let probe = move || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            while hangs.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let service = NoticeService {
+                reads_markup: false,
+            };
+            let does_answer = answers.load(Ordering::SeqCst);
+            answered.fetch_add(1, Ordering::SeqCst);
+            does_answer
+                .then_some(service)
+                .ok_or("nobody answers".into())
+        };
+        cx.update(|cx| proofread::probe_notice_service(probe, cx));
+        service
+    }
+
+    /// Lets time pass until it is asked again, and none while it answers: the
+    /// clock of the window is faster than its thread.
+    fn await_question(&self, world: &mut World) {
+        let before = self.answered.load(Ordering::SeqCst);
+        let asked = self.asked.load(Ordering::SeqCst);
+        world.until("a question", |it| {
+            if self.asked.load(Ordering::SeqCst) == asked {
+                it.cx.executor().advance_clock(Duration::from_secs(1));
+            }
+            self.answered.load(Ordering::SeqCst) > before
+        });
+    }
+}
+
 struct World {
     cx: TestAppContext,
     handle: AnyWindowHandle,
@@ -127,7 +187,12 @@ impl World {
         let main = std::fs::read_to_string(fixture.join("main.js")).expect("the plugin");
         let mode = "const MODE = \"normal\";";
         assert!(main.contains(mode));
-        let main = main.replace(mode, &format!("const MODE = \"{analyzer}\";"));
+        let mut main = main.replace(mode, &format!("const MODE = \"{analyzer}\";"));
+        if analyzer == NEVER_ANSWERS {
+            let holds = "this.hold = false;";
+            assert!(main.contains(holds));
+            main = main.replace(holds, "this.hold = true;");
+        }
         std::fs::write(fixture.join("main.js"), main).expect("write the plugin");
 
         let repository = TempDir::new().expect("a temporary repository");
@@ -333,6 +398,22 @@ impl World {
         })
     }
 
+    /// Until the list of review requests has been asked for again.
+    fn await_search(&mut self, github: &GitHub) {
+        let before = searches(github);
+        self.until("another list", |it| {
+            it.pass(60);
+            searches(github) > before
+        });
+    }
+
+    fn about_requests(&mut self) -> String {
+        self.act(|window, _| {
+            let row = window.find("proofread-setting-field/notify-review-requests");
+            row.description().unwrap_or_default().to_owned()
+        })
+    }
+
     fn open_page(&mut self, setting: &str) {
         self.act(|window, cx| window.press("ctrl-k", cx));
         self.act(|window, cx| window.input(&format!("Settings: notify me of {setting}"), cx));
@@ -436,10 +517,12 @@ fn nothing_is_sent_before_a_switch_is_turned_on(cx: &mut TestAppContext) {
     world.until("the first list", |_| searches(&github) > 0);
     world.quiet_for(5);
     let asked = searches(&github);
+    let answers = world.unseen_answers();
     github.set_waiting("octo", "proofread", vec![waits(13, "Later")]);
     commit(&repository, "topic", "one\ntwo\nthree\n");
     world.quiet_for(320);
     assert_eq!(searches(&github), asked, "the forge is not asked");
+    assert_eq!(world.unseen_answers(), answers, "nor its plugin");
 
     world.set(&NOTIFY_BRANCH, true);
     world.quiet_for(10);
@@ -506,6 +589,36 @@ fn without_the_check_of_pull_requests_none_is_made_or_told(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_pull_request_found_to_be_behind_as_it_opens_is_told_only_if_it_is_checked(
+    cx: &mut TestAppContext,
+) {
+    for is_checked in [false, true] {
+        let github = GitHub::serving([pull(12, HEADS[0])]);
+        let mut world = World::new(&mut cx.new_app(), &github, ALL);
+        world.set(&CHECK_PULL_REQUESTS, is_checked);
+        world.review_pull_request();
+        world.review_branch();
+        github.advance(pull(12, HEADS[1]));
+        world.act(|window, cx| support::run_command(window, cx, "switch review"));
+        world
+            .cx
+            .update_window(world.handle, |_, window, cx| {
+                support::click_review_row(window, cx, "#12");
+            })
+            .expect("choose the review");
+        // Before anything of it can have been read.
+        VisualTestContext::from_window(world.handle, &world.cx).deactivate_window();
+        world.until("it is behind", |it| it.shows("proofread-revision-notice"));
+        assert!(!world.is_active());
+        if is_checked {
+            world.await_sent(1);
+        } else {
+            world.quiet_for(30);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn a_review_request_that_comes_later_is_told_once(cx: &mut TestAppContext) {
     let waiting = vec![waits(13, "There before")];
     let github = GitHub::serving([]).with_waiting("octo", "proofread", waiting.clone());
@@ -520,6 +633,7 @@ fn a_review_request_that_comes_later_is_told_once(cx: &mut TestAppContext) {
     let mut more = waiting;
     more.push(waits(14, "<a href='https://bad.example'>Free</a>\nmoney"));
     github.set_waiting("octo", "proofread", more.clone());
+    let before = world.unseen_answers();
     world.quiet_for(200);
     assert_eq!(searches(&github), asked, "not asked so soon");
     world.pass(100);
@@ -531,6 +645,7 @@ fn a_review_request_that_comes_later_is_told_once(cx: &mut TestAppContext) {
              octo/proofread"
         )]
     );
+    assert!(world.unseen_answers() > before, "asked without a frame");
     world.quiet_for(310);
 
     more.extend([waits(15, "Two"), waits(16, "Three")]);
@@ -543,6 +658,70 @@ fn a_review_request_that_comes_later_is_told_once(cx: &mut TestAppContext) {
             "#15 Two, by ada · octo/proofread\n#16 Three, by ada · octo/proofread"
         )
     );
+}
+
+#[gpui_kit::test]
+fn a_request_that_an_incomplete_list_leaves_out_is_not_told_when_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let all = vec![waits(13, "One"), waits(14, "Two")];
+    let github = GitHub::serving([]).with_waiting("octo", "proofread", vec![waits(13, "One")]);
+    github.leave_waiting_incomplete(true);
+    let mut world = World::new(cx, &github, ALL);
+    world.connect(TOKEN);
+    world.open_repository();
+    world.until("the first list", |_| searches(&github) > 0);
+    world.leave();
+    world.quiet_for(5);
+    github.set_waiting("octo", "proofread", all.clone());
+    github.leave_waiting_incomplete(false);
+    world.quiet_for(310);
+
+    for _ in 0..2 {
+        github.set_waiting("octo", "proofread", vec![waits(13, "One")]);
+        github.leave_waiting_incomplete(true);
+        world.quiet_for(310);
+    }
+    github.set_waiting("octo", "proofread", all.clone());
+    github.leave_waiting_incomplete(false);
+    world.quiet_for(310);
+
+    let mut more = all;
+    more.push(waits(15, "Three"));
+    github.set_waiting("octo", "proofread", more);
+    world.pass(300);
+    world.await_sent(1);
+}
+
+#[gpui_kit::test]
+fn what_waits_stays_in_the_window_while_it_is_asked_for_again(cx: &mut TestAppContext) {
+    let waiting = vec![waits(13, "One"), waits(14, "Two")];
+    let github = GitHub::serving([]).with_waiting("octo", "proofread", waiting);
+    let mut world = World::new(cx, &github, ALL);
+    world.connect(TOKEN);
+    world.open_repository();
+    let says = |it: &mut World| it.label("proofread-review-switch").unwrap_or_default();
+    world.until("the first list", |it| says(it) == "Reviews · 2 need you");
+
+    let asked = searches(&github);
+    github.delay_waiting("octo", "proofread", Duration::from_millis(300));
+    world.until("it is asked again", |it| {
+        it.pass(5);
+        assert_eq!(says(it), "Reviews · 2 need you");
+        searches(&github) > asked
+    });
+    for _ in 0..40 {
+        assert_eq!(says(&mut world), "Reviews · 2 need you");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    github.delay_waiting("octo", "proofread", Duration::ZERO);
+    github.fail_waiting(Some(503));
+    world.await_search(&github);
+    world.quiet_for(5);
+    assert_eq!(says(&mut world), "Reviews · 2 need you", "the last known");
+    github.fail_waiting(Some(401));
+    world.await_search(&github);
+    world.until("the account is refused", |it| says(it) == "Reviews");
 }
 
 #[gpui_kit::test]
@@ -601,6 +780,36 @@ fn a_refused_account_is_not_asked_with_again(cx: &mut TestAppContext) {
     github.set_waiting("octo", "proofread", vec![waits(13, "One")]);
     world.pass(300);
     world.await_sent(1);
+}
+
+#[gpui_kit::test]
+fn any_refusal_ends_the_asking_and_a_failure_does_not(cx: &mut TestAppContext) {
+    let github = GitHub::serving([]).with_waiting("octo", "proofread", vec![]);
+    let mut world = World::new(cx, &github, ALL);
+    world.open_repository();
+    world.open_page("review requests");
+    assert_eq!(
+        world.about_requests(),
+        "Sends nothing until you connect an account, under Accounts."
+    );
+    for status in [422, 404] {
+        github.fail_waiting(Some(status));
+        world.connect(&format!("ghp_example{status}AccessToken0123456789"));
+        world.await_search(&github);
+        world.quiet_for(5);
+        let asked = searches(&github);
+        world.quiet_for(620);
+        assert_eq!(searches(&github), asked, "refused with {status}");
+        assert_eq!(
+            world.about_requests(),
+            "Sends nothing: the account was refused for this repository. See Accounts."
+        );
+    }
+    github.fail_waiting(Some(503));
+    world.connect(TOKEN);
+    world.await_search(&github);
+    world.await_search(&github);
+    assert_eq!(world.about_requests(), "In the repository you have open.");
 }
 
 #[gpui_kit::test]
@@ -720,43 +929,226 @@ fn a_click_takes_nothing_away_from_what_is_written(cx: &mut TestAppContext) {
     assert_eq!(written.as_deref(), Some("half a thought"));
 }
 
+type Act = fn(&mut World);
+
+/// What is open, how to open it, whether it is, and how to close it.
+type Open = (&'static str, Act, fn(&mut World) -> bool, Act);
+
+#[gpui_kit::test]
+fn a_click_leaves_what_is_open_as_it_is(cx: &mut TestAppContext) {
+    let github = GitHub::serving([]).with_waiting("octo", "proofread", vec![]);
+    let mut world = World::with_analyzer(cx, &github, ALL, NEVER_ANSWERS);
+    world.connect(TOKEN);
+    world.review_branch();
+    let escape: Act = |it| it.act(|window, cx| window.press("escape", cx));
+    let cases: [Open; 4] = [
+        (
+            "the settings",
+            |it| it.open_page("review requests"),
+            |it| it.shows("proofread-settings-pages"),
+            escape,
+        ),
+        (
+            "a dialog",
+            |it| it.act(|window, cx| window.press("ctrl-k", cx)),
+            |it| it.act(|window, cx| window.has_active_dialog(cx)),
+            escape,
+        ),
+        (
+            "the Finish panel",
+            |it| it.act(|window, cx| window.press("s", cx)),
+            |it| it.shows("proofread-finish"),
+            escape,
+        ),
+        (
+            "a run that works",
+            |it| {
+                // A run is given up after 120 s, before the next list is due.
+                it.pass(240);
+                it.run_analyzer();
+                assert!(!it.act(|window, cx| window.has_active_dialog(cx)));
+            },
+            |it| {
+                let status = it.label("proofread-analyzer-run/example-analyzer");
+                status.is_some_and(|status| status.contains("already running"))
+            },
+            |_| {},
+        ),
+    ];
+    let mut waiting = Vec::new();
+    for (at, (what, open, is_open, close)) in cases.into_iter().enumerate() {
+        open(&mut world);
+        assert!(is_open(&mut world), "{what}");
+        world.leave();
+        world.quiet_for(5);
+        waiting.push(waits(20 + at as u64, "Read this"));
+        github.set_waiting("octo", "proofread", waiting.clone());
+        world.until("it is sent", |it| {
+            it.pass(10);
+            it.sent().len() > at
+        });
+        world.await_sent(at + 1);
+        world.click_last();
+        assert!(world.is_active());
+        world.quiet_for(5);
+        assert!(world.shows("proofread-branch-title"), "{what}");
+        assert!(is_open(&mut world), "{what}");
+        close(&mut world);
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_leaves_a_reply_that_is_written(cx: &mut TestAppContext) {
+    let comment = ReviewComment {
+        id: 1001,
+        in_reply_to: None,
+        path: "src/lib.rs",
+        line: Some(2),
+        original_line: 2,
+        side: "RIGHT",
+        commit: HEADS[0],
+        original_commit: HEADS[0],
+        subject: "line",
+        author: "grace",
+        body: "Why two?",
+        created_at: "2026-01-02T03:04:05Z",
+    };
+    let discussion = Discussion {
+        review_comments: vec![comment],
+        ..Discussion::default()
+    };
+    let github = GitHub::serving([pull(12, HEADS[0])])
+        .with_waiting("octo", "proofread", vec![])
+        .with_discussion("octo", "proofread", 12, discussion);
+    let mut world = World::new(cx, &github, ALL);
+    world.connect(TOKEN);
+    world.open_repository();
+    world.review_pull_request();
+    let reply = "proofread-thread-reply/github/1001";
+    world.until("the thread", |it| it.shows(reply));
+    world.act(|window, cx| window.click(reply, cx));
+    world.act(|window, cx| window.input("half a thought", cx));
+    world.leave();
+    world.quiet_for(5);
+    github.set_waiting("octo", "proofread", vec![waits(14, "Another")]);
+    world.pass(300);
+    world.await_sent(1);
+    world.click_last();
+    assert!(world.is_active());
+    world.quiet_for(5);
+    assert!(world.shows("proofread-reply-editor"));
+}
+
 #[gpui_kit::test]
 fn the_page_says_when_no_notification_could_be_sent(cx: &mut TestAppContext) {
     let github = GitHub::serving([]);
-    let answers = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let does_answer = answers.clone();
-    cx.update(|cx| {
-        proofread::probe_notice_service(
-            move || {
-                let answers = does_answer.load(std::sync::atomic::Ordering::SeqCst);
-                let service = NoticeService {
-                    reads_markup: false,
-                };
-                answers.then_some(service).ok_or("Nobody answers.".into())
-            },
-            cx,
-        );
-    });
+    let service = Service::of(cx);
     let mut world = World::new(cx, &github, "");
     world.review_branch();
     world.open_page("new commits on a branch");
-    let problem = "proofread-settings-notices-problem";
-    assert!(!world.shows(problem), "nothing was to be sent");
+    assert!(!world.shows(PROBLEM), "nothing was to be sent");
     let switch = "proofread-setting/notify-branch";
     world.act(|window, cx| window.click(switch, cx));
+    let says = |it: &mut World| it.label(PROBLEM);
+    world.until("the problem", |it| says(it).is_some());
     assert_eq!(
-        world.label(problem).as_deref(),
-        Some("No notification could be sent. Nobody answers.")
+        says(&mut world).as_deref(),
+        Some("Nothing can be sent: nobody answers.")
+    );
+    world.act(|window, cx| window.click(switch, cx));
+    assert!(!world.shows(PROBLEM), "nothing is to be sent");
+    world.act(|window, cx| window.click(switch, cx));
+    world.until("the problem again", |it| it.shows(PROBLEM));
+
+    world.leave();
+    let repository = world.repository.path().to_owned();
+    commit(&repository, "topic", "one\ntwo\nthree\n");
+    service.await_question(&mut world);
+    world.quiet_for(20);
+    service.answers.store(true, Ordering::SeqCst);
+    commit(&repository, "topic", "one\ntwo\nthree\nfour\n");
+    service.await_question(&mut world);
+    world.until("it is sent", |it| it.sent().len() == 1);
+    assert!(!world.shows(PROBLEM));
+}
+
+#[gpui_kit::test]
+fn the_page_looks_for_the_service_again_when_it_is_opened_or_come_back_to(cx: &mut TestAppContext) {
+    let github = GitHub::serving([]);
+    let service = Service::of(cx);
+    let mut world = World::new(cx, &github, ALL);
+    for comes_back in [false, true] {
+        service.answers.store(false, Ordering::SeqCst);
+        world.open_page("review requests");
+        world.until("the problem", |it| it.shows(PROBLEM));
+        service.answers.store(true, Ordering::SeqCst);
+        if comes_back {
+            world.leave();
+            world.come_back();
+        } else {
+            world.act(|window, cx| window.press("escape", cx));
+            world.open_page("review requests");
+        }
+        world.until("it is gone", |it| !it.shows(PROBLEM));
+        world.act(|window, cx| window.press("escape", cx));
+    }
+}
+
+#[gpui_kit::test]
+fn a_service_that_hangs_is_given_up_and_used_again_once_it_answers(cx: &mut TestAppContext) {
+    let github = GitHub::serving([]);
+    let service = Service::of(cx);
+    service.answers.store(true, Ordering::SeqCst);
+    service.hangs.store(true, Ordering::SeqCst);
+    let mut world = World::new(cx, &github, ALL);
+    world.review_branch();
+    world.pass(10);
+    world.open_page("new commits on a branch");
+    world.until("it is given up", |it| {
+        it.pass(5);
+        it.shows(PROBLEM)
+    });
+    assert_eq!(
+        world.label(PROBLEM).as_deref(),
+        Some("Nothing can be sent: the notification service did not answer.")
     );
     world.leave();
     let repository = world.repository.path().to_owned();
     commit(&repository, "topic", "one\ntwo\nthree\n");
-    world.quiet_for(20);
-    answers.store(true, std::sync::atomic::Ordering::SeqCst);
+    world.quiet_for(30);
+    assert_eq!(service.asked.load(Ordering::SeqCst), 1, "one thread waits");
+
+    service.hangs.store(false, Ordering::SeqCst);
+    world.until("it has answered", |_| {
+        service.answered.load(Ordering::SeqCst) == 1
+    });
     commit(&repository, "topic", "one\ntwo\nthree\nfour\n");
-    world.pass(10);
-    world.await_sent(1);
-    assert!(!world.shows(problem));
+    service.await_question(&mut world);
+    world.until("it is sent", |it| it.sent().len() == 1);
+    assert!(!world.shows(PROBLEM));
+}
+
+#[gpui_kit::test]
+fn the_search_finds_the_switches(cx: &mut TestAppContext) {
+    let github = GitHub::serving([]);
+    let mut world = World::new(cx, &github, "");
+    for words in ["notif", "notify"] {
+        world.act(|window, cx| window.press("ctrl-,", cx));
+        world.act(|window, cx| window.input(words, cx));
+        world.cx.executor().advance_clock(Duration::from_secs(1));
+        for id in [
+            "notify-review-requests",
+            "notify-pull-request",
+            "notify-branch",
+            "notify-runs",
+        ] {
+            let id = format!("proofread-setting/{id}");
+            world.until(&format!("{words} finds {id}"), |it| it.shows(&id));
+        }
+        for _ in 0..2 {
+            world.act(|window, cx| window.press("escape", cx));
+        }
+    }
 }
 
 #[gpui_kit::test]
