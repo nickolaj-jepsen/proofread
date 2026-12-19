@@ -123,7 +123,9 @@ impl Person {
     fn keep(&self, cx: &mut TestAppContext, token: &str) {
         cx.update(|cx| {
             let host = self.view.read(cx).extensions().clone();
-            host.update(cx, |host, _| host.connect_forge_account("github", token))
+            host.update(cx, |host, _| {
+                host.keep_forge_account_unchecked("github", token)
+            })
         })
         .expect("keep the account");
     }

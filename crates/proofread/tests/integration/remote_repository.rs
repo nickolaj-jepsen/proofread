@@ -936,7 +936,7 @@ fn a_remote_repository_lists_the_pull_requests_waiting_on_its_forge_remote(
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
         host.update(cx, |host, _| {
-            host.connect_forge_account("github", "ghp_exampleAccessToken0123456789")
+            host.keep_forge_account_unchecked("github", "ghp_exampleAccessToken0123456789")
         })
     })
     .expect("keep the account");

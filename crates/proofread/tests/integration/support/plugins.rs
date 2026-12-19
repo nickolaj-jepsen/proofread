@@ -449,7 +449,7 @@ pub fn connect_account(
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
         host.update(cx, |host, _| {
-            host.connect_forge_account(provider, "ghp_exampleAccessToken0123456789")
+            host.keep_forge_account_unchecked(provider, "ghp_exampleAccessToken0123456789")
         })
     })
     .expect("keep the account");

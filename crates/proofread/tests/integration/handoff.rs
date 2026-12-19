@@ -219,7 +219,9 @@ fn row_with(window: &gpui_kit::Window, words: &str) -> String {
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>) {
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
-        host.update(cx, |host, _| host.connect_forge_account("github", TOKEN))
+        host.update(cx, |host, _| {
+            host.keep_forge_account_unchecked("github", TOKEN)
+        })
     })
     .expect("keep the account");
 }

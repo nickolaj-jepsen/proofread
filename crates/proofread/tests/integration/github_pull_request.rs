@@ -473,7 +473,9 @@ fn the_account_page_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mut 
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>, token: &str) {
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
-        host.update(cx, |host, _| host.connect_forge_account("github", token))
+        host.update(cx, |host, _| {
+            host.keep_forge_account_unchecked("github", token)
+        })
     })
     .expect("keep the account");
 }
@@ -778,7 +780,9 @@ fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itse
     .unwrap();
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
-        host.update(cx, |host, _| host.connect_forge_account("spy-forge", TOKEN))
+        host.update(cx, |host, _| {
+            host.keep_forge_account_unchecked("spy-forge", TOKEN)
+        })
     })
     .expect("keep the account for the spy's provider");
 

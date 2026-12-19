@@ -511,7 +511,9 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::Proofread>) {
     cx.update(|cx| {
         let host = view.read(cx).extensions().clone();
-        host.update(cx, |host, _| host.connect_forge_account("github", TOKEN))
+        host.update(cx, |host, _| {
+            host.keep_forge_account_unchecked("github", TOKEN)
+        })
     })
     .expect("keep the account");
 }

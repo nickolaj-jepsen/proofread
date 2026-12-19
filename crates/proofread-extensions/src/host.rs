@@ -785,8 +785,13 @@ impl ExtensionHost {
         self.forge.borrow().account_origin(provider)
     }
 
-    /// Keeps a token without asking the forge about it.
-    pub fn connect_forge_account(&mut self, provider: &str, token: &str) -> Result<(), String> {
+    /// Keeps a token without asking the forge about it. Only tests do.
+    #[doc(hidden)]
+    pub fn keep_forge_account_unchecked(
+        &mut self,
+        provider: &str,
+        token: &str,
+    ) -> Result<(), String> {
         self.forge.borrow_mut().connect_account(provider, token)
     }
 
