@@ -51,7 +51,9 @@ In the data directory:
 | --- | --- |
 | `accounts/<provider id>.token` | Two lines: the origin the account was connected for, then the token. Mode `0600` in a `0700` directory |
 | `accounts/<provider id>.json` | What was last known of that account: its name, whether the token was accepted, and the review or repository it was refused for. Never the token |
-| `plugins/<name>/` | Plugins you installed. Each needs approval in **Plugins…** before any of it runs |
+| `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings before any of it runs |
+| `plugin-approvals.json` | The plugins you approved, each with its folder, its version and what it asked for. Mode `0600` |
+| `gpui-shell/plugins/<id>/` | What a plugin saved |
 
 In the config directory:
 
@@ -68,6 +70,7 @@ Things to know:
 - **An unreadable draft is an empty draft. An unreadable publication file is not an empty history:** it is left untouched, and sending from that review is unavailable until you move or repair it. A full history refuses a new attempt; it never drops an old record.
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. Nothing removes old snapshots. Deleting the folder is safe, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
+- **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
 
 ## Preferences
@@ -100,6 +103,7 @@ The other keys:
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
 | `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
+| `plugins` | `{ "<plugin id>": { "on": false } }`. It does not approve a plugin | On |
 
 ## Remote repositories
 
@@ -200,7 +204,7 @@ cp -r fixtures/text-viewer-plugin "$data/proofread/plugins/"
 XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$data/config" PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
 ```
 
-Then open **Plugins…** from the palette and choose **Approve and load**.
+Then open the plugin under Plugins in the settings and choose **Approve and load**.
 
 ## Verify
 
