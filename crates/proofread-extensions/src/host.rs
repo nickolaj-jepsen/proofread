@@ -11,7 +11,7 @@ use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
 use proofread_forge_protocol::ProviderResponse;
-use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::accounts::{AccountStore, KeptAccount, Secret};
 use proofread_forge_transport::device::{self, Poll};
 use proofread_forge_transport::exchange;
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
@@ -26,10 +26,10 @@ use crate::bridge::{
 use crate::catalog::PluginCatalog;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
-    BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
-    ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite,
-    PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
-    SendJob, SubmitRefusal, WaitingRead,
+    BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeAccount, ForgeBridge, ForgeCommits,
+    ForgeFailure, ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads,
+    ForgeUpdate, ForgeWrite, PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
+    ReplyRefusal, RevisionCheck, SendJob, SubmitRefusal, WaitingRead,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -204,7 +204,6 @@ pub struct ExtensionHost {
 pub enum ForgeSignIn {
     Starting,
     Waiting { code: String, page: String },
-    Connected,
     Failed(String),
 }
 
@@ -223,7 +222,7 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      mediaType: string, sourceMediaTypes?: string[]): number;\n\
      export function register_forge_provider(id: string, title: string, \
      options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
-     api?: string }): number;\n\
+     api?: string; token_note?: string; access_page?: string }): number;\n\
      export function declare_headless(): void;\n\
      export function register_grouping_provider(id: string, title: string): number;\n\
      export function register_handoff_format(id: string, title: string, \
@@ -786,22 +785,91 @@ impl ExtensionHost {
         self.forge.borrow().account_origin(provider)
     }
 
+    /// Keeps a token without asking the forge about it.
     pub fn connect_forge_account(&mut self, provider: &str, token: &str) -> Result<(), String> {
-        self.forge.borrow().connect_account(provider, token)
+        self.forge.borrow_mut().connect_account(provider, token)
+    }
+
+    pub fn forge_account(&self, provider: &str) -> ForgeAccount {
+        self.forge.borrow().account(provider)
+    }
+
+    pub fn unused_forge_accounts(&self) -> Vec<KeptAccount> {
+        self.forge.borrow().unused_accounts()
+    }
+
+    /// Asks the forge about a token before it is kept: one it refuses is not,
+    /// and one kept before it stays as it was. An error is about the text, not
+    /// the forge's answer, which [`forge_account`](Self::forge_account) tells.
+    pub fn enter_forge_account(
+        &mut self,
+        provider: &str,
+        typed: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let token = Secret::access_token(typed)?;
+        self.sign_in = None;
+        self.check_account(provider, Some(token), cx)
+    }
+
+    pub fn check_forge_account(
+        &mut self,
+        provider: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.check_account(provider, None, cx)
+    }
+
+    fn check_account(
+        &mut self,
+        provider: &str,
+        entered: Option<Secret>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let asked = self.forge.borrow_mut().check_account(provider, entered);
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        asked
+    }
+
+    /// Ends a check that runs. A token that was entered and not kept yet is
+    /// forgotten.
+    pub fn end_forge_account_check(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().end_account_check() {
+            cx.notify();
+        }
+    }
+
+    /// The provider whose account was found to work since this was last asked.
+    pub fn take_connected_forge_account(&mut self) -> Option<String> {
+        self.forge.borrow_mut().take_connected_account()
+    }
+
+    pub fn retry_forge_for_account(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if !self.forge.borrow_mut().retry_for_account(provider) {
+            return;
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
     }
 
     pub fn forge_offers_sign_in(&self, provider: &str) -> bool {
         self.forge.borrow().sign_in(provider).is_some()
     }
 
-    /// The approved token is kept like a pasted one; it never reaches the
-    /// window or the provider.
+    /// The approved token is checked and kept like a pasted one, and only while
+    /// this sign-in is the one that runs; it never reaches the window or the
+    /// provider.
     pub fn start_forge_sign_in(
         &mut self,
         provider: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let (endpoints, accounts, base) = self.forge.borrow().sign_in_job(provider)?;
+        let endpoints =
+            self.forge.borrow().sign_in(provider).ok_or_else(|| {
+                "This provider offers no sign-in. Paste an access token.".to_owned()
+            })?;
+        self.forge.borrow_mut().end_account_check();
         let owner = provider.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let show = |state: ForgeSignIn, cx: &mut gpui_kit::AsyncApp| {
@@ -846,20 +914,25 @@ impl ExtensionHost {
                 left = left.saturating_sub(wait);
                 let outcome = cx
                     .background_spawn({
-                        let (endpoints, pending, accounts, owner, base) = (
-                            endpoints.clone(),
-                            pending.clone(),
-                            accounts.clone(),
-                            owner.clone(),
-                            base.clone(),
-                        );
-                        async move { device::poll(&endpoints, &pending, &accounts, &owner, &base) }
+                        let (endpoints, pending) = (endpoints.clone(), pending.clone());
+                        async move { device::poll(&endpoints, &pending) }
                     })
                     .await;
                 match outcome {
                     Poll::Waiting => {}
                     Poll::SlowDown(longer) => interval = longer,
-                    Poll::Connected => return show(ForgeSignIn::Connected, cx),
+                    Poll::Approved(token) => {
+                        let _ = this.update(cx, |host, cx| {
+                            let checked = host.check_account(&owner, Some(token), cx);
+                            match (checked, &mut host.sign_in) {
+                                (Err(problem), Some(run)) => {
+                                    run.state = ForgeSignIn::Failed(problem);
+                                }
+                                _ => host.sign_in = None,
+                            }
+                        });
+                        return;
+                    }
                     Poll::Failed(problem) => return show(ForgeSignIn::Failed(problem), cx),
                 }
             }
@@ -886,8 +959,10 @@ impl ExtensionHost {
         }
     }
 
+    /// Forgets the token on this computer. The forge is not told.
     pub fn disconnect_forge_account(&mut self, provider: &str) -> Result<(), String> {
-        self.forge.borrow().disconnect_account(provider)
+        self.sign_in = None;
+        self.forge.borrow_mut().disconnect_account(provider)
     }
 
     pub fn open_forge_review(
@@ -938,16 +1013,7 @@ impl ExtensionHost {
     pub(crate) fn start_fetch(&mut self, job: FetchJob, cx: &mut Context<Self>) {
         let generation = job.generation;
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    exchange::perform(
-                        job.accounts.as_ref(),
-                        &job.provider,
-                        &job.base,
-                        &job.requests,
-                    )
-                })
-                .await;
+            let outcome = cx.background_spawn(async move { job.perform() }).await;
             let _ = this.update(cx, |host, cx| host.finish_fetch(generation, outcome, cx));
         });
         if self.forge.borrow().is_side_generation(generation) {
@@ -968,16 +1034,7 @@ impl ExtensionHost {
         };
         let generation = job.generation;
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    exchange::perform(
-                        job.accounts.as_ref(),
-                        &job.provider,
-                        &job.base,
-                        &job.requests,
-                    )
-                })
-                .await;
+            let outcome = cx.background_spawn(async move { job.perform() }).await;
             let _ = this.update(cx, |host, cx| {
                 host.file_reads.remove(&generation);
                 if host

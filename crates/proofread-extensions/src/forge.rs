@@ -9,11 +9,12 @@ use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
     BodyUse, MAX_REVISION_ID, ProviderRequest, ProviderResponse, is_identity,
 };
-use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::accounts::{AccountStore, Secret};
 use proofread_forge_transport::device::DeviceEndpoints;
 use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
+mod account;
 mod acts;
 mod branch_pull;
 mod commits;
@@ -24,6 +25,7 @@ mod revisions;
 mod submission;
 mod waiting;
 
+pub use account::{AccountCheck, AccountNote, ForgeAccount};
 pub use acts::{ActProblem, ForgeAct};
 pub use branch_pull::{BranchPullRead, ForgeBranchPull};
 pub use commits::ForgeCommits;
@@ -108,6 +110,8 @@ pub enum ForgeCapability {
     Resolve,
     /// Add a reaction to a comment and take it away.
     React,
+    /// Say whose token it was asked with.
+    Account,
 }
 
 impl ForgeCapability {
@@ -123,6 +127,7 @@ impl ForgeCapability {
             "pull" => Some(Self::Pull),
             "resolve" => Some(Self::Resolve),
             "react" => Some(Self::React),
+            "account" => Some(Self::Account),
             _ => None,
         }
     }
@@ -138,6 +143,7 @@ pub(crate) struct ProviderOptions {
     pub(crate) sign_in: Option<DeviceEndpoints>,
     pub(crate) reactions: Vec<ReactionChoice>,
     pub(crate) token_note: Option<String>,
+    pub(crate) access_page: Option<String>,
 }
 
 /// A reaction a provider takes: its own name for it, the sign that is drawn,
@@ -153,6 +159,8 @@ const MAX_REACTION_CHOICES: usize = 12;
 
 const MAX_TOKEN_NOTE: usize = 300;
 
+const MAX_ACCESS_PAGE: usize = 300;
+
 impl ProviderOptions {
     pub(crate) fn from_host_value(value: &gpui_shell::HostValue) -> Result<Self, String> {
         let Some(fields) = value.as_object() else {
@@ -166,7 +174,7 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit`, `pull`, `resolve` or `react`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit`, `pull`, `resolve`, `react` or `account`")
                         })?);
                     }
                     options.operations = Some(operations);
@@ -216,6 +224,23 @@ impl ProviderOptions {
                         ));
                     };
                     options.token_note = Some(note.to_owned());
+                }
+                "access_page" => {
+                    let page = value.as_str().filter(|page| {
+                        page.len() <= MAX_ACCESS_PAGE
+                            && url::Url::parse(page).is_ok_and(|url| {
+                                url.scheme() == "https"
+                                    && url.username().is_empty()
+                                    && url.password().is_none()
+                            })
+                    });
+                    let Some(page) = page else {
+                        return Err(format!(
+                            "`access_page` must be an https:// address of at most \
+                             {MAX_ACCESS_PAGE} characters"
+                        ));
+                    };
+                    options.access_page = Some(page.to_owned());
                 }
                 other => return Err(format!("unknown provider option `{other}`")),
             }
@@ -316,6 +341,7 @@ pub struct ForgeProviderContribution {
     sign_in: Option<DeviceEndpoints>,
     reactions: Vec<ReactionChoice>,
     token_note: Option<String>,
+    access_page: Option<String>,
 }
 
 impl ForgeProviderContribution {
@@ -344,6 +370,11 @@ impl ForgeProviderContribution {
     /// words.
     pub fn token_note(&self) -> Option<&str> {
         self.token_note.as_deref()
+    }
+
+    /// The forge's page where a person takes back the access they gave.
+    pub fn access_page(&self) -> Option<&str> {
+        self.access_page.as_deref()
     }
 
     pub fn is_source(&self) -> bool {
@@ -412,6 +443,7 @@ pub(crate) enum ForgeOperation {
         url: String,
         act: acts::NamedAct,
     },
+    Account,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,7 +498,24 @@ pub(crate) struct FetchJob {
     pub(crate) base: String,
     pub(crate) accounts: Option<AccountStore>,
     pub(crate) provider: String,
+    /// A token that is not kept yet, sent in place of the account's.
+    pub(crate) entered: Option<Secret>,
     pub(crate) requests: Vec<ProviderRequest>,
+}
+
+impl FetchJob {
+    /// Blocks on network I/O.
+    pub(crate) fn perform(&self) -> Result<Vec<ProviderResponse>, exchange::Unreachable> {
+        match &self.entered {
+            Some(token) => exchange::perform_with(token, &self.base, &self.requests),
+            None => exchange::perform(
+                self.accounts.as_ref(),
+                &self.provider,
+                &self.base,
+                &self.requests,
+            ),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -509,6 +558,7 @@ pub(crate) struct ForgeState {
     file_problems: BTreeMap<(String, String), String>,
     submit: submission::SubmitState,
     acts: acts::ActState,
+    account: account::AccountState,
 }
 
 impl ForgeState {
@@ -547,6 +597,7 @@ impl ForgeState {
     }
 
     pub(crate) fn unload(&mut self, plugin: &str) {
+        self.end_account_check_of(plugin);
         let selected_owner = self
             .selected
             .as_deref()
@@ -713,6 +764,7 @@ impl ForgeState {
             sign_in: options.sign_in,
             reactions: options.reactions,
             token_note: options.token_note,
+            access_page: options.access_page,
         });
         Ok(session)
     }
@@ -875,6 +927,7 @@ impl ForgeState {
             ForgeOperation::Act { url, act } => act.json(url),
             ForgeOperation::Acted { url, act } => act.acted_json(url),
             ForgeOperation::List => json!({"kind": "list"}),
+            ForgeOperation::Account => json!({"kind": "account"}),
             ForgeOperation::Waiting { repository } => {
                 json!({"kind": "list", "repository": repository})
             }
@@ -987,7 +1040,11 @@ impl ForgeState {
     pub(crate) fn fail_with(&mut self, kind: ForgeFailureKind, message: impl Into<String>) {
         self.reviews = None;
         self.fetching = false;
-        self.failure = Some(ForgeFailure::new(kind, message));
+        let failure = ForgeFailure::new(kind, message);
+        if let Some(request) = &self.request {
+            self.learn_from(&request.provider, request.generation, &failure);
+        }
+        self.failure = Some(failure);
     }
 
     pub(crate) fn begin_fetch(
@@ -1038,6 +1095,7 @@ impl ForgeState {
             base,
             accounts: self.accounts.clone(),
             provider: provider.to_owned(),
+            entered: None,
             requests,
         })
     }
@@ -1060,6 +1118,11 @@ impl ForgeState {
         }
         match outcome {
             Ok(responses) => {
+                if is_refused(&responses)
+                    && let Some(request) = &self.request
+                {
+                    self.learn_refused(&request.provider, generation);
+                }
                 self.responses.extend(responses);
                 self.round += 1;
                 self.fetching = false;
@@ -1097,22 +1160,6 @@ impl ForgeState {
         })
     }
 
-    pub(crate) fn connect_account(&self, provider: &str, token: &str) -> Result<(), String> {
-        let Some(declared) = self.provider(provider) else {
-            return Err("That provider is not loaded.".to_owned());
-        };
-        let Some(base) = self.api_base(provider) else {
-            return Err(format!(
-                "{} declared no API address, so there is nowhere to send an account's token.",
-                declared.title
-            ));
-        };
-        match &self.accounts {
-            Some(accounts) => accounts.connect(provider, &base, token),
-            None => Err("Accounts are unavailable.".to_owned()),
-        }
-    }
-
     /// None when the host moved the API address but not the sign-in: the
     /// declared forge's token would be kept for an address it was not made for.
     pub(crate) fn sign_in(&self, provider: &str) -> Option<DeviceEndpoints> {
@@ -1124,30 +1171,12 @@ impl ForgeState {
             None => Some(declared.clone()),
         }
     }
+}
 
-    pub(crate) fn sign_in_job(
-        &self,
-        provider: &str,
-    ) -> Result<(DeviceEndpoints, AccountStore, String), String> {
-        let endpoints = self
-            .sign_in(provider)
-            .ok_or_else(|| "This provider offers no sign-in. Paste an access token.".to_owned())?;
-        let accounts = self
-            .accounts
-            .clone()
-            .ok_or_else(|| "Accounts are unavailable.".to_owned())?;
-        let base = self
-            .api_base(provider)
-            .ok_or_else(|| "This provider names no API address.".to_owned())?;
-        Ok((endpoints, accounts, base))
-    }
-
-    pub(crate) fn disconnect_account(&self, provider: &str) -> Result<(), String> {
-        match &self.accounts {
-            Some(accounts) => accounts.forget(provider),
-            None => Ok(()),
-        }
-    }
+fn is_refused(responses: &[ProviderResponse]) -> bool {
+    responses
+        .iter()
+        .any(|response| response.authenticated && response.status == 401)
 }
 
 pub(crate) fn translate_answer(
@@ -1178,6 +1207,7 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
             ForgeOperation::Reply { text, .. } => Operation::Reply { text },
             ForgeOperation::Submit { submission, .. } => Operation::Submit { submission },
             ForgeOperation::Act { act, .. } => Operation::Act(act.asked()),
+            ForgeOperation::Account => Operation::Account,
             ForgeOperation::Acted { .. }
             | ForgeOperation::List
             | ForgeOperation::Open { .. }
@@ -1294,6 +1324,7 @@ mod tests {
                 },
             ),
             (ForgeOperation::Submitted { url: url() }, Operation::Other),
+            (ForgeOperation::Account, Operation::Account),
         ];
         for (operation, wanted) in mapping {
             let request = request(operation);

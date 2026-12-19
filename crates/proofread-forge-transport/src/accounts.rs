@@ -10,12 +10,29 @@ const MAX_TOKEN_LEN: usize = 512;
 
 const MAX_PROVIDER_LEN: usize = 64;
 
-#[derive(Clone)]
-pub(crate) struct Secret(String);
+/// An access token in memory. Only this crate can read it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
 
 impl Secret {
     pub(crate) fn new(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+
+    /// What was typed or given as an access token, when it can be one.
+    pub fn access_token(typed: &str) -> Result<Self, String> {
+        let token = typed.trim();
+        if token.is_empty() {
+            return Err("Enter an access token to connect an account.".to_owned());
+        }
+        if token.chars().count() > MAX_TOKEN_LEN
+            || token
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("That does not look like an access token.".to_owned());
+        }
+        Ok(Self::new(token))
     }
 
     /// The token, for the one place that attaches it to a request.
@@ -92,6 +109,68 @@ pub struct AccountStore {
     directory: Option<PathBuf>,
 }
 
+/// What the forge last said about a kept token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Accepted,
+    /// The forge does not know the token (HTTP 401).
+    Refused,
+    /// The forge knows the token and does not let it do this, and why.
+    Limited(String),
+}
+
+/// What is known of a kept token. It never holds the token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountRecord {
+    pub login: Option<String>,
+    pub standing: Standing,
+    /// Seconds since the Unix epoch.
+    pub checked_at: u64,
+}
+
+impl AccountRecord {
+    fn to_json(&self) -> String {
+        let (standing, why) = match &self.standing {
+            Standing::Accepted => ("accepted", None),
+            Standing::Refused => ("refused", None),
+            Standing::Limited(why) => ("limited", Some(why)),
+        };
+        serde_json::json!({
+            "version": 1,
+            "login": self.login,
+            "standing": standing,
+            "why": why,
+            "checked_at": self.checked_at,
+        })
+        .to_string()
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        if value["version"] != 1 {
+            return None;
+        }
+        Some(Self {
+            login: value["login"].as_str().map(str::to_owned),
+            standing: match value["standing"].as_str()? {
+                "accepted" => Standing::Accepted,
+                "refused" => Standing::Refused,
+                "limited" => Standing::Limited(value["why"].as_str()?.to_owned()),
+                _ => return None,
+            },
+            checked_at: value["checked_at"].as_u64()?,
+        })
+    }
+}
+
+/// A token file, whoever it was kept for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptAccount {
+    pub provider: String,
+    /// The origin the token is for. A file that names none is never sent.
+    pub origin: Option<String>,
+}
+
 impl AccountStore {
     #[cfg(test)]
     pub(crate) fn at(data_home: &Path) -> Self {
@@ -126,17 +205,12 @@ impl AccountStore {
     }
 
     pub fn connect(&self, provider: &str, base: &str, token: &str) -> Result<(), String> {
-        let token = token.trim();
-        if token.is_empty() {
-            return Err("Enter an access token to connect an account.".to_owned());
-        }
-        if token.chars().count() > MAX_TOKEN_LEN
-            || token
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err("That does not look like an access token.".to_owned());
-        }
+        self.keep(provider, base, &Secret::access_token(token)?)
+    }
+
+    /// Replaces the provider's token. What was known of the old one goes first,
+    /// so it is never read as being about the new one.
+    pub fn keep(&self, provider: &str, base: &str, token: &Secret) -> Result<(), String> {
         let Some(origin) = token_origin(base) else {
             return Err(
                 "The account cannot be kept: Proofread sends an access token only to an \
@@ -153,7 +227,8 @@ impl AccountStore {
             );
         };
         create_private_dir(directory)
-            .and_then(|()| write_private(&file, &format!("{origin}\n{token}\n")))
+            .and_then(|()| remove_if_present(&record_of(&file)))
+            .and_then(|()| write_private(&file, &format!("{origin}\n{}\n", token.expose())))
             .map_err(|error| format!("The account could not be kept: {error}"))
     }
 
@@ -163,12 +238,70 @@ impl AccountStore {
         };
         remove_if_present(&staging(&file))
             .and_then(|()| remove_if_present(&file))
+            .and_then(|()| remove_if_present(&record_of(&file)))
             .map_err(|error| format!("The account could not be removed: {error}"))
+    }
+
+    /// What is known of the kept token, and nothing when the token file is
+    /// newer: it was then replaced from outside.
+    pub fn record(&self, provider: &str) -> Option<AccountRecord> {
+        let file = self.file(provider)?;
+        let path = record_of(&file);
+        let changed = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
+        let (kept, recorded) = (changed(&file)?, changed(&path)?);
+        if kept > recorded {
+            return None;
+        }
+        AccountRecord::from_json(&fs::read_to_string(path).ok()?)
+    }
+
+    /// Does nothing without a kept token.
+    pub fn set_record(&self, provider: &str, record: &AccountRecord) -> Result<(), String> {
+        let Some(file) = self.file(provider).filter(|file| file.is_file()) else {
+            return Ok(());
+        };
+        write_private(&record_of(&file), &record.to_json())
+            .map_err(|error| format!("What is known of the account could not be kept: {error}"))
+    }
+
+    /// Every token file, by provider.
+    pub fn kept(&self) -> Vec<KeptAccount> {
+        let Some(directory) = &self.directory else {
+            return Vec::new();
+        };
+        let mut kept: Vec<KeptAccount> = fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name();
+                let provider = name.to_str()?.strip_suffix(".token")?;
+                let text = fs::read_to_string(self.file(provider)?).ok()?;
+                // A file of one line may be a bare token: its text is shown to no one.
+                let origin = text
+                    .trim()
+                    .split_once('\n')
+                    .map(|(bound, _)| bound.trim())
+                    .filter(|bound| token_origin(bound).as_deref() == Some(*bound))
+                    .map(str::to_owned);
+                Some(KeptAccount {
+                    provider: provider.to_owned(),
+                    origin,
+                })
+            })
+            .collect();
+        kept.sort_by(|one, other| one.provider.cmp(&other.provider));
+        kept
     }
 }
 
+fn record_of(token_file: &Path) -> PathBuf {
+    token_file.with_extension("json")
+}
+
 fn staging(path: &Path) -> PathBuf {
-    path.with_extension("token.new")
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".new");
+    path.with_file_name(name)
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
@@ -290,6 +423,91 @@ mod tests {
         assert!(error.contains("per-user data folder"), "{error}");
         assert!(!store.is_connected("github", BASE));
         assert!(store.forget("github").is_ok());
+    }
+
+    #[test]
+    fn what_is_known_of_a_token_goes_with_it_and_never_holds_it() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        let record = AccountRecord {
+            login: Some("ada".to_owned()),
+            standing: Standing::Limited("It lacks a permission.".to_owned()),
+            checked_at: 1_700_000_000,
+        };
+        store.set_record("github", &record).unwrap();
+        assert_eq!(store.record("github"), None, "there is no token to know of");
+
+        store.connect("github", BASE, "ghp_first").unwrap();
+        assert_eq!(store.record("github"), None, "a new token is not checked");
+        store.set_record("github", &record).unwrap();
+        assert_eq!(store.record("github"), Some(record.clone()));
+        let text = fs::read_to_string(directory.join("accounts/github.json")).unwrap();
+        assert!(!text.contains("ghp_first"), "{text}");
+
+        store.connect("github", BASE, "ghp_second").unwrap();
+        assert_eq!(store.record("github"), None, "it was about the old token");
+
+        store.set_record("github", &record).unwrap();
+        store.forget("github").unwrap();
+        assert_eq!(
+            fs::read_dir(directory.join("accounts")).unwrap().count(),
+            0,
+            "nothing is left of a forgotten account"
+        );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_token_file_changed_from_outside_is_not_described_by_the_old_record() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        store.connect("github", BASE, "ghp_first").unwrap();
+        let record = AccountRecord {
+            login: None,
+            standing: Standing::Refused,
+            checked_at: 1,
+        };
+        store.set_record("github", &record).unwrap();
+        assert_eq!(store.record("github"), Some(record));
+        let file = fs::File::options()
+            .write(true)
+            .open(directory.join("accounts/github.token"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(store.record("github"), None);
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn every_token_file_is_listed_with_its_origin_and_never_its_token() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        assert!(store.kept().is_empty());
+        store
+            .connect("gitlab", "https://gitlab.com", "glpat_one")
+            .unwrap();
+        store.connect("github", BASE, "ghp_two").unwrap();
+        let accounts = directory.join("accounts");
+        fs::write(accounts.join("bare.token"), "ghp_bare\n").unwrap();
+        fs::write(accounts.join("odd.token"), "ghp_odd\nghp_more\n").unwrap();
+        fs::write(accounts.join("notes.txt"), "not an account").unwrap();
+        let kept = store.kept();
+        let listed: Vec<_> = kept
+            .iter()
+            .map(|kept| (kept.provider.as_str(), kept.origin.as_deref()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("bare", None),
+                ("github", Some(BASE)),
+                ("gitlab", Some("https://gitlab.com")),
+                ("odd", None),
+            ]
+        );
+        assert!(!format!("{kept:?}").contains("ghp_"), "{kept:?}");
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]

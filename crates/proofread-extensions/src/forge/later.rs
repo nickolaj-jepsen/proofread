@@ -83,6 +83,7 @@ impl ForgeState {
             base,
             accounts: self.accounts.clone(),
             provider,
+            entered: None,
             requests,
         })
     }
@@ -135,7 +136,14 @@ impl ForgeState {
         );
         let path = read.file.as_str().to_owned();
         let responses = match outcome {
-            Ok(responses) => responses,
+            Ok(responses) => {
+                if is_refused(&responses)
+                    && let Some(provider) = self.selected.as_deref()
+                {
+                    self.learn_refused(provider, generation);
+                }
+                responses
+            }
             Err(exchange::Unreachable(reason)) => {
                 self.file_problems.insert(
                     key,

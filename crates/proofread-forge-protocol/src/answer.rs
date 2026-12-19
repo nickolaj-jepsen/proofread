@@ -1,6 +1,7 @@
 use proofread_review::ReviewSet;
 use proofread_review_discussion::{ThreadComment, ThreadSet};
 
+use crate::account::{ACCOUNT_SCHEMA, Account, translate_account};
 use crate::acted::{ACTED_SCHEMA, Acted, translate_acted};
 use crate::branch_pull::{BRANCH_PULL_SCHEMA, BranchPull, translate_branch_pull};
 use crate::comment::{COMMENT_SCHEMA, translate_comment};
@@ -29,6 +30,7 @@ pub enum Answer {
     BranchPull(BranchPull),
     Submitted(CreatedReview),
     Acted(Acted),
+    Account(Account),
 }
 
 pub fn translate_answer(
@@ -51,12 +53,13 @@ pub fn translate_answer(
         BRANCH_PULL_SCHEMA => translate_branch_pull(value, request).map(Answer::BranchPull),
         SUBMITTED_SCHEMA => translate_submitted(value, request).map(Answer::Submitted),
         ACTED_SCHEMA => translate_acted(value, request).map(Answer::Acted),
+        ACCOUNT_SCHEMA => translate_account(value, request).map(Answer::Account),
         FAILURE_SCHEMA => translate_failure(value, request).map(Answer::Failure),
         other => Err(format!(
             "the answer schema is `{other}`, expected `{REVIEWS_SCHEMA}`, `{FETCH_SCHEMA}`, \
              `{FAILURE_SCHEMA}`, `{THREADS_SCHEMA}`, `{WRITE_SCHEMA}`, `{COMMENT_SCHEMA}`, \
              `{REVISIONS_SCHEMA}`, `{COMMITS_SCHEMA}`, `{WAITING_SCHEMA}`, `{BRANCH_PULL_SCHEMA}`, \
-             `{SUBMITTED_SCHEMA}` or `{ACTED_SCHEMA}`"
+             `{SUBMITTED_SCHEMA}`, `{ACTED_SCHEMA}` or `{ACCOUNT_SCHEMA}`"
         )),
     }
 }
@@ -127,6 +130,7 @@ mod tests {
         for (kind, expected) in [
             ("account-required", ForgeFailureKind::AccountRequired),
             ("account-rejected", ForgeFailureKind::AccountRejected),
+            ("account-limited", ForgeFailureKind::AccountLimited),
             ("not-found", ForgeFailureKind::NotFound),
             ("unavailable", ForgeFailureKind::Unreachable),
             ("failed", ForgeFailureKind::Other),
@@ -162,7 +166,8 @@ mod tests {
              `proofread.forge-write/1`, `proofread.forge-comment/1`, \
              `proofread.forge-revisions/1`, `proofread.forge-commits/1`, \
              `proofread.forge-waiting/1`, `proofread.forge-branch-pull/1`, \
-             `proofread.forge-submitted/1` or `proofread.forge-acted/1`"
+             `proofread.forge-submitted/1`, `proofread.forge-acted/1` or \
+             `proofread.forge-account/1`"
         );
     }
 }

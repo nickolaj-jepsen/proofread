@@ -30,6 +30,7 @@ pub enum Operation<'a> {
     Reply { text: &'a str },
     Submit { submission: &'a Submission },
     Act(Act<'a>),
+    Account,
     Other,
 }
 

@@ -1,3 +1,4 @@
+mod account;
 mod acted;
 mod answer;
 mod branch_pull;
@@ -17,6 +18,7 @@ mod waiting;
 pub mod wire;
 mod write;
 
+pub use account::{ACCOUNT_SCHEMA, Account, translate_account};
 pub use acted::Acted;
 pub use answer::{Answer, translate_answer};
 pub use branch_pull::{BRANCH_PULL_SCHEMA, BranchPull, translate_branch_pull};

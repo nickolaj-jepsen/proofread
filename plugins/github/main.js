@@ -11,6 +11,11 @@ const HOSTS = ["github.com", "www.github.com"];
 // enabled. While it is empty the provider declares no sign-in, and the reviewer
 // pastes an access token instead.
 const SIGN_IN_CLIENT = "";
+// Where a person takes the access back: an approved app and a pasted token are
+// on different pages.
+const ACCESS_PAGE = SIGN_IN_CLIENT
+  ? "https://github.com/settings/applications"
+  : "https://github.com/settings/personal-access-tokens";
 // `repo` is the narrowest scope of an OAuth app that reads a private pull
 // request and posts a review.
 const SIGN_IN = {
@@ -28,6 +33,7 @@ const ACTED_SCHEMA = "proofread.forge-acted/1";
 const SUBMITTED_SCHEMA = "proofread.forge-submitted/1";
 const REVISIONS_SCHEMA = "proofread.forge-revisions/1";
 const COMMITS_SCHEMA = "proofread.forge-commits/1";
+const ACCOUNT_SCHEMA = "proofread.forge-account/1";
 const FETCH_SCHEMA = "proofread.forge-fetch/1";
 const FAILURE_SCHEMA = "proofread.forge-failure/1";
 
@@ -203,6 +209,22 @@ function lacksPermission(response) {
   return typeof response.text === "string" && response.text.includes("Resource not accessible by");
 }
 
+// GitHub's own sentence, for a refusal that is about the token and not about what
+// was read. An organisation's rules (single sign-on, approval of apps and
+// tokens) are told only there.
+function said(response) {
+  try {
+    const message = shorten(JSON.parse(response.text).message, 300);
+    return message ? ` It said: ${message}${/[.!?]$/.test(message) ? "" : "."}` : "";
+  } catch {
+    return "";
+  }
+}
+
+function isRateLimited(response) {
+  return response.status === 429 || (response.status === 403 && /rate limit/i.test(response.text ?? ""));
+}
+
 // GitHub answers 404 for a private repository it will not show you, so an
 // anonymous 404 cannot honestly be called "not found".
 function refusal(generation, provider, response, what) {
@@ -210,11 +232,20 @@ function refusal(generation, provider, response, what) {
   if (status === 200) return null;
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  if (isRateLimited(response)) {
+    return fail("unavailable", `GitHub takes no more requests for now (HTTP ${status}). Try again later.`);
+  }
   if (status === 401 || status === 403) {
     if (status === 403 && response.authenticated && lacksPermission(response)) {
       return fail(
-        "account-rejected",
+        "account-limited",
         `The connected account\u2019s token is missing a permission to read this ${what} (HTTP 403). A fine-grained token needs \u201cPull requests: read and write\u201d and \u201cContents: read-only\u201d, which you can add to it on GitHub.`,
+      );
+    }
+    if (status === 403 && response.authenticated) {
+      return fail(
+        "account-limited",
+        `GitHub does not let the connected account read this ${what} (HTTP 403).${said(response)}`,
       );
     }
     return response.authenticated
@@ -229,7 +260,7 @@ function refusal(generation, provider, response, what) {
           `GitHub does not show this ${what} without an account. It may not exist, or it may be private.`,
         );
   }
-  if (status === 429 || status >= 500) {
+  if (status >= 500) {
     return fail("unavailable", `GitHub answered with an error (HTTP ${status}).`);
   }
   return fail("failed", `GitHub answered unexpectedly (HTTP ${status}).`);
@@ -1327,6 +1358,22 @@ function readBranchPull(generation, provider, repository, branch, responses) {
   });
 }
 
+function readAccount(generation, provider, responses) {
+  const user = responses.get("user");
+  if (!user) {
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [{ id: "user", path: "/user", accept: JSON_ACCEPT }],
+    });
+  }
+  const refused = refusal(generation, provider, user, "profile");
+  if (refused) return refused;
+  return answer(generation, provider, {
+    schema: ACCOUNT_SCHEMA,
+    login: shorten(parse(user).login, 100),
+  });
+}
+
 function provide(generation, provider, operationText, responsesText, _cx) {
   if (provider !== PROVIDER) throw new Error(`unknown forge provider ${provider}`);
   const operation = JSON.parse(operationText);
@@ -1357,6 +1404,8 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return readBranchPull(generation, provider, operation.repository, operation.branch, responses);
     case "commits":
       return readCommits(generation, provider, operation.url, operation.pinned ?? null, responses);
+    case "account":
+      return readAccount(generation, provider, responses);
     default:
       return answer(generation, provider, {
         schema: FAILURE_SCHEMA,
@@ -1370,9 +1419,10 @@ export default class GitHubProvider extends View {
   init(_props, _cx) {
     declare_headless();
     const options = {
-      operations: ["list", "open", "threads", "reply", "resolve", "react", "revisions", "commits", "submit", "pull"],
+      operations: ["list", "open", "threads", "reply", "resolve", "react", "revisions", "commits", "submit", "pull", "account"],
       reactions: REACTIONS.map(([key, sign, name]) => [key, sign, name]),
       token_note: TOKEN_NOTE,
+      access_page: ACCESS_PAGE,
       // Its `list` is the pull requests waiting in a repository, not a source
       // to browse.
       source: false,

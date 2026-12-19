@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::accounts::{AccountStore, Secret, token_origin};
+use crate::accounts::{Secret, token_origin};
 use crate::exchange::client_for;
 
 const MAX_ADDRESS: usize = 300;
@@ -144,7 +144,8 @@ impl Pending {
 pub enum Poll {
     Waiting,
     SlowDown(Duration),
-    Connected,
+    /// The forge gave an access token. Nothing has kept it yet.
+    Approved(Secret),
     Failed(String),
 }
 
@@ -276,15 +277,9 @@ pub fn request_code(endpoints: &DeviceEndpoints) -> Result<Pending, String> {
     })
 }
 
-/// Blocks on network I/O. An approved token goes into `accounts`, bound to the
-/// origin of `base`, and is never returned.
-pub fn poll(
-    endpoints: &DeviceEndpoints,
-    pending: &Pending,
-    accounts: &AccountStore,
-    provider: &str,
-    base: &str,
-) -> Poll {
+/// Blocks on network I/O, so the sign-in may be unwanted by the time it
+/// answers: whether an approved token is kept is the caller's to decide.
+pub fn poll(endpoints: &DeviceEndpoints, pending: &Pending) -> Poll {
     let form = [
         ("client_id", endpoints.client.as_str()),
         ("device_code", pending.device_code.expose()),
@@ -296,9 +291,9 @@ pub fn poll(
         return Poll::Waiting;
     };
     if let Some(token) = text(&answer, "access_token") {
-        return match accounts.connect(provider, base, token) {
-            Ok(()) => Poll::Connected,
-            Err(problem) => Poll::Failed(problem),
+        return match Secret::access_token(token) {
+            Ok(token) => Poll::Approved(token),
+            Err(_) => Poll::Failed("The forge's answer held no usable access token.".to_owned()),
         };
     }
     match error_code(&answer) {
@@ -316,13 +311,9 @@ pub fn poll(
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::path::PathBuf;
     use std::thread::JoinHandle;
 
     use super::*;
-
-    const PROVIDER: &str = "fake";
-    const BASE: &str = "https://api.example.com";
 
     /// A server on the loopback host that answers each connection with the next
     /// scripted JSON body and returns the request lines and bodies it received.
@@ -379,29 +370,6 @@ mod tests {
         .unwrap()
     }
 
-    struct Store {
-        accounts: AccountStore,
-        directory: PathBuf,
-    }
-
-    impl Store {
-        fn new(line: u32) -> Self {
-            let directory = std::env::temp_dir()
-                .join(format!("proofread-device-{}-{line}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&directory);
-            Self {
-                accounts: AccountStore::at(&directory),
-                directory,
-            }
-        }
-    }
-
-    impl Drop for Store {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.directory);
-        }
-    }
-
     const CODE: &str = r#"{"device_code":"dev-123","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
 
     #[test]
@@ -437,8 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn polling_waits_slows_down_then_keeps_the_approved_token_for_the_api_origin() {
-        let store = Store::new(line!());
+    fn polling_waits_slows_down_then_hands_over_the_approved_token() {
         let (origin, seen) = fake(vec![
             CODE,
             r#"{"error":"authorization_pending"}"#,
@@ -447,16 +414,12 @@ mod tests {
         ]);
         let endpoints = endpoints(&origin);
         let pending = request_code(&endpoints).unwrap();
-        let poll = |pending: &Pending| poll(&endpoints, pending, &store.accounts, PROVIDER, BASE);
+        let poll = |pending: &Pending| poll(&endpoints, pending);
         assert_eq!(poll(&pending), Poll::Waiting);
         assert_eq!(poll(&pending), Poll::SlowDown(Duration::from_secs(10)));
-        assert!(!store.accounts.is_connected(PROVIDER, BASE));
-        assert_eq!(poll(&pending), Poll::Connected);
-        assert!(store.accounts.is_connected(PROVIDER, BASE));
-        assert_eq!(
-            store.accounts.token(PROVIDER, BASE).unwrap().expose(),
-            "gho_approved"
-        );
+        let approved = poll(&pending);
+        assert_eq!(approved, Poll::Approved(Secret::new("gho_approved")));
+        assert!(!format!("{approved:?}").contains("gho_"), "{approved:?}");
         let seen = seen.join().unwrap();
         assert_eq!(
             seen[1],
@@ -466,19 +429,17 @@ mod tests {
 
     #[test]
     fn a_slow_down_without_an_interval_waits_five_seconds_longer() {
-        let store = Store::new(line!());
         let (origin, _seen) = fake(vec![CODE, r#"{"error":"slow_down"}"#]);
         let endpoints = endpoints(&origin);
         let pending = request_code(&endpoints).unwrap();
         assert_eq!(
-            poll(&endpoints, &pending, &store.accounts, PROVIDER, BASE),
+            poll(&endpoints, &pending),
             Poll::SlowDown(Duration::from_secs(10))
         );
     }
 
     #[test]
     fn an_expired_or_denied_sign_in_ends_without_an_account() {
-        let store = Store::new(line!());
         let (origin, _seen) = fake(vec![
             CODE,
             r#"{"error":"expired_token"}"#,
@@ -486,31 +447,24 @@ mod tests {
         ]);
         let endpoints = endpoints(&origin);
         let pending = request_code(&endpoints).unwrap();
-        let Poll::Failed(expired) = poll(&endpoints, &pending, &store.accounts, PROVIDER, BASE)
-        else {
+        let Poll::Failed(expired) = poll(&endpoints, &pending) else {
             panic!("an expired code is the end");
         };
         assert!(expired.contains("expired"), "{expired}");
-        let Poll::Failed(denied) = poll(&endpoints, &pending, &store.accounts, PROVIDER, BASE)
-        else {
+        let Poll::Failed(denied) = poll(&endpoints, &pending) else {
             panic!("a denied sign-in is the end");
         };
         assert!(denied.contains("cancelled"), "{denied}");
-        assert!(!store.accounts.is_connected(PROVIDER, BASE));
     }
 
     #[test]
     fn an_unreachable_forge_is_polled_again() {
-        let store = Store::new(line!());
         let (origin, _seen) = fake(vec![CODE]);
         let endpoints = endpoints(&origin);
         let pending = request_code(&endpoints).unwrap();
         // The server answered once and is gone.
         std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            poll(&endpoints, &pending, &store.accounts, PROVIDER, BASE),
-            Poll::Waiting
-        );
+        assert_eq!(poll(&endpoints, &pending), Poll::Waiting);
     }
 
     #[test]

@@ -399,6 +399,7 @@ impl ForgeState {
                 );
             }
             Ok(response) => {
+                self.learn_from_write(generation, response.status);
                 let why = explain_rejection(&request.title, &response, Write::Act);
                 self.end_act(Some(why));
             }
@@ -617,7 +618,7 @@ mod tests {
     ];
 
     fn connected() -> Opened {
-        let opened = opened(ALL.to_vec());
+        let mut opened = opened(ALL.to_vec());
         opened.state.connect_account("github", "ghp_token").unwrap();
         opened
     }

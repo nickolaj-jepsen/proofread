@@ -141,6 +141,7 @@ pub(super) enum Slot {
     Waiting,
     BranchPull,
     Act,
+    Account,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +382,13 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::Act)
+        } else if self
+            .account
+            .job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Account)
         } else {
             None
         }
@@ -397,6 +405,7 @@ impl ForgeState {
             Slot::Waiting => self.waiting_job.as_ref(),
             Slot::BranchPull => self.branch_pull_job.as_ref(),
             Slot::Act => self.acts.job.as_ref(),
+            Slot::Account => self.account.job.as_ref(),
         }
     }
 
@@ -411,6 +420,7 @@ impl ForgeState {
             Slot::Waiting => self.waiting_job.as_mut(),
             Slot::BranchPull => self.branch_pull_job.as_mut(),
             Slot::Act => self.acts.job.as_mut(),
+            Slot::Account => self.account.job.as_mut(),
         }
     }
 
@@ -442,6 +452,7 @@ impl ForgeState {
             Slot::Waiting,
             Slot::BranchPull,
             Slot::Act,
+            Slot::Account,
         ]
         .into_iter()
         .filter_map(|slot| self.job(slot))
@@ -493,11 +504,13 @@ impl ForgeState {
             return None;
         }
         self.job_mut(slot)?.fetching = true;
+        let entered = self.entered_token(generation);
         Some(FetchJob {
             generation,
             base: base?,
             accounts: self.accounts.clone(),
             provider: provider.to_owned(),
+            entered,
             requests,
         })
     }
@@ -512,6 +525,21 @@ impl ForgeState {
         };
         match outcome {
             Ok(responses) => {
+                if is_refused(&responses)
+                    && let Some(request) = self.job(slot).map(|job| job.request.clone())
+                {
+                    if slot == Slot::Account {
+                        // Not the provider's to judge: a token the forge does
+                        // not take is never kept.
+                        let why = format!("{} refused this token (HTTP 401).", request.title);
+                        self.fail_account(&ForgeFailure::new(
+                            ForgeFailureKind::AccountRejected,
+                            why,
+                        ));
+                        return true;
+                    }
+                    self.learn_refused(&request.provider, generation);
+                }
                 let Some(job) = self.job_mut(slot) else {
                     return false;
                 };
@@ -540,7 +568,17 @@ impl ForgeState {
 
     pub(crate) fn fail_side(&mut self, generation: u64, failure: ForgeFailure) -> bool {
         self.touch();
+        if let Some(slot) = self.slot_of(generation)
+            && slot != Slot::Account
+            && let Some(job) = self.job(slot)
+        {
+            self.learn_from(&job.request.provider, generation, &failure);
+        }
         match self.slot_of(generation) {
+            Some(Slot::Account) => {
+                self.fail_account(&failure);
+                true
+            }
             Some(Slot::Threads) => {
                 self.threads_job = None;
                 // Threads read before and still shown are better than none.
@@ -767,6 +805,7 @@ impl ForgeState {
                 ));
             }
             Ok(response) => {
+                self.learn_from_write(generation, response.status);
                 self.write = Some(ForgeWrite::NotPosted {
                     thread,
                     why: explain_rejection(&title, &response, Write::Reply),
@@ -775,6 +814,15 @@ impl ForgeState {
             }
         }
         true
+    }
+
+    pub(super) fn learn_from_write(&self, generation: u64, status: u16) {
+        let job = self.slot_of(generation).and_then(|slot| self.job(slot));
+        if status == 401
+            && let Some(job) = job
+        {
+            self.learn_refused(&job.request.provider, generation);
+        }
     }
 
     pub(crate) fn store_comment(

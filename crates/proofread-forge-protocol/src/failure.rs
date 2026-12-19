@@ -8,7 +8,11 @@ const MAX_FAILURE_MESSAGE: usize = 600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForgeFailureKind {
     AccountRequired,
+    /// The forge does not take the token at all.
     AccountRejected,
+    /// The forge knows the token and refuses it this: an organisation has not
+    /// approved it, or it lacks a permission. The message says which.
+    AccountLimited,
     NotFound,
     Unreachable,
     TooLarge,
@@ -16,10 +20,19 @@ pub enum ForgeFailureKind {
 }
 
 impl ForgeFailureKind {
+    /// Whether another account, or more access for this one, is what helps.
+    pub fn is_about_the_account(self) -> bool {
+        matches!(
+            self,
+            Self::AccountRequired | Self::AccountRejected | Self::AccountLimited
+        )
+    }
+
     fn parse(name: &str) -> Option<Self> {
         match name {
             "account-required" => Some(Self::AccountRequired),
             "account-rejected" => Some(Self::AccountRejected),
+            "account-limited" => Some(Self::AccountLimited),
             "not-found" => Some(Self::NotFound),
             "unavailable" => Some(Self::Unreachable),
             "too-large" => Some(Self::TooLarge),

@@ -665,6 +665,7 @@ impl ForgeState {
                 ));
             }
             Ok(response) => {
+                self.learn_from_write(generation, response.status);
                 self.submit.state = Some(ForgeSubmission::NotSubmitted {
                     why: explain_rejection(&title, &response, Write::Review),
                 });
@@ -956,6 +957,7 @@ mod tests {
                     sign_in: None,
                     reactions: Vec::new(),
                     token_note: None,
+                    access_page: None,
                 },
             )
             .expect("declared");
@@ -1348,6 +1350,7 @@ mod tests {
                     sign_in: None,
                     reactions: Vec::new(),
                     token_note: None,
+                    access_page: None,
                 },
             )
             .expect("declared again");

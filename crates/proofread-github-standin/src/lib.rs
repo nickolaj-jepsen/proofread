@@ -251,6 +251,10 @@ struct Inner {
     report: Option<Report>,
     content_delay: Duration,
     sign_in: Option<SignIn>,
+    /// The tokens `/user` knows beside the required one, and whose they are.
+    accounts: BTreeMap<String, String>,
+    account_failure: Option<(u16, String)>,
+    account_delays: BTreeMap<String, Duration>,
     act: ActBehavior,
     graphql_failure: Option<u16>,
 }
@@ -327,6 +331,9 @@ impl GitHub {
             report: None,
             content_delay: Duration::ZERO,
             sign_in: None,
+            accounts: BTreeMap::new(),
+            account_failure: None,
+            account_delays: BTreeMap::new(),
             act: ActBehavior::Accept,
             graphql_failure: None,
         }));
@@ -369,6 +376,36 @@ impl GitHub {
     /// described, but its comparison, trees and files are refused.
     pub fn refuse_contents(&self, refused: bool) {
         self.inner.lock().unwrap().contents_refused = refused;
+    }
+
+    /// Another token that `/user` answers, with whose it is. Without one, and
+    /// with no token required, `/user` takes any.
+    pub fn with_account(self, token: &str, login: &str) -> Self {
+        self.inner
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(token.to_owned(), login.to_owned());
+        self
+    }
+
+    /// What `/user` answers instead of an account, with GitHub's `message`.
+    pub fn fail_account(&self, failure: Option<(u16, &str)>) {
+        self.inner.lock().unwrap().account_failure =
+            failure.map(|(status, message)| (status, message.to_owned()));
+    }
+
+    pub fn delay_account(&self, token: &str, delay: Duration) {
+        self.inner
+            .lock()
+            .unwrap()
+            .account_delays
+            .insert(token.to_owned(), delay);
+    }
+
+    /// From now on only `token` opens a repository.
+    pub fn change_token(&self, token: &str) {
+        self.inner.lock().unwrap().required_token = Some(token.to_owned());
     }
 
     /// Serve the device flow, asking to be polled every second; it gives
@@ -1574,14 +1611,7 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
         Some(token) => request.authorization.as_deref() == Some(format!("Bearer {token}").as_str()),
     };
     if request.method == "GET" && segments == ["user"] {
-        return if authorized {
-            json_answer(200, serde_json::json!({"login": inner.login}))
-        } else {
-            json_answer(
-                401,
-                serde_json::json!({"message": "Requires authentication"}),
-            )
-        };
+        return route_account(inner, request);
     }
     if request.method == "POST" && segments == ["graphql"] {
         return route_graphql(inner, request, unlocked);
@@ -1650,6 +1680,36 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
     {
         return page(inner, request, host, items);
     }
+    answer
+}
+
+fn route_account(inner: &Inner, request: &Received) -> Answer {
+    let token = request
+        .authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let login = match token {
+        Some(token) => match inner.accounts.get(token) {
+            Some(login) => Some(login.as_str()),
+            None if inner.required_token.as_deref() == Some(token) => Some(inner.login),
+            None if inner.required_token.is_none() && inner.accounts.is_empty() => {
+                Some(inner.login)
+            }
+            None => None,
+        },
+        None => None,
+    };
+    let mut answer = match (&inner.account_failure, login) {
+        (Some((status, message)), _) => {
+            json_answer(*status, serde_json::json!({"message": message}))
+        }
+        (None, Some(login)) => json_answer(200, serde_json::json!({"login": login, "id": 1})),
+        (None, None) => json_answer(401, serde_json::json!({"message": "Bad credentials"})),
+    };
+    answer.delay = token
+        .and_then(|token| inner.account_delays.get(token))
+        .copied()
+        .unwrap_or_default();
     answer
 }
 

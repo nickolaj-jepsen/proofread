@@ -211,7 +211,8 @@ fn render_forge(
                     | Answer::Comment(_)
                     | Answer::Revisions(_)
                     | Answer::Submitted(_)
-                    | Answer::Acted(_),
+                    | Answer::Acted(_)
+                    | Answer::Account(_),
                 ) => {
                     let failure = "The forge provider answered a review request with a \
                                    threads or a prepared write."
@@ -298,6 +299,9 @@ fn answer_side_requests(
                 }
                 Ok(Answer::Acted(acted)) => {
                     state.store_acted(payload.token, generation, &provider, acted);
+                }
+                Ok(Answer::Account(account)) => {
+                    state.store_account(payload.token, generation, &provider, &account);
                 }
                 Ok(Answer::Fetch(requests)) => {
                     job = state.begin_side_fetch(payload.token, generation, &provider, requests);

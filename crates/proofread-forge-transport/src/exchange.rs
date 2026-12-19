@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
-use crate::accounts::{AccountStore, Secret, is_loopback_http};
+use crate::accounts::{AccountStore, Secret, is_loopback_http, token_origin};
 
 pub(crate) fn client_for(base: &str) -> reqwest::blocking::ClientBuilder {
     use_proxy_for(
@@ -107,7 +107,28 @@ pub fn perform(
     requests: &[ProviderRequest],
 ) -> Result<Vec<ProviderResponse>, Unreachable> {
     let token = accounts.and_then(|accounts| accounts.token(provider, base));
-    let token = token.as_ref();
+    read(token.as_ref(), base, requests)
+}
+
+/// As [`perform`], with a token that is not kept anywhere yet.
+pub fn perform_with(
+    token: &Secret,
+    base: &str,
+    requests: &[ProviderRequest],
+) -> Result<Vec<ProviderResponse>, Unreachable> {
+    if token_origin(base).is_none() {
+        return Err(Unreachable(
+            "an access token is sent only to an https:// address".to_owned(),
+        ));
+    }
+    read(Some(token), base, requests)
+}
+
+fn read(
+    token: Option<&Secret>,
+    base: &str,
+    requests: &[ProviderRequest],
+) -> Result<Vec<ProviderResponse>, Unreachable> {
     let base = base.trim_end_matches('/');
     let client = read_client(base)?;
 
@@ -433,6 +454,27 @@ mod tests {
             Some(format!("bearer {OTHER_TOKEN}").as_str())
         );
         assert_eq!(authorization(&heads[2]), None);
+    }
+
+    #[test]
+    fn a_token_that_is_not_kept_is_sent_in_place_of_the_kept_one() {
+        let (port, seen) = fake(vec![ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::new(line!(), &base);
+        let typed = Secret::access_token("another-made-up-token").unwrap();
+        let answers = perform_with(&typed, &base, &[request()]).unwrap();
+        assert!(answers[0].authenticated);
+        let heads = seen.join().unwrap();
+        assert!(heads[0].contains("authorization: bearer another-made-up-token"));
+        assert_eq!(
+            account.store.token(PROVIDER, &base).unwrap().expose(),
+            TOKEN,
+            "asking about a token does not keep it"
+        );
+        assert!(
+            perform_with(&typed, "http://api.example.com", &[request()]).is_err(),
+            "it is not sent where a kept token would not be"
+        );
     }
 
     #[test]
