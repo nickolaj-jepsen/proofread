@@ -80,7 +80,13 @@ impl ExtensionHost {
         let places: BTreeSet<Place> = self.entries.iter().flat_map(of_entry).collect();
         let plugins = self.entries.iter().map(|entry| entry.id.as_str());
         let paths = places.iter().filter_map(|(id, key)| {
-            let path = self.declared.get(id)?.secret_files.get(key)?;
+            let declared = self.declared.get(id)?;
+            // They are for the folder that is declared, if one is, and not for
+            // another plugin that has its id.
+            if declared.folder.is_some() && !self.is_installed_there(id) {
+                return None;
+            }
+            let path = declared.secret_files.get(key)?;
             Some(((id.clone(), key.clone()), path.clone()))
         });
         self.secrets.point_to_files(paths.collect());

@@ -19,6 +19,8 @@ use crate::sources::ExtensionSources;
 /// More files than these are not looked at for a change.
 const MAX_STAMPED: usize = 4096;
 
+const REMOVED_THERE: &str = "managed.json declares it, so it is removed there.";
+
 pub struct DiscoveryProblem {
     path: Option<PathBuf>,
     message: String,
@@ -583,7 +585,7 @@ impl ExtensionHost {
         move || {
             let path = path.ok_or("It is part of Proofread.")?;
             if is_declared {
-                return Err("managed.json declares it, so it is removed there.".to_owned());
+                return Err(REMOVED_THERE.to_owned());
             }
             let data = data.ok_or("There is no data folder.")?;
             let secrets = files.map_or_else(|| Ok(Vec::new()), |files| files.keys_of(&id));
@@ -600,16 +602,28 @@ impl ExtensionHost {
         }
     }
 
+    /// Why the plugin cannot be removed as it was looked at: what there is can
+    /// have changed since.
+    pub fn check_removal(&self, id: &str, removal: &Removal) -> Result<(), &'static str> {
+        if self.is_installed_there(id) {
+            return Err(REMOVED_THERE);
+        }
+        let is_it = self.entry(id).is_some_and(|entry| {
+            entry.origin == PluginOrigin::Manual && entry.root == removal.path
+        });
+        is_it
+            .then_some(())
+            .ok_or("It is in another folder than the one that was looked at.")
+    }
+
     /// Stops the plugin and deletes what `removal` names, and its approval.
     pub fn remove(&mut self, id: &str, removal: Removal, cx: &mut Context<Self>) {
-        let Some(entry) = self
-            .entry(id)
-            .filter(|entry| entry.origin == PluginOrigin::Manual && entry.root == removal.path)
-            .filter(|entry| !self.is_installed_there(&entry.id))
-        else {
+        if self.check_removal(id, &removal).is_err() {
+            return;
+        }
+        let Some(name) = self.entry(id).map(|entry| entry.name.clone()) else {
             return;
         };
-        let name = entry.name.clone();
         // It stays listed until its folder is gone.
         self.unload_plugin(id);
         self.refresh_loaded_view(cx);
