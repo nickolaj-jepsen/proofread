@@ -8,15 +8,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use proofread_atomic_file::{read_text, replace_privately};
+use proofread_atomic_file::{delete_leftovers, read_text, replace_privately, replaced_by};
 
 use crate::removal::delete_all_of;
 
 const FOLDER: &str = "plugin-secrets";
 
 /// Long tokens and the keys of several lines fit.
-pub const MAX_SECRET: usize = 64 * 1024;
+const MAX_SECRET: usize = 64 * 1024;
+
+/// Another window can be saving one just now.
+const STILL_SAVING: Duration = Duration::from_secs(60);
 
 /// A plugin's id and the key of one of its settings.
 pub(crate) type Place = (String, String);
@@ -51,6 +55,8 @@ pub struct SecretStanding {
     pub is_set: bool,
     /// It is being saved or removed.
     pub is_changing: bool,
+    /// Others on this computer may be able to read it, as `problem` says.
+    pub is_exposed: bool,
     /// Why it could not be read, saved or removed, in a sentence.
     pub problem: Option<String>,
 }
@@ -75,25 +81,42 @@ impl SecretFiles {
     }
 
     fn read(&self, place: &Place) -> io::Result<Option<Secret>> {
-        let text = read_text(&self.file(place)?, MAX_SECRET)?;
+        let file = self.file(place)?;
+        // A crash while it was saved can have left a copy that nothing shows.
+        // It is tried again whenever the secret is read, saved or removed.
+        delete_leftovers(&file, STILL_SAVING).ok();
+        let text = read_text(&file, MAX_SECRET)?;
         Ok(text.and_then(|text| Secret::entered(&text).ok()))
+    }
+
+    /// A backup or a copy can have come back with other permissions.
+    fn make_private(&self, place: &Place) -> io::Result<()> {
+        let file = self.file(place)?;
+        make_private(&self.0, 0o700)?;
+        file.parent()
+            .map_or(Ok(()), |folder| make_private(folder, 0o700))?;
+        make_private(&file, 0o600)
     }
 
     fn save(&self, place: &Place, secret: &Secret) -> io::Result<()> {
         let file = self.file(place)?;
         create_private(&self.0)?;
         file.parent().map_or(Ok(()), create_private)?;
+        delete_leftovers(&file, Duration::ZERO)?;
         replace_privately(&file, secret.text().as_bytes())
     }
 
     fn delete(&self, place: &Place) -> io::Result<()> {
-        match fs::remove_file(self.file(place)?) {
+        let file = self.file(place)?;
+        delete_leftovers(&file, Duration::ZERO)?;
+        match fs::remove_file(file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     }
 
-    /// The keys of what is kept for a plugin, also those it no longer declares.
+    /// The keys of what is kept for a plugin, also those it no longer declares
+    /// and those a save that was interrupted left a copy of.
     pub(crate) fn keys_of(&self, plugin: &str) -> io::Result<Vec<String>> {
         let Some(folder) = self.folder(plugin) else {
             return Ok(Vec::new());
@@ -103,10 +126,10 @@ impl SecretFiles {
             inside => inside?,
         };
         let names = inside.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
-        let mut keys: Vec<String> = names.collect::<io::Result<_>>()?;
-        keys.retain(|key| is_name(key));
-        keys.sort();
-        Ok(keys)
+        let names: Vec<String> = names.collect::<io::Result<_>>()?;
+        let keys = names.iter().map(|name| replaced_by(name).unwrap_or(name));
+        let keys: BTreeSet<&str> = keys.filter(|key| is_name(key)).collect();
+        Ok(keys.into_iter().map(str::to_owned).collect())
     }
 
     pub(crate) fn delete_all_of(&self, plugin: &str) -> Result<(), String> {
@@ -115,7 +138,7 @@ impl SecretFiles {
     }
 }
 
-/// Whether this is the name of one file in its folder on every system.
+/// Whether this is the name of one file in its folder.
 fn is_name(name: &str) -> bool {
     let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
     let stem = name.split('.').next().unwrap_or_default();
@@ -124,11 +147,10 @@ fn is_name(name: &str) -> bool {
             && (stem.starts_with("com") || stem.starts_with("lpt"))
             && stem.ends_with(|last: char| last.is_ascii_digit()));
     !name.is_empty()
-        && name.len() <= 200
         && name.bytes().all(is_plain)
         && !name.starts_with('.')
         && !name.ends_with('.')
-        && !is_device
+        && !(cfg!(windows) && is_device)
 }
 
 /// A folder that only the current user can look into. One that leads elsewhere
@@ -146,6 +168,26 @@ fn create_private(folder: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     }
+    Ok(())
+}
+
+/// From here on nobody else can read the file or look into the folder.
+#[cfg(unix)]
+fn make_private(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if fs::metadata(path)?.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    // What it leads to is not for Proofread to change.
+    if fs::symlink_metadata(path)?.is_symlink() {
+        let why = format!("{} is a link to a place open to them", path.display());
+        return Err(io::Error::other(why));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn make_private(_: &Path, _: u32) -> io::Result<()> {
     Ok(())
 }
 
@@ -180,6 +222,10 @@ pub(crate) struct SecretState {
     unsaved: SecretChanges,
     saving: SecretChanges,
     problems: BTreeMap<Place, String>,
+    /// What others on this computer may be able to read.
+    exposed: BTreeSet<Place>,
+    /// What is kept though no plugin declares it now.
+    unasked: BTreeSet<Place>,
 }
 
 impl SecretState {
@@ -194,22 +240,39 @@ impl SecretState {
         self.unsaved.contains_key(place) || self.saving.contains_key(place)
     }
 
-    /// Takes up what is on disk for these, but for what is being changed.
-    pub(crate) fn read(&mut self, places: BTreeSet<Place>) {
+    /// Takes up what is on disk for these, but for what is being changed, and
+    /// finds what else is kept for the plugins.
+    pub(crate) fn read<'a>(
+        &mut self,
+        plugins: impl IntoIterator<Item = &'a str>,
+        places: BTreeSet<Place>,
+    ) {
         let Some(files) = self.files.clone() else {
             return;
         };
+        let kept = plugins.into_iter().flat_map(|plugin| {
+            let keys = files.keys_of(plugin).unwrap_or_default();
+            keys.into_iter().map(|key| (plugin.to_owned(), key))
+        });
+        self.unasked = kept.filter(|place| !places.contains(place)).collect();
         for place in places {
             if self.is_changing(&place) {
                 continue;
             }
+            self.problems.remove(&place);
+            self.exposed.remove(&place);
             match files.read(&place) {
-                Ok(secret) => {
-                    match secret {
-                        Some(secret) => self.kept.insert(place.clone(), secret),
-                        None => self.kept.remove(&place),
-                    };
-                    self.problems.remove(&place);
+                Ok(Some(secret)) => {
+                    if let Err(error) = files.make_private(&place) {
+                        let why =
+                            format!("Others on this computer may be able to read it: {error}.");
+                        self.problems.insert(place.clone(), why);
+                        self.exposed.insert(place.clone());
+                    }
+                    self.kept.insert(place, secret);
+                }
+                Ok(None) => {
+                    self.kept.remove(&place);
                 }
                 Err(error) => {
                     self.kept.remove(&place);
@@ -232,8 +295,18 @@ impl SecretState {
         SecretStanding {
             is_set: self.kept.contains_key(place),
             is_changing: self.is_changing(place),
+            is_exposed: self.exposed.contains(place),
             problem: self.problems.get(place).cloned(),
         }
+    }
+
+    pub(crate) fn is_unasked(&self, place: &Place) -> bool {
+        self.unasked.contains(place)
+    }
+
+    pub(crate) fn unasked_of(&self, plugin: &str) -> impl Iterator<Item = &str> {
+        let its = self.unasked.iter().filter(move |(of, _)| of == plugin);
+        its.map(|(_, key)| key.as_str())
     }
 
     pub(crate) fn of(&self, plugin: &str) -> BTreeMap<String, Secret> {
@@ -267,6 +340,10 @@ impl SecretState {
         let mut saved = std::mem::take(&mut self.saving);
         let mut is_changed = false;
         for (place, end) in ends {
+            if end.is_ok() {
+                self.exposed.remove(&place);
+                self.unasked.remove(&place);
+            }
             match (end, saved.remove(&place).flatten()) {
                 (Ok(()), Some(secret)) => {
                     self.kept.insert(place, secret);
@@ -289,6 +366,8 @@ impl SecretState {
     pub(crate) fn forget(&mut self, plugin: &str) {
         self.kept.retain(|(of, _), _| of != plugin);
         self.problems.retain(|(of, _), _| of != plugin);
+        self.exposed.retain(|(of, _)| of != plugin);
+        self.unasked.retain(|(of, _)| of != plugin);
     }
 }
 
@@ -308,6 +387,11 @@ mod tests {
         state.finish_saving(ends)
     }
 
+    fn read(state: &mut SecretState, keys: &[&str]) {
+        let places = keys.iter().map(|key| place(key)).collect();
+        state.read(["dev.example.one"], places);
+    }
+
     fn texts(state: &SecretState) -> Vec<String> {
         let its = state.of("dev.example.one");
         its.values().map(|it| it.text().to_owned()).collect()
@@ -324,7 +408,7 @@ mod tests {
         assert_eq!(texts(&state), ["made-up\n key"]);
 
         let mut later = SecretState::in_data_home(Some(home.path()));
-        later.read(BTreeSet::from([place("key"), place("other")]));
+        read(&mut later, &["key", "other"]);
         assert_eq!(texts(&later), ["made-up\n key"]);
         assert!(!later.standing(&place("other")).is_set);
         later.change(place("key"), None);
@@ -354,6 +438,115 @@ mod tests {
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&folder.join("dev.example.one")), 0o700);
         assert_eq!(mode(&folder.join("dev.example.one/key")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_that_is_open_to_others_is_closed_when_it_is_read_or_said_to_be_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::TempDir::new().expect("a directory");
+        let folder = home.path().join(FOLDER);
+        let its = folder.join("dev.example.one");
+        fs::create_dir_all(&its).expect("its folder");
+        fs::write(its.join("key"), KEY).expect("a secret");
+        let set_mode = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("its mode");
+        };
+        let mode = |path: &Path| fs::metadata(path).expect("it").permissions().mode() & 0o777;
+        for (path, open) in [(&folder, 0o755), (&its, 0o755), (&its.join("key"), 0o644)] {
+            set_mode(path, open);
+        }
+        let mut state = SecretState::in_data_home(Some(home.path()));
+        read(&mut state, &["key"]);
+        let is_set = SecretStanding {
+            is_set: true,
+            ..SecretStanding::default()
+        };
+        assert_eq!(state.standing(&place("key")), is_set);
+        assert_eq!((mode(&folder), mode(&its)), (0o700, 0o700));
+        assert_eq!(mode(&its.join("key")), 0o600);
+
+        let elsewhere = home.path().join("elsewhere");
+        fs::write(&elsewhere, KEY).expect("a file that is not Proofread's");
+        set_mode(&elsewhere, 0o644);
+        fs::remove_file(its.join("key")).expect("make room");
+        std::os::unix::fs::symlink(&elsewhere, its.join("key")).expect("a link");
+        read(&mut state, &["key"]);
+        let standing = state.standing(&place("key"));
+        assert!(standing.is_set && standing.is_exposed);
+        let problem = standing.problem.expect("why");
+        assert!(problem.contains("may be able to read it: "), "{problem}");
+        assert_eq!(mode(&elsewhere), 0o644, "it is left alone");
+        state.enter(place("key"), KEY).expect("it");
+        assert!(carry_out(&mut state));
+        assert_eq!(state.standing(&place("key")), is_set);
+        assert_eq!(mode(&its.join("key")), 0o600);
+    }
+
+    #[test]
+    fn the_copy_an_interrupted_save_left_goes_with_the_next_change() {
+        let home = tempfile::TempDir::new().expect("a directory");
+        let mut state = SecretState::in_data_home(Some(home.path()));
+        let files = state.files.clone().expect("the files");
+        let folder = files.folder("dev.example.one").expect("a folder");
+        fs::create_dir_all(&folder).expect("the folder");
+        let leave = |process: u32| {
+            let left = folder.join(format!(".key.{process}.0.tmp"));
+            fs::write(&left, KEY).expect("a copy");
+            left
+        };
+        let left = leave(1);
+        assert_eq!(files.keys_of("dev.example.one").unwrap(), ["key"]);
+        read(&mut state, &["key"]);
+        assert!(left.exists(), "it may be another window's");
+        let long_ago = std::time::SystemTime::now() - 2 * STILL_SAVING;
+        let file = fs::File::options().write(true).open(&left).expect("it");
+        file.set_modified(long_ago).expect("its time");
+        read(&mut state, &["key"]);
+        assert!(!left.exists());
+
+        for change in [Some("another"), None] {
+            let left = leave(2);
+            let secret = change.map(|text| Secret::entered(text).expect("a secret"));
+            state.change(place("key"), secret);
+            assert!(carry_out(&mut state));
+            assert!(!left.exists(), "{change:?}");
+        }
+        assert_eq!(fs::read_dir(&folder).expect("the folder").count(), 0);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_deleted_makes_the_removal_fail() {
+        let home = tempfile::TempDir::new().expect("a directory");
+        let mut state = SecretState::in_data_home(Some(home.path()));
+        let files = state.files.clone().expect("the files");
+        let folder = files.folder("dev.example.one").expect("a folder");
+        fs::create_dir_all(folder.join(".key.1.0.tmp")).expect("one that is no file");
+        state.change(place("key"), None);
+        assert!(!carry_out(&mut state));
+        let problem = state.standing(&place("key")).problem.expect("why");
+        assert!(problem.contains("so it is still kept"), "{problem}");
+    }
+
+    #[test]
+    fn what_is_kept_and_not_asked_for_is_known_until_it_is_removed() {
+        let home = tempfile::TempDir::new().expect("a directory");
+        let mut state = SecretState::in_data_home(Some(home.path()));
+        for key in ["key", "old"] {
+            state.enter(place(key), KEY).expect("it");
+        }
+        carry_out(&mut state);
+        read(&mut state, &["key"]);
+        let unasked = |state: &SecretState| -> Vec<String> {
+            let its = state.unasked_of("dev.example.one");
+            its.map(str::to_owned).collect()
+        };
+        assert_eq!(unasked(&state), ["old"]);
+        state.change(place("old"), None);
+        assert!(carry_out(&mut state));
+        assert!(unasked(&state).is_empty());
+        read(&mut state, &["key"]);
+        assert!(unasked(&state).is_empty());
     }
 
     #[test]
@@ -405,7 +598,7 @@ mod tests {
         fs::write(folder.join("key"), [b'k', 0xff]).expect("no text");
         fs::write(folder.join("long"), "a".repeat(MAX_SECRET + 1)).expect("too much");
         let mut state = SecretState::in_data_home(Some(home.path()));
-        state.read(BTreeSet::from([place("key"), place("long")]));
+        read(&mut state, &["key", "long"]);
         for (key, why) in [("key", "it is not text"), ("long", "larger than 64 KB")] {
             let standing = state.standing(&place(key));
             assert!(!standing.is_set);
@@ -417,9 +610,7 @@ mod tests {
     fn no_name_leaves_the_folder() {
         let home = tempfile::TempDir::new().expect("a directory");
         let files = SecretFiles::in_data_home(home.path());
-        for name in [
-            "", ".", "..", "../x", "a/b", "a\\b", "c:", "nul", "com1.x", "a.",
-        ] {
+        for name in ["", ".", "..", "../x", "a/b", "a\\b", "c:", ".a", "a."] {
             assert!(files.folder(name).is_none(), "{name}");
             let place = ("dev.example.one".to_owned(), name.to_owned());
             let secret = Secret::entered(KEY).expect("a secret");

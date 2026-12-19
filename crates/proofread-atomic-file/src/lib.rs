@@ -2,6 +2,7 @@ use std::fs::Permissions;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace(path, bytes, None)
@@ -68,6 +69,48 @@ fn replace(path: &Path, bytes: &[u8], permissions: Option<Permissions>) -> std::
     // not undo the replacement that already happened.
     if let Ok(directory) = std::fs::File::open(parent) {
         let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+/// The name of the file this one was to replace, if it is what a replacement
+/// writes first. One that was interrupted leaves it, with all that was written.
+pub fn replaced_by(temporary: &str) -> Option<&str> {
+    let inside = temporary.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let (inside, count) = inside.rsplit_once('.')?;
+    let (name, process) = inside.rsplit_once('.')?;
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    (!name.is_empty() && is_number(process) && is_number(count)).then_some(name)
+}
+
+/// Deletes what interrupted replacements of the file left beside it, if nobody
+/// wrote to it for this long.
+pub fn delete_leftovers(path: &Path, untouched: Duration) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let inside = match std::fs::read_dir(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        inside => inside?,
+    };
+    for entry in inside {
+        let entry = entry?;
+        let is_its = entry
+            .file_name()
+            .to_str()
+            .and_then(replaced_by)
+            .is_some_and(|replaced| name == replaced);
+        if !is_its {
+            continue;
+        }
+        let written = entry.metadata().and_then(|found| found.modified());
+        let age = written.map(|at| at.elapsed().unwrap_or_default());
+        if age.unwrap_or_default() >= untouched {
+            match std::fs::remove_file(entry.path()) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
     }
     Ok(())
 }
@@ -149,6 +192,28 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
             std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
         }
+    }
+
+    #[test]
+    fn what_an_interrupted_replacement_left_is_known_and_deleted() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let at = |name: &str| directory.path().join(name);
+        let file = at("key");
+        replace_atomically(&file, b"kept").expect("written");
+        for name in [".key.12.0.tmp", ".other.12.0.tmp", ".key.x.0.tmp"] {
+            std::fs::write(at(name), b"left").expect("a file");
+        }
+        assert_eq!(replaced_by(".key.12.0.tmp"), Some("key"));
+        for name in ["key", ".key", ".key.x.0.tmp", ".12.0.tmp", "key.12.0.tmp"] {
+            assert_eq!(replaced_by(name), None, "{name}");
+        }
+        delete_leftovers(&file, Duration::from_secs(60)).expect("looked");
+        assert!(at(".key.12.0.tmp").exists(), "it may still be written");
+        delete_leftovers(&file, Duration::ZERO).expect("deleted");
+        assert!(!at(".key.12.0.tmp").exists());
+        assert!(at(".other.12.0.tmp").exists() && at(".key.x.0.tmp").exists());
+        assert_eq!(std::fs::read(&file).expect("readable"), b"kept");
+        delete_leftovers(&at("none/key"), Duration::ZERO).expect("nothing to do");
     }
 
     #[test]

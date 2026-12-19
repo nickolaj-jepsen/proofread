@@ -75,8 +75,8 @@ pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,
 };
 pub use removal::{PluginFolder, Removal};
-pub use secrets::{MAX_SECRET, SecretStanding};
-pub use settings::{CLAIM_SETTINGS_FUNCTION, READ_SETTING_FUNCTION, SettingValues};
+pub use secrets::SecretStanding;
+pub use settings::SettingValues;
 pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;
 

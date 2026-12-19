@@ -29,12 +29,21 @@ impl ExtensionHost {
         Ok(())
     }
 
+    /// Also one that the plugin does not ask for any more.
     pub fn remove_secret(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
-        if let Ok(place) = self.place_of(id, key) {
+        let place = (id.to_owned(), key.to_owned());
+        let is_kept = self.secrets.is_unasked(&place) && !self.is_removing(id);
+        if is_kept || self.place_of(id, key).is_ok() {
             self.secrets.change(place, None);
             self.start_approval_work(cx);
             cx.notify();
         }
+    }
+
+    /// The keys of what is kept for a plugin that its folder does not ask for
+    /// now.
+    pub fn unasked_secrets(&self, id: &str) -> Vec<String> {
+        self.secrets.unasked_of(id).map(str::to_owned).collect()
     }
 
     fn place_of(&self, id: &str, key: &str) -> Result<Place, String> {
@@ -58,7 +67,8 @@ impl ExtensionHost {
                 .collect::<Vec<_>>()
         };
         let places = self.entries.iter().flat_map(of_entry).collect();
-        self.secrets.read(places);
+        let plugins = self.entries.iter().map(|entry| entry.id.as_str());
+        self.secrets.read(plugins, places);
     }
 
     pub(super) fn secrets_of(&self, id: &str) -> BTreeMap<String, Secret> {
