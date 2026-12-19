@@ -1,5 +1,6 @@
 //! The reviewer's own patterns for generated files.
 
+use gpui_kit::Axis;
 use gpui_kit::component::input::{
     IndentInline, InputEvent, OutdentInline, Textarea, TextareaState,
 };
@@ -7,7 +8,6 @@ use gpui_kit::component::setting::SettingItem;
 use proofread_generated::{check, patterns};
 use proofread_preferences::{GENERATED_FILES, Keeping};
 
-use super::settings_declared::TEXT_WIDTH;
 use super::settings_managed::Difference;
 use super::settings_pages::{About, MANAGED_FILE, PREFERENCES_FILE, SettingsPages, title_of};
 use super::*;
@@ -18,9 +18,6 @@ const FIELD: &str = "proofread-setting/generated-files";
 
 const ROWS: usize = 3;
 const MOST_ROWS: usize = 8;
-
-/// How many patterns that came or went are written out.
-const WRITTEN_OUT: usize = 1;
 
 pub(super) struct Patterns {
     field: Entity<TextareaState>,
@@ -139,8 +136,8 @@ impl SettingsPages {
             &GENERATED_FILES,
             About {
                 help: "These start collapsed and still count. Lock files and other well-known \
-                       names are built in. Add a pattern a line, and start one with ! to keep \
-                       its files open."
+                       names are built in. Write one pattern per line. Start a line with ! to \
+                       keep matching files open."
                     .to_owned(),
                 problem,
             },
@@ -154,8 +151,7 @@ impl SettingsPages {
                 div()
                     .id(FIELD)
                     .test_support()
-                    .w(TEXT_WIDTH)
-                    .max_w_full()
+                    .w_full()
                     // No line of it is indented: Tab goes on to the next control.
                     .capture_action(|_: &IndentInline, window, cx| {
                         window.focus_next(cx);
@@ -170,6 +166,8 @@ impl SettingsPages {
             },
             cx,
         )
+        // It grows, and paths are long.
+        .layout(Axis::Vertical)
     }
 
     pub(super) fn patterns_difference(&self, cx: &App) -> Option<Difference> {
@@ -207,18 +205,28 @@ fn changed_words(before: &[String], after: &[String]) -> String {
     let said: Vec<String> = said
         .into_iter()
         .filter(|(lines, _)| !lines.is_empty())
-        .map(|(lines, done)| {
-            let shown = lines[..lines.len().min(WRITTEN_OUT)].join(", ");
-            match lines.len().saturating_sub(WRITTEN_OUT) {
-                0 => format!("{shown} {done}"),
-                more => format!("{shown} and {more} more {done}"),
-            }
+        .map(|(lines, done)| match lines.len() {
+            1 => format!("{} {done}", lines[0]),
+            count => format!("{} and {} more {done}", lines[0], count - 1),
         })
         .collect();
-    if said.is_empty() {
+    if !said.is_empty() {
+        return said.join(", ");
+    }
+    let in_order = |lines: &[String]| -> Vec<String> {
+        let lines = lines.iter().filter(|line| !line.is_empty());
+        lines.cloned().collect()
+    };
+    let (mut before, mut after) = (in_order(before), in_order(after));
+    if before == after {
+        return "with other empty lines".to_owned();
+    }
+    before.sort();
+    after.sort();
+    if before == after {
         "in another order".to_owned()
     } else {
-        said.join(", ")
+        "with other repeated lines".to_owned()
     }
 }
 
@@ -250,6 +258,14 @@ mod tests {
             "a and 2 more added, dist/ left out"
         );
         assert_eq!(words(&["gen/", "dist/", "*.snap"]), "in another order");
+        assert_eq!(
+            words(&["dist/", "", "gen/", "*.snap"]),
+            "with other empty lines"
+        );
+        assert_eq!(
+            words(&["dist/", "gen/", "*.snap", "dist/"]),
+            "with other repeated lines"
+        );
         assert_eq!(count_words(&lines(&["# mine", "", "dist/"])), "1 pattern");
         assert_eq!(count_words(&before), "3 patterns");
         assert_eq!(count_words(&[]), "No patterns");
