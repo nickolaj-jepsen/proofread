@@ -22,6 +22,9 @@ use proofread_ui_reader::chosen;
 use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::settings_declared::{Declared, Field};
 use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW, Editors};
+use super::settings_files::{
+    COPIES_ROW, DeviceFiles, FILES, PREFERENCES_ROW, REVIEWS_ROW, VERSION_ROW,
+};
 use super::settings_keyboard::Shortcuts;
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
@@ -32,7 +35,7 @@ use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 14] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 18] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -59,6 +62,18 @@ pub(super) const SETTINGS: [(&str, &str, &str); 14] = [
         "folder for saved handoffs",
     ),
     (ACCOUNTS, "Accounts", "accounts and access tokens"),
+    (PREFERENCES_ROW, "Preferences", "preferences file"),
+    (
+        REVIEWS_ROW,
+        "Findings, marks and history",
+        "folder of findings, marks and history",
+    ),
+    (
+        COPIES_ROW,
+        "Copies of uncommitted changes",
+        "copies of uncommitted changes",
+    ),
+    (VERSION_ROW, "Version", "version and updates"),
 ];
 
 pub(super) const MANAGED_FILE: &str = "managed.json";
@@ -66,8 +81,8 @@ pub(super) const MANAGED_FILE: &str = "managed.json";
 pub(super) const PREFERENCES_FILE: &str = "preferences.json";
 
 /// The pages that always stand first: Appearance, Reviewing, Finishing,
-/// Accounts, Keyboard.
-pub(super) const FIRST_PAGES: usize = 5;
+/// Accounts, Keyboard, Files on this device.
+pub(super) const FIRST_PAGES: usize = 6;
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -145,6 +160,7 @@ pub(super) struct SettingsPages {
     pub(super) secrets: Secrets,
     pub(super) shortcuts: Shortcuts,
     pub(super) editors: Editors,
+    pub(super) files: DeviceFiles,
     /// Whether the files have a page of their own, before those of the plugins.
     pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
@@ -200,6 +216,7 @@ impl SettingsPages {
                 if window.is_window_active() {
                     this.look_for_folders(cx);
                     this.look_for_editors(cx);
+                    this.look_at_files_again(cx);
                 }
             }),
         ];
@@ -216,6 +233,7 @@ impl SettingsPages {
             secrets: Secrets::default(),
             shortcuts: Shortcuts::new(window, cx),
             editors: Editors::default(),
+            files: DeviceFiles::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             is_stacked: false,
@@ -240,6 +258,7 @@ impl SettingsPages {
         let at = match at {
             Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
             Some(at) if at == MANAGED && !self.has_managed_page => None,
+            Some(at) if at == FILES => Some(PREFERENCES_ROW.into()),
             Some(at) if at == EDITOR_COMMAND_ROW && !self.takes_a_command(cx) => {
                 Some(EDITOR_ROW.into())
             }
@@ -910,6 +929,7 @@ impl Render for SettingsPages {
             LIST_WIDTH
         };
         let problems = self.problems(cx);
+        self.look_at_shown_files(cx);
         let mut settings = Settings::new("proofread-settings")
             .state(&self.state)
             .small()
@@ -919,7 +939,8 @@ impl Render for SettingsPages {
             .page(self.reviewing(cx))
             .page(self.finishing(cx))
             .page(self.accounts_page(cx))
-            .page(self.keyboard_page(cx));
+            .page(self.keyboard_page(cx))
+            .page(self.files_page(cx));
         if let Some(managed) = self.managed(cx) {
             settings = settings.page(managed);
         }
@@ -1042,7 +1063,7 @@ fn also(mut row: SettingItem, word: &'static str) -> SettingItem {
     row
 }
 
-fn title_of(id: &str) -> &'static str {
+pub(super) fn title_of(id: &str) -> &'static str {
     SETTINGS
         .iter()
         .find(|(setting, _, _)| *setting == id)

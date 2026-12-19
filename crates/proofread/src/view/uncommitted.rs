@@ -1,6 +1,7 @@
 use gpui_kit::component::button::ButtonGroup;
 use proofread_git::{UncommittedChanges, UncommittedReview, UncommittedSide};
 use proofread_ui_reader::presentation::ComparisonPresentation;
+use proofread_workspace_store::SavedSubject;
 
 use super::*;
 use crate::local_git::uncommitted::{UncommittedRequest, counts};
@@ -14,6 +15,15 @@ pub(super) struct UncommittedView {
     refused: Option<String>,
 }
 
+/// The copies that the open review is read from. No Proofread deletes them
+/// while they are held.
+#[derive(Default)]
+pub(super) struct CopiesInUse {
+    ids: Vec<String>,
+    held: Vec<proofread_git::CopyInUse>,
+    work: Option<Task<()>>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behind {
     Changed,
@@ -21,6 +31,32 @@ enum Behind {
 }
 
 impl Proofread {
+    /// Those of the last review are held until those of this one are.
+    pub(super) fn use_copies(&mut self, cx: &mut Context<Self>) {
+        let review = self.review.committed_review.as_ref();
+        let ids = review
+            .map(crate::device_files::copies_of)
+            .unwrap_or_default();
+        if ids == self.copies_in_use.ids {
+            return;
+        }
+        let repository = review.and_then(|review| match review.subject() {
+            SavedSubject::Branch(branch) => Some(branch.repository.clone()),
+            SavedSubject::PullRequest(_) => None,
+        });
+        self.copies_in_use.ids = ids.clone();
+        self.copies_in_use.work = Some(cx.spawn(async move |this, cx| {
+            let hold = cx.background_spawn(async move {
+                let repository = repository?;
+                let hold = |id: &String| proofread_git::use_copy(&repository, id);
+                Some(ids.iter().filter_map(hold).collect())
+            });
+            let held = hold.await.unwrap_or_default();
+            this.update(cx, |this, _| this.copies_in_use.held = held)
+                .ok();
+        }));
+    }
+
     pub(super) fn shown_uncommitted(&self) -> Option<&UncommittedView> {
         self.uncommitted
             .as_ref()

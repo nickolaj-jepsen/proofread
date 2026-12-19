@@ -676,7 +676,7 @@ fn deleted(removal: &Removal, settings: Option<String>, secrets: Option<String>)
     .collect()
 }
 
-fn bytes(size: u64) -> String {
+pub(super) fn bytes(size: u64) -> String {
     if size < 1000 {
         return format!("{size} bytes");
     }

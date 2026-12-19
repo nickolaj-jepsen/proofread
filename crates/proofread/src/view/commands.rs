@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::settings_declared::declared_setting;
+use super::settings_files::{FILES, FILES_NAME};
 use super::settings_keyboard::KEYBOARD;
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_pages::SETTINGS;
@@ -787,7 +788,8 @@ impl Proofread {
             ));
         }
         // Last, so that they do not stand before the commands of the review.
-        for (id, _, name) in SETTINGS {
+        let pages = [(FILES, "", FILES_NAME)];
+        for (id, _, name) in SETTINGS.into_iter().chain(pages) {
             choices.push((
                 format!("Settings: {name}…"),
                 CommandChoice {

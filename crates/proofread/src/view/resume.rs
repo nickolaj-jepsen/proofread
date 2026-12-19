@@ -271,6 +271,7 @@ impl Proofread {
             return;
         }
         self.review.committed_review = current;
+        self.use_copies(cx);
         // The review that kept a plugin running can be the one that was left.
         let this = cx.entity();
         cx.defer(move |cx| this.update(cx, |this, cx| this.stop_unused_plugins(cx)));

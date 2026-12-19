@@ -145,6 +145,24 @@ impl DraftStore {
         Some(draft)
     }
 
+    /// Whether the reviewer wrote anything here that was not sent, or may have:
+    /// what cannot be read counts as if they had.
+    pub fn may_hold_words(&self, key: &ReviewKey) -> bool {
+        let is_there = |file: PathBuf| std::fs::symlink_metadata(file).is_ok();
+        let draft = match self.read(key) {
+            Some(draft) => {
+                !draft.findings().is_empty()
+                    || draft.unsaved_places().next().is_some()
+                    || draft
+                        .saved_summaries()
+                        .any(|(_, text)| !text.trim().is_empty())
+                    || (is_there(self.choices_file(key)) && self.read_choices(key).is_none())
+            }
+            None => is_there(self.file(key)) || is_there(self.choices_file(key)),
+        };
+        draft || is_there(self.replies_file(key))
+    }
+
     /// The files are individually atomic, not a transaction. If saving stops
     /// between them, the new finding is durable but old choices (including
     /// paused words) can still appear. Retrying the same draft is safe.
@@ -1266,6 +1284,38 @@ mod tests {
             .save_replies(&saved.key(), &SavedReplies::default())
             .unwrap();
         assert_eq!(store.load_replies(&saved.key()), SavedReplies::default());
+    }
+
+    #[test]
+    fn words_are_those_of_the_reviewer_and_what_cannot_be_read_may_be_one() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let with_finding = draft("main..topic");
+        store.save(&with_finding).unwrap();
+        assert!(store.may_hold_words(&with_finding.key()));
+
+        let empty = |name: &str| {
+            let source = with_finding.source().clone();
+            ReviewDraft::new(source, ReviewId::new(name))
+        };
+        let nothing = empty("nothing");
+        assert!(!store.may_hold_words(&nothing.key()));
+        store.save(&nothing).unwrap();
+        assert!(!store.may_hold_words(&nothing.key()));
+
+        let replies = SavedReplies {
+            texts: BTreeMap::from([("github/1001".to_owned(), "Why?".to_owned())]),
+            attempts: BTreeMap::new(),
+        };
+        store.save_replies(&nothing.key(), &replies).unwrap();
+        assert!(store.may_hold_words(&nothing.key()));
+
+        for extension in ["json", "choices.json"] {
+            let broken = empty(extension).key();
+            let file = store.file(&broken).with_extension(extension);
+            std::fs::write(file, "{").unwrap();
+            assert!(store.may_hold_words(&broken), "{extension}");
+        }
     }
 
     /// Files as the build before the store moved crates wrote them, at the

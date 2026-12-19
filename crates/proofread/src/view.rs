@@ -107,6 +107,7 @@ mod settings;
 mod settings_accounts;
 mod settings_declared;
 mod settings_editor;
+mod settings_files;
 mod settings_keyboard;
 mod settings_managed;
 mod settings_pages;
@@ -441,6 +442,7 @@ pub struct Proofread {
     local_description: Option<CommitDescription>,
     uncommitted: Option<uncommitted::UncommittedView>,
     keeping_uncommitted: Option<Task<()>>,
+    copies_in_use: uncommitted::CopiesInUse,
     follow: Option<FollowScope>,
     follow_request: u64,
     follow_task: Option<Task<()>>,
@@ -777,6 +779,7 @@ impl Proofread {
             local_description: None,
             uncommitted: None,
             keeping_uncommitted: None,
+            copies_in_use: Default::default(),
             local_outcome: None,
             remote_sides: remote_sides::RemoteSides::default(),
             observed_repository: None,

@@ -4,6 +4,7 @@ mod assets;
 mod branch;
 mod close_guard;
 mod coverage;
+mod device_files;
 mod editor;
 mod filters;
 mod findings;

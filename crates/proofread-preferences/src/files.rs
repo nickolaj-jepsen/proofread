@@ -87,6 +87,11 @@ impl Files {
         }
     }
 
+    /// What a person's own choices are saved in.
+    pub fn preferences(&self) -> &Path {
+        &self.preferences
+    }
+
     pub fn read(&self) -> Reading {
         Reading {
             read_only: writable_target(&self.preferences).is_err_and(|error| is_read_only(&error)),

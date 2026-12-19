@@ -63,13 +63,18 @@ In the config directory:
 | `preferences.json` | Your [preferences](#preferences) |
 | `managed.json` | Preferences declared by another tool. Proofread never writes it |
 
-In each repository's Git directory, `proofread/snapshots` holds the copies that reviews of uncommitted changes are read from.
+In the `proofread` folder of each repository's Git directory:
+
+| File | Holds |
+| --- | --- |
+| `snapshots/` | The copies that reviews of uncommitted changes are read from |
+| `in-use/<copy>`, `lock` | Empty. A running Proofread locks them so that no other deletes a copy it uses |
 
 Things to know:
 
 - **Back up `workspace.json` before running an older build.** A build that does not recognize a saved field starts with an empty workspace and can overwrite it. Findings and marks are in other files and survive.
 - **An unreadable draft is an empty draft. An unreadable publication file is not an empty history:** it is left untouched, and sending from that review is unavailable until you move or repair it. A full history refuses a new attempt; it never drops an old record.
-- **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. Nothing removes old snapshots. Deleting the folder is safe, but earlier reviews of uncommitted changes can then no longer be opened.
+- **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
