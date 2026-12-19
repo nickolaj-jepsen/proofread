@@ -203,6 +203,8 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-markdown-edit": leaf_rule(),
     # What starts another program knows nothing of Proofread.
     "proofread-editor": leaf_rule(),
+    # Names and paths in, yes or no out.
+    "proofread-generated": leaf_rule(),
     "proofread-review-discussion": {
         **leaf_rule("proofread-comparison", "proofread-review-id"),
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},

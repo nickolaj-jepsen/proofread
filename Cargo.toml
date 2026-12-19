@@ -10,6 +10,7 @@ members = [
     "crates/proofread-extensions",
     "crates/proofread-forge-protocol",
     "crates/proofread-forge-transport",
+    "crates/proofread-generated",
     "crates/proofread-git",
     "crates/proofread-remote",
     "crates/proofread-remote-client",

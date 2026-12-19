@@ -1,0 +1,11 @@
+[package]
+name = "proofread-generated"
+description = "Which changed files nobody wrote by hand, told by their names and paths alone: the well-known names, and the reviewer's own patterns."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

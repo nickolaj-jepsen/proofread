@@ -1,0 +1,3 @@
+[default.extend-words]
+# A package manager.
+esy = "esy"
