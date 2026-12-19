@@ -242,7 +242,7 @@ fn style_of(open: &[u32; MARKS]) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
 
@@ -431,18 +431,6 @@ mod tests {
         }
     }
 
-    /// The fastest of three runs, so a busy machine does not fail a bound.
-    fn time_to_style(text: &str) -> Duration {
-        (0..3)
-            .map(|_| {
-                let started = Instant::now();
-                assert!(!spans(text).is_empty());
-                started.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    }
-
     #[test]
     fn quotes_nested_deep_are_marked_once_each() {
         let text = ">".repeat(30) + " x";
@@ -450,12 +438,21 @@ mod tests {
         assert_eq!(spans.len(), 2, "{spans:?}");
     }
 
+    /// The time this thread has run, without its waits for a processor.
+    fn thread_time() -> Duration {
+        rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime)
+            .try_into()
+            .expect("a thread's time is not negative")
+    }
+
+    /// The fastest of three runs, in processor time: on a busy machine every run longer than one
+    /// turn on the processor also waits, so elapsed time would fail a bound.
     fn fastest(text: &str) -> Duration {
         (0..3)
             .map(|_| {
-                let started = Instant::now();
+                let started = thread_time();
                 let _ = spans(text);
-                started.elapsed()
+                thread_time() - started
             })
             .min()
             .expect("three runs")
@@ -512,7 +509,8 @@ mod tests {
             plain words that go on for a while without any Markdown at all\n";
         let text = block.repeat(400);
         assert_eq!(text.lines().count(), 2_000);
-        let took = time_to_style(&text);
+        assert!(!spans(&text).is_empty());
+        let took = fastest(&text);
         eprintln!("2,000 lines styled in {took:?}");
         assert!(took < Duration::from_millis(100), "took {took:?}");
     }

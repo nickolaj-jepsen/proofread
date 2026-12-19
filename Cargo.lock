@@ -6734,6 +6734,7 @@ name = "proofread-markdown-edit"
 version = "0.1.0"
 dependencies = [
  "markdown",
+ "rustix",
 ]
 
 [[package]]
