@@ -13,11 +13,12 @@ use std::time::Duration;
 use proofread_atomic_file::{delete_leftovers, read_text, replace_privately, replaced_by};
 
 use crate::removal::delete_all_of;
+use crate::secret_files::shown;
 
 const FOLDER: &str = "plugin-secrets";
 
 /// Long tokens and the keys of several lines fit.
-const MAX_SECRET: usize = 64 * 1024;
+pub(crate) const MAX_SECRET: usize = 64 * 1024;
 
 /// Another window can be saving one just now.
 const STILL_SAVING: Duration = Duration::from_secs(60);
@@ -59,6 +60,25 @@ pub struct SecretStanding {
     pub is_exposed: bool,
     /// Why it could not be read, saved or removed, in a sentence.
     pub problem: Option<String>,
+    /// Set where `managed.json` says which file it is in. Then nothing can be
+    /// entered for it.
+    pub file: Option<SecretFile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecretFile {
+    /// As it was declared. None for what is not a full path.
+    pub path: Option<String>,
+    /// It was not read yet.
+    pub is_being_read: bool,
+    /// One that was entered is kept as well, and not used.
+    pub has_entered: bool,
+}
+
+/// A path that was declared, and what was there.
+struct FromFile {
+    path: String,
+    read: Option<Result<Secret, String>>,
 }
 
 #[derive(Clone)]
@@ -226,6 +246,8 @@ pub(crate) struct SecretState {
     exposed: BTreeSet<Place>,
     /// What is kept though no plugin declares it now.
     unasked: BTreeSet<Place>,
+    /// What is read from a file of somebody else in place of what is kept.
+    from_files: BTreeMap<Place, FromFile>,
 }
 
 impl SecretState {
@@ -291,12 +313,66 @@ impl SecretState {
         }
     }
 
+    /// From now on these are read from the files with these paths, and no
+    /// others are.
+    pub(crate) fn point_to_files(&mut self, paths: BTreeMap<Place, String>) {
+        let mut before = std::mem::take(&mut self.from_files);
+        let from_files = paths.into_iter().map(|(place, path)| {
+            let known = before.remove(&place).filter(|known| known.path == path);
+            (place, known.unwrap_or(FromFile { path, read: None }))
+        });
+        self.from_files = from_files.collect();
+    }
+
+    pub(crate) fn paths(&self) -> Vec<(Place, String)> {
+        let paths = self.from_files.iter();
+        paths
+            .map(|(place, from)| (place.clone(), from.path.clone()))
+            .collect()
+    }
+
+    /// Takes up what was in the files, unless the path is another by now. Tells
+    /// whether anything is different.
+    pub(crate) fn take_up_files(
+        &mut self,
+        read: Vec<(Place, String, Result<Secret, String>)>,
+    ) -> bool {
+        let mut is_changed = false;
+        for (place, path, read) in read {
+            let from = self.from_files.get_mut(&place);
+            if let Some(from) = from.filter(|from| from.path == path)
+                && from.read.as_ref() != Some(&read)
+            {
+                from.read = Some(read);
+                is_changed = true;
+            }
+        }
+        is_changed
+    }
+
+    pub(crate) fn is_from_file(&self, place: &Place) -> bool {
+        self.from_files.contains_key(place)
+    }
+
     pub(crate) fn standing(&self, place: &Place) -> SecretStanding {
+        if let Some(from) = self.from_files.get(place) {
+            return SecretStanding {
+                is_set: matches!(from.read, Some(Ok(_))),
+                problem: from.read.as_ref().and_then(|read| read.clone().err()),
+                file: Some(SecretFile {
+                    path: shown(&from.path).map(str::to_owned),
+                    is_being_read: from.read.is_none(),
+                    has_entered: self.kept.contains_key(place),
+                }),
+                ..SecretStanding::default()
+            };
+        }
         SecretStanding {
             is_set: self.kept.contains_key(place),
             is_changing: self.is_changing(place),
             is_exposed: self.exposed.contains(place),
             problem: self.problems.get(place).cloned(),
+            file: None,
         }
     }
 
@@ -309,8 +385,13 @@ impl SecretState {
         its.map(|(_, key)| key.as_str())
     }
 
+    /// What was entered never stands in for a file that cannot be read.
     pub(crate) fn of(&self, plugin: &str) -> BTreeMap<String, Secret> {
-        let its = self.kept.iter().filter(|((of, _), _)| of == plugin);
+        let entered = self.kept.iter().filter(|(at, _)| !self.is_from_file(at));
+        let from_files = self.from_files.iter();
+        let read =
+            from_files.filter_map(|(at, from)| Some((at, from.read.as_ref()?.as_ref().ok()?)));
+        let its = entered.chain(read).filter(|((of, _), _)| of == plugin);
         its.map(|((_, key), secret)| (key.clone(), secret.clone()))
             .collect()
     }
@@ -604,6 +685,48 @@ mod tests {
             assert!(!standing.is_set);
             assert!(standing.problem.is_some_and(|said| said.contains(why)));
         }
+    }
+
+    #[test]
+    fn one_from_a_file_is_used_in_place_of_what_was_entered_which_stays() {
+        let home = tempfile::TempDir::new().expect("a directory");
+        let mut state = SecretState::in_data_home(Some(home.path()));
+        state.enter(place("key"), KEY).expect("it");
+        assert!(carry_out(&mut state));
+        let point = |state: &mut SecretState, path: &str| {
+            state.point_to_files(BTreeMap::from([(place("key"), path.to_owned())]));
+        };
+        let there = |path: &str, text: &str| {
+            let read = Secret::entered(text).map_err(|_| "It is empty.".to_owned());
+            vec![(place("key"), path.to_owned(), read)]
+        };
+        point(&mut state, "/run/key");
+        assert!(
+            texts(&state).is_empty(),
+            "the entered one does not stand in"
+        );
+        let file = state.standing(&place("key")).file.expect("its file");
+        assert_eq!(file.path.as_deref(), Some("/run/key"));
+        assert!(file.is_being_read && file.has_entered);
+
+        assert!(state.take_up_files(there("/run/key", "from a file")));
+        assert!(!state.take_up_files(there("/run/key", "from a file")));
+        assert!(!state.take_up_files(there("/run/old", "of an older path")));
+        point(&mut state, "/run/key");
+        assert_eq!(texts(&state), ["from a file"]);
+        assert!(state.standing(&place("key")).is_set);
+
+        assert!(state.take_up_files(there("/run/key", "")));
+        assert!(texts(&state).is_empty());
+        let standing = state.standing(&place("key"));
+        assert_eq!(standing.problem.as_deref(), Some("It is empty."));
+        assert!(!standing.is_set);
+
+        point(&mut state, "a secret put in its place");
+        let told = format!("{:?}", state.standing(&place("key")));
+        assert!(!told.contains("put in its place"), "{told}");
+        state.point_to_files(BTreeMap::new());
+        assert_eq!(texts(&state), [KEY]);
     }
 
     #[test]

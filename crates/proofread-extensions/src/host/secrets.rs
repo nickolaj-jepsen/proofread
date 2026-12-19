@@ -1,12 +1,20 @@
-//! What a person enters for a plugin to keep secret, as the host keeps it.
+//! What a person enters for a plugin to keep secret, as the host keeps it, and
+//! what `managed.json` names a file for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use gpui_kit::Context;
+use gpui_kit::{AppContext as _, Context, Task};
 use proofread_preferences::{PluginSetting, SettingKind};
 
 use super::{ExtensionHost, PluginEntry};
+use crate::secret_files::Places;
 use crate::secrets::{Place, Secret, SecretStanding};
+
+#[derive(Default)]
+pub(super) struct SecretFileReads {
+    work: Option<Task<()>>,
+    is_stale: bool,
+}
 
 impl ExtensionHost {
     /// Whether one is kept, which is all that is told of it.
@@ -50,6 +58,9 @@ impl ExtensionHost {
         if self.is_removing(id) {
             return Err("The plugin is being removed.".to_owned());
         }
+        if self.secrets.is_from_file(&(id.to_owned(), key.to_owned())) {
+            return Err("It is read from a file that managed.json names.".to_owned());
+        }
         self.entry(id)
             .and_then(|entry| entry.settings.setting(key))
             .filter(|setting| *setting.kind() == SettingKind::Secret)
@@ -66,12 +77,66 @@ impl ExtensionHost {
                 .map(|setting| (entry.id.clone(), setting.key().to_owned()))
                 .collect::<Vec<_>>()
         };
-        let places = self.entries.iter().flat_map(of_entry).collect();
+        let places: BTreeSet<Place> = self.entries.iter().flat_map(of_entry).collect();
         let plugins = self.entries.iter().map(|entry| entry.id.as_str());
+        let paths = places.iter().filter_map(|(id, key)| {
+            let path = self.declared.get(id)?.secret_files.get(key)?;
+            Some(((id.clone(), key.clone()), path.clone()))
+        });
+        self.secrets.point_to_files(paths.collect());
         self.secrets.read(plugins, places);
+    }
+
+    /// For the start, when nothing is drawn yet and a plugin may want its
+    /// secret while it loads.
+    pub(super) fn read_secret_files_now(&mut self) {
+        let read = read_files(&Places::from_environment(), self.secrets.paths());
+        self.secrets.take_up_files(read);
+    }
+
+    /// Reads the files that `managed.json` names again, in the background.
+    pub fn read_secret_files(&mut self, cx: &mut Context<Self>) {
+        self.secret_reads.is_stale = true;
+        self.start_secret_reads(cx);
+    }
+
+    fn start_secret_reads(&mut self, cx: &mut Context<Self>) {
+        let reads = &mut self.secret_reads;
+        if reads.work.is_some() || !std::mem::take(&mut reads.is_stale) {
+            return;
+        }
+        let paths = self.secrets.paths();
+        if paths.is_empty() {
+            return;
+        }
+        reads.work = Some(cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move { read_files(&Places::from_environment(), paths) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.secret_reads.work = None;
+                if this.secrets.take_up_files(read) {
+                    this.refresh_settings(cx);
+                    cx.notify();
+                }
+                this.start_secret_reads(cx);
+            })
+            .ok();
+        }));
     }
 
     pub(super) fn secrets_of(&self, id: &str) -> BTreeMap<String, Secret> {
         self.secrets.of(id)
     }
+}
+
+fn read_files(
+    places: &Places,
+    paths: Vec<(Place, String)>,
+) -> Vec<(Place, String, Result<Secret, String>)> {
+    let read = paths.into_iter().map(|(place, path)| {
+        let secret = places.read(&path);
+        (place, path, secret)
+    });
+    read.collect()
 }

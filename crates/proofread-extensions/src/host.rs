@@ -13,7 +13,7 @@ use proofread_forge_protocol::ProviderResponse;
 use proofread_forge_transport::accounts::{AccountStore, KeptAccount, Secret};
 use proofread_forge_transport::device::{self, Poll};
 use proofread_forge_transport::exchange;
-use proofread_preferences::PluginSettings;
+use proofread_preferences::{DeclaredPlugin, PluginSettings};
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
@@ -40,11 +40,13 @@ use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
+mod declared;
 mod installed;
 mod secrets;
 
 use installed::{ApprovalState, Discovery, Failures, Running, discover};
 pub use installed::{DiscoveryProblem, PluginApproval, PluginTerms, Removed, Sending};
+use secrets::SecretFileReads;
 
 pub const ANALYSIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -195,6 +197,11 @@ pub struct ExtensionHost {
     settings: Rc<RefCell<SettingsState>>,
     values: Option<SettingSource>,
     secrets: SecretState,
+    secret_reads: SecretFileReads,
+    /// What `managed.json` says of the plugins.
+    declared: BTreeMap<String, DeclaredPlugin>,
+    /// The plugins that are the folder declared for them.
+    installed_there: BTreeSet<String>,
     settings_revision: u64,
     preparation: Option<Task<()>>,
     fetch: Option<Task<()>>,
@@ -398,6 +405,9 @@ impl ExtensionHost {
         };
         let mut host = Self {
             secrets: SecretState::in_data_home(sources.data_home()),
+            secret_reads: SecretFileReads::default(),
+            declared: BTreeMap::new(),
+            installed_there: BTreeSet::new(),
             approvals: ApprovalState::read(&sources),
             sources,
             runtime,

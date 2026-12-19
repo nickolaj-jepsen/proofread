@@ -19,6 +19,7 @@ mod handoff_surface;
 mod host;
 mod removal;
 mod request;
+mod secret_files;
 mod secrets;
 mod settings;
 mod slot;
@@ -75,7 +76,7 @@ pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,
 };
 pub use removal::{PluginFolder, Removal};
-pub use secrets::SecretStanding;
+pub use secrets::{SecretFile, SecretStanding};
 pub use settings::SettingValues;
 pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;

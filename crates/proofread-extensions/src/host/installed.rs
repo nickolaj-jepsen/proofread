@@ -46,6 +46,8 @@ impl DiscoveryProblem {
 pub enum PluginApproval {
     /// It ships with Proofread.
     NotNeeded,
+    /// It is the folder that `managed.json` says it was installed from.
+    Declared,
     Waiting {
         /// Where the plugin with this id was when it was approved.
         approved_at: Option<PathBuf>,
@@ -89,6 +91,7 @@ pub(super) struct Running {
     root: PathBuf,
     version: String,
     stamp: u64,
+    pub(super) was_declared: bool,
 }
 
 #[derive(Default)]
@@ -225,9 +228,12 @@ fn problem_for(error: &ManifestError) -> DiscoveryProblem {
     }
 }
 
-/// Different once a file in the folder is: by its name, size and time.
+/// Different once a file in the folder is: by its name, size and time. Also
+/// once it links to another folder, as every file in the Nix store has the same
+/// time.
 fn stamp(root: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
+    root.canonicalize().ok().hash(&mut hasher);
     let mut folders = vec![root.to_owned()];
     let mut left = MAX_STAMPED;
     while let Some(folder) = folders.pop() {
@@ -299,6 +305,9 @@ impl ExtensionHost {
         if entry.origin == PluginOrigin::Bundled {
             return PluginApproval::NotNeeded;
         }
+        if self.is_installed_there(id) {
+            return PluginApproval::Declared;
+        }
         match self.approvals.of(id) {
             Some(approval) if approval.path == entry.root => PluginApproval::Given {
                 version: approval.version.clone(),
@@ -368,6 +377,7 @@ impl ExtensionHost {
         let approval = self
             .entry(id)
             .filter(|entry| entry.origin.needs_approval() && entry.is_whole())
+            .filter(|entry| !self.is_installed_there(&entry.id))
             .and_then(|entry| {
                 Some(Approval {
                     path: entry.root.clone(),
@@ -388,6 +398,9 @@ impl ExtensionHost {
 
     /// Stops the plugin; it does not run again unless it is approved again.
     pub fn withdraw_approval(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_installed_there(id) {
+            return;
+        }
         self.change_approval(id, None, cx);
         self.unload(id, cx);
     }
@@ -510,14 +523,16 @@ impl ExtensionHost {
         }
         self.approvals.removed = None;
         self.find_plugins();
+        self.read_secret_files(cx);
         cx.notify();
     }
 
-    fn find_plugins(&mut self) {
+    pub(super) fn find_plugins(&mut self) {
         let before = std::mem::take(&mut self.entries);
         let found = discover(&self.sources, &mut self.manager);
         self.entries = found.entries;
         self.problems = found.problems;
+        self.find_installed_there();
         self.read_secrets();
         for mut entry in before {
             if self.manager.plugin(&entry.id).is_none() || self.entry(&entry.id).is_some() {
@@ -564,8 +579,12 @@ impl ExtensionHost {
         let plugins = self.sources.plugin_dir().to_owned();
         let data = self.all_data().map(|all| all.join(id));
         let (files, id) = (self.secrets.files.clone(), id.to_owned());
+        let is_declared = self.is_installed_there(&id);
         move || {
             let path = path.ok_or("It is part of Proofread.")?;
+            if is_declared {
+                return Err("managed.json declares it, so it is removed there.".to_owned());
+            }
             let data = data.ok_or("There is no data folder.")?;
             let secrets = files.map_or_else(|| Ok(Vec::new()), |files| files.keys_of(&id));
             let secrets = secrets.map_err(|error| {
@@ -586,6 +605,7 @@ impl ExtensionHost {
         let Some(entry) = self
             .entry(id)
             .filter(|entry| entry.origin == PluginOrigin::Manual && entry.root == removal.path)
+            .filter(|entry| !self.is_installed_there(&entry.id))
         else {
             return;
         };
@@ -681,6 +701,7 @@ impl ExtensionHost {
                 root: entry.root.clone(),
                 version: entry.version.clone(),
                 stamp: entry.stamp,
+                was_declared: self.is_installed_there(id),
             };
             (entry.name.clone(), running)
         }) else {
