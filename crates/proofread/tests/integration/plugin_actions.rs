@@ -611,53 +611,14 @@ fn draft_count(window: &Window) -> String {
     support::findings_tab_label(window).unwrap_or_default()
 }
 
-fn reachable(window: &Window, id: &str) -> bool {
-    let viewport = window.viewport_size();
-    window.try_find(id.to_owned()).is_some_and(|element| {
-        let bounds = element.bounds();
-        element.visible()
-            && bounds.bottom() <= viewport.height
-            && bounds.right() <= viewport.width
-            && bounds.origin.y >= gpui_kit::px(0.)
-    })
-}
-
-fn sheet_click(cx: &mut TestAppContext, handle: AnyWindowHandle, button: &str) {
-    support::run_command_via(cx, handle, "Plugins");
-    cx.update_window(handle, |_, window, cx| {
-        for _ in 0..60 {
-            window.render_frame(cx);
-            let inside_list = window.try_find(button.to_owned()).is_some_and(|element| {
-                let list = window.find("plugins-list").bounds();
-                let bounds = element.bounds();
-                bounds.origin.y >= list.origin.y && bounds.bottom() <= list.bottom()
-            });
-            if inside_list && reachable(window, button) {
-                break;
-            }
-            window.scroll(
-                "plugins-list",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(0.),
-                    gpui_kit::px(-80.),
-                )),
-                cx,
-            );
-            window.render_frame(cx);
-        }
-    })
-    .unwrap();
-    click(cx, handle, button);
-    click(cx, handle, "plugins-close");
+fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    support::plugins::approve_plugin(cx, handle, id);
     settle_frames(cx, handle);
 }
 
-fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    sheet_click(cx, handle, &format!("plugin-approve-{id}"));
-}
-
 fn disable(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    sheet_click(cx, handle, &format!("plugin-unload-{id}"));
+    support::plugins::turn_off_plugin(cx, handle, id);
+    settle_frames(cx, handle);
 }
 
 fn listed_paths(window: &Window) -> Vec<&'static str> {
@@ -1532,12 +1493,12 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
         support::run_command_via(cx, handle, "Plugins");
         cx.update_window(handle, |_, window, _| {
             assert!(
-                window.try_find("plugins-list").is_some(),
-                "the sheet opened"
+                window.try_find("proofread-plugins-look-again").is_some(),
+                "the page opened"
             );
         })
         .unwrap();
-        click(cx, handle, "plugins-close");
+        press(cx, handle, "escape");
     }
 }
 

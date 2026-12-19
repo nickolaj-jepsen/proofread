@@ -43,6 +43,14 @@ impl AnalyzerUi {
         self.unseen = 0;
     }
 
+    /// The analyzers of this plugin that run now.
+    pub(super) fn running_of(&self, plugin: &str) -> Vec<String> {
+        let runs = self.runs.iter().map(|run| &run.analyzer);
+        runs.filter(|analyzer| analyzer.plugin() == plugin)
+            .map(|analyzer| analyzer.title().to_owned())
+            .collect()
+    }
+
     pub(super) fn mark_seen(&mut self) {
         self.unseen = 0;
     }
@@ -459,8 +467,7 @@ impl Proofread {
             content = content.child(note(
                 "proofread-analyzers-none",
                 "No analyzer is available. A plugin that provides one appears here once it is \
-                 bundled or you have approved it. Plugins are managed in Plugins\u{2026}, from \
-                 the command palette (Ctrl+K)."
+                 bundled or you have approved it. See Plugins in the settings."
                     .to_owned(),
             ));
         }

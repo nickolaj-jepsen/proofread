@@ -736,33 +736,6 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
     );
 }
 
-/// Two bundled plugins are listed above the fixture, so at the default window
-/// size the sheet's list scrolls: the reviewer turns the wheel until the
-/// control is on screen, and then presses it.
-fn approve(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
-    let button = format!("plugin-approve-{id}");
-    for _ in 0..40 {
-        if window
-            .try_find(button.clone())
-            .is_some_and(|button| button.visible())
-        {
-            break;
-        }
-        window.scroll(
-            "plugins-list",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
-            cx,
-        );
-        window.render_frame(cx);
-    }
-    window.click(button, cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
-    window.render_frame(cx);
-}
-
 #[gpui_kit::test]
 fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itself(
     cx: &mut TestAppContext,
@@ -775,7 +748,7 @@ fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itse
     );
     let (handle, view) = open(cx, &environment);
     cx.update_window(handle, |_, window, cx| {
-        approve(window, cx, "dev.proofread.fixture.forge-spy")
+        support::approve_plugin(window, cx, "dev.proofread.fixture.forge-spy")
     })
     .unwrap();
     cx.update(|cx| {
@@ -824,7 +797,7 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     );
     let (handle, view) = open(cx, &environment);
     cx.update_window(handle, |_, window, cx| {
-        approve(window, cx, "dev.proofread.fixture.comparison");
+        support::approve_plugin(window, cx, "dev.proofread.fixture.comparison");
         assert!(
             support::command_label(window, cx, "Fixture forge", "source/fixture-forge").is_some(),
             "the other provider is a source the reviewer can browse"
@@ -874,10 +847,7 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     .unwrap();
 
     cx.update_window(handle, |_, window, cx| {
-        window.click(
-            "proofread-plugin-unload/dev.proofread.fixture.comparison",
-            cx,
-        );
+        support::turn_off_from_band(window, cx, "dev.proofread.fixture.comparison");
         window.render_frame(cx);
         open_pull_request(window, cx, PR_URL);
     })
@@ -6473,11 +6443,11 @@ mod commit_menu {
         })
         .unwrap();
 
-        crate::support::plugins::disable_in_sheet(cx, handle, "dev.proofread.github");
+        crate::support::plugins::turn_off_plugin(cx, handle, "dev.proofread.github");
         cx.update_window(handle, |_, window, _| {
             assert!(
-                window.try_find("proofread-forge-unloaded").is_some(),
-                "the history says the provider is gone"
+                window.try_find("proofread-resume-off").is_some(),
+                "the review says the provider is gone"
             );
             assert!(
                 !visible_label(window, "The reader's note"),

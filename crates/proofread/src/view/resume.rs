@@ -613,6 +613,9 @@ impl Proofread {
         let subject = self.resume_subject_words();
         let theme = cx.theme();
         let (reason, account) = match &resume.phase {
+            Phase::Waiting if self.lacks_resumed_provider(cx) => {
+                return Some(self.render_missing_provider(&subject, cx));
+            }
             Phase::Waiting | Phase::Reading => {
                 let text = format!("Reopening {subject} where you left off…");
                 return Some(
@@ -654,14 +657,7 @@ impl Proofread {
                     .label("Try again")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry_resume(cx))),
             )
-            .child(
-                Button::new("proofread-resume-leave")
-                    .small()
-                    .outline()
-                    .label("Leave this review")
-                    .tooltip("Stop trying to reopen it. Your private findings stay saved.")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.leave_resume(cx))),
-            );
+            .child(leave_button(cx));
         let findings = self.findings_without_the_diff(window, cx);
         let theme = cx.theme();
         Some(
@@ -685,6 +681,85 @@ impl Proofread {
                 .children(findings)
                 .into_any_element(),
         )
+    }
+}
+
+fn leave_button(cx: &mut Context<Proofread>) -> Button {
+    Button::new("proofread-resume-leave")
+        .small()
+        .outline()
+        .label("Leave this review")
+        .tooltip("Stop trying to reopen it. Your private findings stay saved.")
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.leave_resume(cx)))
+}
+
+impl Proofread {
+    /// The provider to wait for is of a plugin that is off, or not here.
+    fn lacks_resumed_provider(&self, cx: &App) -> bool {
+        let Some(resume) = &self.review.resume else {
+            return false;
+        };
+        let SavedSubject::PullRequest(pull) = resume.review.subject() else {
+            return false;
+        };
+        let providers = self.extensions.read(cx).forge_providers();
+        !providers.iter().any(|entry| entry.id() == pull.provider)
+    }
+
+    fn render_missing_provider(&self, subject: &str, cx: &mut Context<Self>) -> AnyElement {
+        // Known while Proofread runs. After a restart only the plugin's code
+        // could say what it provides.
+        let off = self.review.resume.as_ref().and_then(|resume| {
+            let SavedSubject::PullRequest(pull) = resume.review.subject() else {
+                return None;
+            };
+            let host = self.extensions.read(cx);
+            let id = host.plugin_of_provider(&pull.provider)?.to_owned();
+            (!self.plugin_is_on(&id, cx) && host.may_run(&id)).then(|| (host.plugin_name(&id), id))
+        });
+        let needs = match &off {
+            Some((name, _)) => format!("{name} is turned off, so {subject} is closed."),
+            None => format!("{subject} is closed: no plugin that is on can open it."),
+        };
+        let text = format!("{needs} It opens again where you left off. Your findings are kept.");
+        let open = match off {
+            Some((name, id)) => Button::new("proofread-resume-turn-on")
+                .label(format!("Turn on {name}"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.turn_plugin_on(&id, window, cx);
+                })),
+            None => Button::new("proofread-resume-plugins")
+                .label("Open plugins…")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_settings(Some(super::settings_plugins::PLUGINS.into()), window, cx);
+                })),
+        };
+        let theme = cx.theme();
+        div()
+            .id("proofread-resume-off")
+            .role(Role::Status)
+            .test_support()
+            .aria_label(text.clone())
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px(proofread_theme::INSET)
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(proofread_theme::SMALL)
+            .text_color(theme.muted_foreground)
+            .child(div().min_w_0().whitespace_normal().child(text))
+            .child(
+                gpui_kit::base::h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(open.small())
+                    .child(leave_button(cx)),
+            )
+            .into_any_element()
     }
 }
 

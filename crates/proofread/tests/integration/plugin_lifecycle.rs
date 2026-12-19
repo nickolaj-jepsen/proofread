@@ -180,11 +180,7 @@ fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usi
 }
 
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
+    support::approve_plugin(window, cx, FIXTURE_ID);
     settle(window, cx);
 }
 
@@ -302,15 +298,13 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
             "no ungranted authority was silently permitted: {message}"
         );
 
-        support::run_command(window, cx, "Plugins");
-        window.render_frame(cx);
-        let requests = window
-            .find(format!("plugin-requests-{FIXTURE_ID}"))
-            .label()
-            .expect("the plugin's requested authority")
-            .to_string();
-        assert_eq!(requests, "storage: its own", "the grant did not widen");
-        window.click("plugins-close", cx);
+        support::open_plugin_page(window, cx, FIXTURE_ID);
+        assert_eq!(
+            support::plugin_page_says(window, "requests", FIXTURE_ID).as_deref(),
+            Some("Keep saved data of its own"),
+            "the grant did not widen"
+        );
+        support::close_settings(window, cx);
         render(window, cx);
 
         window.click("proofread-comparison-tool-text", cx);
@@ -334,7 +328,9 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
         );
         assert!(host.comparison_result().is_none());
         let entry = &host.entries()[0];
-        assert_eq!(entry.request_summary(), "storage: its own");
+        let requests = entry.requests().expect("its requests");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].words(), "Keep saved data of its own");
     });
 }
 
@@ -713,7 +709,7 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             window.try_find("proofread-plugin-comparison").is_none(),
             "the previous comparison's result does not answer the new one"
         );
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         render(window, cx);
 
         assert!(window.try_find("proofread-plugin-slot").is_none());
@@ -843,7 +839,7 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         render(window, cx);
         fixtures.restore();
         approve_fixture(window, cx);

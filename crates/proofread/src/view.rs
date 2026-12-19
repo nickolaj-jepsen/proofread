@@ -88,6 +88,7 @@ mod open_remote;
 mod open_repository;
 mod open_review;
 mod plugin_runs;
+mod plugin_switch;
 mod preferences;
 mod pull_request;
 mod range;
@@ -104,6 +105,7 @@ mod runs;
 mod settings;
 mod settings_accounts;
 mod settings_pages;
+mod settings_plugins;
 mod sidebar;
 mod switcher;
 mod uncommitted;
@@ -394,7 +396,6 @@ pub struct Proofread {
     plugin_slot: Entity<PluginSlot>,
     _extensions_subscription: Subscription,
     groups_focus: FocusHandle,
-    comparison_work_dropped_for: Option<String>,
     local: Entity<LocalGit>,
     picker: Option<Picker>,
     opening_repository: Option<open_repository::OpeningRepository>,
@@ -504,8 +505,33 @@ impl Proofread {
         let groups_focus = cx.focus_handle().tab_stop(true);
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
-        extensions.update(cx, |host, cx| host.load_bundled(window, cx));
-        let plugin_slot = cx.new(|cx| PluginSlot::new(extensions.clone(), cx));
+        let is_on = {
+            let preferences = preferences.read(cx);
+            let off: Vec<String> = extensions
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.id().to_owned())
+                .filter(|id| !preferences.get(&proofread_preferences::plugin_on(id)))
+                .collect();
+            move |id: &str| !off.iter().any(|off| off == id)
+        };
+        extensions.update(cx, |host, cx| host.start(is_on, window, cx));
+        let plugin_slot = {
+            let command = |run: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+                let this = cx.entity().downgrade();
+                Rc::new(move |id: &str, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| run(this, id, window, cx)).ok();
+                })
+            };
+            let turn_off = command(|this, id, window, cx| {
+                this.ask_about_plugin(id, plugin_switch::PluginAsk::TurnOff, window, cx);
+            });
+            let open = command(|this, id, window, cx| {
+                this.open_settings(Some(settings_plugins::plugin_setting(id)), window, cx);
+            });
+            cx.new(|cx| PluginSlot::new(extensions.clone(), turn_off, open, cx))
+        };
         let tools = std::sync::Arc::new(tools::comparison_tools());
         let detail = {
             let tools = std::sync::Arc::clone(&tools);
@@ -530,6 +556,7 @@ impl Proofread {
         let state_owner = cx.entity().downgrade();
         let settings_owner = cx.entity().downgrade();
         let saved_preferences = preferences.downgrade();
+        let saved_approvals = extensions.downgrade();
         let editor_owner = cx.entity().downgrade();
         let close_guard = crate::close_guard::install(
             window,
@@ -556,6 +583,11 @@ impl Proofread {
                         .upgrade()
                         .is_some_and(|preferences| preferences.read(cx).layers().is_saving())
                 }),
+                Box::new(move |cx: &mut App| {
+                    saved_approvals
+                        .upgrade()
+                        .is_some_and(|host| host.read(cx).is_saving_approvals())
+                }),
                 // Words still being typed in the composer are written down with
                 // the draft, so a close has nothing to wait for and nothing to
                 // ask.
@@ -574,7 +606,7 @@ impl Proofread {
             this.push_reader_plugin_inputs(cx);
             this.detail.update(cx, |_, cx| cx.notify());
             this.review.group_problem = None;
-            this.drop_review_of_unloaded_provider(cx);
+            this.set_aside_review_without_provider(cx);
             let _ = this.advance_forge_resume(cx);
             this.show_opened_review(cx);
             this.show_forge_file_content(cx);
@@ -584,6 +616,10 @@ impl Proofread {
             this.sync_waiting(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
+            this.refresh_plugin_question(cx);
+            if !this.extensions.read(cx).is_saving_approvals() {
+                this.complete_deferred_close(cx);
+            }
             cx.notify();
         });
         let account_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
@@ -649,6 +685,7 @@ impl Proofread {
         });
         let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
             this.apply_preferences(window, cx);
+            this.follow_plugin_switches(window, cx);
             this.complete_deferred_close(cx);
         });
         let journal = crate::publications::Journal::default();
@@ -683,7 +720,6 @@ impl Proofread {
             plugin_slot,
             _extensions_subscription: subscription,
             groups_focus,
-            comparison_work_dropped_for: None,
             local,
             picker: None,
             opening_repository: None,
@@ -1157,36 +1193,6 @@ impl Proofread {
         {
             self.select_comparison(first, cx);
         }
-    }
-
-    fn drop_review_of_unloaded_provider(&mut self, cx: &mut Context<Self>) {
-        let Some(ActiveSource::Forge { provider }) = self.active.clone() else {
-            return;
-        };
-        if self.selected.is_none() {
-            return;
-        }
-        let declared = self
-            .extensions
-            .read(cx)
-            .forge_providers()
-            .iter()
-            .any(|entry| entry.id() == provider);
-        if declared {
-            self.comparison_work_dropped_for = None;
-            return;
-        }
-        if self.comparison_work_dropped_for.as_ref() == Some(&provider) {
-            return;
-        }
-        if self.keep_composer_words(cx).is_err() {
-            return;
-        }
-        self.comparison_work_dropped_for = Some(provider);
-        self.extensions
-            .update(cx, |host, cx| host.clear_comparison(cx));
-        self.review.composer = None;
-        self.project_destination(cx);
     }
 
     fn show_opened_review(&mut self, cx: &mut Context<Self>) {
@@ -3330,6 +3336,9 @@ impl Proofread {
                     commands::CommandTarget::Setting(id) => {
                         format!("proofread-command/setting/{id}")
                     }
+                    commands::CommandTarget::Plugin(id) => {
+                        format!("proofread-command/plugin/{id}")
+                    }
                     commands::CommandTarget::ConnectAccount(provider) => {
                         format!("proofread-command/connect-account/{provider}")
                     }
@@ -4149,7 +4158,8 @@ impl Proofread {
                         "proofread-forge-unloaded",
                         &format!(
                             "The plugin that supplied {provider} is no longer loaded. \
-                             Open the built-in sample review to continue."
+                             Turn it on under Plugins in the settings, or open the built-in \
+                             sample review."
                         ),
                         true,
                         true,

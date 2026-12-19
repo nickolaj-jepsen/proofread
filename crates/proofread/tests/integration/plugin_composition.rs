@@ -95,7 +95,7 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url()).with_manual(&["text-viewer-plugin"]);
     let (handle, _view) = open(cx, &environment);
-    load_in_sheet(cx, handle, VIEWER_ID);
+    approve_plugin(cx, handle, VIEWER_ID);
     compose(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
@@ -138,7 +138,7 @@ fn composed(cx: &mut TestAppContext, environment: impl FnOnce(String) -> Environ
     let github = GitHub::serving([pull_request()]);
     let environment = environment(github.url());
     let (handle, view) = open(cx, &environment);
-    load_in_sheet(cx, handle, VIEWER_ID);
+    approve_plugin(cx, handle, VIEWER_ID);
     compose(cx, handle);
     Composed {
         github,
@@ -163,7 +163,7 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     let before = environment.review_files();
     assert!(!before.is_empty());
 
-    disable_in_sheet(cx, handle, VIEWER_ID);
+    turn_off_plugin(cx, handle, VIEWER_ID);
 
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -194,7 +194,7 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     );
     assert!(github.writes().is_empty());
 
-    load_in_sheet(cx, handle, VIEWER_ID);
+    approve_plugin(cx, handle, VIEWER_ID);
     click(
         cx,
         handle,
@@ -216,7 +216,7 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
     } = composed(cx, with_viewer);
     let before = environment.review_files();
 
-    disable_in_sheet(cx, handle, MARKDOWN_ID);
+    turn_off_plugin(cx, handle, MARKDOWN_ID);
 
     assert_review_readable(cx, handle);
     assert_viewer_shows(cx, handle);
@@ -242,7 +242,7 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
     );
     assert_eq!(environment.review_files(), before);
 
-    load_in_sheet(cx, handle, MARKDOWN_ID);
+    approve_plugin(cx, handle, MARKDOWN_ID);
     assert_handoff_exports(cx, handle);
     assert_eq!(environment.review_files(), before);
 }
@@ -259,15 +259,13 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     } = composed(cx, with_viewer);
     let before = environment.review_files();
 
-    disable_in_sheet(cx, handle, GITHUB_ID);
+    turn_off_plugin(cx, handle, GITHUB_ID);
 
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-forge-unloaded").as_deref(),
-            Some(
-                "The plugin that supplied github is no longer loaded. Open the built-in sample \
-                 review to continue."
-            )
+        let notice = label_of(window, "proofread-resume-off").expect("what became of the review");
+        assert!(
+            notice.starts_with("GitHub is turned off, so ") && notice.contains("pull/12"),
+            "{notice}"
         );
         assert!(!visible(window, "proofread-review-title"));
         assert!(!visible(window, "proofread-plugin-comparison-summary"));
@@ -283,9 +281,11 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
         "the draft and its selections are byte-identical"
     );
 
-    load_in_sheet(cx, handle, GITHUB_ID);
-    open_pull_request(cx, handle);
-    on_the_library(cx, handle);
+    click(cx, handle, "proofread-resume-turn-on");
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-review-title")
+            && support::read_path(window).as_deref() == Some("src/lib.rs")
+    });
     click(
         cx,
         handle,
@@ -314,7 +314,7 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
         "const CONTRACT = 3;",
     );
     let (handle, _view) = open(cx, &environment);
-    load_in_sheet(cx, handle, VIEWER_ID);
+    approve_plugin(cx, handle, VIEWER_ID);
     open_pull_request(cx, handle);
     on_the_library(cx, handle);
     write_line(cx, handle, FINDING);
@@ -368,7 +368,7 @@ fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
             );
         });
     let (handle, _view) = open(cx, &environment);
-    load_in_sheet(cx, handle, VIEWER_ID);
+    approve_plugin(cx, handle, VIEWER_ID);
     compose(cx, handle);
     let before = environment.review_files();
 
@@ -401,7 +401,7 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     let environment =
         Environment::new("http://127.0.0.1:9".to_owned()).with_manual(&["forge-example-plugin"]);
     let (handle, _view) = open(cx, &environment);
-    load_in_sheet(cx, handle, "dev.proofread.example.forge");
+    approve_plugin(cx, handle, "dev.proofread.example.forge");
     open_review_at(cx, handle, EXAMPLE_FORGE_URL);
 
     cx.update_window(handle, |_, window, cx| {
@@ -824,7 +824,7 @@ fn every_example_loads_through_the_production_loader_and_registers_its_contribut
         .expect("the manifest is JSON");
         let id = manifest["id"].as_str().expect("an id").to_owned();
         let (handle, view) = open(&mut app, &environment);
-        load_in_sheet(&mut app, handle, &id);
+        approve_plugin(&mut app, handle, &id);
 
         let mut expected = registers.to_vec();
         expected.sort_unstable();
@@ -863,7 +863,7 @@ fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestA
     })
     .unwrap();
     for id in [VIEWER_ID, GITHUB_ID, MARKDOWN_ID] {
-        load_in_sheet(cx, handle, id);
+        approve_plugin(cx, handle, id);
     }
     compose(cx, handle);
     assert_viewer_shows(cx, handle);

@@ -1129,7 +1129,7 @@ fn copy_directory(from: &Path, to: &Path) {
 }
 
 #[gpui_kit::test]
-fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
+fn an_approved_plugin_runs_again_after_a_restart(cx: &mut TestAppContext) {
     let (fixture, _) = history_fixture();
     let root = Root::new();
     copy_directory(
@@ -1140,18 +1140,12 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "Plugins");
-        window.render_frame(cx);
-        window.click(format!("plugin-approve-{FIXTURE_PLUGIN}"), cx);
-        window.render_frame(cx);
+        support::load_plugin(window, cx, FIXTURE_PLUGIN);
         assert!(
-            window
-                .try_find(format!("plugin-unload-{FIXTURE_PLUGIN}"))
-                .is_some(),
+            support::plugin_is_on(window, FIXTURE_PLUGIN),
             "the fixture is loaded in the run that approved it"
         );
-        window.click("plugins-close", cx);
-        window.render_frame(cx);
+        support::close_settings(window, cx);
     })
     .expect("approve the fixture plugin");
     cx.update_window(handle, |_, window, cx| {
@@ -1172,27 +1166,18 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
     });
     restarted
         .update_window(handle, |_, window, cx| {
-            support::run_command(window, cx, "Plugins");
-            window.render_frame(cx);
+            support::open_plugin_page(window, cx, FIXTURE_PLUGIN);
             assert!(
-                window
-                    .try_find(format!("plugin-approve-{FIXTURE_PLUGIN}"))
-                    .is_some(),
-                "the plugin is discovered but not approved after a restart"
-            );
-            assert!(
-                window
-                    .try_find(format!("plugin-unload-{FIXTURE_PLUGIN}"))
-                    .is_none(),
-                "no plugin session survives a restart"
+                support::plugin_is_on(window, FIXTURE_PLUGIN),
+                "the approval is remembered"
             );
         })
-        .expect("open the plugin sheet after a restart");
+        .expect("open the plugin's page after a restart");
 
     let text = std::fs::read_to_string(root.state_file()).expect("the state was written");
     assert!(
         !text.contains(FIXTURE_PLUGIN) && !text.to_lowercase().contains("plugin"),
-        "nothing about plugins is persisted: {text}"
+        "the workspace is not where an approval is kept: {text}"
     );
 }
 

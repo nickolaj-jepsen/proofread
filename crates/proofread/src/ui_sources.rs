@@ -10,7 +10,7 @@ const ROOTS: [&str; 10] = [
     "proofread-ui-reader",
     "proofread-ui-repositories",
     "proofread-ui-text",
-    // The extension host draws the plugin approval sheet and the plugin slot.
+    // The extension host draws the plugin slot.
     "proofread-extensions",
 ];
 

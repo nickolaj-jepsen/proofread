@@ -6669,6 +6669,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "gpui-shell",
+ "proofread-atomic-file",
  "proofread-comparison",
  "proofread-forge-protocol",
  "proofread-forge-transport",
@@ -6676,6 +6677,7 @@ dependencies = [
  "proofread-review-discussion",
  "proofread-review-id",
  "serde_json",
+ "tempfile",
  "url",
 ]
 

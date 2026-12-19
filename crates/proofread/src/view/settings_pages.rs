@@ -5,7 +5,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings, SettingsState,
+    SettingField, SettingGroup, SettingItem, SettingPage, SettingSection, Settings, SettingsState,
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, StyleRefinement};
@@ -22,6 +22,7 @@ use proofread_ui_reader::chosen;
 
 use super::finish_handoff::existing_folder;
 use super::settings_accounts::{ACCOUNTS, Accounts};
+use super::settings_plugins::Plugins;
 use super::*;
 use crate::MarkReviewedAndNext;
 use crate::preferences::Zoom;
@@ -74,10 +75,14 @@ type Fonts = SelectState<SearchableVec<SharedString>>;
 
 pub(super) struct SettingsPages {
     pub(super) this: gpui_kit::WeakEntity<Self>,
-    preferences: Entity<AppPreferences>,
+    /// What a plugin's page does can close the review, which is the
+    /// window's to do.
+    pub(super) app: gpui_kit::WeakEntity<Proofread>,
+    pub(super) preferences: Entity<AppPreferences>,
     pub(super) extensions: Entity<ExtensionHost>,
     pub(super) accounts: Accounts,
-    state: Entity<SettingsState>,
+    pub(super) plugins: Plugins,
+    pub(super) state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
     folder: Entity<InputState>,
     /// The folder the field was last given, to tell a change elsewhere from
@@ -97,6 +102,7 @@ pub(super) struct SettingsPages {
 
 impl SettingsPages {
     pub(super) fn new(
+        app: gpui_kit::WeakEntity<Proofread>,
         preferences: Entity<AppPreferences>,
         extensions: Entity<ExtensionHost>,
         window: &mut Window,
@@ -124,6 +130,7 @@ impl SettingsPages {
             }),
             cx.observe_in(&extensions, window, |this, _, window, cx| {
                 this.follow_accounts(window, cx);
+                this.read_plugins(cx);
             }),
             cx.subscribe(&fonts, |this, _, event, cx| {
                 let SelectEvent::Confirm(chosen) = event;
@@ -145,9 +152,11 @@ impl SettingsPages {
         ];
         let mut this = Self {
             this: cx.weak_entity(),
+            app,
             preferences,
             extensions,
             accounts: Accounts::default(),
+            plugins: Plugins::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             folder,
@@ -163,6 +172,7 @@ impl SettingsPages {
         };
         this.look_for_folder(cx);
         this.read_accounts(window, cx);
+        this.read_plugins(cx);
         this
     }
 
@@ -174,7 +184,7 @@ impl SettingsPages {
     ) {
         let at = match at {
             Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
-            at => at,
+            at => at.map(|at| self.known_plugin(at)),
         };
         if let Some(id) = &at {
             self.state
@@ -183,6 +193,13 @@ impl SettingsPages {
         self.wanted = at;
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// Brings this row into view, its page with it, and the keyboard to it.
+    pub(super) fn show_row(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.reveal_item(row_id(&id), cx));
+        self.want(id, cx);
     }
 
     /// The keyboard goes to the first control of this row once it is drawn.
@@ -481,7 +498,7 @@ impl SettingsPages {
 }
 
 impl SettingsPages {
-    pub(super) fn page(&self, title: &'static str, icon: IconName) -> SettingPage {
+    pub(super) fn page(&self, title: impl Into<SharedString>, icon: IconName) -> SettingPage {
         let page = SettingPage::new(title).resettable(false);
         // The narrow list has room for the names alone, and the one it marks
         // stands in for the title.
@@ -900,7 +917,8 @@ impl Render for SettingsPages {
                         .page(self.appearance(cx))
                         .page(self.reviewing(cx))
                         .page(self.finishing(cx))
-                        .page(self.accounts_page(cx)),
+                        .page(self.accounts_page(cx))
+                        .section(SettingSection::new("Plugins").pages(self.plugin_pages(cx))),
                 ),
             )
     }
@@ -929,8 +947,15 @@ fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The heading is an item too, so it is found with whichever row is.
 pub(super) fn headed(title: impl Into<SharedString>, rows: Vec<SettingItem>) -> SettingGroup {
+    SettingGroup::new().items(under_heading(title, rows))
+}
+
+/// The heading is an item too, so it is found with whichever row is.
+pub(super) fn under_heading(
+    title: impl Into<SharedString>,
+    rows: Vec<SettingItem>,
+) -> Vec<SettingItem> {
     let shown = title.into();
     let mut found_by = Vec::new();
     for row in &rows {
@@ -940,9 +965,9 @@ pub(super) fn headed(title: impl Into<SharedString>, rows: Vec<SettingItem>) -> 
         let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = row;
         found_by.extend(keywords.iter().cloned());
     }
-    SettingGroup::new()
-        .item(SettingItem::render(move |_, _, cx| heading(shown.clone(), cx)).keywords(found_by))
-        .items(rows)
+    let heading =
+        SettingItem::render(move |_, _, cx| heading(shown.clone(), cx)).keywords(found_by);
+    std::iter::once(heading).chain(rows).collect()
 }
 
 /// Found by this word too.
@@ -962,7 +987,7 @@ fn title_of(id: &str) -> &'static str {
 }
 
 /// Says when a change does not last, and who decided the value it stands over.
-fn standing_note<T>(
+pub(super) fn standing_note<T>(
     standing: &Standing<T>,
     managed_by: Option<&str>,
     words: impl Fn(&T) -> String,

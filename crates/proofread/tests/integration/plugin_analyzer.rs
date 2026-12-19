@@ -1361,11 +1361,7 @@ fn a_dropped_result_from_before_the_same_review_was_opened_again_keeps_the_newer
     run(cx, handle, "second-analyzer");
     wait_for_status(cx, handle, "Second analyzer: added 3 findings");
 
-    click(
-        cx,
-        handle,
-        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
-    );
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
     wait_for_draft(cx, handle, &world, "\"outcome\": \"discarded\"");
     let said = status_line(cx, handle);
     assert!(
@@ -1428,11 +1424,7 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     run(cx, handle, ANALYZER);
     settle_frames(cx, handle);
 
-    click(
-        cx,
-        handle,
-        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
-    );
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
     wait_for_status(cx, handle, "result discarded");
     let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1677,28 +1669,19 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
 }
 
 fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    support::run_command_via(cx, handle, "Plugins");
-    let button = format!("plugin-approve-{id}");
+    support::plugins::approve_plugin(cx, handle, id);
+    settle_frames(cx, handle);
+}
+
+fn turn_off_from_band(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
-        for _ in 0..60 {
-            if reachable(window, &button) {
-                break;
-            }
-            window.scroll(
-                "plugins-list",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(0.),
-                    gpui_kit::px(-80.),
-                )),
-                cx,
-            );
-            window.render_frame(cx);
-        }
+        window.render_frame(cx);
+        support::turn_off_from_band(window, cx, id);
     })
     .unwrap();
-    click(cx, handle, &button);
-    click(cx, handle, "plugins-close");
-    settle_frames(cx, handle);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2075,7 +2058,7 @@ fn reachable(window: &Window, id: &str) -> bool {
     })
 }
 
-fn plugin_sheet_is_reachable_at(
+fn plugin_controls_are_reachable_at(
     cx: &mut TestAppContext,
     size: impl FnOnce(&mut TestAppContext) -> gpui_kit::Size<gpui_kit::Pixels>,
 ) {
@@ -2092,24 +2075,10 @@ fn plugin_sheet_is_reachable_at(
     let size = size(cx);
     cx.simulate_window_resize(handle, size);
     settle_frames(cx, handle);
-    support::run_command_via(cx, handle, "Plugins");
 
-    let manual = [
-        "dev.proofread.fixture.second-analyzer",
-        "dev.proofread.fixture.third-analyzer",
-    ];
-    let bundled = [
-        "dev.proofread.github",
-        "dev.proofread.markdown-handoff",
-        ANALYZER_PLUGIN,
-    ];
-
-    for id in manual
-        .iter()
-        .map(|id| format!("plugin-approve-{id}"))
-        .chain(manual.iter().map(|id| format!("plugin-deny-{id}")))
-        .chain(bundled.iter().map(|id| format!("plugin-unload-{id}")))
-    {
+    let waiting = "dev.proofread.fixture.second-analyzer";
+    let last = "dev.proofread.fixture.third-analyzer";
+    let reach = |cx: &mut TestAppContext, id: String| {
         cx.update_window(handle, |_, window, cx| {
             tab_to(window, cx, &id);
             window.render_frame(cx);
@@ -2117,64 +2086,52 @@ fn plugin_sheet_is_reachable_at(
         .unwrap();
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, _| {
+            let pages = window.find("proofread-settings-pages").bounds();
+            let control = window.find(id.clone()).bounds();
             assert!(
-                reachable(window, &id),
-                "{id} has the keyboard and is on screen at {size:?}"
+                reachable(window, &id)
+                    && control.top() >= pages.top()
+                    && control.bottom() <= pages.bottom(),
+                "{id} has the keyboard and is on screen at {size:?}: {control:?} in {pages:?}"
             );
         })
         .unwrap();
-    }
+    };
 
-    let last = format!("plugin-approve-{}", manual[1]);
-    cx.update_window(handle, |_, window, cx| {
-        // On screen is not enough: the pointer reaches the control only where
-        // the list shows it, so the wheel turns until the whole control is
-        // inside the list's own viewport.
-        let in_list = |window: &Window| {
-            let list = window.find("plugins-list").bounds();
-            let control = window.find(last.clone()).bounds();
-            reachable(window, &last)
-                && control.top() >= list.top()
-                && control.bottom() <= list.bottom()
-        };
-        for _ in 0..60 {
-            if in_list(window) {
-                break;
-            }
-            window.scroll(
-                "plugins-list",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(0.),
-                    gpui_kit::px(-80.),
-                )),
-                cx,
-            );
-            window.render_frame(cx);
-        }
-        assert!(in_list(window), "{last} is reachable by wheel and pointer");
-        window.click(last.clone(), cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    settle_until(cx, handle, |window| {
-        window
-            .try_find(format!("plugin-unload-{}", manual[1]))
-            .is_some()
-    });
+    support::run_command_via(cx, handle, "Plugins…");
+    settle_frames(cx, handle);
+    for id in [waiting, last] {
+        reach(cx, format!("proofread-plugin-review/{id}"));
+    }
+    for id in [
+        "dev.proofread.github",
+        "dev.proofread.markdown-handoff",
+        ANALYZER_PLUGIN,
+    ] {
+        reach(cx, format!("proofread-plugin-switch-list/{id}"));
+    }
+    for id in [waiting, last] {
+        reach(cx, format!("proofread-plugin-open/{id}"));
+    }
+    press(cx, handle, "enter");
+    for button in ["approve", "deny", "remove"] {
+        reach(cx, format!("proofread-plugin-{button}/{last}"));
+    }
+    reach(cx, format!("proofread-plugin-approve/{last}"));
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| support::plugin_is_on(window, last));
 }
 
 #[gpui_kit::test]
-fn every_plugins_controls_are_reachable_in_the_sheet_at_1366_by_768(cx: &mut TestAppContext) {
-    plugin_sheet_is_reachable_at(cx, |_| {
+fn every_plugins_controls_are_reachable_at_1366_by_768(cx: &mut TestAppContext) {
+    plugin_controls_are_reachable_at(cx, |_| {
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.))
     });
 }
 
 #[gpui_kit::test]
-fn every_plugins_controls_are_reachable_in_the_sheet_at_the_minimum_window(
-    cx: &mut TestAppContext,
-) {
-    plugin_sheet_is_reachable_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
+fn every_plugins_controls_are_reachable_at_the_minimum_window(cx: &mut TestAppContext) {
+    plugin_controls_are_reachable_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
 }
 
 fn pull_request() -> PullRequest {
@@ -3176,11 +3133,7 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     review_topic(cx, handle, &repository);
     mixed_run(cx, handle);
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
-    click(
-        cx,
-        handle,
-        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
-    );
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
     })
@@ -3668,10 +3621,7 @@ fn the_view_says_where_plugins_are_managed_when_no_analyzer_is_available(cx: &mu
     cx.update_window(handle, |_, window, _| {
         let said = label_of(window, "proofread-analyzers-none").expect("a line saying so");
         assert!(said.starts_with("No analyzer is available."), "{said}");
-        assert!(
-            said.contains("Plugins") && said.contains("command palette"),
-            "{said}"
-        );
+        assert!(said.contains("Plugins in the settings"), "{said}");
     })
     .unwrap();
 }

@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::settings_pages::SETTINGS;
+use super::settings_plugins::{PLUGINS, plugin_setting};
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::OpenCommandPalette;
 use crate::close_guard;
@@ -31,6 +32,7 @@ pub(super) enum CommandTarget {
     Source(SourceKind),
     ConnectAccount(String),
     Setting(&'static str),
+    Plugin(String),
     ComparisonTool(proofread_extensions::ComparisonToolSelection),
 }
 
@@ -417,7 +419,7 @@ commands! {
     "open-sample", "Open sample review", [], sample_is_open,
         |this, window, cx| this.open_sample(window, cx);
     "plugins", "Plugins…", [], ready,
-        |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
+        |this, window, cx| this.open_settings(Some(PLUGINS.into()), window, cx);
     "settings", "Settings…", [OpenSettings external], ready,
         |this, window, cx| this.open_settings(None, window, cx);
     "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
@@ -778,6 +780,17 @@ impl Proofread {
                 },
             ));
         }
+        for entry in self.extensions.read(cx).entries() {
+            choices.push((
+                format!("Settings: {} plugin…", entry.name()),
+                CommandChoice {
+                    target: CommandTarget::Plugin(entry.id().to_owned()),
+                    key: None,
+                    unavailable: None,
+                    current: false,
+                },
+            ));
+        }
         choices
     }
 
@@ -791,6 +804,9 @@ impl Proofread {
             CommandTarget::Registered(id) => self.run_command(id, window, cx),
             CommandTarget::Source(kind) => self.choose_source(kind, window, cx),
             CommandTarget::Setting(id) => self.open_settings(Some(id.into()), window, cx),
+            CommandTarget::Plugin(id) => {
+                self.open_settings(Some(plugin_setting(&id)), window, cx);
+            }
             CommandTarget::ConnectAccount(provider) => {
                 self.open_account(&provider, None, window, cx)
             }

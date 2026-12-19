@@ -111,39 +111,13 @@ fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &
             cx,
         );
         render(window, cx);
-        support::run_command(window, cx, "Plugins");
-        window.render_frame(cx);
         for id in approve {
-            approve_in_sheet(window, id, cx);
+            support::approve_plugin(window, cx, id);
         }
-        window.click("plugins-close", cx);
         render(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
-}
-
-fn approve_in_sheet(window: &mut gpui_kit::Window, id: &str, cx: &mut gpui_kit::App) {
-    let button = format!("plugin-approve-{id}");
-    for _ in 0..8 {
-        // The sheet's footer sits below the scrolling list: a button under it
-        // is on screen but not reachable.
-        let footer = window.find("plugins-close").bounds().top();
-        if window
-            .try_find(button.clone())
-            .is_some_and(|b| b.visible() && b.bounds().bottom() + gpui_kit::px(24.) < footer)
-        {
-            break;
-        }
-        window.scroll(
-            format!("plugin-name-{id}"),
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-200.))),
-            cx,
-        );
-        window.render_frame(cx);
-    }
-    window.click(button, cx);
-    window.render_frame(cx);
 }
 
 fn select_viewer_tool(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -192,7 +166,7 @@ fn a_viewer_and_a_grouping_package_work_in_the_same_review(cx: &mut TestAppConte
 
 fn unload(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-plugin-unload/{id}"), cx);
+        support::turn_off_from_band(window, cx, id);
         render(window, cx);
     })
     .unwrap();
@@ -295,15 +269,10 @@ fn disabling_the_grouping_package_leaves_the_viewer_usable(cx: &mut TestAppConte
     .unwrap();
 }
 
-const MANUAL_WARNING: &str = "Installed by you, not shipped with Proofread. Approving it trusts its \
-code with broad access: it runs inside Proofread and can read the review data it is given. \
-Proofread does not sandbox plugins.";
-
-fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+fn open_page(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
-        support::run_command(window, cx, "Plugins");
-        render(window, cx);
+        support::open_plugin_page(window, cx, id);
     })
     .unwrap();
 }
@@ -314,38 +283,33 @@ fn a_manually_installed_plugin_carries_a_broad_access_trust_warning_before_it_ru
 ) {
     let fixtures = Fixtures::new(&["viewer-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    open_sheet(cx, handle);
+    open_page(cx, handle, VIEWER_ID);
 
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
+        let says = |part: &str| support::plugin_page_says(window, part, VIEWER_ID);
+        let trust = says("trust").expect("the trust decision in plain words");
+        assert!(
+            trust.contains("not sandboxed") && trust.contains("review data"),
+            "no sandbox or granular-grant promise: {trust}"
+        );
+        assert!(
+            says("identity").is_some_and(|words| words.starts_with("Installed by you")),
+            "the page says where the plugin came from"
+        );
+        assert!(
             window
-                .find(format!("plugin-trust-{VIEWER_ID}"))
-                .label()
-                .map(|label| label.to_string()),
-            Some(MANUAL_WARNING.to_owned()),
-            "the warning states the trust decision plainly"
-        );
-        let origin = window.find(format!("plugin-origin-{VIEWER_ID}"));
-        assert!(
-            origin
-                .label()
-                .is_some_and(|label| label.starts_with("Installed manually")),
-            "the row says where the plugin came from: {:?}",
-            origin.label()
-        );
-        assert!(
-            window.find(format!("plugin-approve-{VIEWER_ID}")).visible(),
+                .find(format!("proofread-plugin-approve/{VIEWER_ID}"))
+                .visible(),
             "running it takes an explicit approval"
         );
-        assert!(window.find(format!("plugin-deny-{VIEWER_ID}")).visible());
-        let note = window
-            .find("plugins-grant-note")
-            .label()
-            .expect("the sheet closes with a plain statement of the trust model")
-            .to_string();
         assert!(
-            note.contains("not sandboxed") && !note.contains("not given"),
-            "no sandbox or granular-grant promise: {note}"
+            window
+                .find(format!("proofread-plugin-deny/{VIEWER_ID}"))
+                .visible()
+        );
+        assert_eq!(
+            says("provides").as_deref(),
+            Some("Only its code says, and it is not loaded.")
         );
     })
     .unwrap();
@@ -385,54 +349,28 @@ fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &m
         );
     });
 
-    open_sheet(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let origin = window.find(format!("plugin-origin-{GROUPING_ID}"));
+    open_page(cx, handle, GROUPING_ID);
+    cx.update_window(handle, |_, window, cx| {
+        let says = |window: &gpui_kit::Window, part: &str, id: &str| {
+            support::plugin_page_says(window, part, id)
+        };
         assert!(
-            origin
-                .label()
-                .is_some_and(|label| label.starts_with("Bundled with Proofread")),
-            "bundled shows as bundled: {:?}",
-            origin.label()
+            says(window, "identity", GROUPING_ID)
+                .is_some_and(|words| words.starts_with("Bundled with Proofread"))
         );
         assert!(
-            window
-                .try_find(format!("plugin-approve-{GROUPING_ID}"))
-                .is_none()
-                && window
-                    .try_find(format!("plugin-deny-{GROUPING_ID}"))
-                    .is_none(),
+            says(window, "approve", GROUPING_ID).is_none()
+                && says(window, "deny", GROUPING_ID).is_none(),
             "a bundled plugin offers no approval to repeat"
         );
         assert!(
-            window
-                .try_find(format!("plugin-trust-{GROUPING_ID}"))
-                .is_some_and(|note| {
-                    note.label()
-                        .is_some_and(|label| !label.contains("broad access"))
-                }),
-            "the broad-access warning belongs to manually installed code"
+            says(window, "trust", GROUPING_ID).is_none(),
+            "the trust decision belongs to manually installed code"
         );
-        assert!(
-            window
-                .find(format!("plugin-trust-{VIEWER_ID}"))
-                .label()
-                .is_some_and(|label| label.contains("broad access")),
-            "the manual plugin beside it still carries the warning"
-        );
-        assert_eq!(
-            window
-                .find(format!("plugin-status-{GROUPING_ID}"))
-                .label()
-                .map(|label| label.to_string()),
-            Some("Loaded".to_owned())
-        );
-    })
-    .unwrap();
-
-    cx.update_window(handle, |_, window, cx| {
-        approve_in_sheet(window, VIEWER_ID, cx);
-        window.click("plugins-close", cx);
+        assert!(support::plugin_is_on(window, GROUPING_ID));
+        support::close_settings(window, cx);
+        render(window, cx);
+        support::approve_plugin(window, cx, VIEWER_ID);
         render(window, cx);
         window.click(
             format!("proofread-commit-row/{}", record_comparison_id()),
@@ -456,19 +394,20 @@ fn a_manual_copy_of_a_bundled_plugin_neither_replaces_it_nor_borrows_its_trust(
 ) {
     let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["grouping-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    open_sheet(cx, handle);
+    open_page(cx, handle, GROUPING_ID);
 
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         assert!(
-            window
-                .find(format!("plugin-origin-{GROUPING_ID}"))
-                .label()
-                .is_some_and(|label| label.starts_with("Bundled with Proofread")),
+            support::plugin_page_says(window, "identity", GROUPING_ID)
+                .is_some_and(|words| words.starts_with("Bundled with Proofread")),
             "the bundled copy is the one listed"
         );
+        support::close_settings(window, cx);
+        support::run_command(window, cx, "Plugins…");
+        render(window, cx);
         assert!(
             window
-                .find("plugin-problem-0")
+                .find("proofread-plugin-folder-problem/0")
                 .label()
                 .is_some_and(|label| label.contains(GROUPING_ID)),
             "the shadowed manual copy is reported, not silently dropped"

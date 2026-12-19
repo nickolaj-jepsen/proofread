@@ -2,10 +2,10 @@ mod action;
 mod action_surface;
 mod analyzer;
 mod analyzer_surface;
+mod approvals;
 mod authority;
 mod blocking;
 mod bridge;
-mod catalog;
 mod directories;
 mod failure;
 mod filter;
@@ -17,6 +17,7 @@ mod group_surface;
 mod handoff;
 mod handoff_surface;
 mod host;
+mod removal;
 mod request;
 mod slot;
 mod sources;
@@ -34,6 +35,7 @@ pub use analyzer::{
     MAX_RESULT_FINDINGS, MAX_RESULT_MARKS, MAX_RESULT_WITHDRAWALS, MAX_REVISIONS_PER_RUN,
     MAX_SIDE_BYTES, MAX_TEXT_CHARS,
 };
+pub use authority::Request;
 pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
@@ -64,12 +66,14 @@ pub use handoff::{
 };
 pub use host::{
     ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, ForgeSignIn, HOST_MODULE_DECLARATIONS,
-    LoadFailure, PluginEntry, PluginOrigin, PluginStatus, SubmissionJournal,
+    LoadFailure, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, Removed, Sending,
+    SubmissionJournal,
 };
 pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,
 };
-pub use slot::PluginSlot;
+pub use removal::{PluginFolder, Removal};
+pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;
 
 use gpui_kit::{App, Rems, rems};

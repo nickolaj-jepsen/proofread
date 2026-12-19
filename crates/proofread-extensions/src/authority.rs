@@ -1,51 +1,129 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RequestedAuthority {
-    lines: Vec<String>,
+const MANIFEST: &str = "gpui-shell.json";
+
+const ANY_COMMAND: &str = "fs.execute: *";
+
+/// One thing a plugin asks the runtime for. An approval keeps it as it is
+/// written here, so its form must not change; [`Request::words`] may.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Request(String);
+
+impl Request {
+    pub(crate) fn new(written: impl Into<String>) -> Self {
+        Self(written.into())
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn is_in(&self, approved: &BTreeSet<Request>) -> bool {
+        approved.contains(self)
+            || (self.0.starts_with("fs.execute: ")
+                && approved.iter().any(|request| request.0 == ANY_COMMAND))
+    }
+
+    pub fn words(&self) -> String {
+        let (kind, value) = self.0.split_once(": ").unwrap_or((&self.0, ""));
+        match kind {
+            "storage" if value.is_empty() => "Keep saved data of its own".to_owned(),
+            "fs.read" => format!("Read files in {}", place(value)),
+            "fs.write" => format!("Write files in {}", place(value)),
+            "fs.execute" if value == "*" => "Run any command".to_owned(),
+            "fs.execute" => format!("Run {value}"),
+            "network" => format!("Connect to {value}"),
+            "http" => format!("Send requests: {value}"),
+            "clipboard.read" if value.is_empty() => "Read the clipboard".to_owned(),
+            "clipboard.write" if value.is_empty() => "Write to the clipboard".to_owned(),
+            "process.exit" if value.is_empty() => "Quit Proofread".to_owned(),
+            "process.env" => format!("Read the variable {value}"),
+            _ => self.0.clone(),
+        }
+    }
+}
+
+fn place(path: &str) -> String {
+    for (anchor, words) in [
+        ("${pluginDir}", "its own folder"),
+        ("${dataDir}", "its data folder"),
+    ] {
+        match path.strip_prefix(anchor) {
+            Some("" | "/") => return words.to_owned(),
+            Some(rest) if rest.starts_with('/') => {
+                return format!("{words}, under {}", rest.trim_start_matches('/'));
+            }
+            _ => {}
+        }
+    }
+    match path.strip_prefix("${homeDir}") {
+        Some("" | "/") => "your home folder".to_owned(),
+        Some(rest) => format!("~{rest}"),
+        None => path.to_owned(),
+    }
+}
+
+/// Everything a plugin asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestedAuthority {
+    requests: Vec<Request>,
 }
 
 impl RequestedAuthority {
-    pub(crate) fn lines(&self) -> &[String] {
-        &self.lines
+    pub fn requests(&self) -> &[Request] {
+        &self.requests
     }
 
-    pub(crate) fn summary(&self) -> String {
-        self.lines.join("; ")
+    pub(crate) fn beyond(&self, approved: &BTreeSet<Request>) -> Vec<Request> {
+        self.requests
+            .iter()
+            .filter(|request| !request.is_in(approved))
+            .cloned()
+            .collect()
     }
 }
 
-/// gpui-shell 0.11.0 publishes readers for some granted classes but no way to
-/// enumerate every requested value (network hosts, for one), so an approval
-/// sheet built only from the resolved grant can silently hide authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FoundFolder {
+    pub(crate) root: PathBuf,
+    /// None when the block could not be read.
+    pub(crate) requests: Option<RequestedAuthority>,
+}
+
+/// gpui-shell publishes readers for some granted classes but no way to
+/// enumerate every requested value (network hosts, for one), so a list built
+/// only from the resolved grant can silently hide authority.
 ///
-/// This mirrors the discovery layout gpui-shell documents: the directory is one
-/// plugin when it holds a manifest, otherwise its subdirectories are.
-pub(crate) fn read_manifests(plugin_dir: &Path) -> BTreeMap<String, RequestedAuthority> {
-    let mut authorities = BTreeMap::new();
-    for root in manifest_roots(plugin_dir) {
-        let Ok(source) = std::fs::read_to_string(root.join("gpui-shell.json")) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_str::<Value>(&source) else {
+/// This mirrors the discovery gpui-shell documents, its order included: the
+/// first folder with an id has it. A directory is one plugin when it holds a
+/// manifest, otherwise its subdirectories are.
+pub(crate) fn find_folders<'a>(
+    directories: impl IntoIterator<Item = &'a Path>,
+) -> BTreeMap<String, FoundFolder> {
+    let mut found = BTreeMap::new();
+    for root in directories.into_iter().flat_map(manifest_roots) {
+        let manifest = std::fs::read_to_string(root.join(MANIFEST))
+            .ok()
+            .and_then(|source| serde_json::from_str::<Value>(&source).ok());
+        let Some(manifest) = manifest else {
             continue;
         };
         let Some(id) = manifest.get("id").and_then(Value::as_str) else {
             continue;
         };
-        authorities.insert(
-            id.to_owned(),
-            requested_authority(manifest.get("capabilities")),
-        );
+        found.entry(id.to_owned()).or_insert_with(|| FoundFolder {
+            requests: Some(requested_authority(manifest.get("capabilities"))),
+            root,
+        });
     }
-    authorities
+    found
 }
 
-fn manifest_roots(directory: &Path) -> Vec<PathBuf> {
-    if directory.join("gpui-shell.json").is_file() {
+pub(crate) fn manifest_roots(directory: &Path) -> Vec<PathBuf> {
+    if directory.join(MANIFEST).is_file() {
         return vec![directory.to_path_buf()];
     }
     let mut roots: Vec<PathBuf> = std::fs::read_dir(directory)
@@ -53,120 +131,143 @@ fn manifest_roots(directory: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.join("gpui-shell.json").is_file())
+        .filter(|path| path.join(MANIFEST).is_file())
         .collect();
     roots.sort();
     roots
 }
 
+#[derive(Default)]
+struct Requests(Vec<Request>);
+
+impl Requests {
+    fn add(&mut self, kind: &str, value: impl AsRef<str>) {
+        let value = value.as_ref();
+        self.0.push(Request::new(if value.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind}: {value}")
+        }));
+    }
+
+    /// A value the runtime does not document is shown as it is written rather
+    /// than dropped.
+    fn add_raw(&mut self, kind: &str, value: &Value) {
+        self.add(kind, value.to_string());
+    }
+
+    /// One request for each, so that a new one is told from those approved.
+    fn add_each(&mut self, kind: &str, value: &Value) {
+        match string_list(value) {
+            Some(values) => values.iter().for_each(|value| self.add(kind, value)),
+            None => self.add_raw(kind, value),
+        }
+    }
+
+    fn add_granted(&mut self, kind: &str, value: &Value) {
+        match value {
+            Value::Bool(true) => self.add(kind, ""),
+            Value::Bool(false) => {}
+            other => self.add_raw(kind, other),
+        }
+    }
+}
+
 fn requested_authority(capabilities: Option<&Value>) -> RequestedAuthority {
-    let mut lines = Vec::new();
+    let mut requests = Requests::default();
     match capabilities {
-        None | Some(Value::Null) => lines.push(default_storage()),
+        None | Some(Value::Null) => requests.add("storage", ""),
         Some(Value::Object(fields)) => {
-            let mut names: Vec<&String> = fields.keys().collect();
-            names.sort();
-            let mut storage_shown = false;
-            for name in names {
-                let value = &fields[name];
+            for (name, value) in fields {
                 match name.as_str() {
-                    "fs" => describe_fs(value, &mut lines),
-                    "network" => describe_network(value, &mut lines),
-                    "storage" => {
-                        storage_shown = true;
-                        describe_storage(value, &mut lines);
+                    "fs" => of_each(
+                        name,
+                        value,
+                        &mut requests,
+                        |field, value, requests| match field {
+                            "read" | "write" => {
+                                requests.add_each(&format!("fs.{field}"), value);
+                            }
+                            "execute" if value == "*" => requests.add("fs.execute", "*"),
+                            "execute" => requests.add_each("fs.execute", value),
+                            _ => requests.add_raw(&format!("fs.{field}"), value),
+                        },
+                    ),
+                    "network" => {
+                        of_each(
+                            name,
+                            value,
+                            &mut requests,
+                            |field, value, requests| match field {
+                                "hosts" => requests.add_each("network", value),
+                                "http" => http(value, requests),
+                                _ => requests.add_raw(&format!("network.{field}"), value),
+                            },
+                        );
                     }
-                    "clipboard" => describe_clipboard(value, &mut lines),
-                    "process" => describe_process(value, &mut lines),
-                    other => lines.push(format!("{other}: {}", compact(value))),
+                    "storage" => requests.add_granted("storage", value),
+                    "clipboard" => {
+                        of_each(name, value, &mut requests, |field, value, requests| {
+                            requests.add_granted(&format!("clipboard.{field}"), value);
+                        });
+                    }
+                    "process" => {
+                        of_each(name, value, &mut requests, |field, value, requests| {
+                            let kind = format!("process.{field}");
+                            if field == "env" {
+                                requests.add_each(&kind, value);
+                            } else {
+                                requests.add_granted(&kind, value);
+                            }
+                        });
+                    }
+                    other => requests.add_raw(other, value),
                 }
             }
             // An explicit block that omits `storage` still grants it.
-            if !storage_shown {
-                lines.push(default_storage());
+            if !fields.contains_key("storage") {
+                requests.add("storage", "");
             }
         }
-        Some(other) => lines.push(format!("capabilities: {}", compact(other))),
+        Some(other) => requests.add_raw("capabilities", other),
     }
-    if lines.is_empty() {
-        lines.push("no capabilities requested".to_owned());
-    }
-    RequestedAuthority { lines }
+    let mut requests = requests.0;
+    requests.sort();
+    requests.dedup();
+    RequestedAuthority { requests }
 }
 
-fn default_storage() -> String {
-    "storage: its own (granted by default)".to_owned()
-}
-
-fn describe_fs(value: &Value, lines: &mut Vec<String>) {
-    let Some(fields) = value.as_object() else {
-        lines.push(format!("fs: {}", compact(value)));
-        return;
-    };
-    let mut names: Vec<&String> = fields.keys().collect();
-    names.sort();
-    for name in names {
-        let value = &fields[name];
-        match name.as_str() {
-            "read" => describe_paths("reads files", value, lines),
-            "write" => describe_paths("writes files", value, lines),
-            "execute" => describe_execute(value, lines),
-            other => lines.push(format!("fs.{other}: {}", compact(value))),
-        }
-    }
-}
-
-fn describe_paths(label: &str, value: &Value, lines: &mut Vec<String>) {
-    match string_list(value) {
-        Some(paths) if paths.is_empty() => {}
-        Some(paths) => lines.push(format!("{label}: {}", paths.join(", "))),
-        None => lines.push(format!("{label}: {}", compact(value))),
-    }
-}
-
-fn describe_execute(value: &Value, lines: &mut Vec<String>) {
+fn of_each(
+    name: &str,
+    value: &Value,
+    requests: &mut Requests,
+    each: impl Fn(&str, &Value, &mut Requests),
+) {
     match value {
-        Value::String(command) if command == "*" => lines.push("runs any command".to_owned()),
-        Value::Array(items) if items.iter().all(Value::is_string) && !items.is_empty() => {
-            let commands = string_list(value).unwrap_or_default();
-            lines.push(format!("runs commands: {}", commands.join(", ")));
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                each(field, value, requests);
+            }
         }
-        other => lines.push(format!("fs.execute: {}", compact(other))),
+        Value::Null => {}
+        other => requests.add_raw(name, other),
     }
 }
 
-fn describe_network(value: &Value, lines: &mut Vec<String>) {
-    let Some(fields) = value.as_object() else {
-        lines.push(format!("network: {}", compact(value)));
-        return;
-    };
-    let mut names: Vec<&String> = fields.keys().collect();
-    names.sort();
-    for name in names {
-        let value = &fields[name];
-        match name.as_str() {
-            "hosts" => match string_list(value) {
-                Some(hosts) if hosts.is_empty() => {}
-                Some(hosts) => lines.push(format!("network: {}", hosts.join(", "))),
-                None => lines.push(format!("network: {}", compact(value))),
-            },
-            "http" => match value.as_array() {
-                Some(requests) if requests.is_empty() => {}
-                Some(requests) => {
-                    for request in requests {
-                        lines.push(format!("http: {}", describe_http(request)));
-                    }
-                }
-                None => lines.push(format!("network.http: {}", compact(value))),
-            },
-            other => lines.push(format!("network.{other}: {}", compact(value))),
+fn http(value: &Value, requests: &mut Requests) {
+    match value.as_array() {
+        Some(rules) => {
+            for rule in rules {
+                requests.add("http", describe_http(rule));
+            }
         }
+        None => requests.add_raw("network.http", value),
     }
 }
 
 fn describe_http(request: &Value) -> String {
     let Some(fields) = request.as_object() else {
-        return compact(request);
+        return request.to_string();
     };
     let host = fields.get("host").and_then(Value::as_str);
     let methods = fields
@@ -174,7 +275,7 @@ fn describe_http(request: &Value) -> String {
         .and_then(string_list)
         .map(|methods| methods.join("|"));
     let (Some(host), Some(methods)) = (host, methods) else {
-        return compact(request);
+        return request.to_string();
     };
     let scheme = fields
         .get("scheme")
@@ -203,63 +304,6 @@ fn describe_http(request: &Value) -> String {
     }
 }
 
-fn describe_storage(value: &Value, lines: &mut Vec<String>) {
-    match value.as_bool() {
-        Some(true) => lines.push("storage: its own".to_owned()),
-        Some(false) => lines.push("storage: none".to_owned()),
-        None => lines.push(format!("storage: {}", compact(value))),
-    }
-}
-
-fn describe_clipboard(value: &Value, lines: &mut Vec<String>) {
-    let Some(fields) = value.as_object() else {
-        lines.push(format!("clipboard: {}", compact(value)));
-        return;
-    };
-    let mut grants = Vec::new();
-    if fields.get("read").and_then(Value::as_bool) == Some(true) {
-        grants.push("read");
-    }
-    if fields.get("write").and_then(Value::as_bool) == Some(true) {
-        grants.push("write");
-    }
-    for name in fields.keys() {
-        if name != "read" && name != "write" {
-            lines.push(format!("clipboard.{name}: {}", compact(&fields[name])));
-        }
-    }
-    lines.push(format!(
-        "clipboard: {}",
-        if grants.is_empty() {
-            "none".to_owned()
-        } else {
-            grants.join(", ")
-        }
-    ));
-}
-
-fn describe_process(value: &Value, lines: &mut Vec<String>) {
-    let Some(fields) = value.as_object() else {
-        lines.push(format!("process: {}", compact(value)));
-        return;
-    };
-    if fields.get("exit").and_then(Value::as_bool) == Some(true) {
-        lines.push("exit requests".to_owned());
-    }
-    if let Some(env) = fields.get("env") {
-        match string_list(env) {
-            Some(names) if names.is_empty() => {}
-            Some(names) => lines.push(format!("environment: {}", names.join(", "))),
-            None => lines.push(format!("process.env: {}", compact(env))),
-        }
-    }
-    for name in fields.keys() {
-        if name != "exit" && name != "env" {
-            lines.push(format!("process.{name}: {}", compact(&fields[name])));
-        }
-    }
-}
-
 fn string_list(value: &Value) -> Option<Vec<String>> {
     let items = value.as_array()?;
     items
@@ -268,64 +312,140 @@ fn string_list(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-fn compact(value: &Value) -> String {
-    value.to_string()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::requested_authority;
+    use super::*;
     use serde_json::json;
 
-    fn summary(capabilities: serde_json::Value) -> String {
-        requested_authority(Some(&capabilities)).summary()
+    fn words(capabilities: serde_json::Value) -> Vec<String> {
+        requested_authority(Some(&capabilities))
+            .requests()
+            .iter()
+            .map(Request::words)
+            .collect()
     }
 
     #[test]
     fn network_hosts_and_scoped_http_requests_are_named() {
-        let summary = summary(json!({
+        let words = words(json!({
+            "storage": false,
             "network": {
-                "hosts": ["api.example.com"],
+                "hosts": ["api.example.com", "two.example.com"],
                 "http": [{ "host": "api.example.com", "methods": ["GET"], "paths": ["/v1"] }]
             }
         }));
-        assert!(summary.contains("network: api.example.com"), "{summary}");
-        assert!(
-            summary.contains("http: GET https://api.example.com /v1"),
-            "{summary}"
+        assert_eq!(
+            words,
+            [
+                "Send requests: GET https://api.example.com /v1",
+                "Connect to api.example.com",
+                "Connect to two.example.com",
+            ]
         );
     }
 
     #[test]
     fn an_unmodelled_entry_is_shown_rather_than_dropped() {
-        let summary = summary(json!({ "future": { "a": 1 } }));
-        assert!(summary.contains(r#"future: {"a":1}"#), "{summary}");
+        let words = words(json!({
+            "future": { "a": 1 },
+            "clipboard": { "watch": true },
+            "fs": { "execute": { "odd": 1 }, "mount": [] },
+            "process": "all",
+        }));
+        assert_eq!(
+            words,
+            [
+                "clipboard.watch",
+                r#"Run {"odd":1}"#,
+                "fs.mount: []",
+                r#"future: {"a":1}"#,
+                r#"process: "all""#,
+                "Keep saved data of its own",
+            ]
+        );
     }
 
     #[test]
     fn storage_is_listed_even_when_the_block_omits_it() {
-        let summary = summary(json!({ "network": { "hosts": ["api.example.com"] } }));
-        assert!(
-            summary.contains("storage: its own (granted by default)"),
-            "{summary}"
+        assert_eq!(words(json!({})), ["Keep saved data of its own"]);
+        assert_eq!(
+            requested_authority(None).requests(),
+            [Request::new("storage")]
         );
+        assert!(words(json!({ "storage": false })).is_empty());
     }
 
     #[test]
-    fn unrestricted_command_execution_is_shown() {
-        let summary = summary(json!({ "fs": { "execute": "*" } }));
-        assert!(summary.contains("runs any command"), "{summary}");
-    }
-
-    #[test]
-    fn process_environment_and_exit_requests_are_shown() {
-        let summary = summary(json!({
+    fn files_commands_variables_and_quitting_are_shown_in_words() {
+        let words = words(json!({
+            "storage": false,
+            "fs": {
+                "read": ["${pluginDir}", "${pluginDir}/assets", "${homeDir}/notes", "/srv"],
+                "write": ["${dataDir}"],
+                "execute": ["git"],
+            },
+            "clipboard": { "read": true, "write": false },
             "process": { "exit": true, "env": ["PROOFREAD_FIXTURE_TOKEN"] }
         }));
-        assert!(summary.contains("exit requests"), "{summary}");
-        assert!(
-            summary.contains("environment: PROOFREAD_FIXTURE_TOKEN"),
-            "{summary}"
+        assert_eq!(
+            words,
+            [
+                "Read the clipboard",
+                "Run git",
+                "Read files in ~/notes",
+                "Read files in its own folder",
+                "Read files in its own folder, under assets",
+                "Read files in /srv",
+                "Write files in its data folder",
+                "Read the variable PROOFREAD_FIXTURE_TOKEN",
+                "Quit Proofread",
+            ]
         );
+    }
+
+    #[test]
+    fn only_what_was_not_approved_is_beyond_an_approval() {
+        let asks = |capabilities: serde_json::Value| requested_authority(Some(&capabilities));
+        let one = asks(json!({ "network": { "hosts": ["a"] }, "fs": { "execute": ["git"] } }));
+        let approved: BTreeSet<Request> = one.requests().iter().cloned().collect();
+        assert!(one.beyond(&approved).is_empty());
+        assert!(
+            asks(json!({ "network": { "hosts": ["a"] } }))
+                .beyond(&approved)
+                .is_empty()
+        );
+        let more = asks(json!({
+            "network": { "hosts": ["a", "b"] }, "fs": { "execute": ["git", "sh"] }
+        }));
+        assert_eq!(
+            more.beyond(&approved),
+            [Request::new("fs.execute: sh"), Request::new("network: b")]
+        );
+        let any = BTreeSet::from([Request::new(ANY_COMMAND), Request::new("storage")]);
+        assert!(
+            asks(json!({ "fs": { "execute": ["sh"] } }))
+                .beyond(&any)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_first_folder_with_an_id_has_it() {
+        let place = tempfile::TempDir::new().expect("a temporary directory");
+        for (folder, host) in [("bundled/z", "one"), ("mine/a", "two"), ("mine/b", "three")] {
+            let folder = place.path().join(folder);
+            std::fs::create_dir_all(&folder).expect("a folder");
+            let manifest = json!({
+                "id": "same", "capabilities": { "network": { "hosts": [host] } }
+            });
+            std::fs::write(folder.join(MANIFEST), manifest.to_string()).expect("a manifest");
+        }
+        let (bundled, mine) = (place.path().join("bundled"), place.path().join("mine"));
+        let both = find_folders([bundled.as_path(), mine.as_path()]);
+        assert_eq!(both["same"].root, bundled.join("z"));
+        let mine = find_folders([mine.as_path()]);
+        assert!(mine["same"].root.ends_with("a"));
+        let requests = mine["same"].requests.as_ref().expect("read");
+        assert!(requests.requests().contains(&Request::new("network: two")));
     }
 }

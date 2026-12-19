@@ -72,44 +72,14 @@ fn open(
     support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
-fn find_id(window: &gpui_kit::Window, prefix: &str, id: &str) -> gpui_kit::test::ElementSnapshot {
-    window.find(format!("{prefix}-{id}"))
+fn says(window: &gpui_kit::Window, part: &str, id: &str) -> String {
+    support::plugin_page_says(window, part, id).unwrap_or_default()
 }
 
-fn label_of(window: &gpui_kit::Window, prefix: &str, id: &str) -> String {
-    find_id(window, prefix, id)
-        .label()
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn click_in_sheet(
-    window: &mut gpui_kit::Window,
-    button: String,
-    row_name: String,
-    cx: &mut gpui_kit::App,
-) {
-    for _ in 0..8 {
-        let footer = window.find("plugins-close").bounds().top();
-        if window
-            .try_find(button.clone())
-            .is_some_and(|b| b.visible() && b.bounds().bottom() + gpui_kit::px(24.) < footer)
-        {
-            break;
-        }
-        window.scroll(
-            row_name.clone(),
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-200.))),
-            cx,
-        );
-        window.render_frame(cx);
-    }
-    window.click(button, cx);
-}
-
-fn open_plugins(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
+fn is_there(window: &gpui_kit::Window, part: &str, id: &str) -> bool {
+    window
+        .try_find(format!("proofread-plugin-{part}/{id}"))
+        .is_some()
 }
 
 #[gpui_kit::test]
@@ -124,26 +94,26 @@ fn discovery_presents_identity_and_requests_before_anything_runs(cx: &mut TestAp
             "a discovered plugin must not be mounted before approval"
         );
 
-        open_plugins(window, cx);
-
-        let row = find_id(window, "plugin-row", FIXTURE_ID);
-        assert!(row.visible());
+        support::open_plugin_page(window, cx, FIXTURE_ID);
         assert_eq!(
-            label_of(window, "plugin-name", FIXTURE_ID),
-            "Fixture comparison"
+            says(window, "identity", FIXTURE_ID),
+            "Installed by you · dev.proofread.fixture.comparison · 0.1.0"
         );
         assert_eq!(
-            label_of(window, "plugin-identity", FIXTURE_ID),
-            "dev.proofread.fixture.comparison 0.1.0"
+            says(window, "requests", FIXTURE_ID),
+            "Keep saved data of its own"
         );
         assert_eq!(
-            label_of(window, "plugin-requests", FIXTURE_ID),
-            "storage: its own"
+            says(window, "state", FIXTURE_ID),
+            "Fixture comparison is waiting for your approval. None of its code has run."
         );
-        assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Not loaded");
         assert_eq!(
-            window.find("plugins-directory").label(),
-            Some(fixtures.base.join("plugins").display().to_string().as_str())
+            says(window, "path", FIXTURE_ID),
+            fixtures
+                .base
+                .join("plugins/comparison-plugin")
+                .display()
+                .to_string()
         );
     })
     .unwrap();
@@ -156,28 +126,31 @@ fn denying_approval_leaves_the_plugin_unexecuted(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
-
-        window.click(format!("plugin-deny-{FIXTURE_ID}"), cx);
+        support::open_plugin_page(window, cx, FIXTURE_ID);
+        window.click(format!("proofread-plugin-deny/{FIXTURE_ID}"), cx);
+        window.render_frame(cx);
         assert_eq!(
-            label_of(window, "plugin-status", FIXTURE_ID),
-            "Denied — no code has run"
+            says(window, "state", FIXTURE_ID),
+            "Not approved. None of its code has run."
         );
         assert!(
             window.try_find("proofread-plugin-slot").is_none(),
             "denying approval must not mount anything"
         );
 
-        window.click("plugins-close", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("dialog").is_none(), "the sheet closes");
-
-        open_plugins(window, cx);
-        assert_eq!(
-            label_of(window, "plugin-status", FIXTURE_ID),
-            "Denied — no code has run"
+        support::close_settings(window, cx);
+        assert!(
+            window.try_find("dialog").is_none(),
+            "the settings are closed"
         );
-        assert!(find_id(window, "plugin-row", FIXTURE_ID).visible());
+
+        support::open_plugin_page(window, cx, FIXTURE_ID);
+        assert_eq!(
+            says(window, "state", FIXTURE_ID),
+            "Not approved. None of its code has run."
+        );
+        assert!(!is_there(window, "deny", FIXTURE_ID));
+        assert!(is_there(window, "approve", FIXTURE_ID));
         assert!(window.try_find("proofread-plugin-slot").is_none());
     })
     .unwrap();
@@ -190,12 +163,9 @@ fn approving_mounts_the_script_view_in_the_bounded_slot(cx: &mut TestAppContext)
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
-
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
-
-        assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
+        support::load_plugin(window, cx, FIXTURE_ID);
+        assert!(support::plugin_is_on(window, FIXTURE_ID));
+        support::close_settings(window, cx);
 
         let slot = window.find("proofread-plugin-slot");
         assert_eq!(slot.role(), Some(Role::Region));
@@ -231,15 +201,12 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
-
-        window.click(format!("plugin-approve-{BROKEN}"), cx);
-        window.render_frame(cx);
-        assert_eq!(label_of(window, "plugin-status", BROKEN), "Couldn't load");
+        support::load_plugin(window, cx, BROKEN);
+        let failure = says(window, "failure", BROKEN);
+        assert!(failure.starts_with("It could not be loaded: "), "{failure}");
+        assert!(is_there(window, "retry", BROKEN));
         assert!(window.try_find("proofread-plugin-slot").is_none());
-
-        window.click("plugins-close", cx);
-        window.render_frame(cx);
+        support::close_settings(window, cx);
 
         let error = window.find("proofread-plugin-error");
         assert_eq!(error.role(), Some(Role::Alert));
@@ -261,15 +228,8 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
         assert!(window.try_find("proofread-plugin-error").is_none());
         assert!(window.try_find("proofread-plugin-slot").is_none());
 
-        open_plugins(window, cx);
-        click_in_sheet(
-            window,
-            format!("plugin-approve-{FIXTURE_ID}"),
-            format!("plugin-name-{FIXTURE_ID}"),
-            cx,
-        );
-        window.render_frame(cx);
-        assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
+        support::load_plugin(window, cx, FIXTURE_ID);
+        assert!(support::plugin_is_on(window, FIXTURE_ID));
         assert!(window.find("proofread-plugin-slot").visible());
     })
     .unwrap();
@@ -277,7 +237,7 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
     cx.update(|cx| {
         let host: &ExtensionHost = view.read(cx).extensions().read(cx);
         assert_eq!(host.loaded().map(|(id, _)| id), Some(FIXTURE_ID));
-        assert_eq!(host.status(BROKEN), PluginStatus::Available);
+        assert_eq!(host.status(BROKEN), PluginStatus::Failed);
     });
 }
 
@@ -288,9 +248,10 @@ fn an_incompatible_manifest_is_reported_without_taking_the_host_down(cx: &mut Te
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
+        support::run_command(window, cx, "Plugins…");
+        window.render_frame(cx);
 
-        let problem = window.find("plugin-problem-0");
+        let problem = window.find("proofread-plugin-folder-problem/0");
         assert_eq!(problem.role(), Some(Role::Alert));
         assert!(problem.visible());
         let label = problem.label().unwrap_or_default().to_string();
@@ -299,9 +260,9 @@ fn an_incompatible_manifest_is_reported_without_taking_the_host_down(cx: &mut Te
             "unexpected discovery diagnostic: {label}"
         );
 
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
-        assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
+        support::close_settings(window, cx);
+        support::load_plugin(window, cx, FIXTURE_ID);
+        assert!(support::plugin_is_on(window, FIXTURE_ID));
         assert!(window.find("proofread-plugin-slot").visible());
     })
     .unwrap();
@@ -316,13 +277,10 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
+        support::approve_plugin(window, cx, FIXTURE_ID);
         assert!(window.find("proofread-plugin-slot").visible());
 
-        window.click(format!("plugin-unload-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
+        support::turn_off_on_page(window, cx, FIXTURE_ID);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert!(window.find("proofread-detail-empty").visible());
 
@@ -330,21 +288,19 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
         let source = fs::read_to_string(&entry).expect("read the fixture entry");
         fs::write(&entry, source.replace("revision 1", "revision 2"))
             .expect("rewrite the fixture entry");
-        window.click("plugins-close", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        open_plugins(window, cx);
-        assert_eq!(
-            label_of(window, "plugin-status", FIXTURE_ID),
-            "Not loaded",
-            "an unloaded plugin is available again"
+        support::open_plugin_page(window, cx, FIXTURE_ID);
+        assert!(
+            !support::plugin_is_on(window, FIXTURE_ID) && !is_there(window, "approve", FIXTURE_ID),
+            "a plugin that is off stays approved"
         );
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
+        support::close_settings(window, cx);
+        support::load_plugin(window, cx, FIXTURE_ID);
+        assert!(support::plugin_is_on(window, FIXTURE_ID));
         assert!(window.find("proofread-plugin-slot").visible());
-        assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
     })
     .unwrap();
 }
@@ -357,34 +313,26 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        open_plugins(window, cx);
-
-        let requests = label_of(window, "plugin-requests", NETWORK);
+        support::open_plugin_page(window, cx, NETWORK);
+        let requests = says(window, "requests", NETWORK);
         for expected in [
-            "network: api.example.com",
-            "reads files: ${pluginDir}/assets",
-            "runs commands: git",
-            "environment: PROOFREAD_FIXTURE_TOKEN",
-            "clipboard: read",
-            "exit requests",
+            "Connect to api.example.com",
+            "Read files in its own folder, under assets",
+            "Run git",
+            "Read the variable PROOFREAD_FIXTURE_TOKEN",
+            "Read the clipboard",
+            "Quit Proofread",
         ] {
             assert!(
                 requests.contains(expected),
-                "the sheet must show `{expected}`; it showed: {requests}"
+                "the page must show `{expected}`; it showed: {requests}"
             );
         }
-        assert_eq!(label_of(window, "plugin-status", NETWORK), "Not loaded");
-        assert!(window.try_find("proofread-plugin-slot").is_none());
-
-        click_in_sheet(
-            window,
-            format!("plugin-deny-{NETWORK}"),
-            format!("plugin-name-{NETWORK}"),
-            cx,
-        );
+        window.click(format!("proofread-plugin-deny/{NETWORK}"), cx);
+        window.render_frame(cx);
         assert_eq!(
-            label_of(window, "plugin-status", NETWORK),
-            "Denied — no code has run"
+            says(window, "state", NETWORK),
+            "Not approved. None of its code has run."
         );
         assert!(window.try_find("proofread-plugin-slot").is_none());
     })
@@ -464,10 +412,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             "the selected comparison's split source is rendered"
         );
 
-        open_plugins(window, cx);
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
-        window.click("plugins-close", cx);
+        support::approve_plugin(window, cx, FIXTURE_ID);
         window.render_frame(cx);
 
         assert_eq!(
@@ -498,10 +443,8 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         let detail = window.find("proofread-main-area");
         assert!(slot.bounds().bottom() <= detail.bounds().bottom());
         assert!(
-            window
-                .try_find(format!("plugin-row-{FIXTURE_ID}"))
-                .is_none(),
-            "the sheet is closed; its rows are gone"
+            window.try_find("proofread-settings-pages").is_none(),
+            "the settings are closed"
         );
 
         assert!(window.try_find("dialog").is_none());
@@ -514,7 +457,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             Some("Plugins…")
         );
 
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert_eq!(
@@ -604,10 +547,7 @@ fn open_sample_and_second_commit(window: &mut gpui_kit::Window, cx: &mut gpui_ki
 }
 
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    open_plugins(window, cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
+    support::approve_plugin(window, cx, FIXTURE_ID);
     window.render_frame(cx);
     // The Diff records its viewport on a paint and lays its rows out again;
     // give the uncovered comparison its frames back.

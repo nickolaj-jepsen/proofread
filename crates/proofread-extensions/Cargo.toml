@@ -11,6 +11,7 @@ license.workspace = true
 anyhow = "1"
 gpui-kit.workspace = true
 gpui-shell.workspace = true
+proofread-atomic-file = { path = "../proofread-atomic-file" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
 proofread-forge-transport = { path = "../proofread-forge-transport" }
@@ -22,6 +23,7 @@ url = "2.5"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3.27"
 
 [lints]
 workspace = true

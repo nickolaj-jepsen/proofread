@@ -67,8 +67,10 @@ impl Proofread {
             return;
         }
         self.close_narrow_list(window, cx);
+        let this = cx.weak_entity();
         let pages = cx.new(|cx| {
             SettingsPages::new(
+                this.clone(),
                 self.preferences.clone(),
                 self.extensions.clone(),
                 window,

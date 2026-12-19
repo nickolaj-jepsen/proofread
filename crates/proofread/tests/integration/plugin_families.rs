@@ -129,15 +129,7 @@ fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 fn approve_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
-        support::run_command(window, cx, "Plugins");
-    });
-    frame(cx, handle);
-    act(cx, handle, |window, cx| {
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    });
-    frame(cx, handle);
-    act(cx, handle, |window, cx| {
-        window.click("plugins-close", cx);
+        support::approve_plugin(window, cx, FIXTURE_ID);
     });
     // A plugin answer arrives during a frame and the host asks for the frame
     // that displays it; groups take one more materialization of the plugin
@@ -481,7 +473,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     });
 
     act(cx, handle, |window, cx| {
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
     });
     frames(cx, handle, 2);
 

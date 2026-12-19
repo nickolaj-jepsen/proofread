@@ -385,35 +385,14 @@ pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-pub fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    super::run_command_via(cx, handle, "Plugins");
-}
-
-pub fn close_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    click(cx, handle, "plugins-close");
-}
-
-fn press_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, button: String) {
+fn in_window(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    act: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App),
+) {
     cx.update_window(handle, |_, window, cx| {
-        for _ in 0..12 {
-            let footer = window.find("plugins-close").bounds().top();
-            if window
-                .try_find(button.clone())
-                .is_some_and(|b| b.visible() && b.bounds().bottom() + gpui_kit::px(24.) < footer)
-            {
-                break;
-            }
-            window.scroll(
-                "plugins-list",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(0.),
-                    gpui_kit::px(-200.),
-                )),
-                cx,
-            );
-            window.render_frame(cx);
-        }
-        window.click(button, cx);
+        window.render_frame(cx);
+        act(window, cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -422,16 +401,16 @@ fn press_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, button: Stri
         .unwrap();
 }
 
-pub fn load_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    open_sheet(cx, handle);
-    press_in_sheet(cx, handle, format!("plugin-approve-{id}"));
-    close_sheet(cx, handle);
+pub fn approve_plugin(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    in_window(cx, handle, |window, cx| {
+        super::approve_plugin(window, cx, id)
+    });
 }
 
-pub fn disable_in_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    open_sheet(cx, handle);
-    press_in_sheet(cx, handle, format!("plugin-unload-{id}"));
-    close_sheet(cx, handle);
+pub fn turn_off_plugin(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    in_window(cx, handle, |window, cx| {
+        super::turn_off_on_page(window, cx, id)
+    });
 }
 
 pub fn rewrite_script(package: &Path, from: &str, to: &str) {

@@ -147,11 +147,7 @@ fn open_commit(
 }
 
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
+    support::approve_plugin(window, cx, FIXTURE_ID);
     window.render_frame(cx);
 }
 
@@ -183,7 +179,7 @@ fn reload_fixture(
     fixtures: &Fixtures,
     change: impl FnOnce(&str) -> String,
 ) {
-    window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+    support::turn_off_from_band(window, cx, FIXTURE_ID);
     window.render_frame(cx);
     let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -797,7 +793,7 @@ fn unloading_removes_the_contribution_and_its_result_while_the_artifact_stays(
 
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find("proofread-plugin-comparison").visible());
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         window.render_frame(cx);
 
@@ -867,15 +863,10 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
         window.render_frame(cx);
         open_sample(window, cx);
         open_commit(window, cx, RECORD_COMMIT, false);
-        support::run_command(window, cx, "Plugins");
+        support::load_plugin(window, cx, FIXTURE_ID);
         window.render_frame(cx);
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-        window.render_frame(cx);
-        assert_eq!(
-            window.find(format!("plugin-status-{FIXTURE_ID}")).label(),
-            Some("Couldn't load")
-        );
-        window.click("plugins-close", cx);
+        assert!(support::plugin_page_says(window, "failure", FIXTURE_ID).is_some());
+        support::close_settings(window, cx);
         window.render_frame(cx);
 
         let error = window.find("proofread-plugin-error");
@@ -1014,16 +1005,13 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
         fs::write(&path, source.replace("[OPAQUE_MEDIA]", argument))
             .expect("rewrite the fixture entry");
         cx.update_window(handle, |_, window, cx| {
-            support::run_command(window, cx, "Plugins");
+            support::load_plugin(window, cx, FIXTURE_ID);
             window.render_frame(cx);
-            window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-            window.render_frame(cx);
-            assert_eq!(
-                window.find(format!("plugin-status-{FIXTURE_ID}")).label(),
-                Some("Loaded"),
+            assert!(
+                support::plugin_is_on(window, FIXTURE_ID),
                 "an omitted/undefined/null optional argument is not a refusal: {argument}"
             );
-            window.click("plugins-close", cx);
+            support::close_settings(window, cx);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1056,7 +1044,7 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
                     .is_none(),
                 "the plugin's own media needs no allowlist entry"
             );
-            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+            support::turn_off_from_band(window, cx, FIXTURE_ID);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1097,7 +1085,7 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
             );
         });
         cx.update_window(handle, |_, window, cx| {
-            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+            support::turn_off_from_band(window, cx, FIXTURE_ID);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1131,16 +1119,13 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
             .expect("rewrite the fixture entry");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            support::run_command(window, cx, "Plugins");
+            support::load_plugin(window, cx, FIXTURE_ID);
             window.render_frame(cx);
-            window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-            window.render_frame(cx);
-            assert_eq!(
-                window.find(format!("plugin-status-{FIXTURE_ID}")).label(),
-                Some("Couldn't load"),
+            assert!(
+                support::plugin_page_says(window, "failure", FIXTURE_ID).is_some(),
                 "the refused allowlist fails the load: {argument}"
             );
-            window.click("plugins-close", cx);
+            support::close_settings(window, cx);
             window.render_frame(cx);
             let message = window
                 .find("proofread-plugin-error")
@@ -1195,7 +1180,7 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
                     .visible(),
                 "the corrected fixture loads its tool"
             );
-            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+            support::turn_off_from_band(window, cx, FIXTURE_ID);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1630,7 +1615,7 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(

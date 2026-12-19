@@ -259,6 +259,14 @@ impl Proofread {
         panel.is_open() && panel.destination() == FinishDestination::Handoff
     }
 
+    /// The plugin that writes the handoff on screen.
+    pub(super) fn shown_handoff_plugin(&self, cx: &App) -> Option<String> {
+        if !self.handoff_side_open(cx) {
+            return None;
+        }
+        Some(self.handoff_format(cx)?.plugin().to_owned())
+    }
+
     pub(super) fn outcome_changed(&mut self, typed: &str, cx: &mut Context<Self>) {
         let kept = self.review.findings.set_outcome(typed).is_ok();
         self.review

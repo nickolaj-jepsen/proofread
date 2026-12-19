@@ -169,11 +169,7 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 }
 
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
+    support::approve_plugin(window, cx, FIXTURE_ID);
     render(window, cx);
 }
 
@@ -396,7 +392,7 @@ fn reload_fixture(
     fixtures: &Fixtures,
     change: impl FnOnce(&str) -> String,
 ) {
-    window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+    support::turn_off_from_band(window, cx, FIXTURE_ID);
     render(window, cx);
     let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -685,7 +681,7 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
         approve_fixture(window, cx);
         assert!(window.find("proofread-groups").visible());
 
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         render(window, cx);
         assert!(
             window.try_find("proofread-groups").is_none(),

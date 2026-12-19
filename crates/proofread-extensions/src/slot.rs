@@ -5,25 +5,40 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    div,
+    App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div,
 };
+use std::rc::Rc;
+
 use gpui_shell::ScriptView;
 
 use crate::host::ExtensionHost;
 use crate::{PLUGIN_SLOT_HEIGHT, PLUGIN_SLOT_MIN_HEIGHT};
 
+/// What a button does to the plugin with this id.
+pub type PluginCommand = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 pub struct PluginSlot {
     host: Entity<ExtensionHost>,
+    turn_off: PluginCommand,
+    open: PluginCommand,
     _host_subscription: Subscription,
 }
 
 impl PluginSlot {
-    pub fn new(host: Entity<ExtensionHost>, cx: &mut Context<Self>) -> Self {
+    /// Stopping a plugin can close what is open, so that is the owner's to do.
+    pub fn new(
+        host: Entity<ExtensionHost>,
+        turn_off: PluginCommand,
+        open: PluginCommand,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.observe(&host, |_, _, cx| cx.notify());
         Self {
             host,
+            turn_off,
+            open,
             _host_subscription: subscription,
         }
     }
@@ -60,11 +75,10 @@ impl Render for PluginSlot {
             .filter(|(_, _, _, headless)| !headless)
             .map(|(id, name, view, _)| (id, name, view))
             .collect();
-        let failure = self
-            .host
-            .read(cx)
-            .failure()
-            .map(|failure| (failure.name().to_owned(), failure.message().to_owned()));
+        let failure = self.host.read(cx).failure().map(|failure| {
+            let words = [failure.id(), failure.name(), failure.message()];
+            words.map(str::to_owned)
+        });
         if loaded.is_empty() && failure.is_none() && hidden_views.is_empty() {
             return div().into_any_element();
         }
@@ -90,8 +104,9 @@ impl Render for PluginSlot {
             // spill above it and put its header over what sits above the slot.
             let mut columns = h_flex().size_full().min_h_0().min_w_0().items_stretch();
             for (id, name, view) in loaded {
-                let host = self.host.clone();
-                let unload_id = id.clone();
+                let turn_off = self.turn_off.clone();
+                let plugin = id.clone();
+                let named = format!("Turn off {name}");
                 columns = columns.child(
                     v_flex()
                         .id(format!("proofread-plugin-view/{id}"))
@@ -132,12 +147,13 @@ impl Render for PluginSlot {
                                         .child(name),
                                 )
                                 .child(
-                                    Button::new(format!("proofread-plugin-unload/{id}"))
+                                    Button::new(format!("proofread-plugin-turn-off/{id}"))
                                         .small()
                                         .ghost()
-                                        .label("Unload")
-                                        .on_click(move |_: &ClickEvent, _window, cx| {
-                                            host.update(cx, |host, cx| host.unload(&unload_id, cx));
+                                        .label("Turn off")
+                                        .accessibility_label(named)
+                                        .on_click(move |_: &ClickEvent, window, cx| {
+                                            turn_off(&plugin, window, cx);
                                         }),
                                 ),
                         )
@@ -172,8 +188,9 @@ impl Render for PluginSlot {
             );
         }
 
-        if let Some((name, message)) = failure {
+        if let Some([plugin, name, message]) = failure {
             let host = self.host.clone();
+            let open = self.open.clone();
             let heading = format!("Couldn't load {name}");
             alert = Some(
                 v_flex()
@@ -215,15 +232,27 @@ impl Render for PluginSlot {
                             ),
                     )
                     .child(
-                        h_flex().gap_2().child(
-                            Button::new("proofread-plugin-error-dismiss")
-                                .small()
-                                .outline()
-                                .label("Dismiss")
-                                .on_click(move |_: &ClickEvent, _window, cx| {
-                                    host.update(cx, |host, cx| host.dismiss_failure(cx));
-                                }),
-                        ),
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("proofread-plugin-error-dismiss")
+                                    .small()
+                                    .outline()
+                                    .label("Dismiss")
+                                    .on_click(move |_: &ClickEvent, _window, cx| {
+                                        host.update(cx, |host, cx| host.dismiss_failure(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("proofread-plugin-error-open")
+                                    .small()
+                                    .ghost()
+                                    .label("Open plugin…")
+                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                        open(&plugin, window, cx);
+                                    }),
+                            ),
                     )
                     .into_any_element(),
             );

@@ -690,3 +690,93 @@ pub fn pinned_side(window: &gpui_kit::Window, side: &str) -> Option<String> {
         _ => Some(format!("{side} {target}")),
     }
 }
+
+/// At the plugin's page, through the palette.
+#[allow(dead_code)]
+pub fn open_plugin_page(window: &mut Window, cx: &mut App, id: &str) {
+    let name = command_label(window, cx, "plugin…", &format!("plugin/{id}"))
+        .unwrap_or_else(|| panic!("the palette lists {id}"));
+    run_command(window, cx, &name);
+    window.render_frame(cx);
+    window.render_frame(cx);
+}
+
+/// Esc clears a search before it closes the settings.
+#[allow(dead_code)]
+pub fn close_settings(window: &mut Window, cx: &mut App) {
+    for _ in 0..2 {
+        if window.try_find("proofread-settings-pages").is_some() {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        }
+    }
+    assert!(window.try_find("proofread-settings-pages").is_none());
+}
+
+#[allow(dead_code)]
+pub fn plugin_is_on(window: &Window, id: &str) -> bool {
+    window
+        .try_find(format!("proofread-plugin-switch-page/{id}"))
+        .is_some_and(|switch| switch.checked() == Some(true))
+}
+
+/// What the plugin's page says in one of its parts.
+#[allow(dead_code)]
+pub fn plugin_page_says(window: &Window, part: &str, id: &str) -> Option<String> {
+    let part = window.try_find(format!("proofread-plugin-{part}/{id}"))?;
+    part.label().map(str::to_owned)
+}
+
+/// Approves the plugin on its page, or turns it on or loads it again when it is
+/// approved already, and leaves the page open.
+#[allow(dead_code)]
+pub fn load_plugin(window: &mut Window, cx: &mut App, id: &str) {
+    open_plugin_page(window, cx, id);
+    let button = ["approve", "retry"]
+        .map(|button| format!("proofread-plugin-{button}/{id}"))
+        .into_iter()
+        .find(|button| window.try_find(button.clone()).is_some());
+    if let Some(button) = button {
+        window.click(button, cx);
+    } else {
+        assert!(!plugin_is_on(window, id), "{id} is on already");
+        window.click(format!("proofread-plugin-switch-page/{id}"), cx);
+    }
+    window.render_frame(cx);
+}
+
+#[allow(dead_code)]
+pub fn approve_plugin(window: &mut Window, cx: &mut App, id: &str) {
+    load_plugin(window, cx, id);
+    close_settings(window, cx);
+}
+
+/// From the band it has beside the review, with the question answered where
+/// the review uses it.
+#[allow(dead_code)]
+pub fn turn_off_from_band(window: &mut Window, cx: &mut App, id: &str) {
+    window.click(format!("proofread-plugin-turn-off/{id}"), cx);
+    confirm_turning_off(window, cx);
+}
+
+#[allow(dead_code)]
+pub fn turn_off_on_page(window: &mut Window, cx: &mut App, id: &str) {
+    open_plugin_page(window, cx, id);
+    window.click(format!("proofread-plugin-switch-page/{id}"), cx);
+    confirm_turning_off(window, cx);
+}
+
+fn confirm_turning_off(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    window.render_frame(cx);
+    if window
+        .try_find("proofread-plugin-question-confirm")
+        .is_some()
+    {
+        window.click("proofread-plugin-question-confirm", cx);
+        window.render_frame(cx);
+    }
+    if window.try_find("proofread-settings-pages").is_some() {
+        close_settings(window, cx);
+    }
+}

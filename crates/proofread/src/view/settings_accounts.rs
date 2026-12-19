@@ -542,7 +542,7 @@ fn press(
 }
 
 /// The keyboard comes to the way out first, though it is read last.
-fn answers(cancel: Button, confirm: Button) -> Div {
+pub(super) fn answers(cancel: Button, confirm: Button) -> Div {
     div()
         .flex()
         .flex_row_reverse()
@@ -564,7 +564,7 @@ fn alert(id: &'static str, words: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn sentence(words: &str) -> String {
+pub(super) fn sentence(words: &str) -> String {
     let words = words.trim_end();
     if words.ends_with(['.', '!', '?']) {
         words.to_owned()

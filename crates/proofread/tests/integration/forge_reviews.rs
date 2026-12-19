@@ -122,11 +122,7 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 }
 
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    support::run_command(window, cx, "Plugins");
-    window.render_frame(cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
+    support::approve_plugin(window, cx, FIXTURE_ID);
     window.render_frame(cx);
 }
 
@@ -539,7 +535,7 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
             Some("Add the forge review fixture")
         );
 
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
             source
@@ -628,7 +624,7 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
     forge_source_on(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         fixtures.rewrite(|source| source.replace("reviews: forgeReviews(),", "reviews: [],"));
         approve_fixture(window, cx);
@@ -654,7 +650,7 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         assert!(window.try_find("proofread-forge-loading").is_none());
         assert!(window.try_find(row(COMPARISON_V1)).is_none());
 
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
             source.replace(
@@ -707,7 +703,7 @@ fn unloading_the_forge_plugin_leaves_a_clear_built_in_recovery(cx: &mut TestAppC
 
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find(row(COMPARISON_V1)).visible());
-        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
+        support::turn_off_from_band(window, cx, FIXTURE_ID);
         window.render_frame(cx);
         window.render_frame(cx);
 

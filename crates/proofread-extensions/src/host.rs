@@ -1,12 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Task, Window};
-use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
+use gpui_kit::{AppContext as _, Context, Task};
+use gpui_shell::plugin::PluginManager;
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
@@ -18,12 +17,11 @@ use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSe
 
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
 use crate::analyzer::{self, AnalysisEnd, AnalysisSubject, Analyzer};
-use crate::authority::{RequestedAuthority, read_manifests};
+use crate::authority::{Request, RequestedAuthority};
 use crate::bridge::{
     BridgeState, ComparisonBridge, ComparisonToolContribution, ComparisonToolSelection,
     HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
 };
-use crate::catalog::PluginCatalog;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
     AccountNews, BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeAccount, ForgeBridge,
@@ -39,25 +37,18 @@ use crate::handoff::{HandoffFormat, HandoffState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
+mod installed;
+
+use installed::{ApprovalState, Discovery, Failures, Running, discover};
+pub use installed::{DiscoveryProblem, PluginApproval, Removed, Sending};
+
 pub const ANALYSIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginStatus {
-    Available,
-    Denied,
+    NotLoaded,
     Loaded,
     Failed,
-}
-
-impl PluginStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            PluginStatus::Available => "Not loaded",
-            PluginStatus::Denied => "Denied — no code has run",
-            PluginStatus::Loaded => "Loaded",
-            PluginStatus::Failed => "Couldn't load",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,25 +58,22 @@ pub enum PluginOrigin {
 }
 
 impl PluginOrigin {
-    pub fn label(self) -> &'static str {
-        match self {
-            PluginOrigin::Bundled => "Bundled with Proofread",
-            PluginOrigin::Manual => "Installed manually",
-        }
-    }
-
     pub fn needs_approval(self) -> bool {
         matches!(self, PluginOrigin::Manual)
     }
 }
 
+/// A plugin as it is in its folder, which need not be as it runs.
 #[derive(Clone)]
 pub struct PluginEntry {
     id: String,
     name: String,
     version: String,
     origin: PluginOrigin,
+    root: PathBuf,
+    stamp: u64,
     requests: Option<RequestedAuthority>,
+    is_missing: bool,
 }
 
 impl PluginEntry {
@@ -105,36 +93,18 @@ impl PluginEntry {
         self.origin
     }
 
-    pub fn requests_are_known(&self) -> bool {
-        self.requests.is_some()
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
-    pub(crate) fn request_lines(&self) -> &[String] {
-        self.requests
-            .as_ref()
-            .map_or(&[], RequestedAuthority::lines)
+    /// What it asks the runtime for. None when that could not be read.
+    pub fn requests(&self) -> Option<&[Request]> {
+        self.requests.as_ref().map(RequestedAuthority::requests)
     }
 
-    pub fn request_summary(&self) -> String {
-        match &self.requests {
-            Some(authority) => authority.summary(),
-            None => "requested authority unavailable; approval is disabled".to_owned(),
-        }
-    }
-}
-
-pub struct DiscoveryProblem {
-    path: Option<std::path::PathBuf>,
-    message: String,
-}
-
-impl DiscoveryProblem {
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
-    pub fn message(&self) -> &str {
-        &self.message
+    /// Its folder is gone, and it runs on.
+    pub fn is_missing(&self) -> bool {
+        self.is_missing
     }
 }
 
@@ -158,12 +128,6 @@ impl LoadFailure {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Decision {
-    Approved,
-    Denied,
-}
-
 pub(crate) struct LoadedView {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -178,9 +142,14 @@ pub struct ExtensionHost {
     manager: PluginManager,
     entries: Vec<PluginEntry>,
     problems: Vec<DiscoveryProblem>,
-    decisions: BTreeMap<String, Decision>,
+    approvals: ApprovalState,
+    running: BTreeMap<String, Running>,
+    /// The plugin that last provided each forge.
+    provided_by: BTreeMap<String, String>,
     loaded: Vec<LoadedView>,
-    failure: Option<LoadFailure>,
+    failures: Failures,
+    /// The plugin whose failure is told beside the review, until dismissed.
+    told: Option<String>,
     bridge: Rc<RefCell<BridgeState>>,
     forge: Rc<RefCell<ForgeState>>,
     preparation: Option<Task<()>>,
@@ -245,32 +214,7 @@ impl ExtensionHost {
             manager = manager.with_data_home(data_home.to_path_buf());
         }
 
-        let mut authorities = read_manifests(sources.plugin_dir());
-        let bundled = sources
-            .bundled_dir()
-            .map(read_manifests)
-            .unwrap_or_default();
-        let bundled_ids: Vec<String> = bundled.keys().cloned().collect();
-        authorities.extend(bundled);
-        let mut entries = Vec::new();
-        let mut problems = Vec::new();
-        for result in manager.discover() {
-            match result {
-                Ok(manifest) => {
-                    let origin = if bundled_ids.iter().any(|id| id == manifest.id()) {
-                        PluginOrigin::Bundled
-                    } else {
-                        PluginOrigin::Manual
-                    };
-                    entries.push(entry_for(
-                        &manifest,
-                        origin,
-                        authorities.get(manifest.id()).cloned(),
-                    ));
-                }
-                Err(error) => problems.push(problem_for(&error)),
-            }
-        }
+        let found = discover(&sources, &mut manager);
 
         let bridge = ComparisonBridge::install(cx);
         let owner = cx.entity().downgrade();
@@ -287,8 +231,13 @@ impl ExtensionHost {
         let components = match surface::registry() {
             Ok(components) => components,
             Err(error) => {
-                return Self::unavailable(
-                    sources, manager, entries, problems, bridge, forge, error,
+                return Self::with_runtime(
+                    sources,
+                    manager,
+                    found,
+                    bridge,
+                    forge,
+                    Err(format!("{error:#}")),
                 );
             }
         };
@@ -344,67 +293,47 @@ impl ExtensionHost {
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
             Err(error) => {
-                return Self::unavailable(
+                return Self::with_runtime(
                     sources,
                     PluginManager::new(Vec::new()),
-                    entries,
-                    problems,
+                    found,
                     bridge,
                     forge,
-                    error,
+                    Err(format!("{error:#}")),
                 );
             }
         };
 
-        let (runtime, runtime_problem) = match ShellRuntime::new_with_components(cx, components) {
-            Ok(runtime) => (Some(runtime), None),
-            Err(error) => (None, Some(format!("{error:#}"))),
-        };
+        let runtime =
+            ShellRuntime::new_with_components(cx, components).map_err(|error| format!("{error:#}"));
+        Self::with_runtime(sources, manager, found, bridge, forge, runtime)
+    }
 
+    fn with_runtime(
+        sources: ExtensionSources,
+        manager: PluginManager,
+        found: Discovery,
+        bridge: Rc<RefCell<BridgeState>>,
+        forge: Rc<RefCell<ForgeState>>,
+        runtime: Result<Rc<ShellRuntime>, String>,
+    ) -> Self {
+        let (runtime, runtime_problem) = match runtime {
+            Ok(runtime) => (Some(runtime), None),
+            Err(problem) => (None, Some(problem)),
+        };
         Self {
+            approvals: ApprovalState::read(&sources),
             sources,
             runtime,
             runtime_problem,
             manager,
-            entries,
-            problems,
-            decisions: BTreeMap::new(),
+            entries: found.entries,
+            problems: found.problems,
+            running: BTreeMap::new(),
+            provided_by: BTreeMap::new(),
             loaded: Vec::new(),
-            failure: None,
-            bridge,
-            forge,
-            preparation: None,
-            fetch: None,
-            side_fetches: BTreeMap::new(),
-            file_reads: BTreeMap::new(),
-            analysis_timeouts: BTreeMap::new(),
-            sending: None,
-            acting: None,
-            submitting: None,
-            journal: None,
-            sign_in: None,
-        }
-    }
-
-    fn unavailable(
-        sources: ExtensionSources,
-        manager: PluginManager,
-        entries: Vec<PluginEntry>,
-        problems: Vec<DiscoveryProblem>,
-        bridge: Rc<RefCell<BridgeState>>,
-        forge: Rc<RefCell<ForgeState>>,
-        problem: impl std::fmt::Display,
-    ) -> Self {
-        Self {
-            sources,
-            runtime: None,
-            runtime_problem: Some(format!("{problem:#}")),
-            manager,
-            entries,
-            problems,
-            decisions: BTreeMap::new(),
-            loaded: Vec::new(),
-            failure: None,
+            failures: Failures::new(),
+            told: None,
             bridge,
             forge,
             preparation: None,
@@ -432,24 +361,13 @@ impl ExtensionHost {
         self.sources.plugin_dir()
     }
 
-    pub fn status(&self, id: &str) -> PluginStatus {
-        if self.manager.plugin(id).is_some() {
-            PluginStatus::Loaded
-        } else if self
-            .failure
-            .as_ref()
-            .is_some_and(|failure| failure.id == id)
-        {
-            PluginStatus::Failed
-        } else if matches!(self.decisions.get(id), Some(Decision::Denied)) {
-            PluginStatus::Denied
-        } else {
-            PluginStatus::Available
-        }
+    /// The failure to tell beside the review.
+    pub fn failure(&self) -> Option<&LoadFailure> {
+        self.failures.get(self.told.as_deref()?)
     }
 
-    pub fn failure(&self) -> Option<&LoadFailure> {
-        self.failure.as_ref()
+    pub fn failure_of(&self, id: &str) -> Option<&LoadFailure> {
+        self.failures.get(id)
     }
 
     pub fn runtime_problem(&self) -> Option<&str> {
@@ -467,89 +385,6 @@ impl ExtensionHost {
             .iter()
             .map(|loaded| (loaded.id.as_str(), loaded.name.as_str()))
             .collect()
-    }
-
-    pub fn approve(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.request_lines_of(id).is_none() {
-            self.failure = Some(
-                self.failure_for(
-                    id,
-                    "the plugin's requested authority could not be read, so it was not loaded"
-                        .to_owned(),
-                ),
-            );
-            cx.notify();
-            return;
-        }
-
-        let Some(runtime) = self.runtime.clone() else {
-            self.failure = Some(
-                self.failure_for(
-                    id,
-                    self.runtime_problem
-                        .clone()
-                        .unwrap_or_else(|| "the script runtime is unavailable".to_owned()),
-                ),
-            );
-            cx.notify();
-            return;
-        };
-
-        self.unload_plugin(id);
-
-        self.decisions.insert(id.to_owned(), Decision::Approved);
-        // The load session is what a contribution declared during this load is
-        // bound to; module evaluation and the view's `init` run inside
-        // `PluginManager::load`, before it returns.
-        if let Some(entry) = self.entries.iter().find(|entry| entry.id == id) {
-            self.bridge.borrow_mut().name_plugin(id, &entry.name);
-        }
-        self.bridge.borrow_mut().begin_load(id);
-        self.forge.borrow_mut().begin_load(id);
-        let decisions = &self.decisions;
-        let result = self.manager.load(
-            &runtime,
-            id,
-            |manifest| matches!(decisions.get(manifest.id()), Some(Decision::Approved)),
-            window,
-            cx,
-        );
-
-        match result {
-            Ok(()) => {
-                self.bridge.borrow_mut().finish_load(id);
-                self.forge.borrow_mut().finish_load(id);
-                self.failure = None;
-                self.sync_loaded();
-            }
-            Err(error) => {
-                self.bridge.borrow_mut().fail_load(id);
-                self.forge.borrow_mut().fail_load(id);
-                self.decisions.remove(id);
-                self.sync_loaded();
-                self.failure = Some(self.failure_for(id, crate::failure::message_of(&error)));
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn load_bundled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bundled: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|entry| entry.origin == PluginOrigin::Bundled)
-            .map(|entry| entry.id.clone())
-            .collect();
-        for id in bundled {
-            if self.manager.plugin(&id).is_none() {
-                self.approve(&id, window, cx);
-            }
-        }
-    }
-
-    pub fn deny(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.decisions.insert(id.to_owned(), Decision::Denied);
-        cx.notify();
     }
 
     pub fn unload(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1570,24 +1405,8 @@ impl ExtensionHost {
     }
 
     pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
-        self.failure = None;
+        self.told = None;
         cx.notify();
-    }
-
-    pub fn open_catalog(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = cx.entity();
-        let catalog = cx.new(move |cx| PluginCatalog::new(host, cx));
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            dialog.title("Plugins").child(catalog.clone()).footer(
-                gpui_kit::base::h_flex().justify_end().child(
-                    gpui_kit::component::button::Button::new("plugins-close")
-                        .label("Close")
-                        .on_click(|_: &gpui_kit::ClickEvent, window, cx| {
-                            window.close_dialog(cx);
-                        }),
-                ),
-            )
-        });
     }
 
     pub(crate) fn loaded_views(&self) -> &[LoadedView] {
@@ -1596,7 +1415,8 @@ impl ExtensionHost {
 
     fn unload_plugin(&mut self, id: &str) {
         self.manager.unload(id);
-        self.decisions.remove(id);
+        self.running.remove(id);
+        self.failures.remove(id);
         self.bridge.borrow_mut().unload(id);
         self.forge.borrow_mut().unload(id);
         let is_left = self.sign_in.as_ref().is_some_and(|run| {
@@ -1628,40 +1448,17 @@ impl ExtensionHost {
         self.loaded = loaded;
     }
 
-    pub(crate) fn request_lines_of(&self, id: &str) -> Option<&[String]> {
-        self.entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .and_then(|entry| entry.requests.as_ref())
-            .map(RequestedAuthority::lines)
-    }
-
-    fn failure_for(&self, id: &str, message: String) -> LoadFailure {
+    fn fail(&mut self, id: &str, message: String) {
         let name = self
-            .entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_else(|| id.to_owned());
-        LoadFailure {
+            .entry(id)
+            .map_or_else(|| id.to_owned(), |entry| entry.name.clone());
+        let failure = LoadFailure {
             id: id.to_owned(),
             name,
             message,
-        }
-    }
-}
-
-fn entry_for(
-    manifest: &PluginManifest,
-    origin: PluginOrigin,
-    requests: Option<RequestedAuthority>,
-) -> PluginEntry {
-    PluginEntry {
-        id: manifest.id().to_owned(),
-        name: manifest.name().to_owned(),
-        version: manifest.version().to_owned(),
-        origin,
-        requests,
+        };
+        self.failures.insert(id.to_owned(), failure);
+        self.told = Some(id.to_owned());
     }
 }
 
@@ -1726,11 +1523,4 @@ fn register_forge_provider(
         .register_provider(id, title, options)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
-}
-
-fn problem_for(error: &ManifestError) -> DiscoveryProblem {
-    DiscoveryProblem {
-        path: error.path().map(Path::to_path_buf),
-        message: error.to_string(),
-    }
 }

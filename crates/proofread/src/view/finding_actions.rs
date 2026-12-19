@@ -210,7 +210,7 @@ impl Proofread {
         if self.finding_action_offers(cx).is_empty() {
             self.review
                 .findings
-                .say("No loaded plugin provides a finding action. Plugins… lists what is loaded.");
+                .say("No plugin that is on provides an action on a finding. Plugins in the settings lists what each provides.");
             cx.notify();
             return;
         }
