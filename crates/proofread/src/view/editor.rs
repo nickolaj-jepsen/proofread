@@ -430,7 +430,7 @@ mod tests {
         for (on_disk, line) in [
             (Some(TEXT), 4),
             (None, 4),
-            (Some("new\na\nb\nc\nd\ne\n"), 5),
+            (Some("new\na\nb\nc\nd\ne\nf\n"), 5),
         ] {
             let (found, said) = place(on_disk);
             assert_eq!(found, Some(line));
