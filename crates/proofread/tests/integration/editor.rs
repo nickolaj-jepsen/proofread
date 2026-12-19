@@ -678,6 +678,9 @@ fn with_nothing_chosen_the_settings_open_at_the_editors_that_are_there(cx: &mut 
 fn a_command_counts_once_it_has_a_place_for_the_file(cx: &mut TestAppContext) {
     let setup = Setup::new().changing(&["a.txt"]);
     let reader = setup.open(cx, r#""editor": "command""#);
+    // Where the row is cut off, so that what is said under it has to be shown.
+    let small = gpui_kit::size(gpui_kit::px(728.), gpui_kit::px(462.));
+    cx.simulate_window_resize(reader.handle, small);
     // With no command yet the key leads to its row.
     reader.press(cx, "ctrl-shift-e");
     let field = "proofread-setting/editor-command";
@@ -695,7 +698,13 @@ fn a_command_counts_once_it_has_a_place_for_the_file(cx: &mut TestAppContext) {
             .expect("type");
         reader.press(cx, "enter");
         reader.until(cx, why, |window| {
-            label(window, problem).is_some_and(|label| label.contains(why))
+            let said = window.try_find(problem);
+            said.is_some_and(|said| {
+                let bottom = said.bounds().bottom();
+                said.label().is_some_and(|label| label.contains(why))
+                    && said.visible()
+                    && bottom <= window.viewport_size().height
+            })
         });
     }
     reader.press(cx, "ctrl-a");

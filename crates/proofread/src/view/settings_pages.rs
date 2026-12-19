@@ -4,7 +4,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, SettingSection, Settings, SettingsState,
+    SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection, Settings,
+    SettingsState,
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, Stateful, StyleRefinement};
@@ -25,7 +26,7 @@ use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW, Editors};
 use super::settings_files::{
     COPIES_ROW, DeviceFiles, FILES, PREFERENCES_ROW, REVIEWS_ROW, VERSION_ROW,
 };
-use super::settings_keyboard::Shortcuts;
+use super::settings_keyboard::{KEYBOARD, Shortcuts};
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
@@ -258,16 +259,26 @@ impl SettingsPages {
         let at = match at {
             Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
             Some(at) if at == MANAGED && !self.has_managed_page => None,
-            Some(at) if at == FILES => Some(PREFERENCES_ROW.into()),
             Some(at) if at == EDITOR_COMMAND_ROW && !self.takes_a_command(cx) => {
                 Some(EDITOR_ROW.into())
             }
             at => at.map(|at| self.known_plugin(at)),
         };
-        if let Some(id) = &at {
-            self.state
-                .update(cx, |state, cx| state.reveal_item(row_id(id), cx));
-        }
+        // Either is asked for as a whole, so no row of it is pointed at.
+        let page = match at.as_deref() {
+            Some(KEYBOARD) => Some(super::settings_keyboard::PAGE),
+            Some(FILES) => Some(super::settings_files::PAGE),
+            _ => None,
+        };
+        self.state.update(cx, |state, cx| match (page, &at) {
+            (Some(page_ix), _) => {
+                state.set_query("", window, cx);
+                let group_ix = None;
+                state.set_selected_index(SelectIndex { page_ix, group_ix }, cx);
+            }
+            (None, Some(id)) => state.reveal_item(row_id(id), cx),
+            (None, None) => {}
+        });
         self.wanted = at;
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1255,7 +1266,11 @@ pub(super) fn coverage_words(mode: CoverageMode) -> &'static str {
 
 fn coverage_about(mode: CoverageMode, cx: &App) -> String {
     match mode {
-        CoverageMode::Automatic => "A file is marked once you scroll past its end.".to_owned(),
+        CoverageMode::Automatic => {
+            "A file is marked once you scroll past its end, unless hidden whitespace hides a \
+             change in it."
+                .to_owned()
+        }
         CoverageMode::Off => "No marks or totals. Marks you have are kept.".to_owned(),
         _ => match key_text(&MarkReviewedAndNext, cx) {
             Some(key) => format!("Only {key} or the checkbox marks a file."),

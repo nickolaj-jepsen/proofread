@@ -26,7 +26,7 @@ pub(super) const COPIES_ROW: &str = "uncommitted-copies";
 pub(super) const VERSION_ROW: &str = "version";
 
 /// Where it stands among the pages.
-const PAGE: usize = super::settings_pages::FIRST_PAGES - 1;
+pub(super) const PAGE: usize = super::settings_pages::FIRST_PAGES - 1;
 
 const TITLE: &str = "Files on this device";
 

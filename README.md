@@ -92,7 +92,7 @@ Both files are read when Proofread starts, and again when its window gets the fo
 `coverage`:
 
 - `"manual"` (the default): a file is marked Reviewed only by `r` or its checkbox.
-- `"automatic"`: a file is also marked once its end has been on screen and it has scrolled out of the top.
+- `"automatic"`: a file is also marked once its end has been on screen and it has scrolled out of the top, unless hidden whitespace hides a change in it.
 - `"off"`: no marks, totals or collapsing. Nothing is collected and nothing is erased.
 
 The other keys:

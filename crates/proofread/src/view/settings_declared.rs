@@ -14,11 +14,11 @@ use proofread_preferences::{
 use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
-use super::settings_editor::refusal;
+use super::settings_editor::{EDITOR_COMMAND_ROW, refusal};
 use super::settings_managed::Difference;
 use super::settings_pages::{
     About, CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off,
-    stepper,
+    row_id, stepper,
 };
 use super::settings_plugins::{alert, section, status};
 use super::*;
@@ -103,7 +103,11 @@ impl SettingsPages {
             let field = cx.new(|cx| InputState::new(window, cx).default_value(given.clone()));
             let of = at.clone();
             let events = cx.subscribe(&field, move |this, _, event, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => this.keep_typed_at(&of, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.keep_typed_at(&of, cx);
+                    this.show_refusal(&of, cx);
+                }
+                InputEvent::Blur => this.keep_typed_at(&of, cx),
                 InputEvent::Change => {
                     if let Some(typed) = this.declared.typed.get_mut(&of)
                         && typed.refused.take().is_some()
@@ -252,6 +256,21 @@ impl SettingsPages {
         cx.notify();
     }
 
+    /// Why it does not count is said under the field, which can be below the
+    /// edge of the page.
+    fn show_refusal(&mut self, at: &Field, cx: &mut Context<Self>) {
+        let typed = self.declared.typed.get(at);
+        if typed.is_some_and(|typed| typed.refused.is_some()) {
+            let row = match at {
+                Field::HandoffFolder => "handoff-folder".into(),
+                Field::EditorCommand => EDITOR_COMMAND_ROW.into(),
+                Field::Plugin((id, key)) => declared_setting(id, key),
+            };
+            self.state
+                .update(cx, |state, cx| state.reveal_item(row_id(&row), cx));
+        }
+    }
+
     pub(super) fn look_for_folders(&mut self, cx: &mut Context<Self>) {
         let fields: Vec<Field> = self.declared.typed.keys().cloned().collect();
         for at in fields {
@@ -319,7 +338,7 @@ impl SettingsPages {
             element_id("proofread-setting-choose", &name.id),
             name.title.clone(),
         );
-        let control = move |stacked: bool, _: &mut Window, _: &mut App| {
+        let control = move |stacked: bool, _: &mut Window, cx: &mut App| {
             let (pages, at) = (this.clone(), at.clone());
             div()
                 .flex()
@@ -327,7 +346,7 @@ impl SettingsPages {
                 .items_center()
                 .gap_2()
                 .when(stacked, |row| row.w_full())
-                .children(field())
+                .children(field(cx))
                 .child(
                     Button::new(choose.clone())
                         .small()
@@ -464,12 +483,12 @@ impl SettingsPages {
                 let at = Field::Plugin(place);
                 let about = self.about_typed(&at, help.collect::<Vec<_>>().join(" "));
                 let field = self.typed_field(&at, &name, NUMBER_WIDTH);
-                let control = move |_: bool, _: &mut Window, _: &mut App| {
+                let control = move |_: bool, _: &mut Window, cx: &mut App| {
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .children(field())
+                        .children(field(cx))
                         .children(unit.clone().map(|unit| div().text_size(SMALL).child(unit)))
                         .into_any_element()
                 };
@@ -481,8 +500,8 @@ impl SettingsPages {
                 let at = Field::Plugin(place);
                 let field = self.typed_field(&at, &name, TEXT_WIDTH);
                 let about = self.about_typed(&at, help);
-                let control = move |_: bool, _: &mut Window, _: &mut App| {
-                    div().max_w_full().children(field()).into_any_element()
+                let control = move |_: bool, _: &mut Window, cx: &mut App| {
+                    div().max_w_full().children(field(cx)).into_any_element()
                 };
                 self.row(name, &key, about, text_words, control, cx)
             }
@@ -528,12 +547,15 @@ impl SettingsPages {
         at: &Field,
         name: &RowName,
         width: Rems,
-    ) -> impl Fn() -> Option<AnyElement> + 'static + use<> {
-        let field = self.declared.typed.get(at).map(|it| it.field.clone());
+    ) -> impl Fn(&App) -> Option<AnyElement> + 'static + use<> {
+        let typed = self.declared.typed.get(at);
+        let field = typed.map(|it| it.field.clone());
+        let is_refused = typed.is_some_and(|it| it.refused.is_some());
         let name = name.clone();
-        move || {
+        move |cx: &App| {
             let field = field.as_ref()?;
             let input = Input::new(field)
+                .when(is_refused, |input| input.border_color(cx.theme().danger))
                 .id(element_id("proofread-setting", &name.id))
                 .small()
                 .w(width)

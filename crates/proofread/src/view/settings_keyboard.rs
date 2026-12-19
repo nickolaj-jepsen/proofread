@@ -1,6 +1,8 @@
 //! Every key, from the live key map and in the words of the command registry.
 
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Paste};
+use gpui_kit::component::input::{
+    Enter, Escape, IndentInline, Input, InputEvent, InputState, OutdentInline, Paste,
+};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::{Action, Keystroke, SharedString};
@@ -12,6 +14,9 @@ use super::*;
 
 /// The setting the palette names when it means the page.
 pub(super) const KEYBOARD: &str = "keyboard";
+
+/// Where it stands among the pages.
+pub(super) const PAGE: usize = super::settings_pages::FIRST_PAGES - 2;
 
 const TITLE: &str = "Keyboard";
 
@@ -144,12 +149,29 @@ const PLACES: [(&str, &[Entry]); 6] = [
     (
         "Text fields",
         &[
-            Act("Save the finding", || {
+            Act("Save the finding, or review the reply", || {
                 Box::new(Enter {
                     secondary: true,
                     shift: false,
                 })
             }),
+            Act("Close the finding or the reply and keep its text", || {
+                Box::new(Escape)
+            }),
+            Act("Continue the list", || {
+                Box::new(Enter {
+                    secondary: false,
+                    shift: false,
+                })
+            }),
+            Act("A new line without a list item", || {
+                Box::new(Enter {
+                    secondary: false,
+                    shift: true,
+                })
+            }),
+            Act("Indent the list item", || Box::new(IndentInline)),
+            Act("Outdent the list item", || Box::new(OutdentInline)),
             Act("Bold", || Box::new(proofread_ui_text::ToggleBold)),
             Act("Italic", || Box::new(proofread_ui_text::ToggleItalic)),
             Act("Code", || Box::new(proofread_ui_text::ToggleCode)),
@@ -497,18 +519,39 @@ mod tests {
         "proofread::SelectLastGroup",
     ];
 
-    fn shown_actions() -> Vec<&'static str> {
+    /// Keys of the kit that do something of Proofread's own in a text field.
+    fn taken_from_the_kit() -> Vec<Box<dyn Action>> {
+        let enter = |secondary, shift| Enter { secondary, shift };
+        vec![
+            Box::new(enter(false, false)),
+            Box::new(enter(false, true)),
+            Box::new(enter(true, false)),
+            Box::new(Escape),
+            Box::new(Paste),
+            Box::new(IndentInline),
+            Box::new(OutdentInline),
+        ]
+    }
+
+    fn shown_actions() -> Vec<Box<dyn Action>> {
         PLACES
             .iter()
             .flat_map(|(_, entries)| entries.iter())
-            .map(|entry| entry.said().expect("a registered command").1.name())
+            .map(|entry| entry.said().expect("a registered command").1)
             .collect()
     }
 
     #[gpui_kit::test]
     fn every_key_of_proofread_has_a_row_or_a_reason_to_have_none(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let shown = shown_actions();
+        let actions = shown_actions();
+        for taken in taken_from_the_kit() {
+            assert!(
+                actions.iter().any(|shown| shown.partial_eq(taken.as_ref())),
+                "on no row: {taken:?}"
+            );
+        }
+        let shown: Vec<&str> = actions.iter().map(|action| action.name()).collect();
         let (bound, missing) = cx.update(|cx| {
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
@@ -536,7 +579,7 @@ mod tests {
     #[gpui_kit::test]
     fn every_row_is_bound_and_is_there_once(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let mut seen = shown_actions();
+        let seen = shown_actions();
         let rows = cx.update(|cx| {
             shortcuts(cx)
                 .iter()
@@ -544,10 +587,11 @@ mod tests {
                 .sum::<usize>()
         });
         assert_eq!(rows, seen.len(), "a row has no key");
-        seen.sort_unstable();
-        let before = seen.len();
-        seen.dedup();
-        assert_eq!(before, seen.len(), "an action has two rows");
+        for (index, action) in seen.iter().enumerate() {
+            let is_again = |other: &Box<dyn Action>| other.partial_eq(action.as_ref());
+            let name = action.name();
+            assert!(!seen[..index].iter().any(is_again), "{name} has two rows");
+        }
     }
 
     fn found(cx: &mut TestAppContext, query: &str) -> Vec<String> {
@@ -595,7 +639,19 @@ mod tests {
                 "{key}"
             );
         }
-        assert!(found(cx, "escape").len() > 3);
+        assert_eq!(
+            found(cx, "list item"),
+            [
+                "A new line without a list item: Shift+Enter",
+                "Indent the list item: Tab",
+                "Outdent the list item: Shift+Tab"
+            ]
+        );
+        assert_eq!(
+            found(cx, "ctrl+enter"),
+            ["Save the finding, or review the reply: Ctrl+Enter"]
+        );
+        assert!(found(cx, "escape").len() > 4);
         assert_eq!(found(cx, "finishing").len(), 6);
         assert!(found(cx, "teleport").is_empty());
     }

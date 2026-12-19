@@ -126,3 +126,21 @@ fn the_search_of_the_settings_finds_a_key_too(cx: &mut TestAppContext) {
     reviewer.write(cx, "key bindings");
     reviewer.until(cx, "the page", |window| rows(window).len() > 5);
 }
+
+#[gpui_kit::test]
+fn a_page_asked_for_as_a_whole_points_at_none_of_its_rows(cx: &mut TestAppContext) {
+    let reviewer = Reviewer::new(cx);
+    reviewer.press(cx, "ctrl-,");
+    reviewer.write(cx, "theme");
+    reviewer.press(cx, "ctrl-k");
+    reviewer.write(cx, "Settings: files on this device");
+    reviewer.press(cx, "enter");
+    let open = "proofread-files-open/preferences-file";
+    reviewer.until(cx, "the page", |window| shows(window, open));
+    // Not on what would start an editor with a second Enter.
+    let focused = reviewer.frame(cx, focus_of).expect("the keyboard");
+    assert!(
+        focused.contains("settings-sidebar") && focused.ends_with("Name(\"input-state\")]"),
+        "{focused}"
+    );
+}

@@ -123,7 +123,7 @@ impl SettingsPages {
             &EDITOR_COMMAND,
             about,
             |command| command.clone().unwrap_or_else(|| "No command".to_owned()),
-            move |_, _, _| div().children(field()).into_any_element(),
+            move |_, _, cx| div().children(field(cx)).into_any_element(),
             cx,
         )
     }
