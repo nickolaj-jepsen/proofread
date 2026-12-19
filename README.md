@@ -50,6 +50,7 @@ In the data directory:
 | File | Holds |
 | --- | --- |
 | `accounts/<provider id>.token` | Two lines: the origin the account was connected for, then the token. Mode `0600` in a `0700` directory |
+| `accounts/<provider id>.json` | What was last known of that account: its name and whether the token was accepted. Never the token |
 | `plugins/<name>/` | Plugins you installed. Each needs approval in **Plugins…** before any of it runs |
 
 In the config directory:

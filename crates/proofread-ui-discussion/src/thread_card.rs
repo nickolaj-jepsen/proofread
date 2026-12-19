@@ -62,7 +62,8 @@ pub struct ReplyView {
     pub details_open: bool,
     pub details: ToggleHandler,
     pub warning: Option<String>,
-    pub no_account: bool,
+    /// Why no reply can be sent from the account there is, or from none.
+    pub account_problem: Option<String>,
     pub provider: String,
     /// Whether posting resolves the thread too; `None` where it is not offered.
     pub also_resolve: Option<bool>,
@@ -1373,7 +1374,10 @@ fn reply_area(
                                 .child(format!("Public on {provider} once you confirm")),
                         ),
                 )
-                .children(reply.no_account.then(|| {
+                .children(reply.account_problem.as_ref().map(|problem| {
+                    let words = format!(
+                        "{problem}, so this reply cannot be posted yet. Your words are kept."
+                    );
                     div()
                         .flex()
                         .flex_wrap()
@@ -1384,16 +1388,10 @@ fn reply_area(
                                 .id("proofread-reply-no-account")
                                 .role(Role::Status)
                                 .test_support()
-                                .aria_label(format!(
-                                    "No {provider} account is connected, so this reply cannot be \
-                                     posted yet. Your words are kept."
-                                ))
+                                .aria_label(words.clone())
                                 .text_size(proofread_theme::SMALL)
                                 .text_color(theme.warning)
-                                .child(format!(
-                                    "No {provider} account is connected, so this reply cannot \
-                                     be posted yet. Your words are kept."
-                                )),
+                                .child(words),
                         )
                         .child(
                             Button::new("proofread-reply-connect")

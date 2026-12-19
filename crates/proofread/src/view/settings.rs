@@ -1,3 +1,4 @@
+use gpui_kit::SharedString;
 use gpui_kit::component::dialog::{DialogEntrance, DialogId};
 use gpui_kit::component::window_paddings;
 use proofread_keys::key_text;
@@ -41,14 +42,14 @@ pub(super) type Held = Box<dyn FnOnce(&mut Proofread, &mut Window, &mut Context<
 
 pub(super) struct SettingsModal {
     dialog: DialogId,
-    pages: Entity<SettingsPages>,
+    pub(super) pages: Entity<SettingsPages>,
 }
 
 impl Proofread {
     /// At the setting `at`, when one is named. Open settings move to it.
     pub(super) fn open_settings(
         &mut self,
-        at: Option<&'static str>,
+        at: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -60,8 +61,8 @@ impl Proofread {
         if self.picker.take().is_some() {
             window.close_dialog(cx);
         }
-        // Another dialog can hold text that is not kept anywhere, such as a
-        // token, so it is not closed for this one.
+        // Another dialog can hold what is not kept anywhere, so it is not
+        // closed for this one.
         if window.has_active_dialog(cx) {
             return;
         }
@@ -100,6 +101,7 @@ impl Proofread {
                 .pb_0()
                 .child(
                     div()
+                        .key_context(crate::SETTINGS_KEY_CONTEXT)
                         .h(height)
                         .mx(-padding)
                         .border_t_1()
@@ -136,6 +138,7 @@ impl Proofread {
             return;
         };
         closed.pages.update(cx, |pages, cx| pages.keep_typed(cx));
+        self.end_account_attempt(cx);
         self.preferences
             .update(cx, |preferences, cx| preferences.forget_save_problem(cx));
         cx.notify();
@@ -175,6 +178,7 @@ impl Proofread {
     pub(super) fn keep_typed_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &self.settings {
             open.pages.update(cx, |pages, cx| pages.keep_typed(cx));
+            self.end_account_attempt(cx);
         }
     }
 

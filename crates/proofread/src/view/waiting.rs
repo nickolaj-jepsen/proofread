@@ -284,8 +284,8 @@ impl Proofread {
                     format!("Connect a {title} account to see the pull requests waiting for you…"),
                     PickerChoice::ConnectAccount(provider),
                 ),
-                ForgeFailureKind::AccountRejected => row(
-                    format!("{} Connect the {title} account again…", failure.message()),
+                ForgeFailureKind::AccountRejected | ForgeFailureKind::AccountLimited => row(
+                    format!("{} Open the {title} account…", failure.message()),
                     PickerChoice::ConnectAccount(provider),
                 ),
                 _ => row(
@@ -337,18 +337,6 @@ impl Proofread {
                 choice: PickerChoice::WaitingPullRequest(review.url().to_owned()),
             })
             .collect()
-    }
-
-    pub(super) fn connect_account_for_waiting(
-        &mut self,
-        provider: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_account_dialog(provider, window, cx);
-        if let Some(account) = &mut self.account {
-            account.for_waiting = true;
-        }
     }
 }
 

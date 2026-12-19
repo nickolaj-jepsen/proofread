@@ -21,13 +21,14 @@ use proofread_theme::{CodeFont, SMALL, at_base};
 use proofread_ui_reader::chosen;
 
 use super::finish_handoff::existing_folder;
+use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::*;
 use crate::MarkReviewedAndNext;
 use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 11] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -51,6 +52,7 @@ pub(super) const SETTINGS: [(&str, &str, &str); 11] = [
         "Save handoffs to",
         "folder for saved handoffs",
     ),
+    (ACCOUNTS, "Accounts", "accounts and access tokens"),
 ];
 
 const LIST_WIDTH: Rems = at_base(184.);
@@ -71,9 +73,10 @@ type Reset = Rc<dyn Fn(&App) -> AnyElement>;
 type Fonts = SelectState<SearchableVec<SharedString>>;
 
 pub(super) struct SettingsPages {
-    this: gpui_kit::WeakEntity<Self>,
+    pub(super) this: gpui_kit::WeakEntity<Self>,
     preferences: Entity<AppPreferences>,
-    extensions: Entity<ExtensionHost>,
+    pub(super) extensions: Entity<ExtensionHost>,
+    pub(super) accounts: Accounts,
     state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
     folder: Entity<InputState>,
@@ -86,7 +89,7 @@ pub(super) struct SettingsPages {
     is_stacked: bool,
     folder_look: Option<Task<()>>,
     /// The setting whose control gets the keyboard once it is drawn.
-    wanted: Option<&'static str>,
+    wanted: Option<SharedString>,
     wanted_focus: FocusHandle,
     _fonts_read: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -119,7 +122,9 @@ impl SettingsPages {
             cx.observe_in(&preferences, window, |this, _, window, cx| {
                 this.follow_preferences(window, cx);
             }),
-            cx.observe(&extensions, |_, _, cx| cx.notify()),
+            cx.observe_in(&extensions, window, |this, _, window, cx| {
+                this.follow_accounts(window, cx);
+            }),
             cx.subscribe(&fonts, |this, _, event, cx| {
                 let SelectEvent::Confirm(chosen) = event;
                 if let Some(font) = chosen {
@@ -142,6 +147,7 @@ impl SettingsPages {
             this: cx.weak_entity(),
             preferences,
             extensions,
+            accounts: Accounts::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             folder,
@@ -156,21 +162,32 @@ impl SettingsPages {
             _subscriptions: subscriptions,
         };
         this.look_for_folder(cx);
+        this.read_accounts(window, cx);
         this
     }
 
     pub(super) fn show(
         &mut self,
-        at: Option<&'static str>,
+        at: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.wanted = at;
-        if let Some(id) = at {
+        let at = match at {
+            Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
+            at => at,
+        };
+        if let Some(id) = &at {
             self.state
                 .update(cx, |state, cx| state.reveal_item(row_id(id), cx));
         }
+        self.wanted = at;
         self.state.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// The keyboard goes to the first control of this row once it is drawn.
+    pub(super) fn want(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        self.wanted = Some(id);
         cx.notify();
     }
 
@@ -332,14 +349,21 @@ impl SettingsPages {
 
     /// What holds the control of a setting, for a reader of the screen and for
     /// the keyboard.
-    fn field(&self, id: &'static str, about: String) -> impl Fn(Div) -> AnyElement + 'static {
-        let wanted =
-            (self.wanted == Some(id)).then(|| (self.this.clone(), self.wanted_focus.clone()));
+    pub(super) fn field(
+        &self,
+        id: SharedString,
+        name: SharedString,
+        about: String,
+    ) -> impl Fn(Div) -> AnyElement + 'static {
+        let wanted = (self.wanted.as_ref() == Some(&id))
+            .then(|| (self.this.clone(), self.wanted_focus.clone()));
         move |body| {
-            body.id(element_id("proofread-setting-field", id))
+            body.id(element_id("proofread-setting-field", &id))
                 .role(Role::Group)
-                .aria_label(title_of(id))
-                .aria_description(about.clone())
+                .aria_label(name.clone())
+                .when(!about.is_empty(), |field| {
+                    field.aria_description(about.clone())
+                })
                 .when_some(wanted.clone(), |field, (pages, focus)| {
                     field.track_focus(&focus).on_prepaint(move |_, window, cx| {
                         let pages = pages.clone();
@@ -372,7 +396,7 @@ impl SettingsPages {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        let field = self.field(id, about.clone());
+        let field = self.field(id.into(), title_of(id).into(), about.clone());
         let field = SettingField::render(move |options, window, cx| {
             let stacked = options.layout() == Axis::Vertical;
             field(
@@ -410,7 +434,11 @@ impl SettingsPages {
         let running = self.preferences.read(cx).get(&COVERAGE);
         let words = |mode: &CoverageMode| coverage_words(*mode).to_owned();
         let (note, reset) = self.standing(ID, &COVERAGE, words, cx);
-        let field = self.field(ID, note.clone().unwrap_or_default());
+        let field = self.field(
+            ID.into(),
+            title_of(ID).into(),
+            note.clone().unwrap_or_default(),
+        );
         let preferences = self.preferences.clone();
         let keywords = std::iter::once(title_of(ID).to_owned())
             .chain(note.clone())
@@ -453,7 +481,7 @@ impl SettingsPages {
 }
 
 impl SettingsPages {
-    fn page(&self, title: &'static str, icon: IconName) -> SettingPage {
+    pub(super) fn page(&self, title: &'static str, icon: IconName) -> SettingPage {
         let page = SettingPage::new(title).resettable(false);
         // The narrow list has room for the names alone, and the one it marks
         // stands in for the title.
@@ -871,7 +899,8 @@ impl Render for SettingsPages {
                         )
                         .page(self.appearance(cx))
                         .page(self.reviewing(cx))
-                        .page(self.finishing(cx)),
+                        .page(self.finishing(cx))
+                        .page(self.accounts_page(cx)),
                 ),
             )
     }
@@ -881,17 +910,18 @@ fn element_id(prefix: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{prefix}/{id}").into())
 }
 
-fn row_id(id: &str) -> ElementId {
+pub(super) fn row_id(id: &str) -> ElementId {
     element_id("proofread-setting-row", id)
 }
 
 /// The Kit writes a group's own title small and muted, under its rows in rank.
-fn heading(title: &'static str, cx: &App) -> AnyElement {
+fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let title = title.into();
     div()
-        .id(element_id("proofread-settings-heading", title))
+        .id(element_id("proofread-settings-heading", &title))
         .role(Role::Heading)
         .test_support()
-        .aria_label(title)
+        .aria_label(title.clone())
         .text_size(proofread_theme::BODY)
         .font_semibold()
         .text_color(cx.theme().foreground)
@@ -900,19 +930,18 @@ fn heading(title: &'static str, cx: &App) -> AnyElement {
 }
 
 /// The heading is an item too, so it is found with whichever row is.
-fn headed(title: &'static str, rows: Vec<SettingItem>) -> SettingGroup {
+pub(super) fn headed(title: impl Into<SharedString>, rows: Vec<SettingItem>) -> SettingGroup {
+    let shown = title.into();
     let mut found_by = Vec::new();
     for row in &rows {
-        if let SettingItem::Item {
-            title, keywords, ..
-        } = row
-        {
+        if let SettingItem::Item { title, .. } = row {
             found_by.push(title.clone());
-            found_by.extend(keywords.iter().cloned());
         }
+        let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = row;
+        found_by.extend(keywords.iter().cloned());
     }
     SettingGroup::new()
-        .item(SettingItem::render(move |_, _, cx| heading(title, cx)).keywords(found_by))
+        .item(SettingItem::render(move |_, _, cx| heading(shown.clone(), cx)).keywords(found_by))
         .items(rows)
 }
 
@@ -972,7 +1001,7 @@ fn font_note(font: &CodeFont) -> String {
     }
 }
 
-fn foot(text: String) -> AnyElement {
+pub(super) fn foot(text: String) -> AnyElement {
     div().text_size(SMALL).child(text).into_any_element()
 }
 

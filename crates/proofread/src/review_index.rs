@@ -59,7 +59,7 @@ pub(crate) fn name(known: &KnownReview) -> String {
     }
 }
 
-fn pull_number(address: &str) -> Option<&str> {
+pub(crate) fn pull_number(address: &str) -> Option<&str> {
     let last = address
         .split(['#', '?'])
         .next()?

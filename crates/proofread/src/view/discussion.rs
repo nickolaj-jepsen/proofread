@@ -8,14 +8,13 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, Role, Subscription, Window, div,
 };
-use proofread_extensions::{
-    ForgeAct, ForgeCapability, ForgeFailureKind, ForgeThreads, ForgeWrite, ReplyRefusal,
-};
+use proofread_extensions::{ForgeAct, ForgeCapability, ForgeThreads, ForgeWrite, ReplyRefusal};
 use proofread_review_discussion::{
     ConversationKind, Placement, SharedThread, ThreadCount, ThreadId, ThreadLocation, ThreadSet,
 };
 use proofread_ui_text::MarkdownField;
 
+use super::accounts::{AccountTask, account_advice, needs_an_account};
 use super::*;
 use crate::replies::Replies;
 use crate::scope::ReviewScope;
@@ -40,7 +39,6 @@ pub(super) struct DiscussionState {
     resolve_after: Option<ThreadId>,
     /// The threads whose resolve followed a reply, for the words of a refusal.
     after_reply: std::collections::BTreeSet<ThreadId>,
-    pub(super) after_account: Option<ThreadId>,
     pushed: Option<Signature>,
     reply_pushed: bool,
     local: u64,
@@ -500,7 +498,9 @@ impl Proofread {
             DetailEvent::ReplyPost => self.post_reply(cx),
             DetailEvent::ReplyBack => self.back_to_reply(window, cx),
             DetailEvent::ReplyClose => self.close_reply_editor(window, cx),
-            DetailEvent::ReplyConnect(id) => self.connect_for_reply(id, window, cx),
+            DetailEvent::ReplyConnect(id) => {
+                self.open_account_of_review(AccountTask::Reply(id.clone()), window, cx);
+            }
             _ => return false,
         }
         true
@@ -514,6 +514,9 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         match ask {
+            ThreadAsk::Resolve(_) | ThreadAsk::React { .. } if self.has_no_account(cx) => {
+                self.open_account_of_review(AccountTask::Act, window, cx);
+            }
             ThreadAsk::Resolve(_) | ThreadAsk::React { .. } => {
                 if let Some(act) = act_of(id, ask) {
                     self.review.discussion.after_reply.remove(id);
@@ -649,16 +652,26 @@ impl Proofread {
         });
     }
 
-    fn connect_for_reply(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        let provider = self
-            .extensions
-            .read(cx)
-            .forge_opened_address()
-            .map(|(provider, _)| provider);
-        if let Some(provider) = provider {
-            self.review.discussion.after_account = Some(id.clone());
-            self.open_account_dialog(provider, window, cx);
+    fn has_no_account(&self, cx: &App) -> bool {
+        let host = self.extensions.read(cx);
+        host.forge_opened_address()
+            .is_some_and(|(provider, _)| !host.forge_account_connected(&provider))
+    }
+
+    /// What was said of the reply for want of an account is settled. The text
+    /// is as it was, and is not sent.
+    pub(super) fn return_to_reply(
+        &mut self,
+        thread: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &mut self.review.discussion.editor
+            && editor.thread == thread
+        {
+            editor.problem = None;
         }
+        self.reply_to_thread(Some(thread), window, cx);
     }
 
     fn settle_reply(&mut self, id: &ThreadId, how: ReplySettle, cx: &mut Context<Self>) {
@@ -918,9 +931,15 @@ impl Proofread {
                 problem: editor.problem.clone(),
             },
         };
-        let no_account = host
-            .forge_opened_address()
-            .is_some_and(|(id, _)| !host.forge_account_connected(&id));
+        let account_problem = if self.has_no_account(cx) {
+            Some(format!("No {provider} account is connected"))
+        } else if self.account_is_refused(cx) {
+            Some(format!(
+                "{provider} no longer accepts the connected account"
+            ))
+        } else {
+            None
+        };
         Some(ReplyView {
             thread: thread.clone(),
             input: editor.input.clone(),
@@ -937,7 +956,7 @@ impl Proofread {
                 .replies
                 .attempt(&thread)
                 .map(|attempt| unconfirmed(attempt, false).warning(&provider)),
-            no_account,
+            account_problem,
             also_resolve: self
                 .find_thread(&thread, cx)
                 .filter(|found| {
@@ -1101,14 +1120,14 @@ impl Proofread {
             ForgeWrite::NotPosted { thread, why } => (thread, ReplyOutcome::NotPosted(why)),
             ForgeWrite::Unknown { thread, why } => (thread, ReplyOutcome::Unknown(why)),
             ForgeWrite::PrepareFailed { thread, failure } => {
-                let message = match failure.kind() {
-                    ForgeFailureKind::AccountRequired | ForgeFailureKind::AccountRejected => {
-                        format!(
-                            "{} Connect the account again, then review the reply.",
-                            failure.message()
-                        )
-                    }
-                    _ => failure.message().to_owned(),
+                let message = if needs_an_account(&failure) {
+                    format!(
+                        "{} {} Then review the reply.",
+                        failure.message(),
+                        account_advice(&failure)
+                    )
+                } else {
+                    failure.message().to_owned()
                 };
                 (thread, ReplyOutcome::NotPrepared(message))
             }
@@ -1235,10 +1254,7 @@ impl Proofread {
                 ));
             }
             ForgeThreads::Failed(failure) => {
-                let account = matches!(
-                    failure.kind(),
-                    ForgeFailureKind::AccountRequired | ForgeFailureKind::AccountRejected
-                );
+                let account = needs_an_account(failure);
                 rows = rows.child(self.threads_note(
                     "proofread-discussion-failed",
                     format!(
@@ -1249,11 +1265,6 @@ impl Proofread {
                     true,
                     cx,
                 ));
-                let opened = self
-                    .extensions
-                    .read(cx)
-                    .forge_opened_address()
-                    .map(|(provider, _)| provider);
                 rows = rows.child(
                     div()
                         .flex()
@@ -1271,13 +1282,13 @@ impl Proofread {
                                     this.refresh_discussion(cx);
                                 })),
                         )
-                        .children(opened.filter(|_| account).map(|opened| {
+                        .children(account.then(|| {
                             Button::new("proofread-discussion-connect")
                                 .small()
                                 .outline()
                                 .label("Connect account…")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.open_account_dialog(opened.clone(), window, cx);
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_account_of_review(AccountTask::Threads, window, cx);
                                 }))
                         })),
                 );

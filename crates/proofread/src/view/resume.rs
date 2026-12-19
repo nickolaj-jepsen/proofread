@@ -1,6 +1,8 @@
 use proofread_comparison::short_revision;
 
 use proofread_extensions::ForgeFailureKind;
+
+use super::accounts::{AccountTask, account_advice};
 use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 use proofread_review_id::branch_draft_key;
 
@@ -550,6 +552,15 @@ impl Proofread {
         cx.notify();
     }
 
+    pub(super) fn retry_resume_for_account(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let failed = self.review.resume.as_ref().is_some_and(|resume| {
+            matches!(&resume.phase, Phase::Failed { account: Some(of), .. } if of == provider)
+        });
+        if failed {
+            self.retry_resume(cx);
+        }
+    }
+
     fn resume_subject_words(&self) -> String {
         let Some(resume) = &self.review.resume else {
             return String::new();
@@ -632,7 +643,7 @@ impl Proofread {
                     .small()
                     .label("Connect account…")
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_account_dialog(provider.clone(), window, cx);
+                        this.open_account(&provider, Some(AccountTask::Resume), window, cx);
                     })),
             );
         }
@@ -697,12 +708,10 @@ fn forge_reason(
 ) -> (String, Option<String>) {
     let message = failure.message();
     match failure.kind() {
-        ForgeFailureKind::AccountRequired => (
-            format!("{message} Connect an account to continue."),
-            Some(provider.to_owned()),
-        ),
-        ForgeFailureKind::AccountRejected => (
-            format!("{message} Connect the account again with a token it accepts."),
+        ForgeFailureKind::AccountRequired
+        | ForgeFailureKind::AccountRejected
+        | ForgeFailureKind::AccountLimited => (
+            format!("{message} {}", account_advice(failure)),
             Some(provider.to_owned()),
         ),
         ForgeFailureKind::Unreachable => (

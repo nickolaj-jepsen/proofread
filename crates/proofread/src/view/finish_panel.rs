@@ -86,6 +86,8 @@ pub(super) struct FinishInputs {
     /// The go-to button's label, when the open writing is what holds the send back.
     pub(super) open_writing_button: Option<&'static str>,
     pub(super) paused: bool,
+    /// The outcome is the account's doing, so the way to it is offered.
+    pub(super) needs_account: bool,
     pub(super) handoff: HandoffInputs,
 }
 
@@ -771,8 +773,8 @@ impl FinishPanel {
                         Button::new("proofread-finish-connect")
                             .small()
                             .outline()
-                            .label("Connect")
-                            .accessibility_label(format!("Connect your {provider_title} account"))
+                            .label("Connect…")
+                            .accessibility_label(format!("Connect your {provider_title} account…"))
                             .on_click(self.on(|| FinishEvent::Connect)),
                     )
                     .into_any_element(),
@@ -1244,6 +1246,14 @@ impl FinishPanel {
                             .label("Update review…")
                             .accessibility_label("Update the review to the pull request's new head")
                             .on_click(self.on(|| FinishEvent::UpdateReview))
+                    }))
+                    .children(inputs.needs_account.then(|| {
+                        Button::new("proofread-finish-account-again")
+                            .small()
+                            .outline()
+                            .label("Connect account…")
+                            .accessibility_label(format!("Connect your {provider_title} account…"))
+                            .on_click(self.on(|| FinishEvent::Connect))
                     }))
                     .child(
                         Button::new("proofread-finish-prepare")

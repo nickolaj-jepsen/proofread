@@ -63,6 +63,7 @@ use proofread_ui_repositories::history;
 use proofread_ui_repositories::history::ReviewSection;
 use proofread_workspace_store::{SavedRepository, SavedWorkspace, SavedWorktree};
 
+mod accounts;
 mod analyzers;
 mod column;
 mod commands;
@@ -101,6 +102,7 @@ mod revision_read;
 mod revisions;
 mod runs;
 mod settings;
+mod settings_accounts;
 mod settings_pages;
 mod sidebar;
 mod switcher;
@@ -123,7 +125,6 @@ pub(crate) use commands::{
 use discussion::DiscussionState;
 use open_review::OpenReview;
 use proofread_ui_reader::{DETAIL_KEY_CONTEXT, WORKSPACE_KEY_CONTEXT};
-use pull_request::AccountDialog;
 use sidebar::SidebarState;
 use switcher::ReviewsState;
 
@@ -380,6 +381,7 @@ pub struct Proofread {
     _submit_observer: Subscription,
     _filter_observer: Subscription,
     _action_observer: Subscription,
+    _account_observer: Subscription,
     _handoff_observer: Subscription,
     _analyzer_observer: Subscription,
     _detail_subscription: Subscription,
@@ -396,9 +398,9 @@ pub struct Proofread {
     local: Entity<LocalGit>,
     picker: Option<Picker>,
     opening_repository: Option<open_repository::OpeningRepository>,
-    account: Option<AccountDialog>,
     remote: Option<open_remote::RemoteForm>,
     settings: Option<settings::SettingsModal>,
+    errand: Option<accounts::AccountErrand>,
     /// What finished behind the settings and waits for them to close.
     held: std::collections::VecDeque<settings::Held>,
     history_scroll: VirtualListScrollHandle,
@@ -584,6 +586,9 @@ impl Proofread {
             this.sync_review_groups(cx);
             cx.notify();
         });
+        let account_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
+            this.follow_account(window, cx);
+        });
         let reply_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.take_answer(window, cx, Self::advance_reply);
         });
@@ -666,6 +671,7 @@ impl Proofread {
             _handoff_observer: handoff_observer,
             _filter_observer: filter_observer,
             _action_observer: action_observer,
+            _account_observer: account_observer,
             _analyzer_observer: analyzer_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
@@ -681,9 +687,9 @@ impl Proofread {
             local,
             picker: None,
             opening_repository: None,
-            account: None,
             remote: None,
             settings: None,
+            errand: None,
             held: std::collections::VecDeque::new(),
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
@@ -3298,7 +3304,7 @@ impl Proofread {
             PickerChoice::ReviewBranch(tip) => self.review_branch(tip, window, cx),
             PickerChoice::Run(id) => self.run_command(id, window, cx),
             PickerChoice::ConnectAccount(provider) => {
-                self.connect_account_for_waiting(provider, window, cx)
+                self.open_account(&provider, Some(accounts::AccountTask::Waiting), window, cx)
             }
             PickerChoice::FindingAction { finding, key } => {
                 self.run_finding_action(&finding, &key, cx)

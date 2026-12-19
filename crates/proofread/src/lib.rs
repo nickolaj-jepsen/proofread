@@ -181,6 +181,8 @@ const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 
 const COLUMN_CONTROLS_KEY_CONTEXT: &str = "ProofreadColumnControls";
 
+const SETTINGS_KEY_CONTEXT: &str = "ProofreadSettings";
+
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 
 /// `Input` is the text field component's own key context.
@@ -270,6 +272,9 @@ pub fn init(cx: &mut App) {
         // The file filter's own buttons sit in the file list's pane, where Enter
         // moves into the diff; inside them Enter presses the focused button.
         KeyBinding::new("enter", gpui_kit::NoAction, Some(FILE_FILTER_KEY_CONTEXT)),
+        // In a dialog Enter is the dialog's, and the settings have nothing to
+        // confirm: it presses the focused button here too.
+        KeyBinding::new("enter", gpui_kit::NoAction, Some(SETTINGS_KEY_CONTEXT)),
         KeyBinding::new(
             "enter",
             gpui_kit::NoAction,

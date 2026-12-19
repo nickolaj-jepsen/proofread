@@ -2,13 +2,14 @@ use proofread_ui_findings::words as finding_words;
 use std::rc::Rc;
 
 use gpui_kit::{App, Window};
-use proofread_extensions::{ForgeFailureKind, ForgeSubmission, PreparedSubmission, SubmitRefusal};
+use proofread_extensions::{ForgeSubmission, PreparedSubmission, SubmitRefusal};
 use proofread_preferences::{FINISH_ON, FinishOn};
 use proofread_review::{
     Delivery, Destination, FindingId, Inclusion, Shown, Submission, SubmissionProblem,
     SubmittedPlace, Verdict,
 };
 
+use super::accounts::{AccountTask, account_advice, needs_an_account};
 use super::finish_handoff::HandoffInputs;
 use super::finish_history::Settle;
 use super::finish_panel::{
@@ -28,7 +29,6 @@ pub(super) struct SubmissionState {
     /// review resets the visit, but not the attempt: its answer still belongs
     /// here only when the host's submission names the same place.
     attempt: Option<(String, String)>,
-    pub(super) returning_after_account: bool,
     /// The submission the provider was last asked to prepare. A request is made
     /// again only when what the reviewer has decided differs from it, so a
     /// failure or a pause is never retried in a loop.
@@ -74,7 +74,9 @@ impl Proofread {
         match event {
             FinishEvent::Destination(destination) => self.set_destination(destination, window, cx),
             FinishEvent::Close => self.close_submission(window, cx),
-            FinishEvent::Connect => self.connect_from_submission(window, cx),
+            FinishEvent::Connect => {
+                self.open_account_of_review(AccountTask::Finish, window, cx);
+            }
             FinishEvent::GoToOpenFinding => {
                 if self.composer_open() {
                     self.focus_composer(window, cx);
@@ -509,7 +511,7 @@ impl Proofread {
         cx.notify();
     }
 
-    fn prepare_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_again(&mut self, cx: &mut Context<Self>) {
         if !self.review.finish.read(cx).workflow().is_composing() {
             return;
         }
@@ -720,15 +722,12 @@ impl Proofread {
             .or_else(|| self.send_blocker(cx))
     }
 
-    fn connect_from_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let provider = self
-            .extensions
-            .read(cx)
-            .forge_opened_address()
-            .map(|(provider, _)| provider);
-        if let Some(provider) = provider {
-            self.review.submission.returning_after_account = true;
-            self.open_account_dialog(provider, window, cx);
+    /// Whether what came of the last attempt is the account's doing.
+    pub(super) fn submission_needs_an_account(&self, cx: &App) -> bool {
+        match self.extensions.read(cx).forge_submission() {
+            Some(ForgeSubmission::Failed(failure)) => needs_an_account(&failure),
+            Some(ForgeSubmission::NotSubmitted { .. }) => self.account_is_refused(cx),
+            _ => false,
         }
     }
 
@@ -918,14 +917,10 @@ impl Proofread {
                 )
             }
             ForgeSubmission::Failed(failure) => {
-                let next = match failure.kind() {
-                    ForgeFailureKind::AccountRequired | ForgeFailureKind::AccountRejected => {
-                        format!(
-                            " Connect the account again ({}).",
-                            key_text(&crate::OpenPullRequest, cx).unwrap_or_default()
-                        )
-                    }
-                    _ => String::new(),
+                let next = if needs_an_account(failure) {
+                    format!(" {}", account_advice(failure))
+                } else {
+                    String::new()
                 };
                 format!(
                     "The request could not be prepared, and nothing was sent. {}{next} Your \
@@ -1157,6 +1152,7 @@ impl Proofread {
                 .open_writing_button(hold.as_ref().is_some_and(|(_, writing)| *writing)),
             blocker: hold.map(|(why, _)| why),
             paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
+            needs_account: self.submission_needs_an_account(cx),
             stage,
             handoff,
         }

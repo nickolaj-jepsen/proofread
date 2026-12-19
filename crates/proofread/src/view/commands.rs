@@ -704,10 +704,15 @@ impl Proofread {
             })
             .collect();
         choices.sort_by_key(|(_, choice)| choice.unavailable.is_some());
-        let providers = self.extensions.read(cx).forge_providers();
-        for provider in &providers {
+        let host = self.extensions.read(cx);
+        for provider in &host.forge_providers() {
+            let name = provider.title();
             choices.push((
-                format!("Connect {} account…", provider.title()),
+                if host.forge_account_connected(provider.id()) {
+                    format!("{name} account…")
+                } else {
+                    format!("Connect {name} account…")
+                },
                 CommandChoice {
                     target: CommandTarget::ConnectAccount(provider.id().to_owned()),
                     key: None,
@@ -785,9 +790,9 @@ impl Proofread {
         match target {
             CommandTarget::Registered(id) => self.run_command(id, window, cx),
             CommandTarget::Source(kind) => self.choose_source(kind, window, cx),
-            CommandTarget::Setting(id) => self.open_settings(Some(id), window, cx),
+            CommandTarget::Setting(id) => self.open_settings(Some(id.into()), window, cx),
             CommandTarget::ConnectAccount(provider) => {
-                self.open_account_dialog(provider, window, cx)
+                self.open_account(&provider, None, window, cx)
             }
             CommandTarget::ComparisonTool(selection) => self
                 .extensions
