@@ -26,6 +26,10 @@ fn the_known_names_are_generated_wherever_they_are() {
         "ios/Pods/Alamofire/Source.swift",
         "src/__generated__/Query.graphql.ts",
         "Forms/Main.Designer.cs",
+        "crates/store/.sqlx/query-0a1b.json",
+        "vendor/example.edu/tool/main.go",
+        "ext/app/model.zep.c",
+        "src/Excel_TLB.pas",
     ] {
         assert!(includes(&[], path), "{path}");
     }
@@ -36,6 +40,7 @@ fn the_known_names_are_generated_wherever_they_are() {
         "docs/Cargo.lock.md",
         "my-Cargo.lock",
         "vendor/mine/lib.go",
+        ".sqlx/settings.json",
         "src/node_modules.rs",
         "",
     ] {

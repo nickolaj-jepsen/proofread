@@ -1,5 +1,5 @@
-/// The names and paths that GitHub's Linguist takes for generated, as far as
-/// they tell without the file's content.
+/// Well-known names and paths, after the rules of GitHub's Linguist that need no
+/// look at a file's content. It can know more of them.
 pub(crate) const KNOWN: &[&str] = &[
     // Locked versions.
     ".terraform.lock.hcl",
@@ -42,8 +42,12 @@ pub(crate) const KNOWN: &[&str] = &[
     "node_modules/",
     "Pods/",
     "**/vendor/*.com/",
+    "**/vendor/*.edu/",
+    "**/vendor/*.fm/",
+    "**/vendor/*.gov/",
     "**/vendor/*.in/",
     "**/vendor/*.io/",
+    "**/vendor/*.me/",
     "**/vendor/*.net/",
     "**/vendor/*.org/",
     // Written by a tool.
@@ -62,9 +66,15 @@ pub(crate) const KNOWN: &[&str] = &[
     "*.pb.h",
     "*.xcuserstate",
     "*.xcworkspacedata",
+    "*.zep.c",
+    "*.zep.h",
+    "*.zep.php",
+    "*_TLB.pas",
+    "*_tlb.pas",
     "*_pb2.py",
     "*_pb2_grpc.py",
     "__generated__/",
+    "**/.sqlx/query-*.json",
     ".idea/",
     "Cargo.toml.orig",
     "htmlcov/",
