@@ -248,6 +248,7 @@ struct Inner {
     compare_failure: Option<u16>,
     waiting: BTreeMap<(String, String), Vec<Waiting>>,
     waiting_failure: Option<u16>,
+    waiting_is_incomplete: bool,
     waiting_delays: BTreeMap<(String, String), Duration>,
     report: Option<Report>,
     content_delay: Duration,
@@ -331,6 +332,7 @@ impl GitHub {
             compare_failure: None,
             waiting: BTreeMap::new(),
             waiting_failure: None,
+            waiting_is_incomplete: false,
             waiting_delays: BTreeMap::new(),
             report: None,
             content_delay: Duration::ZERO,
@@ -481,6 +483,11 @@ impl GitHub {
 
     pub fn fail_waiting(&self, status: Option<u16>) {
         self.inner.lock().unwrap().waiting_failure = status;
+    }
+
+    /// As the search answers when it runs out of time.
+    pub fn leave_waiting_incomplete(&self, is_incomplete: bool) {
+        self.inner.lock().unwrap().waiting_is_incomplete = is_incomplete;
     }
 
     pub fn delay_waiting(&self, owner: &str, repo: &str, delay: Duration) {
@@ -1810,7 +1817,11 @@ fn route_search(inner: &Inner, request: &Received, authorized: bool) -> Answer {
         .unwrap_or_default();
     let mut answer = json_answer(
         200,
-        serde_json::json!({"total_count": items.len(), "items": items}),
+        serde_json::json!({
+            "total_count": items.len(),
+            "incomplete_results": inner.waiting_is_incomplete,
+            "items": items,
+        }),
     );
     answer.delay = inner
         .waiting_delays

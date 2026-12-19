@@ -1291,6 +1291,13 @@ function readWaiting(generation, provider, repository, responses) {
       "GitHub needs an account to say which pull requests wait for your review.",
     );
   }
+  if (search.status === 422) {
+    // So it answers for a repository that the account may not see.
+    return fail(
+      "account-limited",
+      "GitHub does not let the connected account list the pull requests of this repository (HTTP 422).",
+    );
+  }
   const refused = refusal(generation, provider, search, "list of pull requests");
   if (refused) return refused;
   const found = parse(search);
@@ -1303,7 +1310,9 @@ function readWaiting(generation, provider, repository, responses) {
       shorten(item.title, 200) || `Pull request ${item.number}`,
       shorten(item.user && item.user.login, 100) || "unknown",
     ]);
-  return answer(generation, provider, { schema: WAITING_SCHEMA, waiting });
+  // True when GitHub ran out of time before it had looked everywhere.
+  const incomplete = found.incomplete_results === true;
+  return answer(generation, provider, { schema: WAITING_SCHEMA, waiting, incomplete });
 }
 
 // The branch is untrusted text: it is encoded as one query value, so it can

@@ -13,6 +13,8 @@ pub struct WaitingRead {
     pub(super) provider: String,
     pub(super) repository: String,
     pub(super) state: ForgeWaiting,
+    /// What was listed when it was asked again without being asked to.
+    before: Option<WaitingList>,
 }
 
 impl WaitingRead {
@@ -26,6 +28,15 @@ impl WaitingRead {
 
     pub fn state(&self) -> &ForgeWaiting {
         &self.state
+    }
+
+    /// The last list that still stands.
+    pub fn list(&self) -> Option<&WaitingList> {
+        match &self.state {
+            ForgeWaiting::Loaded(list) => Some(list),
+            ForgeWaiting::Failed(failure) if failure.kind().is_about_the_account() => None,
+            ForgeWaiting::Loading | ForgeWaiting::Failed(_) => self.before.as_ref(),
+        }
     }
 }
 
@@ -52,6 +63,7 @@ impl ForgeState {
             provider: provider.to_owned(),
             repository: repository.to_owned(),
             state: ForgeWaiting::Loading,
+            before: None,
         });
         self.waiting_job = Some(Job::new(
             ForgeRequest {
@@ -67,6 +79,22 @@ impl ForgeState {
         ));
         self.touch();
         true
+    }
+
+    /// As [`Self::request_waiting`], while the list that was read stands until
+    /// there is another.
+    pub(crate) fn poll_waiting(&mut self, provider: &str, repository: &str) -> bool {
+        let before = self
+            .waiting
+            .as_ref()
+            .filter(|read| read.provider == provider && read.repository == repository)
+            .and_then(WaitingRead::list)
+            .cloned();
+        let asked = self.request_waiting(provider, repository);
+        if asked && let Some(read) = &mut self.waiting {
+            read.before = before;
+        }
+        asked
     }
 
     pub(crate) fn store_waiting(
@@ -248,6 +276,46 @@ mod tests {
         );
         state.forget_waiting();
         assert!(state.waiting().is_none());
+    }
+
+    #[test]
+    fn a_list_stands_while_it_is_polled_unless_the_account_is_refused() {
+        let (mut state, token) = state_with(vec![ForgeCapability::List]);
+        let list = translated(&answer(vec![row(0)])).unwrap();
+        let listed = |state: &ForgeState| {
+            let read = state.waiting().expect("a read");
+            read.list().map(|list| list.reviews().len())
+        };
+        let generation = |state: &ForgeState| state.side_requests("github", token)[0].generation();
+        let fail = |state: &mut ForgeState, kind| {
+            let failure = ForgeFailure::new(kind, "No.");
+            assert!(state.fail_side(generation(state), failure));
+        };
+
+        assert!(state.poll_waiting("github", REPOSITORY));
+        assert_eq!(listed(&state), None, "nothing was read before");
+        let first = generation(&state);
+        assert!(state.store_waiting(token, first, "github", list.clone()));
+        assert!(state.poll_waiting("github", REPOSITORY));
+        assert_eq!(
+            state.waiting().map(WaitingRead::state),
+            Some(&ForgeWaiting::Loading)
+        );
+        assert_eq!(listed(&state), Some(1));
+        fail(&mut state, ForgeFailureKind::Unreachable);
+        assert_eq!(listed(&state), Some(1), "the network is away");
+        assert!(state.poll_waiting("github", REPOSITORY));
+        assert_eq!(listed(&state), Some(1));
+        fail(&mut state, ForgeFailureKind::AccountRejected);
+        assert_eq!(listed(&state), None);
+
+        assert!(state.request_waiting("github", REPOSITORY));
+        let next = generation(&state);
+        assert!(state.store_waiting(token, next, "github", list));
+        assert!(state.poll_waiting("github", "https://github.com/octo/other"));
+        assert_eq!(listed(&state), None, "another repository");
+        assert!(state.request_waiting("github", REPOSITORY));
+        assert_eq!(listed(&state), None, "asked for by hand");
     }
 
     #[test]

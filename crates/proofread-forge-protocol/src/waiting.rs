@@ -1,4 +1,4 @@
-use crate::fields::one_line;
+use crate::fields::{flag, one_line, optional};
 use crate::value::{
     Operation, Request, Value, as_array, as_object, as_string, describe, echo, field, only,
 };
@@ -41,6 +41,7 @@ impl WaitingReview {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingList {
     reviews: Vec<WaitingReview>,
+    is_incomplete: bool,
 }
 
 impl WaitingList {
@@ -52,16 +53,27 @@ impl WaitingList {
     pub fn is_full(&self) -> bool {
         self.reviews.len() >= MAX_WAITING
     }
+
+    /// Whether the forge said that it has not looked everywhere.
+    pub fn is_incomplete(&self) -> bool {
+        self.is_incomplete
+    }
 }
 
 pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList, String> {
     let at = "the waiting reviews";
     let fields = as_object(value, at)?;
-    only(fields, &["schema", "request", "provider", "waiting"], at)?;
+    only(
+        fields,
+        &["schema", "request", "provider", "waiting", "incomplete"],
+        at,
+    )?;
     echo(fields, request, at)?;
     if request.operation != Operation::Waiting {
         return Err("a list of waiting reviews answers only a request for them".to_owned());
     }
+    let is_incomplete =
+        optional(fields, "incomplete").map_or(Ok(false), |value| flag(value, "incomplete"))?;
     let items = as_array(field(fields, "waiting", at)?, "waiting")?;
     if items.len() > MAX_WAITING {
         return Err(format!(
@@ -78,7 +90,10 @@ pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList
         }
         reviews.push(review);
     }
-    Ok(WaitingList { reviews })
+    Ok(WaitingList {
+        reviews,
+        is_incomplete,
+    })
 }
 
 // A row, not an object, because the script runtime returns at most 4096 values
@@ -208,6 +223,22 @@ mod tests {
                 .reviews()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_list_says_when_the_forge_has_not_looked_everywhere() {
+        let with = |value: Value| {
+            let mut answer = answer(vec![row(0)]);
+            if let Value::Object(fields) = &mut answer {
+                fields.push(("incomplete".to_owned(), value));
+            }
+            translated(&answer)
+        };
+        assert!(!translated(&answer(vec![row(0)])).unwrap().is_incomplete());
+        assert!(!with(Value::Boolean(false)).unwrap().is_incomplete());
+        assert!(with(Value::Boolean(true)).unwrap().is_incomplete());
+        let error = with(string("yes")).expect_err("refused");
+        assert!(error.contains("incomplete"), "{error}");
     }
 
     #[test]

@@ -245,7 +245,6 @@ fn render_forge(
     }
 }
 
-/// Tells how many it answered.
 pub(crate) fn answer_requests(
     bridge: &std::rc::Rc<std::cell::RefCell<crate::forge::ForgeState>>,
     payload: &ForgePayload,
@@ -253,8 +252,7 @@ pub(crate) fn answer_requests(
     requests: Vec<ForgeRequest>,
     window: &mut Window,
     cx: &mut App,
-) -> usize {
-    let mut answered = 0;
+) {
     for request in requests {
         let (operation, responses) = bridge.borrow().request_payload(&request);
         let generation = request.generation();
@@ -263,7 +261,6 @@ pub(crate) fn answer_requests(
         if answer.as_ref().is_err_and(crate::unseen::is_outdated) {
             continue;
         }
-        answered += 1;
         let answer = answer
             .map_err(|error| {
                 format!(
@@ -347,7 +344,6 @@ pub(crate) fn answer_requests(
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();
     }
-    answered
 }
 
 /// The runtime's callback arguments carry no objects, so structure crosses as

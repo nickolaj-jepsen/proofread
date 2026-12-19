@@ -46,7 +46,8 @@ struct Unseen {
     left_at: Cell<Option<u64>>,
     /// Several reasons to ask are one question.
     is_due: Cell<bool>,
-    answered: Cell<usize>,
+    /// How often a plugin was asked, which only tests look at.
+    asked: Cell<usize>,
 }
 
 impl Global for Unseen {}
@@ -118,9 +119,9 @@ pub(crate) fn set_active(is_active: bool, cx: &mut App) {
     ask(cx);
 }
 
-pub(crate) fn answered(cx: &App) -> usize {
+pub(crate) fn asked(cx: &App) -> usize {
     cx.try_global::<Unseen>()
-        .map_or(0, |unseen| unseen.answered.get())
+        .map_or(0, |unseen| unseen.asked.get())
 }
 
 /// Asks what waits for an answer, soon and outside of any frame. A window that
@@ -156,7 +157,7 @@ fn answer(
     cx: &mut App,
 ) {
     // A window that closed meanwhile has nobody to answer.
-    let answers = match surface {
+    let asked = match surface {
         Surface::Forge(payload, compute) => {
             let Some(forge) = ForgeBridge::state(cx) else {
                 return;
@@ -186,13 +187,13 @@ fn answer(
             };
             window.update(cx, |_, window, cx| {
                 crate::analyzer_surface::answer_ask(&bridge, payload, compute, ask, window, cx);
-                1
             })
         }
     };
-    if let Some(unseen) = cx.try_global::<Unseen>() {
-        let answered = unseen.answered.get() + answers.unwrap_or(0);
-        unseen.answered.set(answered);
+    if asked.is_ok()
+        && let Some(unseen) = cx.try_global::<Unseen>()
+    {
+        unseen.asked.set(unseen.asked.get() + 1);
     }
 }
 

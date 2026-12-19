@@ -780,7 +780,7 @@ impl ExtensionHost {
     /// every window is drawn.
     #[doc(hidden)]
     pub fn unseen_answers(&self, cx: &App) -> usize {
-        crate::unseen::answered(cx)
+        crate::unseen::asked(cx)
     }
 
     pub fn has_analysis_ends(&self) -> bool {
@@ -1215,6 +1215,15 @@ impl ExtensionHost {
         }
         cx.notify();
         started
+    }
+
+    /// As [`Self::request_forge_waiting`], unseen: the list that was read stands
+    /// until there is another.
+    pub fn poll_forge_waiting(&mut self, provider: &str, repository: &str, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().poll_waiting(provider, repository) {
+            self.refresh_loaded_view(cx);
+            cx.notify();
+        }
     }
 
     pub fn forget_forge_waiting(&mut self, cx: &mut Context<Self>) {

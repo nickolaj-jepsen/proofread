@@ -283,6 +283,9 @@ impl Proofread {
             .as_ref()
             .filter(|read| read.provider() == provider)
             .map(|read| read.state().clone());
+        if read.as_ref().is_some_and(|read| read.list().is_some()) {
+            return None;
+        }
         match state {
             None | Some(ForgeWaiting::Loading) => Some(reading()),
             Some(ForgeWaiting::Loaded(_)) => None,
@@ -308,7 +311,7 @@ impl Proofread {
 
     pub(super) fn waiting_reviews(&self, entries: &[ReviewEntry], cx: &App) -> Vec<WaitingReview> {
         let read = self.extensions.read(cx).forge_waiting();
-        let Some(ForgeWaiting::Loaded(list)) = read.as_ref().map(|read| read.state()) else {
+        let Some(list) = read.as_ref().and_then(|read| read.list()) else {
             return Vec::new();
         };
         let started: Vec<String> = entries
