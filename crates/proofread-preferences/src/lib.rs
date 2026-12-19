@@ -82,13 +82,6 @@ pub struct Standing<T> {
     pub changed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Difference {
-    pub key: String,
-    pub declared: Value,
-    pub running: Value,
-}
-
 impl Preferences {
     /// Without files nothing is read, and every change lasts until restart.
     pub fn open(files: Option<Files>) -> Self {
@@ -299,22 +292,6 @@ impl Preferences {
 
     pub fn problems(&self) -> impl Iterator<Item = &Problem> {
         self.managed_problem.iter().chain(&self.saved_problem)
-    }
-
-    /// What runs until restart instead of what a file declares.
-    pub fn differences(&self) -> Vec<Difference> {
-        self.until_restart
-            .iter()
-            .filter(|(key, _)| self.on_its_way(key).is_none())
-            .map(|(key, change)| Difference {
-                key: key.to_string(),
-                declared: match &change.over {
-                    Declared::Managed(value) | Declared::Saved(Some(value)) => value.clone(),
-                    Declared::Saved(None) => self.default_value(key),
-                },
-                running: change.value.clone(),
-            })
-            .collect()
     }
 
     pub fn is_saving(&self) -> bool {

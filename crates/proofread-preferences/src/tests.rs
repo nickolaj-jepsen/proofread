@@ -66,12 +66,11 @@ fn choose(preferences: &mut Preferences, mode: CoverageMode) -> Result<(), Probl
     save(preferences)
 }
 
-fn difference(declared: &str, running: &str) -> Vec<Difference> {
-    vec![Difference {
-        key: "coverage".to_owned(),
-        declared: declared.into(),
-        running: running.into(),
-    }]
+/// What a file says and what runs until restart instead of it.
+fn difference(preferences: &Preferences) -> Option<(CoverageMode, CoverageMode)> {
+    let standing = preferences.standing(&COVERAGE);
+    let is_kept = standing.keeping == Keeping::Saved;
+    (standing.changed && !is_kept).then(|| (standing.declared, preferences.get(&COVERAGE)))
 }
 
 #[test]
@@ -143,7 +142,7 @@ fn a_change_is_saved_beside_what_the_file_already_holds() {
             .collect::<String>(),
         r#"{"later":[1,"x"],"version":1,"coverage":"automatic"}"#
     );
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
 }
 
 #[test]
@@ -247,7 +246,7 @@ fn links_that_never_end_are_an_ordinary_error() {
     std::os::unix::fs::symlink("preferences.json", place.path("preferences.json")).unwrap();
     let mut preferences = place.open();
     assert!(choose(&mut preferences, Off).is_err());
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
 }
 
 #[cfg(unix)]
@@ -266,14 +265,14 @@ fn a_change_the_file_does_not_take_lasts_until_restart() {
         let mut preferences = place.open();
         choose(&mut preferences, Automatic).unwrap();
         assert_eq!(preferences.get(&COVERAGE), Automatic);
-        assert_eq!(preferences.differences(), difference("off", "automatic"));
+        assert_eq!(difference(&preferences), Some((Off, Automatic)));
         assert_eq!(place.saved()["coverage"], "off");
         assert_eq!(place.open().get(&COVERAGE), Off, "a restart forgets it");
 
         assert!(!place.reload(&mut preferences), "the file says the same");
         preferences.set(&COVERAGE, &Off);
         assert!(!preferences.is_saving());
-        assert!(preferences.differences().is_empty());
+        assert_eq!(difference(&preferences), None);
 
         choose(&mut preferences, Manual).unwrap();
         preferences.reset(&COVERAGE);
@@ -303,10 +302,9 @@ fn a_save_that_fails_brings_back_the_change_until_restart() {
 
     preferences.set(&COVERAGE, &Manual);
     assert_eq!(preferences.get(&COVERAGE), Manual);
-    assert!(preferences.differences().is_empty(), "it is to be saved");
     save(&mut preferences).expect_err("the file cannot be parsed");
     assert_eq!(preferences.get(&COVERAGE), Automatic);
-    assert_eq!(preferences.differences(), difference("off", "automatic"));
+    assert_eq!(difference(&preferences), Some((Off, Automatic)));
 
     preferences.set(&COVERAGE, &Manual);
     preferences.reset(&COVERAGE);
@@ -316,7 +314,7 @@ fn a_save_that_fails_brings_back_the_change_until_restart() {
     place.prefer("off");
     choose(&mut preferences, Manual).unwrap();
     assert_eq!(preferences.get(&COVERAGE), Manual);
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
     assert_eq!(place.saved()["coverage"], "manual");
 }
 
@@ -327,7 +325,7 @@ fn the_last_of_two_quick_changes_to_a_read_only_file_runs() {
     place.prefer("off");
     protect(&place.path("preferences.json"), 0o444);
     let mut preferences = place.open();
-    for (last, differs) in [(Manual, difference("off", "manual")), (Off, Vec::new())] {
+    for (last, differs) in [(Manual, Some((Off, Manual))), (Off, None)] {
         preferences.set(&COVERAGE, &Automatic);
         let first = preferences.next_save().expect("the first save");
         preferences.set(&COVERAGE, &last);
@@ -335,7 +333,7 @@ fn the_last_of_two_quick_changes_to_a_read_only_file_runs() {
         assert_eq!(preferences.get(&COVERAGE), last);
         save(&mut preferences).unwrap();
         assert_eq!(preferences.get(&COVERAGE), last);
-        assert_eq!(preferences.differences(), differs);
+        assert_eq!(difference(&preferences), differs);
     }
 }
 
@@ -365,7 +363,7 @@ fn a_file_in_the_nix_store_makes_changes_last_until_restart() {
     let mut preferences = place.open();
     choose(&mut preferences, Off).unwrap();
     assert_eq!(preferences.get(&COVERAGE), Off);
-    assert_eq!(preferences.differences(), difference("manual", "off"));
+    assert_eq!(difference(&preferences), Some((Manual, Off)));
     assert!(place.path("preferences.json").is_symlink());
 }
 
@@ -378,7 +376,7 @@ fn any_other_failure_is_returned_and_undoes_the_change() {
     let problem = choose(&mut preferences, Off).expect_err("a file is not a directory");
     assert!(problem.to_string().starts_with("preferences.json "));
     assert_eq!(preferences.get(&COVERAGE), Manual);
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
 }
 
 #[test]
@@ -405,15 +403,15 @@ fn a_managed_setting_changes_until_restart_and_is_never_saved() {
     preferences.set(&COVERAGE, &Automatic);
     assert!(!preferences.is_saving());
     assert_eq!(preferences.get(&COVERAGE), Automatic);
-    assert_eq!(preferences.differences(), difference("off", "automatic"));
+    assert_eq!(difference(&preferences), Some((Off, Automatic)));
 
     preferences.set(&COVERAGE, &Off);
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
 
     preferences.set(&COVERAGE, &Automatic);
     preferences.reset(&COVERAGE);
     assert_eq!(preferences.get(&COVERAGE), Off);
-    assert!(preferences.differences().is_empty());
+    assert_eq!(difference(&preferences), None);
     preferences.reset(&COVERAGE);
     assert!(!preferences.is_saving());
     assert!(!place.path("preferences.json").exists());
@@ -447,7 +445,7 @@ fn a_change_stands_until_the_declaration_changes_or_goes() {
             preferences.get(&COVERAGE),
             if next.is_some() { Manual } else { Off }
         );
-        assert!(preferences.differences().is_empty());
+        assert_eq!(difference(&preferences), None);
     }
 }
 
@@ -779,10 +777,8 @@ fn a_plugins_setting_goes_through_the_layers_like_any_other() {
     managed.set(&rows(), &Some(8.0));
     assert_eq!(managed.get(&rows()), Some(8.0));
     assert!(managed.next_save().is_none());
-    assert_eq!(
-        managed.differences()[0].key,
-        "plugins.dev.example.settings.settings.rows"
-    );
+    assert_eq!(managed.standing(&rows()).declared, Some(7.0));
+    assert!(managed.standing(&rows()).changed);
 
     preferences.reset(&rows());
     preferences.reset(&plugin_switch(PLUGIN, "wrap"));
@@ -915,7 +911,9 @@ fn a_secrets_value_in_managed_json_does_not_count() {
     assert!(preferences.is_in_managed(PLUGIN, "pass"));
     assert!(!preferences.is_in_managed(PLUGIN, "rows"));
     assert!(!preferences.plugin_values(PLUGIN).contains_key("pass"));
-    assert!(!format!("{:?}", preferences.differences()).contains("typed"));
+    let standing = preferences.standing(&plugin_text(PLUGIN, "pass"));
+    assert_eq!(standing.keeping, Keeping::Saved);
+    assert_eq!(standing.declared, None);
 }
 
 /// `nix/check-home-manager.nix` holds the module to writing this document.
