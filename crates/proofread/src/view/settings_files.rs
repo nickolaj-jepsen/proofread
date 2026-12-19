@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 use gpui_kit::SharedString;
 use gpui_kit::component::setting::{SettingItem, SettingPage};
 use proofread_editor::{Start, find_program, launch};
-use proofread_extensions::OrphanedSecrets;
+use proofread_extensions::{OrphanLook, OrphanedSecrets};
 use proofread_theme::{SMALL, at_base};
 
 use super::plugin_switch::bytes;
 use super::settings_accounts::{answers, sentence};
+use super::settings_editor::EDITOR_ROW;
 use super::settings_pages::{About, RowName, SettingsPages, element_id, headed, row_id, title_of};
 use super::*;
-use crate::device_files::{Cleared, Kept, Old, Place};
+use crate::device_files::{Cleared, Kept, Old, Place, Size};
 use crate::editor::{Chosen, environment, path};
 
 /// The setting the palette names when it means the page.
@@ -30,6 +31,10 @@ const PAGE: usize = super::settings_pages::FIRST_PAGES - 1;
 const TITLE: &str = "Files on this device";
 
 const LOOKING: &str = "Reading how much there is…";
+const DELETING: &str = "Deleting…";
+
+/// In each repository.
+const COPIES_FOLDER: &str = ".git/proofread/snapshots";
 
 #[derive(Default)]
 pub(super) struct DeviceFiles {
@@ -37,7 +42,8 @@ pub(super) struct DeviceFiles {
     found: Option<Found>,
     look: Option<Task<()>>,
     asking: Option<Asking>,
-    is_deleting: bool,
+    /// The row whose question was answered with a yes.
+    deleting: Option<SharedString>,
     cleared: Option<Cleared>,
     /// What went wrong in a row.
     problem: Option<(SharedString, String)>,
@@ -45,7 +51,8 @@ pub(super) struct DeviceFiles {
 
 struct Found {
     has_preferences: bool,
-    reviews_size: Option<u64>,
+    reviews_size: Option<Size>,
+    has_reviews_folder: bool,
     kept: Kept,
     orphans: Vec<OrphanedSecrets>,
 }
@@ -121,8 +128,7 @@ impl SettingsPages {
                 return;
             };
             let Ok((file, orphans)) = this.read_with(cx, |this, cx| {
-                let orphans = this.extensions.read(cx).look_for_orphaned_secrets();
-                (this.preferences_file(cx), orphans)
+                (this.preferences_file(cx), this.orphan_look(cx))
             }) else {
                 return;
             };
@@ -130,6 +136,7 @@ impl SettingsPages {
                 Found {
                     has_preferences: file.is_some_and(|file| file.exists()),
                     reviews_size: place.reviews_size(),
+                    has_reviews_folder: place.reviews_folder().is_some_and(Path::is_dir),
                     kept: place.look(),
                     orphans: orphans.map(|look| look.find()).unwrap_or_default(),
                 }
@@ -144,6 +151,16 @@ impl SettingsPages {
         }));
     }
 
+    /// `None` also while a `managed.json` that is there has never been read:
+    /// nobody knows then which plugins it installs, and theirs are not gone.
+    fn orphan_look(&self, cx: &App) -> Option<OrphanLook> {
+        let layers = self.preferences.read(cx).layers();
+        if layers.has_managed() && !layers.is_managed_known() {
+            return None;
+        }
+        self.extensions.read(cx).look_for_orphaned_secrets()
+    }
+
     fn preferences_file(&self, cx: &App) -> Option<PathBuf> {
         let files = self.preferences.read(cx).layers().files();
         files.map(|files| files.preferences().to_path_buf())
@@ -155,8 +172,8 @@ impl SettingsPages {
         store.path().parent().map(Path::to_path_buf)
     }
 
-    /// In the chosen editor, if it is a file, or in what the desktop opens it
-    /// with.
+    /// In the chosen editor, if it is a file, or else in what the desktop opens
+    /// it with: that editor can be the very setting that is wrong in the file.
     fn open_on_device(
         &mut self,
         row: &'static str,
@@ -176,20 +193,41 @@ impl SettingsPages {
             if !target.exists() {
                 return Err(format!("There is no {} yet.", short_path(&target)));
             }
-            let start = match chosen {
-                Some(chosen) => chosen.start(path(&environment), &target, None)?,
-                None => Start {
-                    program: find_program(OPENER, path(&environment))
-                        .ok_or_else(|| format!("{OPENER} was not found on your PATH."))?,
-                    arguments: vec![target.into()],
-                },
+            let path = path(&environment);
+            let begin = |start: Result<Start, String>| {
+                let started = launch(&start?, &environment);
+                started.map_err(|why| why.to_string())
             };
-            launch(&start, &environment).map_err(|why| why.to_string())
+            let in_editor = chosen.map(|chosen| begin(chosen.start(path, &target, None)));
+            if matches!(in_editor, Some(Ok(()))) {
+                return Ok(());
+            }
+            let opener = find_program(OPENER, path)
+                .ok_or_else(|| format!("{OPENER} was not found on your PATH."));
+            let opened = begin(opener.map(|program| Start {
+                program,
+                arguments: vec![target.into()],
+            }));
+            let why_not = [
+                in_editor.and_then(Result::err),
+                opened.as_ref().err().cloned(),
+            ];
+            let why_not = why_not.into_iter().flatten().map(|why| sentence(&why));
+            opened.map_err(|_| {
+                let mut said: Vec<String> = why_not.collect();
+                if is_file {
+                    let setting = title_of(EDITOR_ROW);
+                    said.push(format!(
+                        "You can choose an editor under Reviewing: {setting}."
+                    ));
+                }
+                said.join(" ")
+            })
         });
         cx.spawn(async move |this, cx| {
             let ended = opening.await;
             this.update(cx, |this, cx| {
-                this.files.problem = ended.err().map(|why| (row.into(), sentence(&why)));
+                this.files.problem = ended.err().map(|why| (row.into(), why));
                 cx.notify();
             })
             .ok();
@@ -214,7 +252,10 @@ impl SettingsPages {
         let Some(asked) = self.files.asking.take() else {
             return;
         };
-        self.files.is_deleting = true;
+        self.files.deleting = Some(match &asked {
+            Asking::Copies(_) => COPIES_ROW.into(),
+            Asking::Secrets(secrets) => orphan_row(&secrets.plugin),
+        });
         let app = self.app.clone();
         // It goes on when the settings close.
         cx.spawn(async move |this, cx| {
@@ -228,18 +269,23 @@ impl SettingsPages {
                 }
                 Asking::Secrets(secrets) => {
                     let row = orphan_row(&secrets.plugin);
-                    let look = this.read_with(cx, |this, cx| {
-                        this.extensions.read(cx).look_for_orphaned_secrets()
-                    });
-                    let Ok(Some(look)) = look else {
+                    let Ok(look) = this.read_with(cx, |this, cx| this.orphan_look(cx)) else {
                         return;
                     };
-                    let delete = cx.background_spawn(async move { look.delete(&secrets) });
-                    (row, Err(delete.await.err()))
+                    let deleted = match look {
+                        Some(look) => {
+                            cx.background_spawn(async move { look.delete(&secrets) })
+                                .await
+                        }
+                        None => Err("It is not known now whether the plugin is gone, as \
+                                     managed.json cannot be read."
+                            .to_owned()),
+                    };
+                    (row, Err(deleted.err()))
                 }
             };
             this.update(cx, |this, cx| {
-                this.files.is_deleting = false;
+                this.files.deleting = None;
                 let (row, ended) = ended;
                 match ended {
                     Ok(cleared) => this.files.cleared = Some(cleared),
@@ -306,23 +352,27 @@ impl SettingsPages {
 
     fn reviews_row(&self, cx: &App) -> SettingItem {
         let folder = self.reviews_folder(cx);
-        let help = match (&folder, &self.files.found) {
-            (None, _) => "There is no folder to keep them in, so they go when you close Proofread."
+        let found = self.files.found.as_ref();
+        let help = match &folder {
+            None => "There is no folder to keep them in, so they go when you close Proofread."
                 .to_owned(),
-            (Some(folder), found) => {
-                let size = match found {
-                    None => LOOKING.to_owned(),
-                    Some(found) => match found.reviews_size {
-                        None => "Nothing yet.".to_owned(),
-                        Some(size) => format!("{}.", bytes(size)),
-                    },
+            Some(folder) => {
+                let advice = "Back these up. Nothing here is on GitHub until you send it.";
+                let about = match found.map(|found| found.reviews_size) {
+                    None => format!("{LOOKING} {advice}"),
+                    Some(None) => "Nothing yet.".to_owned(),
+                    Some(Some(Size {
+                        bytes: size,
+                        is_more,
+                    })) => {
+                        let more = if is_more { "More than " } else { "" };
+                        format!("{more}{}. {advice}", bytes(size))
+                    }
                 };
-                format!(
-                    "{size} Back these up. Nothing here is on GitHub until you send it.\n{}",
-                    short_path(folder)
-                )
+                format!("{about}\n{}", short_path(folder))
             }
         };
+        let folder = folder.filter(|_| found.is_none_or(|found| found.has_reviews_folder));
         self.opening_row(REVIEWS_ROW, help, "Open folder", folder, false)
     }
 
@@ -361,32 +411,43 @@ impl SettingsPages {
 
     fn copies_row(&self) -> SettingItem {
         if let Some(Asking::Copies(old)) = &self.files.asking {
-            let what = match old.count() {
-                0 => "what is left of deleted copies".to_owned(),
-                count => count_of(count, "old copy", "old copies"),
+            let (what, about, yes) = match old.count() {
+                0 => (
+                    "what is left of deleted copies".to_owned(),
+                    "No review can be read from it.",
+                    "Clear",
+                ),
+                count => (
+                    count_of(count, "old copy", "old copies"),
+                    "Those reviews can no longer be reopened. Findings, drafts and marks are \
+                     kept, and so is the copy of a review that is open or has findings or unsent \
+                     text.",
+                    "Clear copies",
+                ),
             };
             return self.asking_item(Question {
                 id: COPIES_ROW.into(),
                 title: format!("Clear {what}, {}?", bytes(old.size())),
-                about: "Those reviews can no longer be reopened. Findings, drafts and marks are \
-                        kept, and so is the copy of a review that is open or has findings or \
-                        unsent text."
-                    .to_owned(),
-                yes: "Clear copies",
+                about: about.to_owned(),
+                yes,
             });
         }
         let found = self.files.found.as_ref();
         let kept = found.map(|found| &found.kept);
         let old = kept.map(Kept::old).unwrap_or_default();
-        let is_deleting = self.files.is_deleting;
+        let is_deleting = self.files.deleting.is_some();
         let there = match kept {
-            _ if is_deleting => "Deleting…".to_owned(),
+            _ if self.files.deleting.as_deref() == Some(COPIES_ROW) => DELETING.to_owned(),
             None => LOOKING.to_owned(),
             Some(kept) if kept.copies.is_empty() => {
                 "None. One is made for each review of uncommitted changes.".to_owned()
             }
+            Some(kept) if kept.count() == 0 => {
+                let size = bytes(kept.size());
+                format!("What is left of deleted copies, {size}.\n{COPIES_FOLDER}")
+            }
             Some(kept) => {
-                let copies = kept.copies.iter().map(|(_, copies)| copies.count).sum();
+                let copies = kept.count();
                 let repositories = kept.copies.len();
                 let stay = if old.is_empty() {
                     " All are of a review that is open or has findings or unsent text."
@@ -395,7 +456,7 @@ impl SettingsPages {
                 };
                 format!(
                     "{}, {} in {}. Kept in each repository so those reviews can be reopened. \
-                     They include untracked files.{stay}",
+                     They include untracked files.{stay}\n{COPIES_FOLDER}",
                     count_of(copies, "copy", "copies"),
                     bytes(kept.size()),
                     count_of(repositories, "repository", "repositories"),
@@ -405,8 +466,12 @@ impl SettingsPages {
         let cleared = self.files.cleared.as_ref();
         let ended = cleared.filter(|it| it.copies > 0 || it.problems.is_empty());
         let ended = ended.map(|it| {
-            let copies = count_of(it.copies, "copy", "copies");
-            format!("Deleted {copies}, {}. ", bytes(it.size))
+            let size = bytes(it.size);
+            match (it.copies, it.size) {
+                (0, 0) => "Nothing was deleted: all of it is needed now. ".to_owned(),
+                (0, _) => format!("Deleted what was left, {size}. "),
+                (copies, _) => format!("Deleted {}, {size}. ", count_of(copies, "copy", "copies")),
+            }
         });
         let not_deleted = cleared.iter().flat_map(|it| &it.problems);
         let not_read = kept.iter().flat_map(|kept| &kept.problems);
@@ -455,14 +520,16 @@ impl SettingsPages {
             title: secrets.plugin.clone().into(),
         };
         let about = About {
-            help: format!(
-                "Its folder is gone. Still kept: {}.",
-                secrets.keys.join(", ")
-            ),
+            help: if self.files.deleting.as_ref() == Some(&id) {
+                DELETING.to_owned()
+            } else {
+                let keys = secrets.keys.join(", ");
+                format!("Its folder is gone. Still kept: {keys}.")
+            },
             problem: self.problem_in(&id),
         };
         let (this, plugin) = (self.this.clone(), secrets.plugin.clone());
-        let is_deleting = self.files.is_deleting;
+        let is_deleting = self.files.deleting.is_some();
         let row = self.plain_row(name, about, None, move |_, _, _| {
             let (this, id, asking) = (this.clone(), id.clone(), asking.clone());
             Button::new(element_id("proofread-orphan-delete", &plugin))

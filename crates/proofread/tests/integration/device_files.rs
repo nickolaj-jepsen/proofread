@@ -193,6 +193,21 @@ impl Session {
         self.until(cx, "the review", |window| shows(window, text));
     }
 
+    fn write_a_finding(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.handle, |_, window, cx| {
+            support::finding_menu(window, cx, 0);
+        })
+        .expect("choose the line");
+        self.frame(cx, |_| ());
+        cx.update_window(self.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("Why this line?", cx);
+            window.press("ctrl-enter", cx);
+        })
+        .expect("write a finding");
+        self.until(cx, "the finding", |window| shows(window, "Findings · 1"));
+    }
+
     /// The page, once it has told how much there is.
     fn page(&self, cx: &mut TestAppContext) -> String {
         self.run(cx, "Settings: files on this device");
@@ -251,18 +266,7 @@ fn old_copies_are_cleared_and_those_that_a_review_needs_stay(cx: &mut TestAppCon
     let [written, left, open] = ["written", "left", "open"].map(|name| computer.repository(name));
     let session = computer.start(cx);
     session.review(cx, &written, "with a finding");
-    cx.update_window(session.handle, |_, window, cx| {
-        support::finding_menu(window, cx, 0);
-    })
-    .expect("choose the line");
-    session.frame(cx, |_| ());
-    cx.update_window(session.handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.input("Why this line?", cx);
-        window.press("ctrl-enter", cx);
-    })
-    .expect("write a finding");
-    session.until(cx, "the finding", |window| shows(window, "Findings · 1"));
+    session.write_a_finding(cx);
     let written_copy = copy(&written, "with a finding");
     session.review(cx, &left, "and left");
     let left_copy = copy(&left, "and left");
@@ -406,8 +410,22 @@ fn the_files_are_named_and_opened(cx: &mut TestAppContext) {
         none,
         "None. One is made for each review of uncommitted changes."
     );
-    let disabled = |window: &Window| window.find(PREFERENCES.to_owned()).disabled();
-    assert_eq!(session.frame(cx, disabled), Some(true), "nothing is saved");
+    let disabled = |id: &'static str| move |window: &Window| window.find(id.to_owned()).disabled();
+    assert_eq!(
+        session.frame(cx, disabled(PREFERENCES)),
+        Some(true),
+        "nothing is saved"
+    );
+    assert_eq!(session.frame(cx, disabled(REVIEWS)), Some(true));
+    let state = computer.state();
+    let state = state.parent().expect("its folder").display().to_string();
+    assert_eq!(
+        session.frame(cx, |window| about(
+            window,
+            "proofread-setting-field/review-files"
+        )),
+        format!("Nothing yet.\n{state}")
+    );
     let version = format!("Proofread {}", env!("CARGO_PKG_VERSION"));
     session.frame(cx, |window| {
         assert_eq!(
@@ -424,7 +442,10 @@ fn the_files_are_named_and_opened(cx: &mut TestAppContext) {
     session.click(cx, PREFERENCES);
     session.until(cx, "the problem", |window| label(window, problem).is_some());
     let why = session.frame(cx, |window| label(window, problem).expect("it"));
-    assert!(why.contains("was not found on your PATH."), "{why}");
+    assert!(
+        why.contains("was not found on your PATH.") && why.contains("Reviewing: Open files in"),
+        "{why}"
+    );
 
     let opener = if cfg!(target_os = "macos") {
         "open"
@@ -437,8 +458,6 @@ fn the_files_are_named_and_opened(cx: &mut TestAppContext) {
     assert_eq!(given, format!("{opener}\n{}\n", file.display()));
     assert_eq!(session.frame(cx, |window| label(window, problem)), None);
     session.click(cx, REVIEWS);
-    let state = computer.state();
-    let state = state.parent().expect("its folder").display();
     assert_eq!(opened(&session, cx), format!("{opener}\n{state}\n"));
     session.close_settings(cx);
 
@@ -454,6 +473,111 @@ fn the_files_are_named_and_opened(cx: &mut TestAppContext) {
     assert!(given.contains(&file.display().to_string()), "{given}");
     session.click(&mut again, REVIEWS);
     assert!(opened(&session, &mut again).starts_with(opener));
+    session.close_settings(&mut again);
+
+    // The file says which editor, so one that does not start cannot be what
+    // keeps it from being opened.
+    for (choice, command) in [("vscodium", "null"), ("command", r#""no-such {file}""#)] {
+        let both = format!(r#""editor": "{choice}", "editor_command": {command}"#);
+        support::write_preferences(&computer.state(), &both);
+        let mut again = cx.new_app();
+        let session = computer.start(&mut again);
+        session.page(&mut again);
+        session.click(&mut again, PREFERENCES);
+        let given = opened(&session, &mut again);
+        assert_eq!(given, format!("{opener}\n{}\n", file.display()));
+        assert_eq!(
+            session.frame(&mut again, |window| label(window, problem)),
+            None
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn what_is_left_of_deleted_copies_is_not_called_a_copy(cx: &mut TestAppContext) {
+    let computer = Computer::new();
+    let repository = computer.repository("work");
+    let session = computer.start(cx);
+    session.review(cx, &repository, "and open");
+    // A stopped delete takes the copy first and leaves its files.
+    let store = repository.join(".git/proofread/snapshots/objects");
+    for id in ids(&repository) {
+        let (folder, name) = id.split_at(2);
+        let file = store.join(folder).join(name);
+        let store = git2::Repository::open_bare(repository.join(".git/proofread/snapshots"));
+        let id = git2::Oid::from_str(&id).expect("an id");
+        if store.expect("the store").find_commit(id).is_ok() {
+            std::fs::remove_file(file).expect("delete the copy");
+        }
+    }
+    let said = session.page(cx);
+    assert!(
+        said.starts_with("What is left of deleted copies, "),
+        "{said}"
+    );
+    session.click(cx, CLEAR);
+    session.frame(cx, |window| {
+        let question = label(window, COPIES).expect("the question");
+        assert!(
+            question.starts_with("Clear what is left of deleted copies, "),
+            "{question}"
+        );
+        assert_eq!(about(window, COPIES), "No review can be read from it.");
+    });
+    session.click(cx, CONFIRM);
+    session.until(cx, "the end", |window| {
+        about(window, COPIES).starts_with("Deleted what was left, ")
+    });
+    let said = session.frame(cx, |window| about(window, COPIES));
+    assert!(said.ends_with(" None. One is made for each review of uncommitted changes."));
+}
+
+#[gpui_kit::test]
+fn the_copy_of_a_review_stays_while_its_worktree_is_away(cx: &mut TestAppContext) {
+    let computer = Computer::new();
+    let repository = computer.repository("work");
+    let worktree = computer.root.path().join("linked");
+    let of = git2::Repository::open(&repository).expect("the repository");
+    of.worktree("linked", &worktree, None).expect("a worktree");
+    let session = computer.start(cx);
+    session.review(cx, &worktree, "in the worktree");
+    session.write_a_finding(cx);
+    let written = copy(&worktree, "in the worktree");
+    session.review(cx, &repository, "and open");
+    let other = copy(&repository, "no review of it");
+    let_go(&repository);
+    // As a disk that is not mounted.
+    std::fs::rename(&worktree, computer.root.path().join("away")).expect("move it");
+    session.page(cx);
+    session.click(cx, CLEAR);
+    session.click(cx, CONFIRM);
+    session.until(cx, "the end", |window| {
+        about(window, COPIES).starts_with("Deleted ")
+    });
+    assert!(opens(&repository, &written));
+    assert!(!opens(&repository, &other));
+}
+
+#[gpui_kit::test]
+fn nothing_is_gone_while_managed_json_cannot_be_read(cx: &mut TestAppContext) {
+    let field = format!("proofread-setting-field/plugin-secrets-orphaned/{GONE}");
+    let computer = Computer::new();
+    computer.keep_a_secret();
+    let managed = support::preferences_beside(&computer.state()).with_file_name("managed.json");
+    std::fs::create_dir_all(managed.parent().expect("its folder")).expect("its folder");
+    std::fs::write(&managed, "{").expect("a broken managed.json");
+    let session = computer.start(cx);
+    session.page(cx);
+    assert_eq!(session.frame(cx, |window| label(window, &field)), None);
+    session.close_settings(cx);
+
+    std::fs::write(&managed, r#"{"version": 1}"#).expect("a managed.json");
+    let mut again = cx.new_app();
+    let session = computer.start(&mut again);
+    session.page(&mut again);
+    session.until(&mut again, "the secrets", |window| {
+        label(window, &field).is_some()
+    });
 }
 
 #[gpui_kit::test]

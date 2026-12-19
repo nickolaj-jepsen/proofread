@@ -16,6 +16,13 @@ use crate::state::StateStore;
 /// More files than these are not counted.
 const MAX_FILES: usize = 100_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Size {
+    pub(crate) bytes: u64,
+    /// There was more than was counted.
+    pub(crate) is_more: bool,
+}
+
 /// What the window knows that the files may not say yet.
 #[derive(Clone)]
 pub(crate) struct Place {
@@ -36,6 +43,10 @@ pub(crate) struct Kept {
 impl Kept {
     pub(crate) fn size(&self) -> u64 {
         self.copies.iter().map(|(_, copies)| copies.size).sum()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.copies.iter().map(|(_, copies)| copies.count).sum()
     }
 
     pub(crate) fn old(&self) -> Old {
@@ -72,18 +83,20 @@ pub(crate) struct Cleared {
 }
 
 impl Place {
-    /// The size of what reviews are kept in, if there is any.
-    pub(crate) fn reviews_size(&self) -> Option<u64> {
-        let folder = self.store.as_ref()?.path().parent()?;
+    /// What reviews are kept in, if there is any.
+    pub(crate) fn reviews_size(&self) -> Option<Size> {
+        let folder = self.reviews_folder()?;
         let names = [
             DraftStore::DIRECTORY,
             CoverageStore::DIRECTORY,
             PublicationStore::DIRECTORY,
             ReviewIndex::DIRECTORY,
         ];
-        let mut left = MAX_FILES;
-        let sizes = names.map(|name| size_of(&folder.join(name), &mut left));
-        sizes.into_iter().flatten().reduce(|all, size| all + size)
+        size_of(names.map(|name| folder.join(name)).to_vec(), MAX_FILES)
+    }
+
+    pub(crate) fn reviews_folder(&self) -> Option<&Path> {
+        self.store.as_ref()?.path().parent()
     }
 
     fn all_known(&self) -> Vec<KnownReview> {
@@ -111,7 +124,9 @@ impl Place {
 
     /// The ids of the copies to keep: those of the review that is open here, or
     /// was when another window or the last run wrote it down, and those of
-    /// every review with words of the reviewer that can be opened again.
+    /// every review with words of the reviewer that can be opened again. That its
+    /// checkout is not there does not count: the copies are with the repository,
+    /// and it can be opened again at any other checkout or when a disk is back.
     fn needed(&self, known: &[KnownReview]) -> HashSet<String> {
         let saved = self.store.as_ref().map(StateStore::load);
         let saved = saved.as_ref().and_then(|saved| saved.review());
@@ -122,9 +137,7 @@ impl Place {
         let drafts = self.store.as_ref().map(drafts);
         for known in known {
             let copies = copies_of(&known.review);
-            let can_open =
-                known.unopenable.is_none() && known.worktree.as_deref().is_some_and(Path::is_dir);
-            if copies.is_empty() || !can_open {
+            if copies.is_empty() || known.unopenable.is_some() {
                 continue;
             }
             let may_hold_words = |drafts: &DraftStore| drafts.may_hold_words(&known.key());
@@ -202,16 +215,20 @@ pub(crate) fn copies_of(review: &SavedReview) -> Vec<String> {
         .collect()
 }
 
-/// The bytes of the files under a folder, none of them reached by a link.
-fn size_of(folder: &Path, left: &mut usize) -> Option<u64> {
+/// Of no more than `most` files under the folders, none of them reached by a
+/// link.
+fn size_of(mut folders: Vec<PathBuf>, most: usize) -> Option<Size> {
     let mut size = None;
-    let mut folders = vec![folder.to_owned()];
+    let mut left = most;
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            if *left == 0 {
-                return size;
+            if left == 0 {
+                return size.map(|bytes| Size {
+                    bytes,
+                    is_more: true,
+                });
             }
-            *left -= 1;
+            left -= 1;
             let Ok(found) = entry.metadata() else {
                 continue;
             };
@@ -222,7 +239,10 @@ fn size_of(folder: &Path, left: &mut usize) -> Option<u64> {
             }
         }
     }
-    size
+    size.map(|bytes| Size {
+        bytes,
+        is_more: false,
+    })
 }
 
 #[cfg(test)]
@@ -263,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn a_size_says_when_there_was_more() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let folder = root.path().join("drafts");
+        std::fs::create_dir(&folder).expect("a folder");
+        let size = |most| size_of(vec![root.path().to_owned()], most);
+        assert_eq!(size(10), None);
+        for name in ["a", "b"] {
+            std::fs::write(folder.join(name), "1234").expect("a file");
+        }
+        let counted = |bytes, is_more| Some(Size { bytes, is_more });
+        assert_eq!(size(3), counted(8, false), "the folder and its two files");
+        assert_eq!(size(2), counted(4, true));
+    }
+
+    #[test]
     fn a_review_needs_its_copies_when_it_is_open_or_has_words_and_can_be_opened() {
         let root = tempfile::tempdir().expect("a temporary directory");
         let there = root.path();
@@ -283,7 +318,7 @@ mod tests {
             unsent: 0,
             ..known(review("/marked/.git", NAME, "marked"), there)
         };
-        let gone = known(review("/gone/.git", NAME, "gone"), &there.join("gone"));
+        let away = known(review("/away/.git", NAME, "away"), &there.join("away"));
         let refused = KnownReview {
             unopenable: Some("its checkout is gone".to_owned()),
             ..known(review("/refused/.git", NAME, "refused"), there)
@@ -295,13 +330,16 @@ mod tests {
             open: Some(open),
             repository: None,
         };
-        let all = [written, marked.clone(), gone, refused, branch];
+        let all = [written, marked.clone(), away, refused, branch];
         let needed = |all: &[KnownReview]| {
             let mut needed: Vec<String> = place.needed(all).into_iter().collect();
             needed.sort();
             needed
         };
-        assert_eq!(needed(&all), ["elsewhere", "open", "since", "written"]);
+        assert_eq!(
+            needed(&all),
+            ["away", "elsewhere", "open", "since", "written"]
+        );
 
         // A draft that cannot be read may hold anything.
         let drafts = crate::review_files::beside(&store, DraftStore::DIRECTORY);
