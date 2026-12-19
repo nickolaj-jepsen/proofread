@@ -252,7 +252,7 @@ fn an_approved_id_in_another_folder_asks_again(cx: &mut TestAppContext) {
     );
     assert_eq!(
         second.says("state", VIEWER).as_deref(),
-        Some("Example text viewer is waiting for your approval. This copy has not run.")
+        Some("Example text viewer is waiting for your approval. It does not run.")
     );
 }
 
@@ -472,7 +472,8 @@ fn a_damaged_approvals_file_approves_nothing_is_said_and_stays_as_it_is(cx: &mut
         .label("proofread-plugins-approvals")
         .expect("that it cannot be read");
     assert!(
-        said.contains("plugin-approvals.json is not valid JSON") && said.contains("no plugin"),
+        said.contains("plugin-approvals.json is not valid JSON")
+            && said.contains("none of your approvals counts"),
         "{said}"
     );
     session.close();

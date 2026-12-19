@@ -14,7 +14,8 @@ use super::plugin_switch::{PluginAsk, PluginQuestion};
 use super::settings_accounts::{account_setting, answers, sentence};
 use super::settings_declared::plugin_and_key;
 use super::settings_pages::{
-    MANAGED_FILE, SettingsPages, done_by, foot, heading, row_id, standing_note, under_heading,
+    MANAGED_FILE, PREFERENCES_FILE, SettingsPages, done_by, foot, heading, row_id, standing_note,
+    under_heading,
 };
 use super::*;
 
@@ -100,7 +101,7 @@ struct Shown {
     /// The tool that wrote `managed.json`, if it says.
     managed_by: Option<String>,
     waits: Option<Waits>,
-    /// Why what `managed.json` says does not approve it.
+    /// Why what `managed.json` says is not of this one.
     not_declared: Option<String>,
 }
 
@@ -111,6 +112,13 @@ pub(super) struct Waits {
     pub(super) title: String,
     pub(super) about: String,
     for_what: WaitsFor,
+}
+
+impl Waits {
+    /// It says what the files make of the switch, and what runs instead.
+    fn is_of_the_switch(&self) -> bool {
+        matches!(self.for_what, WaitsFor::Start | WaitsFor::Stop)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,11 +172,6 @@ impl Shown {
             RUNS_ON
         } else if self.has_never_run {
             NO_CODE_HAS_RUN
-        } else if let PluginApproval::Waiting {
-            approved_at: Some(_),
-        } = self.approval
-        {
-            "This copy has not run."
         } else {
             "It does not run."
         }
@@ -454,7 +457,7 @@ impl SettingsPages {
     }
 
     /// What waits for the next start of Proofread, for the plugins that are
-    /// declared or whose switch is.
+    /// declared or whose switch is or was.
     pub(super) fn waits(&self, entry: &PluginEntry, cx: &App) -> Option<Waits> {
         let host = self.extensions.read(cx);
         let preferences = self.preferences.read(cx);
@@ -463,22 +466,25 @@ impl SettingsPages {
         let by = preferences.layers().managed_by();
         let in_file = match standing.keeping {
             Keeping::Managed => by.unwrap_or(MANAGED_FILE),
-            _ => "preferences.json",
+            _ => PREFERENCES_FILE,
         };
         let is_on = preferences.get(&plugin_on(id));
         let is_declared = host.approval(id) == PluginApproval::Declared;
         let is_loaded = host.status(id) == PluginStatus::Loaded;
-        let (for_what, title, about) = if is_loaded && !is_on && preferences.plugin_runs(id) {
+        let runs = preferences.plugin_runs(id);
+        let (for_what, title, about) = if is_loaded && !is_on && runs {
             let about = format!("It runs {UNTIL_RESTART}.");
             (WaitsFor::Stop, format!("{name} is off in {in_file}"), about)
         } else if !is_loaded
             && is_on
             && host.may_run(id)
             && host.status(id) == PluginStatus::NotLoaded
-            && (is_declared || standing.keeping == Keeping::Managed)
+            && (is_declared || standing.keeping == Keeping::Managed || !runs)
         {
             let title = if standing.keeping == Keeping::Managed {
                 format!("{name} is on in {in_file}")
+            } else if !runs {
+                format!("{name} is not turned off any more")
             } else {
                 format!("{name} was {}", done_by("installed", by))
             };
@@ -516,15 +522,22 @@ impl SettingsPages {
         let words = |is_on: &bool| if *is_on { "On" } else { "Off" }.to_owned();
         let managed_by = preferences.layers().managed_by();
         let source = managed_by.unwrap_or(MANAGED_FILE);
-        let not_declared = if host.runs_undeclared(id) {
+        let approval = host.approval(id);
+        let is_waiting = matches!(approval, PluginApproval::Waiting { .. });
+        let not_declared = if is_waiting && host.runs_undeclared(id) {
             Some(format!(
                 "It was {} and is not any more, so it needs your approval to run after a restart.",
                 done_by("approved", managed_by)
             ))
         } else {
             host.declared_elsewhere(id).map(|folder| {
+                let so = if is_waiting {
+                    "so it asks"
+                } else {
+                    "and you approved it"
+                };
                 format!(
-                    "{source} approved the plugin in {}. This one is another, so it asks.",
+                    "{source} approved the plugin in {}. This one is another, {so}.",
                     folder.display()
                 )
             })
@@ -537,13 +550,13 @@ impl SettingsPages {
             path: entry.root().display().to_string(),
             is_on,
             status,
-            new_requests: match host.approval(id) {
+            new_requests: match &approval {
                 PluginApproval::Given { new, .. } => {
                     new.iter().map(|request| entry.words_of(request)).collect()
                 }
                 _ => Vec::new(),
             },
-            approval: host.approval(id),
+            approval,
             provides: host.provides(id),
             requests: entry
                 .requests()
@@ -622,8 +635,8 @@ impl SettingsPages {
             alerts.push((
                 "proofread-plugins-approvals",
                 format!(
-                    "{} Until it can be read, no plugin counts as approved, and an approval you \
-                     give lasts until you close Proofread.",
+                    "{} Until it can be read, none of your approvals counts, and one you give \
+                     lasts until you close Proofread.",
                     sentence(problem)
                 ),
             ));
@@ -694,19 +707,33 @@ impl SettingsPages {
                 .keywords(["installed"]),
             );
         }
+        let layers = self.preferences.read(cx).layers();
+        let unless = if declared.is_empty() {
+            String::new()
+        } else {
+            let source = layers.managed_by().unwrap_or(MANAGED_FILE);
+            format!(", or when {source} installed it")
+        };
         let folder = format!(
-            "A plugin is a folder in {}. It runs only after you approve it, and stays approved \
-             when it updates.",
+            "A plugin is a folder in {}. It runs only after you approve it{unless}, and stays \
+             approved when it updates.",
             host.plugin_dir().display()
         );
         if !declared.is_empty() {
-            let layers = self.preferences.read(cx).layers();
             items.extend(section(done_by("Installed", layers.managed_by()), declared));
         }
         if !installed.is_empty() {
             items.extend(section("Installed by you", installed));
         }
-        let footer = move |_: &mut Window, _: &mut App| div().pt_2().child(foot(folder.clone()));
+        let footer = move |_: &mut Window, _: &mut App| {
+            div()
+                .id("proofread-plugins-about")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(folder.clone())
+                .pt_2()
+                .child(foot(folder.clone()))
+        };
         self.page("All plugins", IconName::Blocks)
             .group(whole_page(items).footer(footer))
     }
@@ -922,8 +949,16 @@ impl SettingsPages {
                 "It was turned off in a file, and runs on because the review needs it.".to_owned(),
             );
         }
-        if let Some(standing) = plugin.standing.clone().filter(|_| has_switch) {
+        if let Some(standing) = plugin.standing.clone()
+            && has_switch
+            && !plugin.waits.as_ref().is_some_and(Waits::is_of_the_switch)
+        {
             notes.push(standing);
+        }
+        if let Some(not_declared) = plugin.not_declared.clone()
+            && !plugin.is_waiting()
+        {
+            notes.push(not_declared);
         }
         let name = plugin.name.clone();
         let app = self.app.clone();

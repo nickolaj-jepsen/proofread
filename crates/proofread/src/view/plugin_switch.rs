@@ -1,4 +1,6 @@
-use proofread_extensions::{PluginFolder, PluginStatus, PluginTerms, Removal, Sending};
+use proofread_extensions::{
+    PluginApproval, PluginFolder, PluginStatus, PluginTerms, Removal, Sending,
+};
 use proofread_preferences::{PluginSetting, SettingKind, plugin_on};
 use proofread_workspace_store::{SavedReview, SavedSubject};
 
@@ -180,6 +182,9 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Asked for by a person, so it also counts where its switch waits.
+        self.preferences
+            .update(cx, |it, _| it.apply_plugin_switch(id));
         self.extensions
             .update(cx, |host, cx| host.load(id, window, cx));
     }
@@ -323,23 +328,34 @@ impl Proofread {
         let refused = self.extensions.update(cx, |host, cx| match &ask {
             PluginAsk::Approve(terms) if !host.still_asks(id, terms, cx) => Some(
                 "It has changed since this page showed it. Look at what it asks for now before \
-                 you approve it.",
+                 you approve it."
+                    .to_owned(),
             ),
-            PluginAsk::Reload if !host.is_loadable_again(id, cx) => {
-                Some("What is in its folder now cannot be loaded, so it was left running as it is.")
+            PluginAsk::Reload if !host.is_loadable_again(id, cx) => Some(
+                "What is in its folder now cannot be loaded, so it was left running as it is."
+                    .to_owned(),
+            ),
+            // `managed.json` can have declared it while the question stood.
+            PluginAsk::Withdraw if host.approval(id) == PluginApproval::Declared => {
+                Some("managed.json approves it now, so there is nothing to withdraw.".to_owned())
             }
+            PluginAsk::Remove(removal) => host
+                .check_removal(id, removal)
+                .err()
+                .map(|why| format!("It was not removed. {why}")),
             _ => None,
         });
         let closes = self.shows_provider_of(id, cx);
         let refused = refused.or_else(|| {
             let is_kept = self.keep_composer_words(cx).is_ok()
                 && (!closes || self.review.discussion.replies.keep());
-            (!is_kept).then_some(
-                "What you are writing could not be saved, so the plugin was left as it is.",
-            )
+            (!is_kept).then(|| {
+                "What you are writing could not be saved, so the plugin was left as it is."
+                    .to_owned()
+            })
         });
         if let Some(why) = refused {
-            return self.say_of_plugin(id, why.to_owned(), ask.is_at_the_end(), window, cx);
+            return self.say_of_plugin(id, why, ask.is_at_the_end(), window, cx);
         }
         let open = closes.then(|| self.current_saved_review(cx));
         if open.is_some() {
@@ -513,13 +529,18 @@ impl Proofread {
     }
 
     /// Names what is kept secret for the plugin: what was found when its folder
-    /// was looked at, and what was entered since.
+    /// was looked at, and what was entered since. A file that `managed.json`
+    /// names is not deleted.
     fn kept_secrets(&self, id: &str, removal: &Removal, cx: &App) -> Option<String> {
         let host = self.extensions.read(cx);
         let entry = host.entries().iter().find(|entry| entry.id() == id)?;
         let declared = entry.settings();
         let is_kept = |key: &str| {
-            removal.secrets().iter().any(|kept| kept == key) || host.secret(id, key).is_set
+            let standing = host.secret(id, key);
+            removal.secrets().iter().any(|kept| kept == key)
+                || standing
+                    .file
+                    .map_or(standing.is_set, |file| file.has_entered)
         };
         let mut named: Vec<&str> = declared
             .settings()

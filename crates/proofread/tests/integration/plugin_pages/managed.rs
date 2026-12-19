@@ -15,6 +15,7 @@ const LOOK_AGAIN: &str = "proofread-plugins-look-again";
 const UNDO_ALL: &str = "proofread-managed-undo-all";
 const NONE: &str = "proofread-managed-none";
 const ABOUT: &str = "proofread-managed-about";
+const FOOTER: &str = "proofread-plugins-about";
 const FILE_PROBLEM: &str = "proofread-settings-problem";
 
 impl Computer {
@@ -216,6 +217,89 @@ fn only_managed_json_and_only_the_declared_folder_approve(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_copy_that_ran_is_not_said_to_have_never_run(cx: &mut TestAppContext) {
+    let computer = Computer::installed(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(VIEWER);
+    session.saved();
+    // The approval stays of the folder it was given for.
+    std::fs::rename(computer.folder(VIEWER_FOLDER), computer.folder("elsewhere"))
+        .expect("move the plugin");
+    computer.manage_viewer(true);
+    let mut session = computer.start(cx);
+    assert_eq!(session.approval(VIEWER), PluginApproval::Declared);
+    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+    computer.manage(json!({}));
+    let mut later = computer.start(cx);
+    session.refocus();
+    session.page_of(VIEWER);
+    session.press_on("switch-page", VIEWER);
+    assert_eq!(
+        session.says("state", VIEWER).as_deref(),
+        Some("Not approved. It does not run.")
+    );
+    later.page_of(VIEWER);
+    assert_eq!(
+        later.says("state", VIEWER).as_deref(),
+        Some("Example text viewer is waiting for your approval. It does not run.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_plugin_declared_while_its_removal_is_asked_about_stays(cx: &mut TestAppContext) {
+    let computer = Computer::installed(&[SETTINGS_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(SETTINGS);
+    session.page(SETTINGS);
+    session.enter_setting(SETTINGS, "greeting", "Hello");
+    session.reach(&format!("proofread-plugin-remove/{SETTINGS}"));
+    session.until(|window| window.try_find(QUESTION).is_some());
+    let folder = computer.store(SETTINGS_FOLDER);
+    computer.manage_plugin(SETTINGS, json!({"folder": folder}));
+    session.refocus();
+    assert_eq!(session.approval(SETTINGS), PluginApproval::Declared);
+    let before = computer.preferences();
+    assert!(before.contains("Hello"), "{before}");
+    session.reach(CONFIRM);
+    assert_eq!(
+        session.says("problem", SETTINGS).as_deref(),
+        Some("It was not removed. managed.json declares it, so it is removed there.")
+    );
+    session.saved();
+    assert_eq!(session.status(SETTINGS), PluginStatus::Loaded);
+    assert!(computer.folder(SETTINGS_FOLDER).exists());
+    assert_eq!(computer.preferences(), before);
+}
+
+#[gpui_kit::test]
+fn the_list_of_plugins_says_what_runs_without_an_approval(cx: &mut TestAppContext) {
+    let computer = Computer::installed(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    let footer = |unless: &str| {
+        format!(
+            "A plugin is a folder in {}. It runs only after you approve it{unless}, and stays \
+             approved when it updates.",
+            computer.root().join("plugins").display()
+        )
+    };
+    session.command("Plugins…", LOOK_AGAIN);
+    assert_eq!(session.label(FOOTER), Some(footer("")));
+    computer.manage_viewer(true);
+    std::fs::create_dir_all(computer.root().join("data")).expect("the data folder");
+    std::fs::write(computer.approvals(), "{").expect("damage the approvals");
+    session.look_again();
+    let declared = footer(", or when Home Manager installed it");
+    assert_eq!(session.label(FOOTER), Some(declared));
+    let problem = session
+        .label("proofread-plugins-approvals")
+        .expect("that they cannot be read");
+    assert!(
+        problem.contains("Until it can be read, none of your approvals counts"),
+        "{problem}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_bundled_id_cannot_be_taken_over(cx: &mut TestAppContext) {
     let computer = Computer {
         environment: Environment::new("http://127.0.0.1:9".to_owned())
@@ -279,6 +363,7 @@ fn a_declared_switch_waits_for_the_next_start_or_for_apply_now(cx: &mut TestAppC
         session.says("waits", VIEWER).as_deref(),
         Some("Example text viewer is off in Home Manager. It runs until Proofread restarts.")
     );
+    assert_eq!(session.says("note-0", VIEWER), None, "it is said once");
     session.press_on("apply", VIEWER);
     assert_eq!(session.status(VIEWER), PluginStatus::NotLoaded);
     assert_eq!(session.says("waits", VIEWER), None);
@@ -303,6 +388,36 @@ fn a_declared_switch_waits_for_the_next_start_or_for_apply_now(cx: &mut TestAppC
         session.label(NONE).as_deref(),
         Some("Nothing differs from Home Manager.")
     );
+}
+
+#[gpui_kit::test]
+fn a_switch_that_is_not_declared_any_more_waits_and_is_applied(cx: &mut TestAppContext) {
+    for (declared, is_turned_off) in [(false, false), (true, true)] {
+        let computer = Computer::installed(&[]);
+        computer.manage_plugin(GITHUB_ID, json!({"on": declared}));
+        let mut session = computer.start(cx);
+        session.page_of(GITHUB_ID);
+        if is_turned_off {
+            session.press_on("switch-page", GITHUB_ID);
+        }
+        assert_eq!(session.status(GITHUB_ID), PluginStatus::NotLoaded);
+        computer.manage(json!({}));
+        session.refocus();
+        assert_eq!(session.status(GITHUB_ID), PluginStatus::NotLoaded);
+        assert_eq!(session.says("not-loaded", GITHUB_ID), None);
+        assert_eq!(
+            session.says("waits", GITHUB_ID).as_deref(),
+            Some("GitHub is not turned off any more. It starts when Proofread restarts.")
+        );
+        session.differences_page();
+        assert_eq!(session.label(NONE), None);
+        session.press_on("apply", GITHUB_ID);
+        session.refocus();
+        assert_eq!(session.status(GITHUB_ID), PluginStatus::Loaded);
+        session.page_of(GITHUB_ID);
+        assert_eq!(session.says("waits", GITHUB_ID), None);
+        assert_eq!(computer.preferences(), "");
+    }
 }
 
 #[gpui_kit::test]
@@ -809,6 +924,73 @@ fn a_secret_from_a_file_is_used_and_followed_and_the_file_is_left_alone(cx: &mut
         [file],
         "it is in no other file"
     );
+}
+
+#[gpui_kit::test]
+fn a_secret_file_is_only_for_the_folder_that_is_declared(cx: &mut TestAppContext) {
+    let computer = Computer::installed(&[SETTINGS_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(SETTINGS);
+    session.saved();
+    let file = computer.root().join("decrypted");
+    std::fs::write(&file, SECRET).expect("a secret");
+    let newer = computer.store("newer");
+    copy_directory(&computer.store(SETTINGS_FOLDER), &newer);
+    let declared = json!({"folder": newer, "secret_files": {API_KEY: file}});
+    computer.manage_plugin(SETTINGS, declared);
+    session.refocus();
+    session.until(|_| true);
+    assert_eq!(session.status(SETTINGS), PluginStatus::Loaded);
+    session.page_of(SETTINGS);
+    assert_eq!(
+        session.secret_part("state", SETTINGS).as_deref(),
+        Some("Not set")
+    );
+    assert_eq!(
+        session.secret_part("set", SETTINGS).as_deref(),
+        Some("Set API key…")
+    );
+    assert_eq!(
+        session.says("note-0", SETTINGS),
+        Some(format!(
+            "Home Manager approved the plugin in {}. This one is another, and you approved it.",
+            newer.display()
+        ))
+    );
+
+    let link = computer.folder(SETTINGS_FOLDER);
+    std::fs::remove_file(&link).expect("the old link");
+    symlink(&newer, &link).expect("the declared folder");
+    session.look_again();
+    session.page_of(SETTINGS);
+    session.until(|_| true);
+    assert_eq!(
+        session.secret_part("state", SETTINGS).as_deref(),
+        Some("Set")
+    );
+    assert_eq!(session.secret_part("set", SETTINGS), None);
+}
+
+#[gpui_kit::test]
+fn removing_a_plugin_does_not_name_a_secret_that_is_in_a_file(cx: &mut TestAppContext) {
+    let computer = Computer::installed(&[SETTINGS_FOLDER]);
+    let file = computer.root().join("decrypted");
+    std::fs::write(&file, SECRET).expect("a secret");
+    computer.manage_plugin(SETTINGS, json!({"secret_files": {API_KEY: file}}));
+    let mut session = computer.start(cx);
+    session.approve(SETTINGS);
+    session.page(SETTINGS);
+    assert_eq!(
+        session.secret_part("state", SETTINGS).as_deref(),
+        Some("Set")
+    );
+    session.reach(&format!("proofread-plugin-remove/{SETTINGS}"));
+    session.until(|window| window.try_find(QUESTION).is_some());
+    let asked = session.label(QUESTION).expect("the question");
+    assert!(!asked.contains("secret"), "{asked}");
+    session.reach(CONFIRM);
+    session.until(|window| window.try_find("proofread-plugins-said").is_some());
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), SECRET);
 }
 
 #[gpui_kit::test]
