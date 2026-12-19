@@ -100,6 +100,7 @@ impl ForgeState {
         if let Some(read) = self.branch_pull.as_mut() {
             read.state = ForgeBranchPull::Loaded(found);
         }
+        self.learn_answered(Slot::BranchPull);
         true
     }
 }

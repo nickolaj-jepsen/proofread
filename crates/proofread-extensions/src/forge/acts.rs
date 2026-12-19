@@ -5,6 +5,7 @@ use proofread_review_discussion::ThreadId;
 
 use super::discussion::{
     ForgeThreads, Job, PreparedWrite, ReplyRefusal, Slot, Write, explain_rejection,
+    rejects_the_account,
 };
 use super::*;
 
@@ -79,6 +80,13 @@ impl NamedAct {
         }
     }
 
+    pub(super) fn name(&self) -> &'static str {
+        match self.act {
+            ForgeAct::Resolve { .. } => "resolve",
+            ForgeAct::React { .. } => "react",
+        }
+    }
+
     pub(super) fn json(&self, url: &str) -> serde_json::Value {
         match self.asked() {
             Act::Resolve { thread, resolved } => serde_json::json!({
@@ -91,11 +99,7 @@ impl NamedAct {
     }
 
     pub(super) fn acted_json(&self, url: &str) -> serde_json::Value {
-        let of = match self.act {
-            ForgeAct::Resolve { .. } => "resolve",
-            ForgeAct::React { .. } => "react",
-        };
-        serde_json::json!({"kind": "acted", "url": url, "of": of})
+        serde_json::json!({"kind": "acted", "url": url, "of": self.name()})
     }
 }
 
@@ -106,6 +110,8 @@ pub struct ActProblem {
     pub why: String,
     /// Whether the change may have been made all the same.
     pub unknown: bool,
+    /// Whether another account, or more access for this one, is what helps.
+    pub needs_account: bool,
 }
 
 /// One act is made at a time, in the order they were asked for.
@@ -309,6 +315,40 @@ impl ForgeState {
         }
     }
 
+    /// What was asked for with another account, and not sent, is not sent with
+    /// the one there is now.
+    pub(super) fn drop_unsent_acts(&mut self) {
+        let sent = usize::from(self.acts.sent);
+        if self.acts.waiting.len() <= sent {
+            return;
+        }
+        let unsent = self.acts.waiting.split_off(sent);
+        self.acts
+            .problems
+            .extend(unsent.into_iter().map(|named| ActProblem {
+                act: named.act,
+                why: "Nothing was sent: the account was changed first. Choose it again.".to_owned(),
+                unknown: false,
+                needs_account: false,
+            }));
+        if sent == 0 {
+            self.start_next_act();
+        }
+        self.touch();
+    }
+
+    /// What an account is wanted for no more. None of it is asked again by
+    /// itself.
+    pub(super) fn settle_acts_for_account(&mut self) -> bool {
+        let before = self.acts.problems.len();
+        self.acts.problems.retain(|problem| !problem.needs_account);
+        let settled = self.acts.problems.len() < before;
+        if settled {
+            self.touch();
+        }
+        settled
+    }
+
     /// The act in front is over: the next one starts.
     fn end_act(&mut self, problem: Option<String>) {
         self.touch();
@@ -319,6 +359,7 @@ impl ForgeState {
                 act: named.act,
                 why,
                 unknown: false,
+                needs_account: false,
             });
         }
         self.start_next_act();
@@ -337,6 +378,10 @@ impl ForgeState {
             return false;
         };
         self.touch();
+        let token_file = self.token_file_of(&provider);
+        if let Some(job) = self.acts.job.as_mut() {
+            job.token_file = token_file;
+        }
         self.acts.sent = true;
         self.acts.send = Some(SendJob {
             generation,
@@ -386,6 +431,8 @@ impl ForgeState {
             }
             Ok(response) if (200..300).contains(&response.status) => {
                 self.touch();
+                // It may be refused in an answer of 200 all the same.
+                self.learn_taken(Slot::Act);
                 self.act_job(
                     ForgeOperation::Acted { url, act },
                     vec![ProviderResponse {
@@ -399,9 +446,12 @@ impl ForgeState {
                 );
             }
             Ok(response) => {
-                self.learn_from_write(generation, response.status);
                 let why = explain_rejection(&request.title, &response, Write::Act);
+                self.learn_from_write(Slot::Act, &response, &why);
                 self.end_act(Some(why));
+                if let Some(problem) = self.acts.problems.last_mut() {
+                    problem.needs_account = rejects_the_account(&response);
+                }
             }
         }
         true
@@ -481,6 +531,11 @@ impl ForgeState {
             }
             _ => Some(format!("{title}'s answer was about something else.")),
         };
+        if problem.is_none()
+            && let Some(evidence) = self.evidence_of(Slot::Act)
+        {
+            self.learn_done(&evidence);
+        }
         self.end_act(problem);
         self.reread_if_outrun();
         true
@@ -494,6 +549,9 @@ impl ForgeState {
         };
         let sent = self.acts.sent;
         self.end_act(Some(why));
+        if let Some(problem) = self.acts.problems.last_mut() {
+            problem.needs_account = failure.kind().is_about_the_account();
+        }
         if sent {
             self.reread_threads();
         }
@@ -751,9 +809,68 @@ mod tests {
                 act: resolve(true),
                 why: "GitHub refused this token.".to_owned(),
                 unknown: false,
+                needs_account: false,
             }]
         );
         opened.state.dismiss_act_problem(&resolve(false));
+        assert!(opened.state.act_problems().is_empty());
+    }
+
+    #[test]
+    fn a_change_refused_for_the_account_says_so_until_there_is_another() {
+        for (status, body, needs_account) in [
+            (401, r#"{"message": "Bad credentials"}"#, true),
+            (403, r#"{"message": "Resource not accessible"}"#, true),
+            (
+                403,
+                r#"{"message": "You have exceeded a secondary rate limit"}"#,
+                false,
+            ),
+            (500, "{}", false),
+        ] {
+            let mut opened = connected();
+            opened.state.begin_act(resolve(true)).unwrap();
+            opened
+                .prepare(RESOLVE, serde_json::json!({"id": "T1"}))
+                .unwrap();
+            opened.answer(status, body);
+            assert_eq!(
+                opened.state.act_problems()[0].needs_account,
+                needs_account,
+                "{body}"
+            );
+            opened.state.connect_account("github", "ghp_new").unwrap();
+            assert_eq!(opened.state.retry_for_account("github"), needs_account);
+            assert_eq!(opened.state.act_problems().is_empty(), needs_account);
+            assert!(opened.state.pending_acts().is_empty(), "nothing is resent");
+            assert!(opened.state.take_pending_act().is_none());
+        }
+    }
+
+    #[test]
+    fn a_change_asked_for_with_another_account_is_not_sent_with_the_new_one() {
+        let mut opened = connected();
+        opened.state.begin_act(resolve(true)).unwrap();
+        opened.state.connect_account("github", "ghp_new").unwrap();
+        assert!(opened.state.pending_acts().is_empty());
+        assert!(
+            opened
+                .state
+                .side_requests("github", opened.token)
+                .is_empty()
+        );
+        let [problem] = opened.state.act_problems() else {
+            panic!("it is said once");
+        };
+        assert!(problem.why.contains("Nothing was sent"), "{}", problem.why);
+
+        let mut opened = connected();
+        opened.state.begin_act(resolve(true)).unwrap();
+        opened
+            .prepare(RESOLVE, serde_json::json!({"id": "T1"}))
+            .unwrap();
+        opened.state.disconnect_account("github").unwrap();
+        assert_eq!(opened.state.pending_acts().len(), 1, "it was sent already");
         assert!(opened.state.act_problems().is_empty());
     }
 

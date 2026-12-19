@@ -108,6 +108,8 @@ pub struct ReactionOffer {
 pub struct Notice {
     pub title: String,
     pub why: String,
+    /// Whether another account, or more access for this one, is what helps.
+    pub needs_account: bool,
     /// What to say when it is dismissed.
     pub about: ThreadAsk,
 }
@@ -126,6 +128,8 @@ pub enum ThreadAsk {
     /// Whether posting the reply resolves the thread too.
     AlsoResolve(bool),
     Dismiss(Box<ThreadAsk>),
+    /// An account the forge takes a change from.
+    Connect,
 }
 
 #[derive(Clone, Debug, PartialEq)]

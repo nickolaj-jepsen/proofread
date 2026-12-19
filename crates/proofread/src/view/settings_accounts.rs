@@ -3,20 +3,24 @@ use std::collections::BTreeMap;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::{Div, Focusable as _, SharedString};
-use proofread_clock::describe_time;
+use proofread_clock::{Clock, relative};
 use proofread_extensions::{
-    AccountCheck, AccountNote, ForgeAccount, ForgeCapability, ForgeProviderContribution,
-    ForgeSignIn, KeptAccount, Standing,
+    AccessPage, AccountCheck, AccountNote, ForgeAccount, ForgeCapability,
+    ForgeProviderContribution, ForgeSignIn, KeptAccount, Standing,
 };
 use proofread_theme::{BODY, SMALL, TITLE, at_base};
 
 use super::settings_pages::{SettingsPages, foot, headed, row_id};
 use super::*;
+use crate::review_index::short_place;
 
 /// The setting the palette and the gear name when they mean no provider.
 pub(super) const ACCOUNTS: &str = "accounts";
 
 const TOKEN_WIDTH: Rems = at_base(300.);
+
+const WITHOUT_AN_ACCOUNT: &str = "Public pull requests open without an account. Private ones, \
+    replies and sending a review need one.";
 
 pub(super) fn account_setting(provider: &str) -> SharedString {
     format!("account/{provider}").into()
@@ -71,6 +75,9 @@ pub(super) struct Accounts {
     /// Read when the host changes, not when the page is drawn: they are files.
     known: BTreeMap<String, ForgeAccount>,
     unused: Vec<KeptAccount>,
+    /// The token not in use whose removal is asked about.
+    removing: Option<String>,
+    unused_problem: Option<(String, String)>,
 }
 
 impl Accounts {
@@ -196,7 +203,7 @@ impl SettingsPages {
     fn clear_account_form(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.accounts.open = None;
         self.accounts.problem = None;
-        self.accounts.asked = None;
+        self.accounts.asked.take_if(|asked| asked == provider);
         if let Some(row) = self.accounts.rows.get(provider) {
             row.token
                 .update(cx, |token, cx| token.set_value("", window, cx));
@@ -219,8 +226,9 @@ impl SettingsPages {
         self.close_account_form(provider, window, cx);
         self.accounts.open = Some((provider.to_owned(), open));
         // What was said of an earlier token is not about the next one.
-        self.extensions
-            .update(cx, |host, cx| host.end_forge_account_check(cx));
+        self.extensions.update(cx, |host, cx| {
+            host.end_forge_account_attempts_for(provider, cx)
+        });
         cx.notify();
     }
 
@@ -246,8 +254,7 @@ impl SettingsPages {
 
     fn cancel_account(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions.update(cx, |host, cx| {
-            host.end_forge_sign_in(cx);
-            host.end_forge_account_check(cx);
+            host.end_forge_account_attempts_for(provider, cx)
         });
         self.close_account_form(provider, window, cx);
     }
@@ -280,6 +287,28 @@ impl SettingsPages {
         self.close_account_form(provider, window, cx);
         self.accounts.problem = gone.err().map(|problem| (provider.to_owned(), problem));
         self.read_accounts(window, cx);
+    }
+
+    fn ask_to_remove(&mut self, provider: Option<&str>, cx: &mut Context<Self>) {
+        self.accounts.unused_problem = None;
+        self.accounts.removing = provider.map(str::to_owned);
+        cx.notify();
+    }
+
+    fn remove_unused(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self.extensions.update(cx, |host, cx| {
+            let gone = host.forget_unused_forge_account(provider);
+            cx.notify();
+            gone
+        });
+        self.ask_to_remove(None, cx);
+        self.accounts.unused_problem = gone.err().map(|problem| (provider.to_owned(), problem));
+        self.read_accounts(window, cx);
+        let next = match &self.accounts.unused_problem {
+            Some(_) => Some(unused_setting(provider)),
+            None => self.first_account(cx),
+        };
+        self.want(next.unwrap_or_else(|| ACCOUNTS.into()), cx);
     }
 
     pub(super) fn accounts_page(&self, cx: &App) -> SettingPage {
@@ -345,7 +374,7 @@ impl SettingsPages {
                 .then(|| host.forge_sign_in(id).cloned()),
             checks: provider.supports(ForgeCapability::Account),
             note: provider.token_note().map(str::to_owned),
-            access_page: provider.access_page().map(str::to_owned),
+            access_pages: provider.access_pages().to_vec(),
             open: self.accounts.open_at(id),
             token: self.accounts.rows.get(id).map(|row| row.token.clone()),
             focus: self.accounts.rows.get(id).map(|row| row.focus.clone()),
@@ -401,22 +430,31 @@ impl SettingsPages {
             }
         };
         let setting = unused_setting(&provider);
+        let title = loaded.map_or_else(|| provider.clone(), |entry| entry.title().to_owned());
         let keywords = [
             "Accounts".to_owned(),
             "Access token".to_owned(),
-            provider.clone(),
+            title.clone(),
             about.clone(),
         ];
         let problem = self
             .accounts
-            .problem
+            .unused_problem
             .as_ref()
-            .filter(|(of, _)| *of == provider && loaded.is_none())
+            .filter(|(of, _)| *of == provider)
             .map(|(_, problem)| problem.clone());
-        let is_asking = self.accounts.open_at(&setting) == Some(Open::Disconnect);
-        let field = self.field(setting.clone(), provider.clone().into(), about.clone());
+        let is_asking = self.accounts.removing.as_ref() == Some(&provider);
+        let about = if is_asking {
+            let which = match &kept.origin {
+                Some(origin) => format!("Remove the token for {origin}?"),
+                None => "Remove this token?".to_owned(),
+            };
+            format!("{which} It is deleted from this computer.")
+        } else {
+            about
+        };
+        let field = self.field(setting.clone(), title.clone().into(), about.clone());
         let pages = self.this.clone();
-        let of = setting.to_string();
         SettingItem::render(move |_, _, cx| {
             let muted = cx.theme().muted_foreground;
             let body = div()
@@ -429,23 +467,21 @@ impl SettingsPages {
                     div()
                         .flex_1()
                         .min_w(at_base(160.))
-                        .child(provider.clone())
+                        .child(title.clone())
                         .child(
                             div()
                                 .text_size(SMALL)
-                                .text_color(muted)
+                                .when(!is_asking, |about| about.text_color(muted))
                                 .child(about.clone()),
                         ),
                 );
             let body = if is_asking {
-                let cancel = press(&pages, &of, |pages, of, _, cx| {
-                    pages.accounts.open = None;
-                    pages.want(of.to_owned().into(), cx);
+                let cancel = press(&pages, &provider, |pages, provider, _, cx| {
+                    pages.ask_to_remove(None, cx);
+                    pages.want(unused_setting(provider), cx);
                 });
                 let remove = press(&pages, &provider, |pages, provider, window, cx| {
-                    pages.disconnect(provider, window, cx);
-                    let next = pages.first_account(cx);
-                    pages.want(next.unwrap_or_else(|| ACCOUNTS.into()), cx);
+                    pages.remove_unused(provider, window, cx);
                 });
                 body.child(answers(
                     Button::new("proofread-account-unused-cancel")
@@ -457,7 +493,7 @@ impl SettingsPages {
                         .small()
                         .danger()
                         .label("Remove")
-                        .accessibility_label(format!("Remove the token of {provider}"))
+                        .accessibility_label(format!("Remove the {title} token"))
                         .on_click(remove),
                 ))
             } else {
@@ -468,11 +504,15 @@ impl SettingsPages {
                     .small()
                     .outline()
                     .label("Remove…")
-                    .accessibility_label(format!("Remove the token of {provider}…"))
-                    .on_click(press(&pages, &of, |pages, of, window, cx| {
-                        pages.open_account(of, Open::Disconnect, window, cx);
-                        pages.want(of.to_owned().into(), cx);
-                    })),
+                    .accessibility_label(format!("Remove the {title} token…"))
+                    .on_click(press(
+                        &pages,
+                        &provider,
+                        |pages, provider, _, cx| {
+                            pages.ask_to_remove(Some(provider), cx);
+                            pages.want(unused_setting(provider), cx);
+                        },
+                    )),
                 )
             };
             field(
@@ -543,7 +583,7 @@ struct AccountRow {
     sign_in: Option<Option<ForgeSignIn>>,
     checks: bool,
     note: Option<String>,
-    access_page: Option<String>,
+    access_pages: Vec<AccessPage>,
     open: Option<Open>,
     token: Option<Entity<InputState>>,
     focus: Option<FocusHandle>,
@@ -589,21 +629,28 @@ impl AccountRow {
                         .child(div().font_medium().child(reason.title))
                         .child(div().text_size(SMALL).child(reason.about)),
                 )
-            })
+            });
+        // The controls come first, so that they are in view where little is.
+        row.when(self.origin.is_some(), |row| row.child(self.body(cx)))
             .child(
                 div()
-                    .id("proofread-account-explanation")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(explanation.clone())
-                    .text_size(SMALL)
-                    .text_color(theme.muted_foreground)
-                    .child(explanation),
-            );
-        if self.origin.is_none() {
-            return row;
-        }
-        row.child(self.body(cx))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(self.origin.is_some() && !self.account.is_kept, |about| {
+                        about.child(self.words(WITHOUT_AN_ACCOUNT, cx))
+                    })
+                    .child(
+                        div()
+                            .id("proofread-account-explanation")
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(explanation.clone())
+                            .text_size(SMALL)
+                            .text_color(theme.muted_foreground)
+                            .child(explanation),
+                    ),
+            )
     }
 
     fn body(&self, cx: &App) -> AnyElement {
@@ -613,7 +660,8 @@ impl AccountRow {
             return waiting;
         }
         if self.sign_in.is_none() && !self.account.is_kept {
-            return self.paste_first(cx);
+            // With no other way to connect, the field is there at once.
+            return self.token_form(false, cx);
         }
         if self.account.checking == Some(AccountCheck::Entered) && self.open != Some(Open::Token) {
             return self.checking(cx);
@@ -665,68 +713,53 @@ impl AccountRow {
 
     /// A way back, when there is one, is a kept account.
     fn ways(&self, has_way_back: bool, cx: &App) -> AnyElement {
-        let Some(sign_in) = &self.sign_in else {
-            return self.paste_first(cx);
-        };
-        let body = div().flex().flex_col().gap_2();
-        let body = if has_way_back {
-            body
-        } else {
-            body.child(self.words(
-                "Public pull requests open without an account. Private ones, replies and \
-                 sending a review need one.",
-                cx,
-            ))
-        };
-        let failed = match sign_in {
-            Some(ForgeSignIn::Failed(problem)) => Some(problem.clone()),
-            _ => None,
-        };
-        body.child(
-            self.buttons()
-                .child(
-                    Button::new("proofread-account-sign-in")
-                        .small()
-                        .primary()
-                        .label(format!("Sign in on {}…", self.title))
-                        .on_click(press(
-                            &self.pages,
-                            &self.provider,
-                            |pages, of, window, cx| pages.sign_in(of, window, cx),
-                        )),
-                )
-                .child(
-                    self.opens(
-                        Button::new("proofread-account-paste")
-                            .outline()
-                            .label("Paste an access token…"),
-                        Open::Token,
-                    ),
-                )
-                .when(has_way_back, |buttons| buttons.child(self.cancel())),
-        )
-        .children(
-            failed
-                .or_else(|| self.problem.clone())
-                .or_else(|| self.not_saved())
-                .map(|problem| alert("proofread-account-sign-in-problem", problem, cx)),
-        )
-        .into_any_element()
-    }
-
-    /// With no other way to connect, the field is there at once.
-    fn paste_first(&self, cx: &App) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.words(
-                "Public pull requests open without an account. Private ones, replies and \
-                 sending a review need one.",
-                cx,
-            ))
-            .child(self.token_form(false, cx))
+            .child(
+                self.buttons()
+                    .child(
+                        Button::new("proofread-account-sign-in")
+                            .small()
+                            .primary()
+                            .label(format!("Sign in on {}…", self.title))
+                            .on_click(press(
+                                &self.pages,
+                                &self.provider,
+                                |pages, of, window, cx| pages.sign_in(of, window, cx),
+                            )),
+                    )
+                    .child(
+                        self.opens(
+                            Button::new("proofread-account-paste")
+                                .outline()
+                                .label("Paste an access token…"),
+                            Open::Token,
+                        ),
+                    )
+                    .when(has_way_back, |buttons| buttons.child(self.cancel())),
+            )
+            .children(
+                self.went_wrong()
+                    .map(|problem| alert("proofread-account-sign-in-problem", problem, cx)),
+            )
             .into_any_element()
+    }
+
+    /// What came of the last try to connect, in whichever form the row is now.
+    fn went_wrong(&self) -> Option<String> {
+        let failed = match &self.sign_in {
+            Some(Some(ForgeSignIn::Failed(why))) if self.account.is_kept => Some(format!(
+                "{} The account you had is as it was.",
+                sentence(why)
+            )),
+            Some(Some(ForgeSignIn::Failed(why))) => Some(why.clone()),
+            _ => None,
+        };
+        failed
+            .or_else(|| self.problem.clone())
+            .or_else(|| self.not_saved())
     }
 
     fn not_saved(&self) -> Option<String> {
@@ -781,6 +814,10 @@ impl AccountRow {
                             .aria_label("Access token")
                     })),
             )
+            .children(
+                self.went_wrong()
+                    .map(|problem| alert("proofread-account-problem", problem, cx)),
+            )
             .child(
                 div()
                     .id("proofread-account-token-note")
@@ -790,12 +827,6 @@ impl AccountRow {
                     .text_size(SMALL)
                     .text_color(theme.muted_foreground)
                     .child(note),
-            )
-            .children(
-                self.problem
-                    .clone()
-                    .or_else(|| self.not_saved())
-                    .map(|problem| alert("proofread-account-problem", problem, cx)),
             )
             .child(
                 self.buttons()
@@ -913,7 +944,7 @@ impl AccountRow {
         let about = format!(
             "The token is removed from this computer. Private pull requests then do not \
              open, and replies and reviews cannot be sent until you connect again. What you \
-             wrote is kept. {} still lists the access until you take it back there.",
+             wrote is kept. The token itself works until you take it back on {}.",
             self.title
         );
         let disconnect = Button::new("proofread-account-disconnect-confirm")
@@ -938,25 +969,27 @@ impl AccountRow {
             .gap_2()
             .child(div().font_medium().child(format!("Disconnect {who}?")))
             .child(self.words(about, cx))
-            .child(
-                self.buttons()
-                    .child(answers(self.cancel(), disconnect))
-                    .children(self.review_access()),
-            )
+            .child(self.buttons().child(answers(self.cancel(), disconnect)))
+            .when(!self.access_pages.is_empty(), |question| {
+                question.child(self.buttons().children(self.access_buttons()))
+            })
             .into_any_element()
     }
 
-    fn review_access(&self) -> Option<Button> {
-        let page = self.access_page.clone()?;
-        Some(
-            Button::new("proofread-account-access-page")
-                .small()
-                .ghost()
-                .icon(IconName::ExternalLink)
-                .label(format!("Review access on {}", self.title))
-                .tooltip(page.clone())
-                .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&page)),
-        )
+    fn access_buttons(&self) -> impl Iterator<Item = Button> {
+        self.access_pages.iter().enumerate().map(|(at, page)| {
+            let address = page.address.clone();
+            Button::new(gpui_kit::ElementId::Name(
+                format!("proofread-account-access-page/{at}").into(),
+            ))
+            .small()
+            .ghost()
+            .icon(IconName::ExternalLink)
+            .label(page.title.clone())
+            .accessibility_label(format!("{} on {}", page.title, self.title))
+            .tooltip(address.clone())
+            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&address))
+        })
     }
 
     fn kept(&self, cx: &App) -> AnyElement {
@@ -964,13 +997,18 @@ impl AccountRow {
         let title = &self.title;
         let record = self.account.record.as_ref();
         let login = record.and_then(|record| record.login.clone());
-        let when = record.map(|record| describe_time(record.checked_at));
+        let when = record.map(|record| {
+            relative(
+                Clock::now(cx),
+                i64::try_from(record.checked_at).unwrap_or(i64::MAX),
+            )
+        });
         let when = when.unwrap_or_default();
         let standing = record.map(|record| &record.standing);
         let (badge, about, is_wrong) = match standing {
             None if self.checks => (
                 "Not checked yet",
-                format!("Nothing has said yet that {title} accepts this token."),
+                format!("{title} has not been asked whose token this is."),
                 false,
             ),
             None => (
@@ -986,20 +1024,46 @@ impl AccountRow {
             Some(Standing::Refused) => (
                 "Refused",
                 format!(
-                    "{title} no longer accepts this account (HTTP 401, {when}). Your findings \
-                     and drafts are safe. Replies and reviews cannot be sent until you connect \
+                    "{title} refused this account {when} (HTTP 401). Your findings and drafts \
+                     are safe. Replies and reviews cannot be sent until you connect \
                      again."
                 ),
                 true,
             ),
-            Some(Standing::Limited(why)) => (
-                "Limited",
-                format!(
-                    "{} Seen {when}. Check again once that is changed.",
-                    sentence(why)
-                ),
-                true,
-            ),
+            Some(Standing::Limited(limit)) => {
+                let met = limit.met.as_ref();
+                let place = met.and_then(|met| short_place(&met.address));
+                let why = match place {
+                    Some(place) => format!("Refused for {place}: {}", sentence(&limit.why)),
+                    None => sentence(&limit.why),
+                };
+                let knows = self.account.note == Some(AccountNote::LimitStands);
+                let next = match (met.is_some(), knows) {
+                    (true, true) => format!(
+                        "{title} knows this token. This clears once the same request succeeds."
+                    ),
+                    (true, false) => "This clears once the same request succeeds.".to_owned(),
+                    (false, _) => "Check again once that is changed.".to_owned(),
+                };
+                ("Limited", format!("{why} Seen {when}. {next}"), true)
+            }
+        };
+        let later = match &self.account.note {
+            Some(AccountNote::NotChecked(why)) => {
+                let kept = if record.is_none() {
+                    "The token is saved."
+                } else {
+                    "The account is as it was."
+                };
+                Some(format!("{} {kept} Check it later.", sentence(why)))
+            }
+            _ => None,
+        };
+        // A reason to act stays beside it.
+        let about = match later {
+            Some(later) if is_wrong => format!("{about} {later}"),
+            Some(later) => later,
+            None => about,
         };
         let name = login.unwrap_or_else(|| "Token saved".to_owned());
         let status = format!("{name}. {badge}. {about}");
@@ -1045,17 +1109,6 @@ impl AccountRow {
             self.buttons().child(replace).children(check)
         } else {
             self.buttons().children(check).child(replace)
-        };
-        let unreachable = match &self.account.note {
-            Some(AccountNote::NotChecked(why)) => {
-                let kept = if record.is_none() {
-                    "The token is saved."
-                } else {
-                    "The account is as it was."
-                };
-                Some(format!("{} {kept} Check it later.", sentence(why)))
-            }
-            _ => None,
         };
         div()
             .flex()
@@ -1105,10 +1158,7 @@ impl AccountRow {
                     ),
             )
             .children(
-                self.problem
-                    .clone()
-                    .or(unreachable)
-                    .or_else(|| self.not_saved())
+                self.went_wrong()
                     .map(|problem| alert("proofread-account-problem", problem, cx)),
             )
             .child(buttons.child(disconnect))

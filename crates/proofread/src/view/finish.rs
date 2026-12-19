@@ -33,6 +33,8 @@ pub(super) struct SubmissionState {
     /// again only when what the reviewer has decided differs from it, so a
     /// failure or a pause is never retried in a loop.
     requested: Option<Submission>,
+    /// The account it was prepared for, by when that one last changed.
+    requested_for: u64,
 }
 
 pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> (Entity<FinishPanel>, Subscription) {
@@ -420,9 +422,17 @@ impl Proofread {
             && !panel.hold()
             && !self.sending(cx)
             && self.finish_is_askable(cx)
-            && self
-                .plan_submission(cx)
-                .is_ok_and(|plan| state.requested.as_ref() != Some(&plan))
+            && self.plan_submission(cx).is_ok_and(|plan| {
+                state.requested.as_ref() != Some(&plan)
+                    || state.requested_for != self.account_revision(cx)
+            })
+    }
+
+    /// Changes with the account of the review on screen.
+    fn account_revision(&self, cx: &App) -> u64 {
+        let host = self.extensions.read(cx);
+        host.forge_opened_address()
+            .map_or(0, |(provider, _)| host.forge_account_revision(&provider))
     }
 
     fn finish_is_askable(&self, cx: &App) -> bool {
@@ -446,6 +456,7 @@ impl Proofread {
             return;
         };
         self.review.submission.requested = Some(submission.clone());
+        self.review.submission.requested_for = self.account_revision(cx);
         if let Some(scope) = self.review.findings.scope() {
             self.review
                 .findings
@@ -726,7 +737,7 @@ impl Proofread {
     pub(super) fn submission_needs_an_account(&self, cx: &App) -> bool {
         match self.extensions.read(cx).forge_submission() {
             Some(ForgeSubmission::Failed(failure)) => needs_an_account(&failure),
-            Some(ForgeSubmission::NotSubmitted { .. }) => self.account_is_refused(cx),
+            Some(ForgeSubmission::NotSubmitted { needs_account, .. }) => needs_account,
             _ => false,
         }
     }
@@ -854,7 +865,7 @@ impl Proofread {
                 url: sent.url().map(str::to_owned),
                 at: sent.sent_at(),
             },
-            Some(ForgeSubmission::NotSubmitted { why }) => Outcome::NotSubmitted(why.clone()),
+            Some(ForgeSubmission::NotSubmitted { why, .. }) => Outcome::NotSubmitted(why.clone()),
             Some(ForgeSubmission::Unknown { why }) => Outcome::NotConfirmed(why.clone()),
             _ => Outcome::NotConfirmed(format!(
                 "Proofread stopped following the review before an answer was read, so it is \
@@ -928,7 +939,7 @@ impl Proofread {
                     failure.message()
                 )
             }
-            ForgeSubmission::NotSubmitted { why } => format!(
+            ForgeSubmission::NotSubmitted { why, .. } => format!(
                 "The review was not accepted and nothing was published. {why} Your summary, \
                  verdict and ticks are kept. It is recorded as not submitted in the \
                  publication history below."

@@ -11,11 +11,15 @@ const HOSTS = ["github.com", "www.github.com"];
 // enabled. While it is empty the provider declares no sign-in, and the reviewer
 // pastes an access token instead.
 const SIGN_IN_CLIENT = "";
-// Where a person takes the access back: an approved app and a pasted token are
-// on different pages.
-const ACCESS_PAGE = SIGN_IN_CLIENT
-  ? "https://github.com/settings/applications"
-  : "https://github.com/settings/personal-access-tokens";
+// Where a person takes the access back. GitHub lists each kind on its own page,
+// and which kind a kept token is, is not known here.
+const ACCESS_PAGES = [
+  ["Fine-grained tokens", "https://github.com/settings/personal-access-tokens"],
+  ["Classic tokens", "https://github.com/settings/tokens"],
+];
+if (SIGN_IN_CLIENT) {
+  ACCESS_PAGES.unshift(["Approved apps", "https://github.com/settings/applications"]);
+}
 // `repo` is the narrowest scope of an OAuth app that reads a private pull
 // request and posts a review.
 const SIGN_IN = {
@@ -1422,7 +1426,7 @@ export default class GitHubProvider extends View {
       operations: ["list", "open", "threads", "reply", "resolve", "react", "revisions", "commits", "submit", "pull", "account"],
       reactions: REACTIONS.map(([key, sign, name]) => [key, sign, name]),
       token_note: TOKEN_NOTE,
-      access_page: ACCESS_PAGE,
+      access_pages: ACCESS_PAGES,
       // Its `list` is the pull requests waiting in a repository, not a source
       // to browse.
       source: false,

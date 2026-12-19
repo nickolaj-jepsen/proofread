@@ -1,5 +1,6 @@
 use proofread_review::Content;
 
+use super::account::Evidence;
 use super::*;
 
 #[derive(Clone, Debug)]
@@ -7,11 +8,41 @@ pub(crate) struct FileRead {
     generation: u64,
     comparison: ComparisonId,
     file: FileId,
+    token_file: Option<TokenFile>,
     /// The path each side was asked for at, by side (`original`, `modified`).
     paths: Vec<(&'static str, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct FileProblem {
+    words: String,
+    /// Whether an account, or another one, may be given the file.
+    needs_account: bool,
+}
+
+impl From<String> for FileProblem {
+    fn from(words: String) -> Self {
+        Self {
+            words,
+            needs_account: false,
+        }
+    }
+}
+
+/// Without an account a file that may not be read is said not to exist.
+fn needs_an_account(response: &ProviderResponse) -> bool {
+    matches!(response.status, 401 | 403) || (response.status == 404 && !response.authenticated)
+}
+
 impl ForgeState {
+    /// Lets the files be read again that were refused for want of an account.
+    pub(super) fn forget_files_refused(&mut self) -> bool {
+        let before = self.file_problems.len();
+        self.file_problems
+            .retain(|_, problem| !problem.needs_account);
+        self.file_problems.len() < before
+    }
+
     pub(super) fn forget_file_reads(&mut self) {
         self.file_reads.clear();
         self.file_problems.clear();
@@ -64,7 +95,7 @@ impl ForgeState {
         let requests = match requests {
             Ok(requests) => requests,
             Err(problem) => {
-                self.file_problems.insert(key, problem);
+                self.file_problems.insert(key, problem.into());
                 return None;
             }
         };
@@ -73,6 +104,7 @@ impl ForgeState {
             generation: self.generation,
             comparison: comparison.clone(),
             file: file.clone(),
+            token_file: self.token_file_of(&provider),
             paths: sides
                 .iter()
                 .map(|(name, later)| (*name, later.path().to_owned()))
@@ -102,14 +134,14 @@ impl ForgeState {
         self.file_problems
             .iter()
             .map(|((comparison, file), problem)| {
-                (comparison.as_str(), file.as_str(), problem.as_str())
+                (comparison.as_str(), file.as_str(), problem.words.as_str())
             })
     }
 
     pub(crate) fn file_problem(&self, comparison: &ComparisonId, file: &FileId) -> Option<&str> {
         self.file_problems
             .get(&(comparison.as_str().to_owned(), file.as_str().to_owned()))
-            .map(String::as_str)
+            .map(|problem| problem.words.as_str())
     }
 
     pub(crate) fn finish_file_read(
@@ -137,17 +169,21 @@ impl ForgeState {
         let path = read.file.as_str().to_owned();
         let responses = match outcome {
             Ok(responses) => {
-                if is_refused(&responses)
-                    && let Some(provider) = self.selected.as_deref()
-                {
-                    self.learn_refused(provider, generation);
+                if let Some(provider) = self.selected.clone() {
+                    let evidence = Evidence {
+                        provider,
+                        generation,
+                        token_file: read.token_file,
+                        request: None,
+                    };
+                    self.learn_from_answers(&evidence, &responses);
                 }
                 responses
             }
             Err(exchange::Unreachable(reason)) => {
                 self.file_problems.insert(
                     key,
-                    format!("Couldn't reach {title} to read {path}: {reason}."),
+                    format!("Couldn't reach {title} to read {path}: {reason}.").into(),
                 );
                 return true;
             }
@@ -160,11 +196,14 @@ impl ForgeState {
             if response.status != 200 {
                 self.file_problems.insert(
                     key,
-                    format!(
-                        "{title} would not give the content of {path} (HTTP {}), so it stays \
-                         not loaded.",
-                        response.status
-                    ),
+                    FileProblem {
+                        words: format!(
+                            "{title} would not give the content of {path} (HTTP {}), so it stays \
+                             not loaded.",
+                            response.status
+                        ),
+                        needs_account: needs_an_account(response),
+                    },
                 );
                 return true;
             }

@@ -108,6 +108,8 @@ pub(crate) struct Job {
     pub(crate) round: u32,
     pub(crate) fetching: bool,
     pub(crate) answered: bool,
+    /// The token file it was last sent with.
+    pub(super) token_file: Option<TokenFile>,
 }
 
 impl Job {
@@ -118,6 +120,7 @@ impl Job {
             round: 0,
             fetching: false,
             answered: false,
+            token_file: None,
         }
     }
 }
@@ -394,7 +397,7 @@ impl ForgeState {
         }
     }
 
-    fn job(&self, slot: Slot) -> Option<&Job> {
+    pub(super) fn job(&self, slot: Slot) -> Option<&Job> {
         match slot {
             Slot::Threads => self.threads_job.as_ref(),
             Slot::Write => self.write_job.as_ref(),
@@ -503,7 +506,10 @@ impl ForgeState {
             );
             return None;
         }
-        self.job_mut(slot)?.fetching = true;
+        let token_file = self.token_file_of(provider);
+        let job = self.job_mut(slot)?;
+        job.fetching = true;
+        job.token_file = token_file;
         let entered = self.entered_token(generation);
         Some(FetchJob {
             generation,
@@ -525,20 +531,18 @@ impl ForgeState {
         };
         match outcome {
             Ok(responses) => {
-                if is_refused(&responses)
-                    && let Some(request) = self.job(slot).map(|job| job.request.clone())
+                if slot == Slot::Account
+                    && is_refused(&responses)
+                    && let Some(job) = self.job(slot)
                 {
-                    if slot == Slot::Account {
-                        // Not the provider's to judge: a token the forge does
-                        // not take is never kept.
-                        let why = format!("{} refused this token (HTTP 401).", request.title);
-                        self.fail_account(&ForgeFailure::new(
-                            ForgeFailureKind::AccountRejected,
-                            why,
-                        ));
-                        return true;
-                    }
-                    self.learn_refused(&request.provider, generation);
+                    // Not the provider's to judge: a token the forge does not
+                    // take is never kept.
+                    let why = format!("{} refused this token (HTTP 401).", job.request.title);
+                    self.fail_account(&ForgeFailure::new(ForgeFailureKind::AccountRejected, why));
+                    return true;
+                }
+                if let Some(evidence) = self.evidence_of(slot) {
+                    self.learn_from_answers(&evidence, &responses);
                 }
                 let Some(job) = self.job_mut(slot) else {
                     return false;
@@ -569,10 +573,9 @@ impl ForgeState {
     pub(crate) fn fail_side(&mut self, generation: u64, failure: ForgeFailure) -> bool {
         self.touch();
         if let Some(slot) = self.slot_of(generation)
-            && slot != Slot::Account
-            && let Some(job) = self.job(slot)
+            && let Some(evidence) = self.evidence_of(slot)
         {
-            self.learn_from(&job.request.provider, generation, &failure);
+            self.learn_from(&evidence, &failure);
         }
         match self.slot_of(generation) {
             Some(Slot::Account) => {
@@ -676,6 +679,7 @@ impl ForgeState {
         if let Some(job) = self.threads_job.as_mut() {
             job.answered = true;
         }
+        self.learn_answered(Slot::Threads);
         self.threads = Some(ForgeThreads::Loaded(set));
         self.settle_unknown_acts();
         true
@@ -733,10 +737,10 @@ impl ForgeState {
         self.write = Some(ForgeWrite::Sending {
             thread: prepared.thread.clone(),
         });
-        self.write_job
-            .as_mut()
-            .expect("the job was just read")
-            .answered = true;
+        let token_file = self.token_file_of(&provider);
+        let job = self.write_job.as_mut().expect("the job was just read");
+        job.answered = true;
+        job.token_file = token_file;
         // The job holds the account store, not the token: the token is read at
         // send time. Spawn this job in the same step it is built, so no account
         // can change between the reviewer's confirmation and the send.
@@ -781,6 +785,7 @@ impl ForgeState {
                 self.write_job = None;
             }
             Ok(response) if (200..300).contains(&response.status) => {
+                self.learn_written(Slot::Write);
                 let Some(job) = self.write_job.take() else {
                     return false;
                 };
@@ -805,24 +810,13 @@ impl ForgeState {
                 ));
             }
             Ok(response) => {
-                self.learn_from_write(generation, response.status);
-                self.write = Some(ForgeWrite::NotPosted {
-                    thread,
-                    why: explain_rejection(&title, &response, Write::Reply),
-                });
+                let why = explain_rejection(&title, &response, Write::Reply);
+                self.learn_from_write(Slot::Write, &response, &why);
+                self.write = Some(ForgeWrite::NotPosted { thread, why });
                 self.write_job = None;
             }
         }
         true
-    }
-
-    pub(super) fn learn_from_write(&self, generation: u64, status: u16) {
-        let job = self.slot_of(generation).and_then(|slot| self.job(slot));
-        if status == 401
-            && let Some(job) = job
-        {
-            self.learn_refused(&job.request.provider, generation);
-        }
     }
 
     pub(crate) fn store_comment(
@@ -861,6 +855,19 @@ pub(super) enum Write {
     Reply,
     Review,
     Act,
+}
+
+/// Whether the forge turned the account away, and not what was written. A 403
+/// for asking too often is neither.
+pub(super) fn rejects_the_account(response: &exchange::WriteResponse) -> bool {
+    let body = response.body.as_deref().unwrap_or_default();
+    match response.status {
+        401 => true,
+        403 => !String::from_utf8_lossy(body)
+            .to_ascii_lowercase()
+            .contains("rate limit"),
+        _ => false,
+    }
 }
 
 pub(super) fn explain_rejection(
@@ -1033,6 +1040,26 @@ mod tests {
             "a second confirmation sends nothing"
         );
         assert!(state.side_requests("github", token + 1).is_empty());
+    }
+
+    #[test]
+    fn a_reply_prepared_for_one_account_is_never_sent_with_another() {
+        let (mut state, token) = replying_state();
+        let thread = ThreadId::new("github", "1001");
+        state.connect_account("github", "ghp_token").unwrap();
+        for replace in [true, false] {
+            state.prepare_reply(&thread, "1001", "Thanks!").unwrap();
+            let request = state.side_requests("github", token).remove(0);
+            let write = prepared_for(&request, "Reply in thread 1001", Some("grace"));
+            assert!(state.store_prepared(token, request.generation, "github", write));
+            if replace {
+                state.connect_account("github", "ghp_new").unwrap();
+            } else {
+                state.disconnect_account("github").unwrap();
+            }
+            assert!(state.write().is_none());
+            assert!(state.confirm_write().is_none());
+        }
     }
 
     #[test]

@@ -84,6 +84,7 @@ impl ForgeState {
             job.answered = true;
         }
         self.commits = Some(ForgeCommits::Loaded(list));
+        self.learn_answered(Slot::Commits);
         true
     }
 }

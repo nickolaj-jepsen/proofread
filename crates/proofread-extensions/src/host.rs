@@ -26,10 +26,11 @@ use crate::bridge::{
 use crate::catalog::PluginCatalog;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
-    BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeAccount, ForgeBridge, ForgeCommits,
-    ForgeFailure, ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads,
-    ForgeUpdate, ForgeWrite, PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
-    ReplyRefusal, RevisionCheck, SendJob, SubmitRefusal, WaitingRead,
+    AccountNews, BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeAccount, ForgeBridge,
+    ForgeCommits, ForgeFailure, ForgeProviderContribution, ForgeState, ForgeSubmission,
+    ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions, ProviderOptions,
+    REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck, SendJob, SignInTarget, SubmitRefusal,
+    WaitingRead,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -208,7 +209,7 @@ pub enum ForgeSignIn {
 }
 
 struct SignInRun {
-    provider: String,
+    target: SignInTarget,
     state: ForgeSignIn,
     _task: Task<()>,
 }
@@ -222,7 +223,7 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      mediaType: string, sourceMediaTypes?: string[]): number;\n\
      export function register_forge_provider(id: string, title: string, \
      options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
-     api?: string; token_note?: string; access_page?: string }): number;\n\
+     api?: string; token_note?: string; access_pages?: string[][] }): number;\n\
      export function declare_headless(): void;\n\
      export function register_grouping_provider(id: string, title: string): number;\n\
      export function register_handoff_format(id: string, title: string, \
@@ -822,6 +823,7 @@ impl ExtensionHost {
         provider: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.end_sign_in_for(provider);
         self.check_account(provider, None, cx)
     }
 
@@ -837,17 +839,42 @@ impl ExtensionHost {
         asked
     }
 
-    /// Ends a check that runs. A token that was entered and not kept yet is
+    /// Ends every sign-in and check that runs. A token that was not kept yet is
     /// forgotten.
-    pub fn end_forge_account_check(&mut self, cx: &mut Context<Self>) {
-        if self.forge.borrow_mut().end_account_check() {
+    pub fn end_forge_account_attempts(&mut self, cx: &mut Context<Self>) {
+        let signing_in = self.sign_in.take().is_some();
+        if self.forge.borrow_mut().end_account_check() || signing_in {
             cx.notify();
         }
     }
 
-    /// The provider whose account was found to work since this was last asked.
-    pub fn take_connected_forge_account(&mut self) -> Option<String> {
-        self.forge.borrow_mut().take_connected_account()
+    /// Ends this provider's sign-in and check, and leaves another's alone.
+    pub fn end_forge_account_attempts_for(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let signing_in = self.end_sign_in_for(provider);
+        if self.forge.borrow_mut().end_account_check_for(provider) || signing_in {
+            cx.notify();
+        }
+    }
+
+    fn end_sign_in_for(&mut self, provider: &str) -> bool {
+        let is_its = self
+            .sign_in
+            .as_ref()
+            .is_some_and(|run| run.target.provider == provider);
+        if is_its {
+            self.sign_in = None;
+        }
+        is_its
+    }
+
+    /// What was found out since this was last asked.
+    pub fn take_forge_account_news(&mut self) -> Option<AccountNews> {
+        self.forge.borrow_mut().take_account_news()
+    }
+
+    /// Changes whenever the provider's account is kept, replaced or forgotten.
+    pub fn forge_account_revision(&self, provider: &str) -> u64 {
+        self.forge.borrow().account_revision(provider)
     }
 
     pub fn retry_forge_for_account(&mut self, provider: &str, cx: &mut Context<Self>) {
@@ -874,8 +901,13 @@ impl ExtensionHost {
             self.forge.borrow().sign_in(provider).ok_or_else(|| {
                 "This provider offers no sign-in. Paste an access token.".to_owned()
             })?;
+        let target = self
+            .forge
+            .borrow()
+            .sign_in_target(provider)
+            .ok_or_else(|| "This provider names no address to keep an account for.".to_owned())?;
         self.forge.borrow_mut().end_account_check();
-        let owner = provider.to_owned();
+        let owner = target.clone();
         let task = cx.spawn(async move |this, cx| {
             let show = |state: ForgeSignIn, cx: &mut gpui_kit::AsyncApp| {
                 let _ = this.update(cx, |host, cx| {
@@ -928,7 +960,13 @@ impl ExtensionHost {
                     Poll::SlowDown(longer) => interval = longer,
                     Poll::Approved(token) => {
                         let _ = this.update(cx, |host, cx| {
-                            let checked = host.check_account(&owner, Some(token), cx);
+                            let present = host.forge.borrow().sign_in_target(&owner.provider);
+                            if present.as_ref() != Some(&owner) {
+                                host.sign_in = None;
+                                cx.notify();
+                                return;
+                            }
+                            let checked = host.check_account(&owner.provider, Some(token), cx);
                             match (checked, &mut host.sign_in) {
                                 (Err(problem), Some(run)) => {
                                     run.state = ForgeSignIn::Failed(problem);
@@ -943,7 +981,7 @@ impl ExtensionHost {
             }
         });
         self.sign_in = Some(SignInRun {
-            provider: provider.to_owned(),
+            target,
             state: ForgeSignIn::Starting,
             _task: task,
         });
@@ -954,20 +992,19 @@ impl ExtensionHost {
     pub fn forge_sign_in(&self, provider: &str) -> Option<&ForgeSignIn> {
         self.sign_in
             .as_ref()
-            .filter(|run| run.provider == provider)
+            .filter(|run| run.target.provider == provider)
             .map(|run| &run.state)
-    }
-
-    pub fn end_forge_sign_in(&mut self, cx: &mut Context<Self>) {
-        if self.sign_in.take().is_some() {
-            cx.notify();
-        }
     }
 
     /// Forgets the token on this computer. The forge is not told.
     pub fn disconnect_forge_account(&mut self, provider: &str) -> Result<(), String> {
-        self.sign_in = None;
+        self.end_sign_in_for(provider);
         self.forge.borrow_mut().disconnect_account(provider)
+    }
+
+    /// Forgets a token that no loaded provider uses.
+    pub fn forget_unused_forge_account(&mut self, provider: &str) -> Result<(), String> {
+        self.forge.borrow().forget_unused_account(provider)
     }
 
     pub fn open_forge_review(
@@ -1562,6 +1599,12 @@ impl ExtensionHost {
         self.decisions.remove(id);
         self.bridge.borrow_mut().unload(id);
         self.forge.borrow_mut().unload(id);
+        let is_left = self.sign_in.as_ref().is_some_and(|run| {
+            self.forge.borrow().sign_in_target(&run.target.provider) != Some(run.target.clone())
+        });
+        if is_left {
+            self.sign_in = None;
+        }
         self.sync_loaded();
     }
 

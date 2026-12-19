@@ -228,9 +228,10 @@ impl Person {
     fn scroll_to(&self, cx: &mut TestAppContext, id: &str) {
         for step in 0..60 {
             let is_seen = self.frame(cx, |window| {
-                window
-                    .try_find(id.to_owned())
-                    .is_some_and(|target| target.visible())
+                let pages = window.find("proofread-settings-pages").bounds();
+                window.try_find(id.to_owned()).is_some_and(|target| {
+                    target.visible() && pages.contains(&target.bounds().center())
+                })
             });
             if is_seen {
                 return;
@@ -429,8 +430,12 @@ fn a_token_that_could_not_be_checked_is_kept_as_not_checked(cx: &mut TestAppCont
     person.account(cx);
     person.connect_with(cx, TOKEN);
     person.until_status(cx, "Token saved. Not checked yet");
-    let problem = person.says(cx, PROBLEM).expect("why");
-    assert!(problem.contains("The token is saved."), "{problem}");
+    let status = person.says(cx, STATUS).expect("why");
+    assert!(status.contains("The token is saved."), "{status}");
+    assert!(
+        person.frame(cx, |window| !shows(window, PROBLEM)),
+        "it is said once, and it is no error"
+    );
     assert_eq!(person.kept_token().as_deref(), Some(TOKEN));
     assert_eq!(person.files_with(TOKEN), ["github.token"]);
     assert!(person.frame(cx, is_open));
@@ -505,7 +510,15 @@ fn disconnecting_asks_in_the_row_and_changes_only_this_computer(cx: &mut TestApp
             question.contains("Disconnect ada?") && question.contains("cannot be sent"),
             "{question}"
         );
-        assert!(shows(window, "proofread-account-access-page"));
+        for (at, kind) in ["Fine-grained tokens", "Classic tokens"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                label_of(window, &format!("proofread-account-access-page/{at}")),
+                Some(format!("{kind} on GitHub"))
+            );
+        }
         assert_eq!(
             window.find("proofread-account-cancel").focused(),
             Some(true),
@@ -605,6 +618,157 @@ fn a_missing_permission_is_told_and_checked_again_without_another_token(cx: &mut
         person.press(cx, "escape");
     }
     assert_eq!(person.kept_token().as_deref(), Some(TOKEN));
+}
+
+#[gpui_kit::test]
+fn a_limit_met_while_reading_stands_until_that_is_read(cx: &mut TestAppContext) {
+    let github = github();
+    github.fail_discussions(Some(403));
+    let person = Person::new(cx, &github, Some(TOKEN));
+    person.open_pull_request(cx, PR_URL);
+    person.until(cx, "the review", |window| {
+        shows(window, "proofread-review-title")
+    });
+    person.account(cx);
+    person.until_status(cx, "Refused for octo/proofread#12");
+    person.click(cx, "proofread-account-check");
+    person.until_status(cx, "ada. Limited");
+    person.wait(cx);
+    let status = person.says(cx, STATUS).expect("the account");
+    assert!(status.contains("Limited"), "{status}");
+    assert!(
+        person.frame(cx, is_open),
+        "it is not taken to be connected yet"
+    );
+
+    github.fail_discussions(None);
+    person.click(cx, "proofread-account-check");
+    person.until_status(cx, "ada. Connected");
+    person.until(cx, "the threads", |window| {
+        shows(window, "proofread-thread/github/1001")
+    });
+}
+
+#[gpui_kit::test]
+fn files_refused_for_want_of_access_are_read_with_the_next_account(cx: &mut TestAppContext) {
+    // Of a pull request this large the files are read as they come into view.
+    let large = PullRequest {
+        files: (0..60)
+            .map(|at| PrFile {
+                path: format!("src/file{at:02}.rs").leak(),
+                previous: None,
+                status: "modified",
+                old: Some("fn one() {}\n"),
+                new: Some("fn two() {}\n"),
+            })
+            .collect(),
+        ..pull_request(12)
+    };
+    let github = GitHub::serving([large])
+        .with_account(OLD_TOKEN, "linus")
+        .with_account(TOKEN, "ada");
+    github.refuse_files(true);
+    let person = Person::new(cx, &github, Some(OLD_TOKEN));
+    person.open_pull_request(cx, PR_URL);
+    let refused = "proofread-file-read-problem";
+    person.until(cx, "the refusal", |window| shows(window, refused));
+    github.refuse_files(false);
+    person.account(cx);
+    person.click(cx, "proofread-account-replace");
+    person.connect_with(cx, TOKEN);
+    person.until_status(cx, "ada. Connected");
+    person.until(cx, "the file", |window| !shows(window, refused));
+    let read = github.received().into_iter().filter(|request| {
+        request.target.contains("/contents/")
+            && request
+                .authorization
+                .as_deref()
+                .is_some_and(|sent| sent.contains(TOKEN))
+    });
+    assert!(read.count() > 0, "it is read without being scrolled to");
+}
+
+#[gpui_kit::test]
+fn a_review_is_prepared_again_for_the_account_that_replaces_another(cx: &mut TestAppContext) {
+    let github = github().with_account(OLD_TOKEN, "linus");
+    let person = Person::new(cx, &github, Some(OLD_TOKEN));
+    person.read_pull_request(cx);
+    person.press(cx, "s");
+    person.click(cx, "proofread-finish-verdict/approve");
+    let send = "proofread-finish-send";
+    person.until_polled(cx, "the review as linus", |window| {
+        says_anywhere(window, "linus") && window.find(send).disabled() != Some(true)
+    });
+
+    person.account(cx);
+    person.click(cx, "proofread-account-replace");
+    person.connect_with(cx, TOKEN);
+    person.until_status(cx, "ada. Connected");
+    person.press(cx, "escape");
+    person.until_polled(cx, "the review as ada", |window| {
+        let is_ready =
+            shows(window, "proofread-finish-ready") && window.find(send).disabled() != Some(true);
+        assert!(!is_ready || !says_anywhere(window, "linus"), "it is stale");
+        is_ready && says_anywhere(window, "ada")
+    });
+    assert!(github.writes().is_empty(), "{:?}", github.writes());
+}
+
+#[gpui_kit::test]
+fn a_review_refused_for_lack_of_access_leads_to_the_account(cx: &mut TestAppContext) {
+    let github = github();
+    github.reject_reviews_with(403, "Resource not accessible by personal access token");
+    let person = Person::new(cx, &github, Some(TOKEN));
+    person.read_pull_request(cx);
+    person.press(cx, "s");
+    person.click(cx, "proofread-finish-verdict/approve");
+    person.until_polled(cx, "the prepared review", |window| {
+        shows(window, "proofread-finish-ready")
+    });
+    person.click(cx, "proofread-finish-send");
+    let again = "proofread-finish-account-again";
+    person.until_polled(cx, "the refusal", |window| shows(window, again));
+    person.click(cx, again);
+    person.until_status(cx, "Refused for octo/proofread#12");
+    let status = person.says(cx, STATUS).expect("the account");
+    assert!(status.contains("Resource not accessible"), "{status}");
+    assert_eq!(github.writes().len(), 1, "it is not sent by itself");
+}
+
+#[gpui_kit::test]
+fn a_token_refused_when_a_thread_is_resolved_leads_to_the_account(cx: &mut TestAppContext) {
+    let github = github();
+    let person = Person::new(cx, &github, Some(TOKEN));
+    person.read_pull_request(cx);
+    let resolve = "proofread-thread-resolve/github/1001";
+    person.click(cx, "proofread-thread-heading/github/1001");
+    person.until(cx, "the thread's state", |window| shows(window, resolve));
+    github.fail_graphql(Some(401));
+    person.click(cx, resolve);
+    let connect = "proofread-thread-notice-connect/github/1001/0";
+    person.until(cx, "why it was not resolved", |window| {
+        shows(window, connect)
+    });
+    person.click(cx, connect);
+    let reason = person.says(cx, "proofread-account-reason").expect("why");
+    assert!(reason.contains("resolve threads in #12"), "{reason}");
+    person.until_status(cx, "Refused");
+    person.press(cx, "escape");
+
+    github.clear_received();
+    person.click(cx, resolve);
+    assert!(
+        person.frame(cx, is_open),
+        "the token is known to be refused"
+    );
+    assert!(github.received().is_empty(), "{:?}", github.received());
+
+    github.fail_graphql(None);
+    person.click(cx, "proofread-account-replace");
+    person.connect_with(cx, TOKEN);
+    person.until(cx, "the review, with nothing more to say", |window| {
+        !is_open(window) && !shows(window, connect)
+    });
 }
 
 #[gpui_kit::test]
@@ -796,8 +960,63 @@ fn signing_in_from_the_palette_shows_whose_account_it_is(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_sign_in_that_failed_is_told_beside_the_account_there_is(cx: &mut TestAppContext) {
+    for (state, words) in [
+        (SignInState::Denied, "cancelled"),
+        (SignInState::Expired, "expired"),
+    ] {
+        let mut cx = cx.new_app();
+        let cx = &mut cx;
+        let github = github().signing_in(TOKEN);
+        let person = Person::signing_in(cx, &github);
+        person.keep(cx, OLD_TOKEN);
+        person.account(cx);
+        person.click(cx, "proofread-account-replace");
+        person.click(cx, "proofread-account-sign-in");
+        person.until_polled(cx, "the code", |window| {
+            shows(window, "proofread-account-code")
+        });
+        github.set_sign_in(state);
+        person.until_polled(cx, "what went wrong", |window| {
+            label_of(window, PROBLEM)
+                .is_some_and(|problem| problem.contains(words) && problem.contains("is as it was"))
+        });
+        assert!(person.frame(cx, |window| shows(window, STATUS)));
+        assert_eq!(person.kept_token().as_deref(), Some(OLD_TOKEN));
+
+        person.click(cx, "proofread-account-replace");
+        person.click(cx, "proofread-account-cancel");
+        assert!(
+            person.frame(cx, |window| !shows(window, PROBLEM)),
+            "it is not about what is done next"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_sign_in_ends_with_the_plugin_it_is_for(cx: &mut TestAppContext) {
+    let github = github().signing_in(TOKEN);
+    let person = Person::signing_in(cx, &github);
+    person.account(cx);
+    person.click(cx, "proofread-account-sign-in");
+    person.until_polled(cx, "the code", |window| {
+        shows(window, "proofread-account-code")
+    });
+    github.set_sign_in(SignInState::Approved);
+    let host = cx.update(|cx| person.view.read(cx).extensions().clone());
+    host.update(cx, |host, cx| {
+        host.unload("dev.proofread.github", cx);
+        assert!(host.forge_sign_in("github").is_none());
+    });
+    github.clear_received();
+    person.wait(cx);
+    assert!(github.received().is_empty(), "{:?}", github.received());
+    assert!(person.files_with(TOKEN).is_empty());
+}
+
+#[gpui_kit::test]
 fn every_way_out_ends_a_sign_in_and_drops_its_token(cx: &mut TestAppContext) {
-    for way in ["cancel", "escape", "close", "palette", "review"] {
+    for way in ["cancel", "escape", "close", "palette"] {
         let mut cx = cx.new_app();
         let cx = &mut cx;
         let github = github().signing_in(TOKEN);
@@ -827,12 +1046,7 @@ fn every_way_out_ends_a_sign_in_and_drops_its_token(cx: &mut TestAppContext) {
                 })
                 .expect("close");
             }
-            "palette" => person.press(cx, "ctrl-k"),
-            _ => {
-                person.press(cx, "ctrl-k");
-                person.press(cx, "escape");
-                person.open_pull_request(cx, OTHER_URL);
-            }
+            _ => person.press(cx, "ctrl-k"),
         }
         cx.run_until_parked();
         person.until(cx, "what was asked before", |window| {
@@ -900,6 +1114,20 @@ fn tokens_no_provider_uses_are_listed_and_can_be_removed(cx: &mut TestAppContext
         });
         let file = person.accounts().join(format!("{provider}.token"));
         person.click(cx, &format!("proofread-account-unused-remove/{provider}"));
+        person.frame(cx, |window| {
+            let row = window.find(format!("proofread-setting-field/account-unused/{provider}"));
+            let about = row.description().unwrap_or_default();
+            assert_eq!(
+                about,
+                "Remove the token for https://git.example.com? It is deleted from this computer."
+            );
+            let title = if provider == "github" {
+                "GitHub"
+            } else {
+                provider
+            };
+            assert_eq!(row.label(), Some(title));
+        });
         person.click(cx, "proofread-account-unused-cancel");
         assert!(file.exists());
         person.click(cx, &format!("proofread-account-unused-remove/{provider}"));
@@ -912,6 +1140,29 @@ fn tokens_no_provider_uses_are_listed_and_can_be_removed(cx: &mut TestAppContext
             ));
         });
     }
+}
+
+#[gpui_kit::test]
+fn removing_a_token_not_in_use_leaves_a_sign_in_alone(cx: &mut TestAppContext) {
+    let github = github().signing_in(TOKEN);
+    let person = Person::signing_in(cx, &github);
+    person.keep(cx, OLD_TOKEN);
+    let file = person.accounts().join("github.token");
+    std::fs::rename(&file, person.accounts().join("gitlab.token")).expect("another plugin's");
+    person.account(cx);
+    person.click(cx, "proofread-account-sign-in");
+    person.until_polled(cx, "the code", |window| {
+        shows(window, "proofread-account-code")
+    });
+    person.scroll_to(cx, "proofread-account-unused-remove/gitlab");
+    person.click(cx, "proofread-account-unused-remove/gitlab");
+    person.click(cx, "proofread-account-unused-confirm");
+    assert!(!person.accounts().join("gitlab.token").exists());
+    assert!(person.frame(cx, |window| shows(window, "proofread-account-code")));
+    github.set_sign_in(SignInState::Approved);
+    person.until_polled(cx, "the account", |window| {
+        label_of(window, STATUS).is_some_and(|status| status.contains("ada. Connected"))
+    });
 }
 
 #[gpui_kit::test]
@@ -938,11 +1189,11 @@ fn the_search_and_the_palette_find_accounts_by_either_name(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn the_account_fits_small_windows_and_the_largest_interface(cx: &mut TestAppContext) {
-    for zoomed in [false, true] {
+    for (zoomed, kept) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut cx = cx.new_app();
         let cx = &mut cx;
         let github = github();
-        let person = Person::new(cx, &github, Some(TOKEN));
+        let person = Person::new(cx, &github, kept.then_some(TOKEN));
         cx.simulate_window_resize(
             person.handle,
             gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
@@ -953,6 +1204,14 @@ fn the_account_fits_small_windows_and_the_largest_interface(cx: &mut TestAppCont
             }
         }
         person.account(cx);
+        if !kept {
+            person.frame(cx, |window| {
+                let field = window.find(FIELD);
+                assert_eq!(field.focused(), Some(true));
+                assert!(field.visible(), "zoomed {zoomed}: what has the keyboard");
+            });
+            continue;
+        }
         person.scroll_to(cx, "proofread-account-disconnect");
         person.click(cx, "proofread-account-disconnect");
         person.scroll_to(cx, "proofread-account-cancel");

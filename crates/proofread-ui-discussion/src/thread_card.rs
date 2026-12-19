@@ -1005,6 +1005,16 @@ fn notice_box(parts: Parts<'_>, index: usize, notice: &Notice, cx: &App) -> AnyE
                 .flex()
                 .flex_wrap()
                 .gap_2()
+                .when(notice.needs_account, |buttons| {
+                    buttons.child(
+                        Button::new(key("notice-connect"))
+                            .small()
+                            .outline()
+                            .label("Connect account…")
+                            .accessibility_label(format!("Connect a {} account", shown.provider))
+                            .on_click(parts.ask(ThreadAsk::Connect)),
+                    )
+                })
                 .children(url.map(|url| {
                     Button::new(key("notice-open"))
                         .small()

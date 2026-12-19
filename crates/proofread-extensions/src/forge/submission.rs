@@ -3,7 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use proofread_forge_protocol::{CreatedReview, ReviewWrite, WrittenComment};
 use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
 
-use super::discussion::{Job, PreparedWrite, SendJob, Slot, Write, explain_rejection};
+use super::discussion::{
+    Job, PreparedWrite, SendJob, Slot, Write, explain_rejection, rejects_the_account,
+};
 use super::*;
 
 pub(super) fn operation_json(url: &str, submission: &Submission) -> serde_json::Value {
@@ -269,15 +271,23 @@ impl ReviewMoved {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeSubmission {
-    Checking { before_send: bool },
+    Checking {
+        before_send: bool,
+    },
     Preparing,
     Confirm(Box<PreparedSubmission>),
     Sending,
     Paused(ReviewMoved),
     Failed(ForgeFailure),
     Accepted(Box<SentReview>),
-    NotSubmitted { why: String },
-    Unknown { why: String },
+    NotSubmitted {
+        why: String,
+        /// Whether it is the account the forge turned away.
+        needs_account: bool,
+    },
+    Unknown {
+        why: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +421,21 @@ impl ForgeState {
         }
     }
 
+    /// It names the account it was prepared for, and would be sent with the one
+    /// there is now. What came of one that was sent stays.
+    pub(super) fn drop_unsent_submission(&mut self) {
+        if matches!(
+            self.submit.state,
+            Some(
+                ForgeSubmission::Checking { .. }
+                    | ForgeSubmission::Preparing
+                    | ForgeSubmission::Confirm(_)
+            )
+        ) {
+            self.forget_submission();
+        }
+    }
+
     pub(super) fn forget_submission_provider(&mut self) {
         if !self.posted() {
             return;
@@ -484,7 +509,10 @@ impl ForgeState {
             return false;
         }
         self.touch();
-        self.submit.state = Some(ForgeSubmission::NotSubmitted { why });
+        self.submit.state = Some(ForgeSubmission::NotSubmitted {
+            why,
+            needs_account: false,
+        });
         self.submit.job = None;
         true
     }
@@ -544,6 +572,10 @@ impl ForgeState {
             self.submit.job = None;
             return;
         };
+        let token_file = self.token_file_of(&request.provider);
+        if let Some(job) = self.submit.job.as_mut() {
+            job.token_file = token_file;
+        }
         self.submit.state = Some(ForgeSubmission::Sending);
         // The job holds the account store, not the token: the token is read at
         // send time. Spawn this job in the same step it is built, so no account
@@ -625,6 +657,7 @@ impl ForgeState {
                 self.submit.job = None;
             }
             Ok(response) if (200..300).contains(&response.status) => {
+                self.learn_written(Slot::Submit);
                 let Some(prepared) = self.submit.prepared.clone() else {
                     // Sending always follows preparing; with nothing prepared
                     // there is nothing to report the send as.
@@ -665,9 +698,11 @@ impl ForgeState {
                 ));
             }
             Ok(response) => {
-                self.learn_from_write(generation, response.status);
+                let why = explain_rejection(&title, &response, Write::Review);
+                self.learn_from_write(Slot::Submit, &response, &why);
                 self.submit.state = Some(ForgeSubmission::NotSubmitted {
-                    why: explain_rejection(&title, &response, Write::Review),
+                    why,
+                    needs_account: rejects_the_account(&response),
                 });
                 self.submit.job = None;
             }
@@ -729,6 +764,8 @@ impl ForgeState {
 
 #[cfg(test)]
 mod tests {
+    use proofread_forge_transport::accounts::Standing;
+
     use super::*;
     use proofread_comparison::Side;
     use proofread_forge_protocol::SUBMITTED_SCHEMA;
@@ -957,7 +994,7 @@ mod tests {
                     sign_in: None,
                     reactions: Vec::new(),
                     token_note: None,
-                    access_page: None,
+                    access_pages: Vec::new(),
                 },
             )
             .expect("declared");
@@ -1165,7 +1202,8 @@ mod tests {
         assert_eq!(
             state.submission(),
             Some(&ForgeSubmission::NotSubmitted {
-                why: "the disk is full".to_owned()
+                why: "the disk is full".to_owned(),
+                needs_account: false,
             })
         );
         assert!(state.sending_attempt().is_none());
@@ -1238,12 +1276,96 @@ mod tests {
                 Some(ForgeSubmission::Unknown { why }) if expect_unknown => {
                     assert!(why.contains("not known whether"), "{why}");
                 }
-                Some(ForgeSubmission::NotSubmitted { why }) if !expect_unknown => {
+                Some(ForgeSubmission::NotSubmitted { why, .. }) if !expect_unknown => {
                     assert!(why.contains("HTTP"), "{why}");
                 }
                 other => panic!("{other:?}"),
             }
             assert!(state.side_requests("github", session).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_review_refused_for_the_account_is_remembered_with_where() {
+        let mut state = submitting_state(all_operations());
+        for (status, message, expected) in [
+            (
+                403,
+                "Resource not accessible by personal access token",
+                true,
+            ),
+            (403, "API rate limit exceeded", false),
+            (422, "Unprocessable Entity", false),
+            (401, "Bad credentials", true),
+        ] {
+            state.cancel_submission();
+            state.connect_account("github", "ghp_token").unwrap();
+            let send = about_to_post(&mut state);
+            state.finish_submit_send(send.generation, Ok(rejected(status, message)));
+            let Some(ForgeSubmission::NotSubmitted { why, needs_account }) = state.submission()
+            else {
+                panic!("{:?}", state.submission());
+            };
+            assert_eq!(*needs_account, expected, "{message}");
+            let standing = state.account("github").record.map(|record| record.standing);
+            match status {
+                401 => assert_eq!(standing, Some(Standing::Refused)),
+                403 if expected => {
+                    let Some(Standing::Limited(limit)) = standing else {
+                        panic!("{standing:?}");
+                    };
+                    assert_eq!(&limit.why, why);
+                    let met = limit.met.expect("a request met it");
+                    assert_eq!(met.operation, "submit");
+                    assert_eq!(met.address, "https://github.com/octo/proofread/pull/12");
+                }
+                _ => assert_eq!(standing, None, "{message}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_review_prepared_for_one_account_is_never_sent_with_another() {
+        for change in ["replace", "disconnect"] {
+            let change = |state: &mut ForgeState| match change {
+                "replace" => state.connect_account("github", "ghp_new").unwrap(),
+                _ => state.disconnect_account("github").unwrap(),
+            };
+            let mut state = submitting_state(all_operations());
+            state.connect_account("github", "ghp_token").unwrap();
+            let session = state.session_of("github");
+            state
+                .prepare_submission(submission(&[], Verdict::Approve, ""))
+                .unwrap();
+            let asked = state.side_requests("github", session).remove(0);
+            state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+            let asked = state.side_requests("github", session).remove(0);
+            let write = prepared(&[], Verdict::Approve, "").unwrap();
+            state.store_prepared(session, asked.generation, "github", write);
+            assert!(matches!(
+                state.submission(),
+                Some(ForgeSubmission::Confirm(_))
+            ));
+            let before = state.account_revision("github");
+            change(&mut state);
+            assert_ne!(state.account_revision("github"), before);
+            assert_eq!(state.submission(), None);
+            assert!(!state.confirm_submission());
+
+            state.connect_account("github", "ghp_token").unwrap();
+            let send = about_to_post(&mut state);
+            change(&mut state);
+            assert_eq!(
+                state.submission(),
+                Some(&ForgeSubmission::Sending),
+                "what is being sent is left to its answer"
+            );
+            assert!(state.finish_submit_send(send.generation, Ok(rejected(422, "nope"))));
+            change(&mut state);
+            assert!(matches!(
+                state.submission(),
+                Some(ForgeSubmission::NotSubmitted { .. })
+            ));
         }
     }
 
@@ -1350,7 +1472,7 @@ mod tests {
                     sign_in: None,
                     reactions: Vec::new(),
                     token_note: None,
-                    access_page: None,
+                    access_pages: Vec::new(),
                 },
             )
             .expect("declared again");
@@ -1491,7 +1613,7 @@ mod tests {
         assert!(
             matches!(
                 state.submission(),
-                Some(ForgeSubmission::NotSubmitted { why }) if why.contains("HTTP")
+                Some(ForgeSubmission::NotSubmitted { why, .. }) if why.contains("HTTP")
             ),
             "a refusal is not turned into an acceptance: {:?}",
             state.submission()

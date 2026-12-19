@@ -115,8 +115,54 @@ pub enum Standing {
     Accepted,
     /// The forge does not know the token (HTTP 401).
     Refused,
-    /// The forge knows the token and does not let it do this, and why.
-    Limited(String),
+    Limited(Limit),
+}
+
+/// What the forge does not let a token do that it does know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub why: String,
+    /// The request that met it, and `None` for the question whose token it is.
+    /// Only the same request can show that the limit is gone.
+    pub met: Option<LimitedRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitedRequest {
+    /// The web address of the pull request or repository.
+    pub address: String,
+    pub operation: String,
+}
+
+/// Which token file something was learned of. Another token is another file,
+/// and nothing here is derived from what the file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenFile {
+    modified: u64,
+    inode: u64,
+}
+
+impl TokenFile {
+    fn at(path: &Path) -> Option<Self> {
+        let data = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+        let modified = data.modified().ok()?;
+        let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&data);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            modified: u64::try_from(modified.as_nanos()).ok()?,
+            inode,
+        })
+    }
+
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            modified: value["modified"].as_u64()?,
+            inode: value["inode"].as_u64()?,
+        })
+    }
 }
 
 /// What is known of a kept token. It never holds the token.
@@ -129,33 +175,58 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
-    fn to_json(&self) -> String {
-        let (standing, why) = match &self.standing {
+    fn to_json(&self, of: TokenFile) -> String {
+        let (standing, limit) = match &self.standing {
             Standing::Accepted => ("accepted", None),
             Standing::Refused => ("refused", None),
-            Standing::Limited(why) => ("limited", Some(why)),
+            Standing::Limited(limit) => ("limited", Some(limit)),
         };
+        let limit = limit.map(|limit| {
+            serde_json::json!({
+                "why": limit.why,
+                "met": limit.met.as_ref().map(|met| {
+                    serde_json::json!({"address": met.address, "operation": met.operation})
+                }),
+            })
+        });
         serde_json::json!({
             "version": 1,
+            "token_file": {"modified": of.modified, "inode": of.inode},
             "login": self.login,
             "standing": standing,
-            "why": why,
+            "limit": limit,
             "checked_at": self.checked_at,
         })
         .to_string()
     }
 
-    fn from_json(text: &str) -> Option<Self> {
+    fn from_json(text: &str, of: TokenFile) -> Option<Self> {
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
-        if value["version"] != 1 {
+        if value["version"] != 1 || TokenFile::from_json(&value["token_file"]) != Some(of) {
             return None;
         }
+        let limit = || {
+            let (limit, text) = (&value["limit"], |value: &serde_json::Value| {
+                value.as_str().map(str::to_owned)
+            });
+            let met = match &limit["met"] {
+                serde_json::Value::Null => None,
+                met => Some(LimitedRequest {
+                    address: text(&met["address"])?,
+                    operation: text(&met["operation"])?,
+                }),
+            };
+            Some(Limit {
+                why: text(&limit["why"])?,
+                met,
+            })
+        };
         Some(Self {
             login: value["login"].as_str().map(str::to_owned),
             standing: match value["standing"].as_str()? {
                 "accepted" => Standing::Accepted,
                 "refused" => Standing::Refused,
-                "limited" => Standing::Limited(value["why"].as_str()?.to_owned()),
+                "limited" => Standing::Limited(limit()?),
                 _ => return None,
             },
             checked_at: value["checked_at"].as_u64()?,
@@ -242,25 +313,33 @@ impl AccountStore {
             .map_err(|error| format!("The account could not be removed: {error}"))
     }
 
-    /// What is known of the kept token, and nothing when the token file is
-    /// newer: it was then replaced from outside.
-    pub fn record(&self, provider: &str) -> Option<AccountRecord> {
-        let file = self.file(provider)?;
-        let path = record_of(&file);
-        let changed = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
-        let (kept, recorded) = (changed(&file)?, changed(&path)?);
-        if kept > recorded {
-            return None;
-        }
-        AccountRecord::from_json(&fs::read_to_string(path).ok()?)
+    /// The file of the kept token, to say later what was learned of which.
+    pub fn token_file(&self, provider: &str) -> Option<TokenFile> {
+        TokenFile::at(&self.file(provider)?)
     }
 
-    /// Does nothing without a kept token.
-    pub fn set_record(&self, provider: &str, record: &AccountRecord) -> Result<(), String> {
-        let Some(file) = self.file(provider).filter(|file| file.is_file()) else {
+    /// What is known of the kept token, and nothing when it was learned of
+    /// another file: the token was then replaced from outside.
+    pub fn record(&self, provider: &str) -> Option<AccountRecord> {
+        let file = self.file(provider)?;
+        let of = TokenFile::at(&file)?;
+        AccountRecord::from_json(&fs::read_to_string(record_of(&file)).ok()?, of)
+    }
+
+    /// Does nothing when `of` is not the kept token's file any more.
+    pub fn set_record(
+        &self,
+        provider: &str,
+        of: TokenFile,
+        record: &AccountRecord,
+    ) -> Result<(), String> {
+        let Some(file) = self
+            .file(provider)
+            .filter(|file| TokenFile::at(file) == Some(of))
+        else {
             return Ok(());
         };
-        write_private(&record_of(&file), &record.to_json())
+        write_private(&record_of(&file), &record.to_json(of))
             .map_err(|error| format!("What is known of the account could not be kept: {error}"))
     }
 
@@ -425,35 +504,82 @@ mod tests {
         assert!(store.forget("github").is_ok());
     }
 
+    fn limited() -> AccountRecord {
+        AccountRecord {
+            login: Some("ada".to_owned()),
+            standing: Standing::Limited(Limit {
+                why: "It lacks a permission.".to_owned(),
+                met: Some(LimitedRequest {
+                    address: "https://github.com/octo/proofread/pull/12".to_owned(),
+                    operation: "open".to_owned(),
+                }),
+            }),
+            checked_at: 1_700_000_000,
+        }
+    }
+
     #[test]
     fn what_is_known_of_a_token_goes_with_it_and_never_holds_it() {
         let directory = directory(line!());
         let store = AccountStore::at(&directory);
-        let record = AccountRecord {
-            login: Some("ada".to_owned()),
-            standing: Standing::Limited("It lacks a permission.".to_owned()),
-            checked_at: 1_700_000_000,
-        };
-        store.set_record("github", &record).unwrap();
-        assert_eq!(store.record("github"), None, "there is no token to know of");
+        let record = limited();
+        assert_eq!(store.token_file("github"), None);
 
         store.connect("github", BASE, "ghp_first").unwrap();
+        let first = store.token_file("github").expect("a token is kept");
         assert_eq!(store.record("github"), None, "a new token is not checked");
-        store.set_record("github", &record).unwrap();
+        store.set_record("github", first, &record).unwrap();
         assert_eq!(store.record("github"), Some(record.clone()));
         let text = fs::read_to_string(directory.join("accounts/github.json")).unwrap();
         assert!(!text.contains("ghp_first"), "{text}");
 
         store.connect("github", BASE, "ghp_second").unwrap();
         assert_eq!(store.record("github"), None, "it was about the old token");
-
-        store.set_record("github", &record).unwrap();
+        let second = store.token_file("github").expect("a token is kept");
+        let itself = AccountRecord {
+            standing: Standing::Limited(Limit {
+                why: "Not approved.".to_owned(),
+                met: None,
+            }),
+            ..record
+        };
+        store.set_record("github", second, &itself).unwrap();
+        assert_eq!(store.record("github"), Some(itself));
         store.forget("github").unwrap();
         assert_eq!(
             fs::read_dir(directory.join("accounts")).unwrap().count(),
             0,
             "nothing is left of a forgotten account"
         );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn what_was_learned_of_one_token_file_is_never_said_of_another() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        let token = directory.join("accounts/github.token");
+        store.connect("github", BASE, "ghp_first").unwrap();
+        let first = store.token_file("github").expect("a token is kept");
+        let aside = directory.join("first");
+        fs::copy(&token, &aside).unwrap();
+        let modified = fs::metadata(&token).unwrap().modified().unwrap();
+
+        // Another window replaces it while an answer about the first is on its way.
+        AccountStore::at(&directory)
+            .connect("github", BASE, "ghp_second")
+            .unwrap();
+        store.set_record("github", first, &limited()).unwrap();
+        assert_eq!(store.record("github"), None);
+        assert!(!directory.join("accounts/github.json").exists());
+
+        let second = store.token_file("github").expect("a token is kept");
+        store.set_record("github", second, &limited()).unwrap();
+        // An older file put in its place keeps its own time.
+        let put_back = fs::File::options().write(true).open(&aside).unwrap();
+        put_back.set_modified(modified).unwrap();
+        fs::rename(&aside, &token).unwrap();
+        assert_eq!(store.record("github"), None, "that was of the second");
         let _ = fs::remove_dir_all(&directory);
     }
 
@@ -467,7 +593,8 @@ mod tests {
             standing: Standing::Refused,
             checked_at: 1,
         };
-        store.set_record("github", &record).unwrap();
+        let first = store.token_file("github").expect("a token is kept");
+        store.set_record("github", first, &record).unwrap();
         assert_eq!(store.record("github"), Some(record));
         let file = fs::File::options()
             .write(true)

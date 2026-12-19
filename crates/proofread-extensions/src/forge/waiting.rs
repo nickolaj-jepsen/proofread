@@ -86,6 +86,7 @@ impl ForgeState {
         if let Some(read) = self.waiting.as_mut() {
             read.state = ForgeWaiting::Loaded(list);
         }
+        self.learn_answered(Slot::Waiting);
         true
     }
 }

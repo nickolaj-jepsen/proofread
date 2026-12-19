@@ -161,6 +161,7 @@ impl ForgeState {
                 // A submission reads where the review is now for itself: its
                 // answer is for the submission, not for the notice about a
                 // newer revision.
+                self.learn_answered(Slot::Submit);
                 self.submit_checked(latest);
                 return true;
             }
@@ -171,6 +172,7 @@ impl ForgeState {
             job.answered = true;
         }
         self.revision_check = Some(RevisionCheck::Latest(latest));
+        self.learn_answered(Slot::Revisions);
         true
     }
 
@@ -202,6 +204,7 @@ impl ForgeState {
             provider: provider.to_owned(),
         });
         self.update_state = Some(ForgeUpdate::Ready);
+        self.learn_answered(Slot::Update);
         self.touch();
         true
     }

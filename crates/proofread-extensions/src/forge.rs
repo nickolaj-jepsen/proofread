@@ -9,7 +9,7 @@ use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
     BodyUse, MAX_REVISION_ID, ProviderRequest, ProviderResponse, is_identity,
 };
-use proofread_forge_transport::accounts::{AccountStore, Secret};
+use proofread_forge_transport::accounts::{AccountStore, LimitedRequest, Secret, TokenFile};
 use proofread_forge_transport::device::DeviceEndpoints;
 use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
@@ -25,7 +25,7 @@ mod revisions;
 mod submission;
 mod waiting;
 
-pub use account::{AccountCheck, AccountNote, ForgeAccount};
+pub use account::{AccountCheck, AccountNews, AccountNote, ForgeAccount};
 pub use acts::{ActProblem, ForgeAct};
 pub use branch_pull::{BranchPullRead, ForgeBranchPull};
 pub use commits::ForgeCommits;
@@ -143,7 +143,24 @@ pub(crate) struct ProviderOptions {
     pub(crate) sign_in: Option<DeviceEndpoints>,
     pub(crate) reactions: Vec<ReactionChoice>,
     pub(crate) token_note: Option<String>,
-    pub(crate) access_page: Option<String>,
+    pub(crate) access_pages: Vec<AccessPage>,
+}
+
+/// Whose account a sign-in is for. A provider that is loaded again, or takes its
+/// requests at another address, is not the one that was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SignInTarget {
+    pub(crate) provider: String,
+    pub(crate) session: u64,
+    pub(crate) origin: String,
+}
+
+/// A page of the forge where a person takes back the access they gave, and what
+/// kind of access it lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessPage {
+    pub title: String,
+    pub address: String,
 }
 
 /// A reaction a provider takes: its own name for it, the sign that is drawn,
@@ -158,6 +175,8 @@ pub struct ReactionChoice {
 const MAX_REACTION_CHOICES: usize = 12;
 
 const MAX_TOKEN_NOTE: usize = 300;
+
+const MAX_ACCESS_PAGES: usize = 3;
 
 const MAX_ACCESS_PAGE: usize = 300;
 
@@ -225,28 +244,47 @@ impl ProviderOptions {
                     };
                     options.token_note = Some(note.to_owned());
                 }
-                "access_page" => {
-                    let page = value.as_str().filter(|page| {
-                        page.len() <= MAX_ACCESS_PAGE
-                            && url::Url::parse(page).is_ok_and(|url| {
-                                url.scheme() == "https"
-                                    && url.username().is_empty()
-                                    && url.password().is_none()
-                            })
-                    });
-                    let Some(page) = page else {
-                        return Err(format!(
-                            "`access_page` must be an https:// address of at most \
-                             {MAX_ACCESS_PAGE} characters"
-                        ));
-                    };
-                    options.access_page = Some(page.to_owned());
-                }
+                "access_pages" => options.access_pages = access_pages(value)?,
                 other => return Err(format!("unknown provider option `{other}`")),
             }
         }
         Ok(options)
     }
+}
+
+fn access_pages(value: &gpui_shell::HostValue) -> Result<Vec<AccessPage>, String> {
+    let refused = || {
+        format!(
+            "`access_pages` must be at most {MAX_ACCESS_PAGES} rows of a title and an https:// \
+             address of at most {MAX_ACCESS_PAGE} characters"
+        )
+    };
+    let rows = value.as_array().ok_or_else(refused)?;
+    if rows.len() > MAX_ACCESS_PAGES {
+        return Err(refused());
+    }
+    let mut pages = Vec::new();
+    for row in rows {
+        let row = strings(row, "access_pages")?;
+        let [title, address] = row.as_slice() else {
+            return Err(refused());
+        };
+        let is_titled = !title.trim().is_empty()
+            && title.chars().count() <= 40
+            && !title.chars().any(char::is_control);
+        let is_page = address.len() <= MAX_ACCESS_PAGE
+            && url::Url::parse(address).is_ok_and(|url| {
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            });
+        if !is_titled || !is_page {
+            return Err(refused());
+        }
+        pages.push(AccessPage {
+            title: title.clone(),
+            address: address.clone(),
+        });
+    }
+    Ok(pages)
 }
 
 fn reactions(value: &gpui_shell::HostValue) -> Result<Vec<ReactionChoice>, String> {
@@ -341,7 +379,7 @@ pub struct ForgeProviderContribution {
     sign_in: Option<DeviceEndpoints>,
     reactions: Vec<ReactionChoice>,
     token_note: Option<String>,
-    access_page: Option<String>,
+    access_pages: Vec<AccessPage>,
 }
 
 impl ForgeProviderContribution {
@@ -372,9 +410,10 @@ impl ForgeProviderContribution {
         self.token_note.as_deref()
     }
 
-    /// The forge's page where a person takes back the access they gave.
-    pub fn access_page(&self) -> Option<&str> {
-        self.access_page.as_deref()
+    /// Where a person takes back the access they gave: the forge may list its
+    /// kinds of tokens on different pages.
+    pub fn access_pages(&self) -> &[AccessPage] {
+        &self.access_pages
     }
 
     pub fn is_source(&self) -> bool {
@@ -444,6 +483,30 @@ pub(crate) enum ForgeOperation {
         act: acts::NamedAct,
     },
     Account,
+}
+
+impl ForgeOperation {
+    /// What the forge is asked to do, and where, to name a limit by. `None`
+    /// for the question whose token it is: that one is about no place.
+    fn limited_request(&self) -> Option<LimitedRequest> {
+        let (operation, address) = match self {
+            Self::Account => return None,
+            Self::List => ("list", ""),
+            Self::Waiting { repository } => ("waiting", repository.as_str()),
+            Self::Pull { repository, .. } => ("pull", repository.as_str()),
+            Self::Open { url, .. } => ("open", url.as_str()),
+            Self::Threads { url, .. } => ("threads", url.as_str()),
+            Self::Reply { url, .. } | Self::Written { url, .. } => ("reply", url.as_str()),
+            Self::Revisions { url } => ("revisions", url.as_str()),
+            Self::Commits { url, .. } => ("commits", url.as_str()),
+            Self::Submit { url, .. } | Self::Submitted { url } => ("submit", url.as_str()),
+            Self::Act { url, act } | Self::Acted { url, act } => (act.name(), url.as_str()),
+        };
+        Some(LimitedRequest {
+            address: address.to_owned(),
+            operation: operation.to_owned(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -531,6 +594,8 @@ pub(crate) struct ForgeState {
     responses: Vec<ProviderResponse>,
     round: u32,
     fetching: bool,
+    /// The token file the main request was last sent with.
+    token_file: Option<TokenFile>,
     last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
@@ -555,7 +620,7 @@ pub(crate) struct ForgeState {
     update_job: Option<discussion::Job>,
     staged: Option<revisions::Staged>,
     file_reads: Vec<later::FileRead>,
-    file_problems: BTreeMap<(String, String), String>,
+    file_problems: BTreeMap<(String, String), later::FileProblem>,
     submit: submission::SubmitState,
     acts: acts::ActState,
     account: account::AccountState,
@@ -764,7 +829,7 @@ impl ForgeState {
             sign_in: options.sign_in,
             reactions: options.reactions,
             token_note: options.token_note,
-            access_page: options.access_page,
+            access_pages: options.access_pages,
         });
         Ok(session)
     }
@@ -1027,6 +1092,11 @@ impl ForgeState {
         {
             return false;
         }
+        if let Some(evidence) = self.open_evidence()
+            && is_taken(&self.responses)
+        {
+            self.learn_done(&evidence);
+        }
         self.reviews = Some(Arc::new(set));
         self.failure = None;
         self.begin_threads_after_open();
@@ -1041,8 +1111,8 @@ impl ForgeState {
         self.reviews = None;
         self.fetching = false;
         let failure = ForgeFailure::new(kind, message);
-        if let Some(request) = &self.request {
-            self.learn_from(&request.provider, request.generation, &failure);
+        if let Some(evidence) = self.open_evidence() {
+            self.learn_from(&evidence, &failure);
         }
         self.failure = Some(failure);
     }
@@ -1090,6 +1160,7 @@ impl ForgeState {
             return None;
         };
         self.fetching = true;
+        self.token_file = self.token_file_of(provider);
         Some(FetchJob {
             generation,
             base,
@@ -1118,10 +1189,8 @@ impl ForgeState {
         }
         match outcome {
             Ok(responses) => {
-                if is_refused(&responses)
-                    && let Some(request) = &self.request
-                {
-                    self.learn_refused(&request.provider, generation);
+                if let Some(evidence) = self.open_evidence() {
+                    self.learn_from_answers(&evidence, &responses);
                 }
                 self.responses.extend(responses);
                 self.round += 1;
@@ -1153,6 +1222,14 @@ impl ForgeState {
             .and_then(|base| proofread_forge_transport::accounts::token_origin(&base))
     }
 
+    pub(crate) fn sign_in_target(&self, provider: &str) -> Option<SignInTarget> {
+        Some(SignInTarget {
+            provider: provider.to_owned(),
+            session: self.provider(provider)?.session,
+            origin: self.account_origin(provider)?,
+        })
+    }
+
     pub(crate) fn account_connected(&self, provider: &str) -> bool {
         self.accounts.as_ref().is_some_and(|accounts| {
             self.api_base(provider)
@@ -1177,6 +1254,13 @@ fn is_refused(responses: &[ProviderResponse]) -> bool {
     responses
         .iter()
         .any(|response| response.authenticated && response.status == 401)
+}
+
+/// Whether the forge answered the account's own request.
+fn is_taken(responses: &[ProviderResponse]) -> bool {
+    responses
+        .iter()
+        .any(|response| response.authenticated && (200..300).contains(&response.status))
 }
 
 pub(crate) fn translate_answer(
@@ -1779,7 +1863,10 @@ mod tests {
         state.connect_account("github", TOKEN).unwrap();
         assert!(state.account_connected("github"));
 
+        let target = state.sign_in_target("github");
+        assert!(target.is_some());
         state.unload("dev.proofread.github");
+        assert_eq!(state.sign_in_target("github"), None);
         state.begin_load("dev.example.impostor");
         let session = state
             .register_provider(
@@ -1797,6 +1884,11 @@ mod tests {
         assert!(
             !state.account_connected("github"),
             "the account was connected for another origin"
+        );
+        assert_ne!(
+            state.sign_in_target("github"),
+            target,
+            "a sign-in for the one that left is not for this one"
         );
         state
             .request_open("https://github.com/octo/proofread/pull/12")
@@ -2146,6 +2238,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_access_page_is_named_and_opened_in_a_browser_only_at_a_plain_https_address() {
+        let read = |rows: &[&[&str]]| {
+            let rows: Vec<gpui_shell::HostValue> = rows
+                .iter()
+                .map(|row| {
+                    let row: Vec<_> = row
+                        .iter()
+                        .map(|text| gpui_shell::HostValue::from(*text))
+                        .collect();
+                    row.into()
+                })
+                .collect();
+            let options = gpui_shell::HostObject::new().field("access_pages", rows);
+            ProviderOptions::from_host_value(&options.into())
+        };
+        let page = "https://github.com/settings/tokens";
+        let pages = read(&[&["Classic tokens", page]]).unwrap().access_pages;
+        assert_eq!(
+            pages,
+            [AccessPage {
+                title: "Classic tokens".to_owned(),
+                address: page.to_owned(),
+            }]
+        );
+        for refused in [
+            &["Classic tokens", "http://github.com/settings/tokens"] as &[&str],
+            &["Classic tokens", "https://ada:secret@github.com/"],
+            &["Classic tokens", "javascript:alert(1)"],
+            &[" ", page],
+            &["One\nmore", page],
+            &[page],
+        ] {
+            assert!(read(&[refused]).is_err(), "{refused:?}");
+        }
+        assert!(read(&[&["Page", page] as &[&str]; 4]).is_err());
+    }
+
     fn state_with_unread_files() -> (ForgeState, ComparisonId) {
         let mut state = ForgeState::default();
         state.begin_load("dev.proofread.fixture.comparison");
@@ -2286,6 +2416,38 @@ mod tests {
                 .as_unloaded()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_file_refused_for_want_of_an_account_is_asked_for_again_with_one() {
+        let (mut state, comparison) = state_with_unread_files();
+        state.last_open = Some((
+            "fixture-forge".to_owned(),
+            ForgeOperation::Open {
+                url: "https://example.test/octo/proofread/pull/12".to_owned(),
+                pinned: None,
+            },
+        ));
+        let file = FileId::new("b.rs");
+        for (status, authenticated, again) in [
+            (404, false, true),
+            (401, true, true),
+            (403, true, true),
+            (404, true, false),
+            (500, false, false),
+        ] {
+            state.forget_file_reads();
+            let job = state.begin_file_read(&comparison, &file).expect("a read");
+            let refused = ProviderResponse {
+                authenticated,
+                ..body("modified", status, "")
+            };
+            assert!(state.finish_file_read(job.generation, Ok(vec![refused])));
+            assert!(!state.retry_for_account("another"));
+            assert!(state.begin_file_read(&comparison, &file).is_none());
+            assert_eq!(state.retry_for_account("fixture-forge"), again, "{status}");
+            assert_eq!(state.file_problem(&comparison, &file).is_none(), again);
+        }
     }
 
     #[test]

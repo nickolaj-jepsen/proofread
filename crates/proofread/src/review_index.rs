@@ -69,9 +69,37 @@ pub(crate) fn pull_number(address: &str) -> Option<&str> {
     (!last.is_empty() && last.chars().all(|character| character.is_ascii_digit())).then_some(last)
 }
 
+/// An address as it is spoken of: `octo/proofread#12`, or `octo/proofread`.
+pub(crate) fn short_place(address: &str) -> Option<String> {
+    let path = address.split_once("://")?.1.split_once('/')?.1;
+    let path = path.split(['#', '?']).next()?.trim_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    Some(match path.split_once("/pull/") {
+        Some((repository, number)) => format!("{repository}#{number}"),
+        None => path.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_spoken_of_by_its_repository_and_number() {
+        for (address, place) in [
+            (
+                "https://github.com/octo/proofread/pull/12",
+                Some("octo/proofread#12"),
+            ),
+            ("https://github.com/octo/proofread/", Some("octo/proofread")),
+            ("https://github.com", None),
+            ("", None),
+        ] {
+            assert_eq!(short_place(address).as_deref(), place, "{address}");
+        }
+    }
     use proofread_comparison::BranchComparisonMode;
     use proofread_workspace_store::{
         SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision,

@@ -84,7 +84,10 @@ fn act_of(thread: &ThreadId, ask: &ThreadAsk) -> Option<ForgeAct> {
             key: key.clone(),
             add: *add,
         }),
-        ThreadAsk::Quote(_) | ThreadAsk::AlsoResolve(_) | ThreadAsk::Dismiss(_) => None,
+        ThreadAsk::Quote(_)
+        | ThreadAsk::AlsoResolve(_)
+        | ThreadAsk::Dismiss(_)
+        | ThreadAsk::Connect => None,
     }
 }
 
@@ -268,6 +271,7 @@ impl Proofread {
                                 }
                                 .to_owned(),
                                 why: problem.why.clone(),
+                                needs_account: problem.needs_account,
                                 about: asked_of(&problem.act),
                             })
                             .collect(),
@@ -514,7 +518,12 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         match ask {
-            ThreadAsk::Resolve(_) | ThreadAsk::React { .. } if self.has_no_account(cx) => {
+            ThreadAsk::Connect => {
+                self.open_account_of_review(AccountTask::Act, window, cx);
+            }
+            ThreadAsk::Resolve(_) | ThreadAsk::React { .. }
+                if self.has_no_account(cx) || self.account_is_refused(cx) =>
+            {
                 self.open_account_of_review(AccountTask::Act, window, cx);
             }
             ThreadAsk::Resolve(_) | ThreadAsk::React { .. } => {
@@ -1113,6 +1122,7 @@ impl Proofread {
 
     fn take_host_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(write) = self.extensions.read(cx).forge_write() else {
+            self.review.discussion.details_open = false;
             return;
         };
         let (thread, outcome) = match write {
