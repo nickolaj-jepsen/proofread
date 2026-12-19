@@ -276,10 +276,14 @@ impl Reader {
     fn go_to(&self, cx: &mut TestAppContext, position: usize) {
         for _ in 0..40 {
             let at = self.frame(cx, |window| label(window, "proofread-file-indicator"));
-            if at.is_some_and(|at| at.starts_with(&format!("File {position} "))) {
-                return;
+            let at = at
+                .as_deref()
+                .and_then(|at| at.split(' ').nth(1)?.parse().ok());
+            match at.map(|at: usize| at.cmp(&position)) {
+                Some(std::cmp::Ordering::Equal) => return,
+                Some(std::cmp::Ordering::Greater) => self.run(cx, "Previous file"),
+                _ => self.run(cx, "Next file"),
             }
-            self.run(cx, "Next file");
         }
         panic!("file {position} was not reached");
     }
@@ -310,11 +314,328 @@ fn the_file_opens_at_its_first_change_or_at_the_selected_line(cx: &mut TestAppCo
     });
     assert_eq!(opened, [20, 21, 20, 20, 19].map(at));
 
+    // Neither takes the line that is selected from under the reviewer.
     reader.until(cx, "the button", |window| window.try_find(BUTTON).is_some());
     reader.click(cx, BUTTON);
-    reader.started(cx);
+    assert_eq!(reader.started(cx), at(19));
     support::run_command_via(cx, reader.handle, "Open the file in your editor");
-    reader.started(cx);
+    assert_eq!(reader.started(cx), at(19));
+}
+
+/// Line 10 replaced, 60 lines taken out from line 30 on, line 110 replaced, and
+/// 80 lines added below line 120.
+fn long(is_new: bool) -> String {
+    let mut lines = Vec::new();
+    for number in 1..=120 {
+        match number {
+            10 | 110 if is_new => lines.push(format!("new {number}")),
+            30..90 if is_new => {}
+            30..90 => lines.push(format!("gone {number}")),
+            _ => lines.push(format!("line {number}")),
+        }
+    }
+    if is_new {
+        lines.extend((1..=80).map(|number| format!("added {number}")));
+    }
+    lines.join("\n") + "\n"
+}
+
+fn sees(window: &Window, text: &str) -> bool {
+    let found = support::find_all_by_name(window, text);
+    found.iter().any(|element| element.visible())
+}
+
+impl Reader {
+    /// Reads on until `done`.
+    fn scroll_until(&self, cx: &mut TestAppContext, what: &str, done: impl Fn(&Window) -> bool) {
+        for _ in 0..200 {
+            if self.frame(cx, |window| done(window)) {
+                return;
+            }
+            let step = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-40.));
+            cx.update_window(self.handle, |_, window, cx| {
+                window.scroll("diff-body", gpui_kit::ScrollDelta::Pixels(step), cx);
+            })
+            .expect("scroll");
+            for _ in 0..3 {
+                self.frame(cx, |_| ());
+            }
+        }
+        panic!("{what} was not reached");
+    }
+
+    /// Of a line put above `a.txt`.
+    fn review_uncommitted(&self, cx: &mut TestAppContext) {
+        std::fs::write(self.file("a.txt"), format!("above\n{}", text("new"))).expect("change it");
+        support::refocus(cx, self.handle);
+        self.until(cx, "the uncommitted changes", |window| {
+            let rows = window.elements().into_iter();
+            let mut names = rows.filter_map(|row| support::name(&row).map(str::to_owned));
+            names.any(|name| name.starts_with("Uncommitted changes"))
+        });
+        self.run(cx, "Review uncommitted changes");
+        self.until(cx, "the review", |window| sees(window, "above"));
+    }
+
+    /// Where the stand-in for Visual Studio Code was to open which file.
+    fn opens_at(&self, cx: &mut TestAppContext) -> (String, usize) {
+        let given = self.opens(cx);
+        let place = given.get(1).expect("a place").clone();
+        let (file, line) = place.rsplit_once(':').expect("a line");
+        let name = Path::new(file).file_name().expect("a name");
+        let name = name.to_string_lossy().into_owned();
+        (name, line.parse().expect("a number"))
+    }
+}
+
+#[gpui_kit::test]
+fn the_file_opens_at_the_first_change_in_view(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let write = |is_new| {
+        setup.write("a.txt", &long(is_new));
+        setup.write("b.txt", &text(if is_new { "new" } else { "old" }));
+    };
+    write(false);
+    setup.commit("Begin");
+    write(true);
+    setup.commit("Change");
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    let switch_files = "Switch between every file in one scroll and one file at a time";
+    let switch_layout = "Switch the diff between unified and split";
+    for (index, switch) in [
+        None,
+        Some(switch_layout),
+        Some(switch_files),
+        Some(switch_layout),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        reader.go_to(cx, 2);
+        if let Some(switch) = switch {
+            reader.run(cx, switch);
+        }
+        reader.go_to(cx, 1);
+        let at = |line: usize| ("a.txt".to_owned(), line);
+        assert_eq!(reader.opens_at(cx), at(10), "round {index}");
+
+        // The removed lines fill the top, and what follows them is in view.
+        reader.scroll_until(cx, "the end of the removed lines", |window| {
+            sees(window, "line 91") && sees(window, "gone 80") && !sees(window, "new 10")
+        });
+        let (file, line) = reader.opens_at(cx);
+        assert_eq!(file, "a.txt");
+        assert!([29, 30].contains(&line), "round {index}: {line}");
+
+        reader.scroll_until(cx, "the next change", |window| {
+            sees(window, "new 110") && !sees(window, "gone 89") && !sees(window, "line 90")
+        });
+        assert_eq!(reader.opens_at(cx), at(50), "round {index}");
+
+        reader.scroll_until(cx, "the added lines", |window| {
+            sees(window, "added 30") && !sees(window, "new 110") && !sees(window, "added 1")
+        });
+        let (_, line) = reader.opens_at(cx);
+        let first = line - 60;
+        let is_in_view = reader.frame(cx, |window| sees(window, &format!("added {first}")));
+        assert!(
+            is_in_view && (2..30).contains(&first),
+            "round {index}: {first}"
+        );
+        if index < 2 {
+            reader.scroll_until(cx, "the next file", |window| {
+                label(window, "proofread-file-indicator").is_some_and(|at| at.starts_with("File 2"))
+            });
+        } else {
+            reader.go_to(cx, 2);
+        }
+        assert_eq!(
+            reader.opens_at(cx),
+            ("b.txt".to_owned(), 20),
+            "round {index}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_line_no_longer_selected_counts_until_the_view_leaves_it(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    setup.write("a.txt", &long(false));
+    setup.commit("Begin");
+    setup.write("a.txt", &long(true));
+    setup.commit("Change");
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    reader.run(cx, "Select the next line");
+    for _ in 0..3 {
+        reader.press(cx, "down");
+    }
+    let (_, selected) = reader.opens_at(cx);
+    assert!(selected > 10, "{selected}");
+    // The palette takes the selection from the diff.
+    reader.command(cx);
+    assert_eq!(reader.opens_at(cx).1, selected);
+    reader.command(cx);
+    reader.scroll_until(cx, "the next change", |window| {
+        sees(window, "new 110") && !sees(window, "line 90")
+    });
+    assert_eq!(reader.opens_at(cx).1, 50);
+}
+
+#[gpui_kit::test]
+fn uncommitted_changes_open_at_their_line_also_after_an_update(cx: &mut TestAppContext) {
+    let setup = Setup::new().changing(&["a.txt"]);
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    let path = reader.file("a.txt");
+    reader.review_uncommitted(cx);
+    assert_eq!(reader.opens_at(cx).1, 1);
+    let changed = text("newer").replace("line 25\n", "");
+    std::fs::write(&path, changed).expect("change it again");
+    support::refocus(cx, reader.handle);
+    reader.run(cx, "update review");
+    reader.until(cx, "the update", |window| sees(window, "newer"));
+    assert_eq!(reader.opens_at(cx).1, 20);
+    assert_eq!(reader.frame(cx, |window| label(window, NOTE)), None);
+}
+
+#[gpui_kit::test]
+fn a_deleted_file_that_is_still_there_opens_at_the_old_line(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    setup.write("a.txt", &text("old"));
+    setup.write("other.txt", "other\n");
+    setup.commit("Begin");
+    std::fs::remove_file(setup.file("a.txt")).expect("delete it");
+    setup.commit("Delete");
+    setup.write("a.txt", &format!("above\n{}", text("old")));
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    assert_eq!(reader.opens_at(cx), ("a.txt".to_owned(), 2));
+    reader.until(cx, "what is said", |window| {
+        label(window, NOTE).as_deref()
+            == Some("The changes delete a.txt, but it is still on disk. Opened it at line 2.")
+    });
+    reader.run(cx, "Select the next line");
+    for _ in 0..4 {
+        reader.press(cx, "down");
+    }
+    let (_, line) = reader.opens_at(cx);
+    assert!(line > 4, "{line}");
+}
+
+#[gpui_kit::test]
+fn a_workspace_is_not_given_to_an_editor_that_opens_what_it_lists(cx: &mut TestAppContext) {
+    let setup = Setup::new().changing(&["a.txt", "dev.code-workspace"]);
+    symlink("dev.code-workspace", setup.file("plain.txt")).expect("a link");
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    reader.go_to(cx, 2);
+    let why = "dev.code-workspace is not opened: Visual Studio Code would open the folders";
+    assert!(reader.refuses(cx).contains(why));
+    assert!(reader.command(cx).contains(why));
+    reader.until(cx, "the button to say it", |window| {
+        let button = window.find(BUTTON.to_owned());
+        button.disabled() == Some(true)
+            && button
+                .description()
+                .is_some_and(|about| about.contains(why))
+    });
+    // Another editor opens it as a text.
+    support::write_preferences(
+        &reader.root.path().join("state/workspace.json"),
+        r#""editor": "command", "editor_command": "code2 {file}""#,
+    );
+    let program = reader.root.path().join("bin/code2");
+    std::fs::copy(reader.root.path().join("bin/code"), &program).expect("a program");
+    support::refocus(cx, reader.handle);
+    reader.until(cx, "the button", |window| {
+        window.find(BUTTON.to_owned()).disabled() != Some(true)
+    });
+    let file = reader.file("dev.code-workspace").display().to_string();
+    assert_eq!(reader.opens(cx), [file]);
+}
+
+#[gpui_kit::test]
+fn each_file_is_opened_and_what_is_said_of_it_stays_with_it(cx: &mut TestAppContext) {
+    let setup = Setup::new().changing(&["a.txt", "b.txt"]);
+    setup.program(
+        "each",
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$STAND_IN/all\"\n",
+    );
+    setup.write("a.txt", "other\n");
+    let reader = setup.open(
+        cx,
+        r#""editor": "command", "editor_command": "each {file}""#,
+    );
+    reader.go_to(cx, 1);
+    reader.run(cx, "Select the next line");
+    reader.frame(cx, |_| ());
+    // The second follows before anything of the first was done.
+    cx.update_window(reader.handle, |_, window, cx| {
+        window.press("ctrl-shift-e", cx);
+        window.press("]", cx);
+        window.press("ctrl-shift-e", cx);
+    })
+    .expect("press");
+    let all = reader.root.path().join("said/all");
+    let files = ["a.txt", "b.txt"].map(|name| reader.file(name).display().to_string());
+    reader.until(cx, "both files", |_| {
+        let given = std::fs::read_to_string(&all).unwrap_or_default();
+        files
+            .iter()
+            .all(|file| given.lines().any(|line| line == file))
+    });
+    let at = |window: &Window| label(window, "proofread-file-indicator");
+    let at = reader.frame(cx, at).expect("a file");
+    assert!(at.starts_with("File 2"), "{at}");
+    assert_eq!(reader.frame(cx, |window| label(window, NOTE)), None);
+    reader.run(cx, "Previous file");
+    reader.until(cx, "what is said of it", |window| {
+        label(window, NOTE).is_some_and(|label| label.starts_with("a.txt on disk differs"))
+    });
+}
+
+#[gpui_kit::test]
+fn the_reason_is_said_where_the_diff_is_not_on_screen(cx: &mut TestAppContext) {
+    let in_view = |window: &Window| {
+        let note = window.try_find(NOTE)?;
+        let is_wide = note.bounds().size.width > gpui_kit::px(200.);
+        (note.visible() && is_wide).then(|| note.label().map(str::to_owned))?
+    };
+    let setup = Setup::new().changing(&["a.txt"]);
+    let reader = setup.open(cx, r#""editor": "vscode""#);
+    reader.review_uncommitted(cx);
+    std::fs::remove_file(reader.file("a.txt")).expect("delete it");
+    let small = gpui_kit::size(gpui_kit::px(728.), gpui_kit::px(462.));
+    cx.simulate_window_resize(reader.handle, small);
+    assert!(reader.command(cx).contains("a.txt is not on disk"));
+    reader.click(cx, "proofread-narrow-overflow");
+    let item = reader.frame(cx, |window| label(window, "proofread-narrow-no-editor"));
+    assert_eq!(
+        item.as_deref(),
+        Some("Open in editor: this file is not on disk. Another branch may be checked out.")
+    );
+    reader.press(cx, "escape");
+    reader.run(cx, "Finish review");
+    reader.until(cx, "the panel alone", |window| {
+        window.try_find("proofread-finish").is_some()
+    });
+    reader.press(cx, "ctrl-shift-e");
+    reader.until(cx, "the reason", |window| {
+        in_view(window).is_some_and(|said| said.contains("a.txt is not on disk"))
+    });
+
+    // With nothing to read there is no line above the diff at all.
+    let setup = Setup::new();
+    setup.set_environment(cx);
+    support::write_preferences(&setup.state(), r#""editor": "vscode""#);
+    let entry = support::Entry::State(setup.sources(), Some(StateStore::at(setup.state())));
+    let (handle, _) = support::open_app(cx, entry);
+    let reader = Reader {
+        root: setup.root,
+        handle,
+    };
+    reader.frame(cx, |_| ());
+    reader.press(cx, "ctrl-shift-e");
+    reader.until(cx, "the reason", |window| {
+        in_view(window).as_deref() == Some("Choose a file first.")
+    });
 }
 
 #[gpui_kit::test]
@@ -468,7 +789,9 @@ fn a_file_that_differs_on_disk_opens_where_the_line_is_now(cx: &mut TestAppConte
     std::fs::write(&path, format!("{}{}", text("new"), text("new"))).expect("twice");
     assert_eq!(reader.opens(cx)[1], at(20));
     reader.until(cx, "that the line is not sure", |window| {
-        label(window, NOTE).is_some_and(|label| label.contains("Line 20 was not found"))
+        label(window, NOTE).is_some_and(|label| {
+            label.contains("Opened it at line 20, which may be another line there.")
+        })
     });
     std::fs::write(&path, text("new")).expect("as it was");
     assert_eq!(reader.opens(cx)[1], at(20));
@@ -486,7 +809,12 @@ fn what_is_no_file_of_the_checkout_is_not_opened(cx: &mut TestAppContext) {
     std::fs::remove_file(&path).expect("delete it");
     assert!(reader.refuses(cx).contains("a.txt is not on disk"));
     assert!(reader.command(cx).contains("is not on disk"));
-    assert!(reader.frame(cx, |window| window.try_find(BUTTON).is_none()));
+    reader.frame(cx, |window| {
+        let button = window.find(BUTTON.to_owned());
+        assert_eq!(button.disabled(), Some(true));
+        let why = button.description().expect("the reason");
+        assert!(why.contains("a.txt is not on disk"), "{why}");
+    });
 
     for (target, why) in [
         (outside.as_path(), "leads out of the checkout"),

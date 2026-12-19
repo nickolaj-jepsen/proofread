@@ -43,7 +43,7 @@ pub(crate) fn title(choice: EditorChoice) -> &'static str {
     known(choice).map_or("Custom command", |editor| editor.title)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Chosen {
     Known(&'static Editor),
     /// As it was written, if it was.
@@ -62,6 +62,17 @@ impl Chosen {
     /// What stands in the way of starting it. This reads the disk.
     pub(crate) fn problem(&self, path: Option<&OsStr>) -> Option<String> {
         self.start(path, Path::new("/"), None).err()
+    }
+
+    /// The editor's name, when it would not show this file but do what it says.
+    pub(crate) fn obeys(&self, file: &Path) -> Option<String> {
+        match self {
+            Self::Known(editor) => editor.obeys(file).then(|| editor.title.to_owned()),
+            Self::Command(text) => {
+                let command = Command::parse(text.as_deref()?).ok()?;
+                command.obeys(file).then(|| command.program().to_owned())
+            }
+        }
     }
 
     pub(crate) fn start(

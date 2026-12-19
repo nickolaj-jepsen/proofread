@@ -241,31 +241,103 @@ pub(crate) fn nearest_shown(lines: &[PatchLine], shown: &[bool], from: Spot) -> 
     lines[nearest].spot()
 }
 
-/// The number on the new side of the line at `index`, or of the one closest to
-/// it that has one. Of two as close it is the one below: what replaces a line
-/// stands under it.
-fn nearest_modified(lines: &[PatchLine], index: usize) -> Option<usize> {
-    let on_new = |(at, line): (usize, &PatchLine)| Some((at, line.modified?));
-    { lines.iter().enumerate().filter_map(on_new) }
+/// The line on `side` closest to the one at `index`, which may be itself. Of two
+/// as close it is the one below: what replaces a line stands under it.
+fn nearest_on(lines: &[PatchLine], index: usize, side: Side) -> Option<Spot> {
+    let on_side = |(at, line): (usize, &PatchLine)| Some((at, line.on(side)?));
+    { lines.iter().enumerate().filter_map(on_side) }
         .min_by_key(|(at, _)| (at.abs_diff(index), *at < index))
-        .map(|(_, line)| line)
+        .map(|(_, line)| Spot { side, line })
 }
 
-/// Where this line is in the new version of the file.
-pub(crate) fn on_new_side(lines: &[PatchLine], at: Spot) -> Option<usize> {
+/// Where the line at `index` is in the new version of the file, or in the old
+/// one when nothing of the new one is left.
+fn in_newest(lines: &[PatchLine], index: usize) -> Option<Spot> {
+    nearest_on(lines, index, Side::Modified).or_else(|| nearest_on(lines, index, Side::Original))
+}
+
+pub(crate) fn newest_of(lines: &[PatchLine], at: Spot) -> Option<Spot> {
     match at.side {
-        Side::Modified => Some(at.line),
-        Side::Original => nearest_modified(lines, index_of(lines, at)?),
+        Side::Modified => Some(at),
+        Side::Original => in_newest(lines, index_of(lines, at)?),
     }
 }
 
-/// Where the first change is from `top` on, or the first of all when there is
-/// none below it.
-pub(crate) fn change_from(lines: &[PatchLine], top: Option<Spot>) -> Option<usize> {
-    let top = top.and_then(|top| index_of(lines, top)).unwrap_or(0);
-    let mut changed = (0..lines.len()).filter(|index| lines[*index].changed);
-    let first = { changed.clone() }.find(|index| *index >= top);
-    nearest_modified(lines, first.or_else(|| changed.next())?)
+/// The row each line is drawn in. Side by side an added line stands in the row
+/// of the removed one that it replaces.
+pub(crate) fn rows(lines: &[PatchLine], is_split: bool) -> Vec<usize> {
+    if !is_split {
+        return (0..lines.len()).collect();
+    }
+    // The row the run of changes starts in, and how many lines of it each side
+    // has so far.
+    let (mut start, mut removed, mut added) = (0, 0, 0);
+    let mut hunk = None;
+    let mut row_of = |line: &PatchLine| {
+        let goes_on = line.changed && hunk == Some(line.hunk);
+        if !goes_on || line.modified.is_none() && added > 0 {
+            start += removed.max(added);
+            (removed, added) = (0, 0);
+        }
+        hunk = Some(line.hunk);
+        let in_run = match (line.original, line.modified) {
+            (Some(_), Some(_)) => {
+                start += 1;
+                return start - 1;
+            }
+            (_, None) => &mut removed,
+            (None, _) => &mut added,
+        };
+        *in_run += 1;
+        start + *in_run - 1
+    };
+    lines.iter().map(&mut row_of).collect()
+}
+
+/// The row at the top of the view, of what the diff names as the top line of
+/// each side. For a side that no row in view has, that is its last line above
+/// the view.
+pub(crate) fn top_row(
+    lines: &[PatchLine],
+    shown: &[bool],
+    rows: &[usize],
+    tops: [Option<Spot>; 2],
+) -> Option<usize> {
+    let found = tops.map(|top| index_of(lines, top?));
+    let (first, second) = match found {
+        [Some(a), Some(b)] if rows[b] < rows[a] => (b, a),
+        [Some(a), Some(b)] => (a, b),
+        [one, other] => return one.or(other).map(|index| rows[index]),
+    };
+    // What is named second is the first in view on its side, so a line of that
+    // side between the two is above the view, and the first one with it.
+    let only = match (lines[second].original, lines[second].modified) {
+        (Some(_), Some(_)) => return Some(rows[first]),
+        (_, None) => Side::Original,
+        (None, _) => Side::Modified,
+    };
+    let is_above = (0..lines.len()).any(|index| {
+        shown.get(index).copied().unwrap_or(true)
+            && (rows[first]..rows[second]).contains(&rows[index])
+            && lines[index].on(only).is_some()
+    });
+    Some(rows[if is_above { second } else { first }])
+}
+
+/// The row `count` rows on show below this one, or the last.
+pub(crate) fn rows_below(shown: &[bool], rows: &[usize], from: usize, count: usize) -> usize {
+    let is_shown = |index: &usize| shown.get(*index).copied().unwrap_or(true);
+    let below = (0..rows.len()).filter(is_shown).map(|index| rows[index]);
+    let below: std::collections::BTreeSet<usize> = below.filter(|row| *row > from).collect();
+    below.into_iter().take(count).last().unwrap_or(from)
+}
+
+/// Where the first change is from this row on, or the first of all when there
+/// is none below it.
+pub(crate) fn change_from(lines: &[PatchLine], rows: &[usize], top: usize) -> Option<Spot> {
+    let changed = (0..lines.len()).filter(|index| lines[*index].changed);
+    let first = changed.min_by_key(|index| (rows[*index] < top, rows[*index], *index));
+    in_newest(lines, first?)
 }
 
 #[cfg(test)]
@@ -276,21 +348,95 @@ mod tests {
     fn a_line_of_the_old_side_is_the_nearest_of_the_new_one() {
         // a, -b, -c, +C, d, -e
         let lines = patch_lines("@@ -1,5 +1,3 @@\n a\n-b\n-c\n+C\n d\n-e\n");
-        let old = |line| on_new_side(&lines, spot(Side::Original, line));
-        assert_eq!([1, 2, 3, 4, 5].map(old), [1, 1, 2, 3, 3].map(Some));
+        let old = |line| newest_of(&lines, spot(Side::Original, line));
+        let new = |line| Some(spot(Side::Modified, line));
+        assert_eq!([1, 2, 3, 4, 5].map(old), [1, 1, 2, 3, 3].map(new));
         assert_eq!(old(9), None);
-        assert_eq!(on_new_side(&lines, spot(Side::Modified, 2)), Some(2));
-        let gone = patch_lines("@@ -1,1 +0,0 @@\n-a\n");
-        assert_eq!(on_new_side(&gone, spot(Side::Original, 1)), None);
+        assert_eq!(newest_of(&lines, spot(Side::Modified, 2)), new(2));
+        let gone = patch_lines("@@ -1,2 +0,0 @@\n-a\n-b\n");
+        let last = spot(Side::Original, 2);
+        assert_eq!(newest_of(&gone, last), Some(last));
+        assert_eq!(
+            change_from(&gone, &rows(&gone, false), 0),
+            Some(spot(Side::Original, 1))
+        );
     }
 
     #[test]
     fn the_first_change_is_sought_from_the_top_of_the_view() {
         let lines = patch_lines(PATCH);
-        let from = |line| change_from(&lines, Some(spot(Side::Modified, line)));
-        assert_eq!(change_from(&lines, None), Some(2), "what replaces it");
-        assert_eq!([1, 2, 3, 11, 12].map(from), [2, 2, 11, 11, 2].map(Some));
-        assert_eq!(change_from(&[], None), None);
+        let rows = rows(&lines, false);
+        let from = |row| change_from(&lines, &rows, row).map(|spot| spot.line);
+        // The removed line is in row 1, and what replaces it in row 2.
+        assert_eq!([0, 1, 2, 3, 6, 7].map(from), [2, 2, 2, 11, 11, 2].map(Some));
+        assert_eq!(change_from(&[], &[], 0), None);
+    }
+
+    /// Names the top lines as the diff does, for the view that starts at each
+    /// row and is `height` rows high.
+    fn tops_named(
+        lines: &[PatchLine],
+        rows: &[usize],
+        top: usize,
+        height: usize,
+    ) -> [Option<Spot>; 2] {
+        [Side::Modified, Side::Original].map(|side| {
+            let on_side = |index: &usize| lines[*index].on(side).is_some();
+            let mut all: Vec<usize> = (0..lines.len()).filter(on_side).collect();
+            all.sort_by_key(|index| rows[*index]);
+            let in_view = all
+                .iter()
+                .find(|it| (top..top + height).contains(&rows[**it]));
+            let above = all.iter().rfind(|it| rows[**it] < top);
+            let line = lines[*in_view.or(above)?].on(side)?;
+            Some(Spot { side, line })
+        })
+    }
+
+    #[test]
+    fn the_top_of_the_view_is_found_among_the_top_lines_of_both_sides() {
+        // Long runs on either side, and one that replaces a shorter one.
+        let patch = "@@ -1,12 +1,12 @@\n a\n-b\n-b\n-b\n-b\n-b\n c\n+d\n+d\n+d\n+d\n e\n\
+                     -f\n-f\n-f\n+F\n g\n-h\n+H\n+H\n+H\n i\n";
+        let lines = patch_lines(patch);
+        let shown = vec![true; lines.len()];
+        for is_split in [false, true] {
+            let rows = rows(&lines, is_split);
+            let last = rows.iter().max().copied().expect("rows");
+            for height in 1..6 {
+                for top in 0..=last {
+                    let named = tops_named(&lines, &rows, top, height);
+                    let found = top_row(&lines, &shown, &rows, named).expect("a row");
+                    // While nothing of the old side is in view below it, the
+                    // first line that replaces another is named with the last of
+                    // those, whether that one is in view or just above it.
+                    let is_changed =
+                        |row| (0..lines.len()).any(|ix| rows[ix] == row && lines[ix].changed);
+                    let is_replaced = found + 1 == top && is_changed(found) && is_changed(top);
+                    assert!(
+                        found == top || is_replaced,
+                        "split: {is_split}, {height} rows from {top}: {found}, {named:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn side_by_side_a_line_stands_beside_what_it_replaces() {
+        let lines = patch_lines("@@ -1,4 +1,4 @@\n a\n-b\n-c\n+B\n d\n-e\n+E\n+F\n");
+        assert_eq!(rows(&lines, true), [0, 1, 2, 1, 3, 4, 4, 5]);
+        assert_eq!(rows(&lines, false), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn folded_rows_are_not_counted() {
+        let shown = [true, true, false, false, true];
+        let rows = [0, 1, 2, 3, 4];
+        assert_eq!(
+            [0, 1, 2, 9].map(|count| rows_below(&shown, &rows, 0, count)),
+            [0, 1, 4, 4]
+        );
     }
 
     const PATCH: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n\

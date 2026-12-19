@@ -135,6 +135,7 @@ impl ReviewDetail {
             side: side_of(side),
             line,
         });
+        self.let_go_at = Some(self.scroll.top_lines(cx));
         let range = (!words).then(|| DiffLineRange::new(path, side, line, line));
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(range, cx));

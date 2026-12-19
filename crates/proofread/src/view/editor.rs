@@ -5,11 +5,12 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
-use proofread_comparison::{Content, Side};
+use proofread_comparison::{Comparison, ComparisonId, Content, FileId, Side};
 use proofread_editor::{NotInCheckout, file_in, launch, read_text};
 use proofread_git::{FileHistoryPath, web_address};
 use proofread_preferences::{EDITOR, EDITOR_COMMAND, EditorChoice};
 use proofread_review::{FindingTarget, LineContext, line_in_text};
+use proofread_ui_reader::detail::EditorControl;
 
 use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW};
 use super::*;
@@ -27,26 +28,32 @@ pub(super) struct Sought {
     /// As the review shows it.
     name: String,
     is_deleted: bool,
+    /// What it is to be opened in.
+    chosen: Option<Chosen>,
 }
 
 impl Sought {
     fn find(&self) -> Result<PathBuf, String> {
-        file_in(&self.checkout, &self.file).map_err(|why| {
-            let name = &self.name;
-            match why {
-                NotInCheckout::Missing if self.is_deleted => {
-                    format!("{name} is not on disk: the changes delete it.")
-                }
-                NotInCheckout::Missing => {
-                    format!("{name} is not on disk. Another branch may be checked out.")
-                }
-                NotInCheckout::Outside => {
-                    format!("{name} is not opened: it leads out of the checkout.")
-                }
-                NotInCheckout::NotAFile => format!("{name} is not an ordinary file."),
-                NotInCheckout::Unreadable => format!("{name} could not be read on disk."),
+        let name = &self.name;
+        let found = file_in(&self.checkout, &self.file).map_err(|why| match why {
+            NotInCheckout::Missing if self.is_deleted => {
+                format!("{name} is not on disk: the changes delete it.")
             }
-        })
+            NotInCheckout::Missing => {
+                format!("{name} is not on disk. Another branch may be checked out.")
+            }
+            NotInCheckout::Outside => {
+                format!("{name} is not opened: it leads out of the checkout.")
+            }
+            NotInCheckout::NotAFile => format!("{name} is not an ordinary file."),
+            NotInCheckout::Unreadable => format!("{name} could not be read on disk."),
+        })?;
+        match self.chosen.as_ref().and_then(|chosen| chosen.obeys(&found)) {
+            Some(editor) => Err(format!(
+                "{name} is not opened: {editor} would open the folders that it lists."
+            )),
+            None => Ok(found),
+        }
     }
 }
 
@@ -55,10 +62,15 @@ pub(super) struct EditorState {
     /// Why the file cannot be opened, as of the last look.
     seen: Option<(Sought, Option<String>)>,
     look: Option<(Sought, Task<()>)>,
-    opening: Option<Task<()>>,
 }
 
-/// The version under review, to be told from what is on disk.
+/// What was read when an opening was asked for, which its outcome is about.
+struct Asked {
+    comparison: Option<ComparisonId>,
+    file: Option<FileId>,
+}
+
+/// The version under review, or the one that the changes delete, to be told from what is on disk.
 struct Reviewed {
     text: Arc<str>,
     line: Option<LineContext>,
@@ -69,29 +81,32 @@ fn place_on_disk(
     reviewed: Option<&Reviewed>,
     on_disk: Option<&str>,
     line: Option<usize>,
-    name: &str,
+    sought: &Sought,
 ) -> (Option<usize>, Option<String>) {
-    let Some((reviewed, on_disk)) = reviewed.zip(on_disk) else {
-        return (line, None);
+    let name = &sought.name;
+    let differing = reviewed
+        .zip(on_disk)
+        .filter(|(reviewed, on_disk)| !reviewed.text.lines().eq(on_disk.lines()));
+    let said = match (sought.is_deleted, differing) {
+        (true, _) => format!("The changes delete {name}, but it is still on disk."),
+        (false, Some(_)) => format!("{name} on disk differs from the version under review."),
+        (false, None) => return (line, None),
     };
-    if reviewed.text.lines().eq(on_disk.lines()) {
-        return (line, None);
-    }
-    let differs = format!("{name} on disk differs from the version under review.");
-    let Some(anchor) = reviewed.line.as_ref() else {
-        return (line, Some(differs));
-    };
-    match line_in_text(on_disk, anchor) {
-        Some(found) => (
-            Some(found),
-            Some(format!("{differs} Opened it at line {found}.")),
-        ),
-        None => {
-            let number = anchor.line();
-            let said = format!("{differs} Line {number} was not found, so it may be another one.");
-            (line, Some(said))
+    let found = match differing {
+        Some((reviewed, on_disk)) => {
+            let anchor = reviewed.line.as_ref();
+            anchor.and_then(|anchor| line_in_text(on_disk, anchor))
         }
-    }
+        None => line,
+    };
+    let said = match (found, line) {
+        (Some(found), _) => format!("{said} Opened it at line {found}."),
+        (None, Some(line)) => {
+            format!("{said} Opened it at line {line}, which may be another line there.")
+        }
+        (None, None) => said,
+    };
+    (found.or(line), Some(said))
 }
 
 impl Proofread {
@@ -134,6 +149,7 @@ impl Proofread {
             file: file_path,
             name,
             is_deleted: file.modified().is_missing(),
+            chosen: Chosen::of(self.preferences.read(cx)),
         })
     }
 
@@ -178,10 +194,21 @@ impl Proofread {
         }
     }
 
-    /// Whether the header offers it: once an editor is chosen, for a file that
-    /// is there.
-    pub(super) fn offers_the_editor(&self, cx: &App) -> bool {
-        self.preferences.read(cx).get(&EDITOR).is_some() && self.editor_unavailable(cx).is_none()
+    /// The header has room for it only once an editor is chosen.
+    pub(super) fn editor_control(&self, cx: &App) -> Option<EditorControl> {
+        self.preferences.read(cx).get(&EDITOR)?;
+        Some(EditorControl {
+            unavailable: self.editor_unavailable(cx),
+            action: &crate::OpenInEditor,
+        })
+    }
+
+    /// For a menu, where a long path would leave no room for the reason.
+    pub(super) fn editor_unavailable_in_short(&self, cx: &App) -> Option<String> {
+        let why = super::commands::open_in_editor(self, cx)?;
+        let name = self.sought_file(cx).ok().map(|sought| sought.name);
+        let rest = name.and_then(|name| Some(why.strip_prefix(&name)?.to_owned()));
+        Some(rest.map_or(why, |rest| format!("this file{rest}")))
     }
 
     /// Looks whether the file being read is on disk, when it is another file
@@ -213,7 +240,10 @@ impl Proofread {
     pub(super) fn open_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sought = match self.sought_file(cx) {
             Ok(sought) => sought,
-            Err(why) => return self.say_of_editor(Some(why), cx),
+            Err(why) => {
+                let asked = self.asked(cx);
+                return self.say_of_editor(asked, Some(why), cx);
+            }
         };
         let preferences = self.preferences.read(cx);
         let row = match preferences.get(&EDITOR) {
@@ -223,19 +253,28 @@ impl Proofread {
             }
             Some(_) => None,
         };
-        let Some(chosen) = Chosen::of(preferences).filter(|_| row.is_none()) else {
+        let Some(chosen) = sought.chosen.clone().filter(|_| row.is_none()) else {
             return self.open_settings(row.map(Into::into), window, cx);
         };
         let detail = self.detail.read(cx);
-        let line = detail.line_to_open(cx);
+        let read = match sought.is_deleted {
+            true => Side::Original,
+            false => Side::Modified,
+        };
+        // Nothing is left of the new version when only the old one has lines.
+        let line = detail.line_to_open(cx).filter(|(side, _)| *side == read);
+        let line = line.map(|(_, line)| line);
         let reviewed = detail.selected_file_id().and_then(|id| {
             let comparison = detail.comparison()?;
             let file = comparison.file(&id)?;
-            let Content::Text(text) = file.modified().version()?.content() else {
+            let version = match read {
+                Side::Original => file.original(),
+                Side::Modified => file.modified(),
+            };
+            let Content::Text(text) = version.version()?.content() else {
                 return None;
             };
-            let target =
-                line.and_then(|line| FindingTarget::line(comparison, &id, Side::Modified, line));
+            let target = line.and_then(|line| FindingTarget::line(comparison, &id, read, line));
             let line = match target {
                 Some(FindingTarget::Line(_, context)) => Some(context),
                 _ => None,
@@ -246,31 +285,71 @@ impl Proofread {
             })
         });
         let environment = environment(cx);
-        self.say_of_editor(None, cx);
+        let asked = self.asked(cx);
+        self.detail.update(cx, |detail, cx| {
+            detail.set_editor_note(asked.file.clone(), None, cx);
+        });
         let opening = cx.background_spawn(async move {
             let file = sought.find()?;
             let on_disk = reviewed
                 .as_ref()
                 .and_then(|_| read_text(&file, MAX_COMPARED));
-            let (line, said) =
-                place_on_disk(reviewed.as_ref(), on_disk.as_deref(), line, &sought.name);
+            let (line, said) = place_on_disk(reviewed.as_ref(), on_disk.as_deref(), line, &sought);
             let start = chosen.start(path(&environment), &file, line)?;
             launch(&start, &environment).map_err(|why| why.to_string())?;
             Ok::<_, String>(said)
         });
-        self.editor.opening = Some(cx.spawn(async move |this, cx| {
+        // Each goes on whatever is opened after it.
+        cx.spawn(async move |this, cx| {
             let said = opening.await.unwrap_or_else(Some);
             this.update(cx, |this, cx| {
-                this.say_of_editor(said, cx);
+                this.say_of_editor(asked, said, cx);
                 this.look_for_file(true, cx);
             })
             .ok();
-        }));
+        })
+        .detach();
     }
 
-    fn say_of_editor(&mut self, said: Option<String>, cx: &mut Context<Self>) {
-        self.detail
-            .update(cx, |detail, cx| detail.set_editor_note(said, cx));
+    fn asked(&self, cx: &App) -> Asked {
+        let detail = self.detail.read(cx);
+        Asked {
+            comparison: detail
+                .comparison()
+                .map(|comparison| comparison.id().clone()),
+            file: detail.selected_file_id(),
+        }
+    }
+
+    /// Says it of the file it is about, unless its comparison is gone.
+    fn say_of_editor(&mut self, asked: Asked, said: Option<String>, cx: &mut Context<Self>) {
+        self.detail.update(cx, |detail, cx| {
+            if detail.comparison().map(Comparison::id) == asked.comparison.as_ref() {
+                detail.set_editor_note(asked.file, said, cx);
+            }
+        });
+    }
+
+    /// What is said of the editor, where the reader has no place for it.
+    pub(super) fn render_editor_note(&self, cx: &App) -> Option<AnyElement> {
+        let note = self.detail.read(cx).undrawn_editor_note()?;
+        Some(
+            div()
+                .id("proofread-editor-note")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(note.clone())
+                .flex_shrink_0()
+                .px(proofread_theme::INSET)
+                .py_0p5()
+                .bg(proofread_theme::look(cx).panel)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_size(proofread_theme::SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(note)
+                .into_any_element(),
+        )
     }
 }
 
@@ -288,6 +367,17 @@ fn is_under(page: &str, repository: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn sought(checkout: &Path, is_deleted: bool) -> Sought {
+        Sought {
+            checkout: checkout.to_owned(),
+            file: "src/a.rs".into(),
+            name: "src/a.rs".to_owned(),
+            is_deleted,
+            chosen: None,
+        }
+    }
 
     const TEXT: &str = "a\nb\nc\nd\ne\nf\ng\n";
 
@@ -309,7 +399,10 @@ mod tests {
 
     #[test]
     fn the_line_is_found_again_in_a_file_that_differs() {
-        let place = |on_disk: &str| place_on_disk(Some(&reviewed(4)), Some(on_disk), Some(4), "x");
+        let place = |on_disk: &str| {
+            let sought = sought(Path::new("/w"), false);
+            place_on_disk(Some(&reviewed(4)), Some(on_disk), Some(4), &sought)
+        };
         assert_eq!(place(TEXT), (Some(4), None));
         assert_eq!(place(&TEXT.replace('\n', "\r\n")), (Some(4), None));
         let (line, said) = place(&format!("new\nnew\n{TEXT}"));
@@ -318,20 +411,43 @@ mod tests {
         for other in [format!("{TEXT}{TEXT}"), "other\n".to_owned()] {
             let (line, said) = place(&other);
             assert_eq!(line, Some(4), "{other:?}");
-            assert!(said.is_some_and(|said| said.contains("Line 4 was not found")));
+            assert_eq!(
+                said.as_deref(),
+                Some(
+                    "src/a.rs on disk differs from the version under review. Opened it at line \
+                     4, which may be another line there."
+                )
+            );
         }
     }
 
     #[test]
+    fn a_file_that_the_changes_delete_is_always_said_to_be_there() {
+        let deleted = sought(Path::new("/w"), true);
+        let place =
+            |on_disk: Option<&str>| place_on_disk(Some(&reviewed(4)), on_disk, Some(4), &deleted);
+        let there = "The changes delete src/a.rs, but it is still on disk. Opened it at line";
+        for (on_disk, line) in [
+            (Some(TEXT), 4),
+            (None, 4),
+            (Some("new\na\nb\nc\nd\ne\n"), 5),
+        ] {
+            let (found, said) = place(on_disk);
+            assert_eq!(found, Some(line));
+            assert_eq!(said, Some(format!("{there} {line}.")));
+        }
+        let (found, said) = place(Some("other\n"));
+        assert_eq!(found, Some(4));
+        assert!(said.is_some_and(|said| said.ends_with("may be another line there.")));
+    }
+
+    #[test]
     fn what_cannot_be_compared_is_not_said_to_differ() {
-        assert_eq!(
-            place_on_disk(None, Some("x"), Some(4), "x"),
-            (Some(4), None)
-        );
-        assert_eq!(
-            place_on_disk(Some(&reviewed(4)), None, Some(4), "x"),
-            (Some(4), None)
-        );
+        let sought = sought(Path::new("/w"), false);
+        for (reviewed, on_disk) in [(None, Some("x")), (Some(&reviewed(4)), None)] {
+            let place = place_on_disk(reviewed, on_disk, Some(4), &sought);
+            assert_eq!(place, (Some(4), None));
+        }
     }
 
     #[test]
@@ -352,18 +468,34 @@ mod tests {
     #[test]
     fn a_file_that_is_not_there_is_named_with_the_reason() {
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let mut sought = Sought {
-            checkout: directory.path().to_owned(),
-            file: "src/a.rs".into(),
-            name: "src/a.rs".to_owned(),
-            is_deleted: false,
+        let find = |is_deleted| sought(directory.path(), is_deleted).find();
+        assert!(find(false).is_err_and(|why| why.contains("Another branch")));
+        assert!(find(true).is_err_and(|why| why.contains("delete it")));
+    }
+
+    #[test]
+    fn a_link_to_a_workspace_is_one_too() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let checkout = directory.path().canonicalize().expect("its path");
+        std::fs::create_dir(checkout.join("src")).expect("a folder");
+        std::fs::write(checkout.join("w.code-workspace"), "{}").expect("a workspace");
+        std::os::unix::fs::symlink("../w.code-workspace", checkout.join("src/a.rs"))
+            .expect("a link");
+        let find = |chosen| {
+            Sought {
+                chosen,
+                ..sought(&checkout, false)
+            }
+            .find()
         };
+        let code = proofread_editor::editor("vscode").expect("a known editor");
         assert!(
-            sought
-                .find()
-                .is_err_and(|why| why.contains("Another branch"))
+            find(Some(Chosen::Known(code)))
+                .is_err_and(|why| why.contains("Visual Studio Code would open the folders"))
         );
-        sought.is_deleted = true;
-        assert!(sought.find().is_err_and(|why| why.contains("delete it")));
+        let zed = proofread_editor::editor("zed").expect("a known editor");
+        let file = checkout.join("w.code-workspace");
+        assert_eq!(find(Some(Chosen::Known(zed))), Ok(file.clone()));
+        assert_eq!(find(None), Ok(file));
     }
 }

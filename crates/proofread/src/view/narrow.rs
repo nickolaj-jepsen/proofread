@@ -55,7 +55,7 @@ impl Proofread {
                 None => name.to_owned(),
             },
             follow: self.narrow_follow(cx),
-            editor_unavailable: super::commands::open_in_editor(self, cx),
+            editor_unavailable: self.editor_unavailable_in_short(cx),
             details: self.review_details(cx),
         })
     }

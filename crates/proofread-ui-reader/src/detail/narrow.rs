@@ -265,8 +265,17 @@ impl ReviewDetail {
                                 });
                             }
                         })),
-                        Some(reason) => menu
-                            .item(PopupMenuItem::new(format!("{name}: {reason}")).disabled(true)),
+                        Some(reason) => {
+                            let words = format!("{name}: {reason}");
+                            let shown = match event {
+                                DetailEvent::OpenInEditor => "proofread-narrow-no-editor",
+                                _ => "proofread-narrow-no-follow",
+                            };
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| cut_short(shown, words.clone()))
+                                    .disabled(true),
+                            )
+                        }
                     };
                 }
                 if let Some(totals) = &totals {
@@ -285,19 +294,7 @@ impl ReviewDetail {
                     for (index, line) in details.iter().enumerate() {
                         let line = line.clone();
                         menu = menu.item(PopupMenuItem::element(move |_, _| {
-                            let tip = line.clone();
-                            div()
-                                .id(format!("proofread-narrow-detail/{index}"))
-                                .role(Role::MenuItem)
-                                .test_support()
-                                .aria_label(line.clone())
-                                .max_w(rems(22.))
-                                .truncate()
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                        .build(window, cx)
-                                })
-                                .child(line.clone())
+                            cut_short(format!("proofread-narrow-detail/{index}"), line.clone())
                         }));
                     }
                 }
@@ -305,4 +302,20 @@ impl ReviewDetail {
             })
             .into_any_element()
     }
+}
+
+/// One line of a menu, whose whole text is in its tooltip.
+fn cut_short(id: impl Into<gpui_kit::ElementId>, words: String) -> impl IntoElement {
+    let tip = words.clone();
+    div()
+        .id(id)
+        .role(Role::MenuItem)
+        .test_support()
+        .aria_label(words.clone())
+        .max_w(rems(22.))
+        .truncate()
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .child(words)
 }

@@ -36,7 +36,7 @@ mod whitespace;
 
 pub use narrow::{NarrowAsk, NarrowBar};
 use tool_controls::ToolChoices;
-pub use tool_controls::{FollowControl, ToolChoice};
+pub use tool_controls::{EditorControl, FollowControl, ToolChoice};
 
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
@@ -333,8 +333,11 @@ pub struct ReviewDetail {
     one_sided: bool,
     narrow: Option<NarrowBar>,
     follow: Option<FollowControl>,
-    editor_is_offered: bool,
-    editor_note: Option<(Option<FileId>, String)>,
+    editor: Option<EditorControl>,
+    /// What is said of each file that was opened there, and `None` for no file.
+    editor_notes: std::collections::HashMap<Option<FileId>, String>,
+    /// Nothing that is drawn here is on screen.
+    is_covered: bool,
     near_view: Vec<FileId>,
     tools: Arc<ComparisonTools>,
     wrap: bool,
@@ -375,6 +378,9 @@ pub struct ReviewDetail {
     /// pointer user who chose a line and then reached for a command would
     /// otherwise lose it.
     picked: Option<LinePick>,
+    /// Where the view was when the diff let go of its selection. Somewhere else
+    /// the line is no longer what the reviewer is at.
+    let_go_at: Option<scroll::TopLines>,
     reveal: Option<DiffLinePosition>,
     composer: Option<ComposerView>,
     waiting: Vec<ComposerPlace>,
@@ -465,6 +471,9 @@ impl ReviewDetail {
                     line: range.end(),
                 });
             }
+            DiffEvent::SelectionChanged(None) => {
+                this.let_go_at = Some(this.scroll.top_lines(cx));
+            }
             DiffEvent::FileCollapsed(path) => {
                 this.scroll.note_toggled(path, true);
                 cx.notify();
@@ -513,9 +522,11 @@ impl ReviewDetail {
             unfolded: std::collections::HashSet::new(),
             folds: std::collections::HashMap::new(),
             thread_note: None,
-            editor_is_offered: false,
-            editor_note: None,
+            editor: None,
+            editor_notes: std::collections::HashMap::new(),
+            is_covered: false,
             picked: None,
+            let_go_at: None,
             reveal: None,
             composer: None,
             composer_drawn: Drawn::default(),
@@ -1054,6 +1065,7 @@ impl ReviewDetail {
         let range = DiffLineRange::new(pick.path.clone(), diff_side(side), line, line);
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+        self.picked = Some(pick.clone());
         self.focus_diff(window, cx);
         Some(pick)
     }
@@ -1072,25 +1084,41 @@ impl ReviewDetail {
         }
     }
 
-    /// The line of the new version that another program should show of the file
-    /// being read: the selected one, or the first change from the top of the
-    /// view on.
-    pub fn line_to_open(&self, cx: &App) -> Option<usize> {
+    /// The line that another program should show of the file being read: the
+    /// selected one, or the first change from the top of the view on. It is one
+    /// of the new version, unless nothing is left of the file there.
+    pub fn line_to_open(&self, cx: &App) -> Option<(Side, usize)> {
         let file = self.selected()?;
-        if let Some(selected) = self.selected_line(cx).filter(|it| it.path == file.path) {
-            let at = Spot {
-                side: selected.side,
-                line: selected.line,
-            };
-            return lines::on_new_side(&file.lines, at);
-        }
-        let top = self.scroll.top_line(cx);
-        let top = top.filter(|top| top.path().as_ref() == file.path.as_str());
-        let top = top.map(|top| Spot {
-            side: side_of(top.side()),
-            line: top.line(),
-        });
-        lines::change_from(&file.lines, top)
+        let diff = self.diff.read(cx);
+        let is_where_it_was = || self.let_go_at.as_ref() == Some(&self.scroll.top_lines(cx));
+        let selected = (diff.selected_lines().is_some() || is_where_it_was())
+            .then(|| self.selected_line(cx))
+            .flatten()
+            .filter(|selected| selected.path == file.path);
+        let found = match selected {
+            Some(LinePick { side, line, .. }) => lines::newest_of(&file.lines, Spot { side, line }),
+            None => {
+                let shown = lines::shown(&file.lines, Folding::of(diff));
+                let rows = lines::rows(&file.lines, self.drawn_split());
+                let spot = |at: DiffLinePosition| {
+                    (at.path().as_ref() == file.path.as_str()).then(|| Spot {
+                        side: side_of(at.side()),
+                        line: at.line(),
+                    })
+                };
+                let top = match self.scroll.line_put_at_top(cx) {
+                    Some(line) => lines::top_row(&file.lines, &shown, &rows, [spot(line), None]),
+                    None => {
+                        let tops = self.scroll.top_lines(cx).map(|top| spot(top?));
+                        let top = lines::top_row(&file.lines, &shown, &rows, tops);
+                        let covered = self.scroll.covered_rows(&file.path, cx);
+                        top.map(|top| lines::rows_below(&shown, &rows, top, covered))
+                    }
+                };
+                lines::change_from(&file.lines, &rows, top.unwrap_or(0))
+            }
+        };
+        found.map(|spot| (spot.side, spot.line))
     }
 
     /// The lines of the selected run in order, on the side the run ends on. A
@@ -1315,6 +1343,7 @@ impl ReviewDetail {
         self.drawn.clear();
         self.comparison = None;
         self.end_words = None;
+        self.editor_notes.clear();
         self.observed_file = None;
         self.error = None;
         self.scroll.clear(cx);
@@ -1467,7 +1496,6 @@ impl ReviewDetail {
         self.unfolded.clear();
         self.folds.clear();
         self.thread_note = None;
-        self.editor_note = None;
         self.composer = None;
         self.composer_drawn = Drawn::default();
         self.waiting.clear();
@@ -1801,6 +1829,14 @@ fn resolve_position(
     let index = found.or_else(|| (!files.is_empty()).then_some(0))?;
     let change = files[index].change_counted(position.change);
     Some((index, change, found.is_some()))
+}
+
+impl ReviewDetail {
+    /// Whether the line above the diff is drawn, which is where a message about
+    /// the file being read stands.
+    fn draws_the_bar(&self) -> bool {
+        !self.has_status() && self.nav_state().is_some_and(|nav| nav.file_count > 0)
+    }
 }
 
 impl Render for ReviewDetail {

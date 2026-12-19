@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::prelude::FluentBuilder as _;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolChoice {
@@ -15,6 +16,15 @@ pub(super) struct ToolChoices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FollowControl {
     pub following: bool,
+}
+
+/// The reviewer's editor, once one is chosen.
+#[derive(Clone)]
+pub struct EditorControl {
+    /// Why the file being read cannot be opened there.
+    pub unavailable: Option<String>,
+    /// Its key is shown.
+    pub action: &'static dyn gpui_kit::Action,
 }
 
 pub(super) const OPEN_IN_EDITOR: &str = "Open in editor";
@@ -51,45 +61,79 @@ impl ReviewDetail {
         }
     }
 
-    /// Whether the file being read can be opened in the reviewer's editor.
-    pub fn set_editor(&mut self, is_offered: bool, cx: &mut Context<Self>) {
-        if self.editor_is_offered != is_offered {
-            self.editor_is_offered = is_offered;
+    pub fn set_editor(&mut self, editor: Option<EditorControl>, cx: &mut Context<Self>) {
+        let reason = |editor: &Option<EditorControl>| {
+            editor.as_ref().map(|editor| editor.unavailable.clone())
+        };
+        if reason(&self.editor) != reason(&editor) {
+            self.editor = editor;
             cx.notify();
         }
     }
 
-    /// What is said of the file that was last opened there. It stays until
-    /// another one is read.
-    pub fn set_editor_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
-        let note = note.map(|note| (self.selected_file_id(), note));
-        if self.editor_note != note {
-            self.editor_note = note;
+    /// What is said of a file that was opened in the editor, or of no file. It
+    /// stays as long as the comparison.
+    pub fn set_editor_note(
+        &mut self,
+        file: Option<FileId>,
+        note: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = match note.clone() {
+            Some(note) => self.editor_notes.insert(file, note),
+            None => self.editor_notes.remove(&file),
+        };
+        if before != note {
             cx.notify();
         }
+    }
+
+    pub fn set_covered(&mut self, is_covered: bool) {
+        self.is_covered = is_covered;
+    }
+
+    fn note_of_shown_file(&self) -> Option<String> {
+        self.editor_notes.get(&self.selected_file_id()).cloned()
     }
 
     pub(super) fn editor_note(&self) -> Option<String> {
-        let (file, note) = self.editor_note.as_ref()?;
-        (*file == self.selected_file_id()).then(|| note.clone())
+        self.note_of_shown_file().filter(|_| !self.is_covered)
+    }
+
+    /// For its owner to say, when it is not said here.
+    pub fn undrawn_editor_note(&self) -> Option<String> {
+        self.note_of_shown_file()
+            .filter(|_| self.is_covered || !self.draws_the_bar())
     }
 
     pub(super) fn render_editor_control(&self, cx: &mut Context<Self>) -> Option<Button> {
         let owner = self.owner.clone();
+        let EditorControl {
+            unavailable,
+            action,
+        } = self.editor.clone()?;
         let control = Button::new("proofread-open-in-editor")
             .icon(Icon::new(IconName::ExternalLink))
             .small()
             .ghost()
             .flex_shrink_0()
             .accessibility_label(OPEN_IN_EDITOR)
-            .tooltip("Open this file in your editor \u{b7} press Ctrl+Shift+E")
+            .disabled(unavailable.is_some())
+            .map(|button| match unavailable {
+                Some(reason) => button.tooltip(reason),
+                None => button.tooltip_with_action(
+                    "Open this file in your editor",
+                    action,
+                    Some(WORKSPACE_KEY_CONTEXT),
+                ),
+            })
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.emit(DetailAsk {
                     review: owner.clone(),
                     event: DetailEvent::OpenInEditor,
                 });
             }));
-        self.editor_is_offered.then_some(control)
+        Some(control)
     }
 
     pub(super) fn render_follow_control(

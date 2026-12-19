@@ -4833,7 +4833,7 @@ impl Proofread {
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notice = self.review.findings.notice().map(str::to_owned);
         let follow = self.follow_control(cx);
-        let editor = self.offers_the_editor(cx);
+        let editor = self.editor_control(cx);
         self.detail.update(cx, |detail, cx| {
             detail.set_notice(notice, cx);
             detail.set_follow(follow, cx);
@@ -5362,7 +5362,9 @@ impl Render for Proofread {
         let history = self.reading_a_commit();
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.narrow_bar(window, cx);
+        let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
         self.detail.update(cx, |detail, _| {
+            detail.set_covered(is_covered);
             detail.set_narrow(narrow);
             detail.set_files_listed(listed);
             detail.set_history(history);
@@ -5401,6 +5403,7 @@ impl Render for Proofread {
             .text_color(theme.foreground)
             .child(self.render_chrome(window, cx))
             .children(self.render_review_header(window, cx))
+            .children(self.render_editor_note(cx))
             .child(self.render_workspace(window, cx))
     }
 }

@@ -44,6 +44,7 @@ impl Proofread {
             self.sync_coverage(cx);
         }
         self.apply_reading_preferences(cx);
+        self.look_for_file(false, cx);
         if self.handoff_is_stale(cx) {
             self.advance_handoff(window, cx);
         }

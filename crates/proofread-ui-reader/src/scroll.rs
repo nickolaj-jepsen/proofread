@@ -33,8 +33,18 @@ fn header_slack(window: &Window) -> Pixels {
 }
 
 /// What the file header pinned over the top of the diff covers.
+const PINNED_HEADER: gpui_kit::Rems = proofread_theme::at_base(40.);
+
 fn pinned_header(window: &Window) -> Pixels {
-    proofread_theme::at_base(40.).to_pixels(window.rem_size())
+    PINNED_HEADER.to_pixels(window.rem_size())
+}
+
+/// How many rows of code it covers, if none of them is wrapped. The Kit sets
+/// code at this line height.
+fn rows_under_the_header(cx: &App) -> f32 {
+    const LINE_HEIGHT: f32 = 1.6;
+    let row = f32::from(cx.theme().mono_font_size) / 16. * LINE_HEIGHT;
+    PINNED_HEADER.0 / row
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +60,7 @@ struct Frame {
     viewport_top: Option<Pixels>,
     header_slack: Pixels,
     headers: Vec<(String, Pixels)>,
+    header_height: Pixels,
     bodies: Vec<(String, Pixels)>,
     ends: Vec<(String, bool)>,
     cursor: Option<bool>,
@@ -102,6 +113,9 @@ pub(crate) struct ReadingScroll {
     held: Held,
     landing: Option<Landing>,
     placed: Option<Placed>,
+    /// The share of each file's own header that is above the view, of those
+    /// that were drawn last.
+    out_of_view: HashMap<String, f32>,
     ended: HashSet<String>,
     collapsed: HashSet<String>,
     frame: Rc<RefCell<Frame>>,
@@ -123,6 +137,8 @@ struct Placed {
     top: Option<DiffLinePosition>,
 }
 
+pub(crate) type TopLines = [Option<DiffLinePosition>; 2];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Held {
     Nothing,
@@ -143,6 +159,7 @@ impl ReadingScroll {
             held: Held::Nothing,
             landing: None,
             placed: None,
+            out_of_view: HashMap::new(),
             ended: HashSet::new(),
             collapsed: HashSet::new(),
             frame: Rc::default(),
@@ -567,6 +584,26 @@ impl ReadingScroll {
             .or_else(|| diff.top_visible_line(DiffSide::Original))
     }
 
+    /// What the diff names as the top line of each side.
+    pub(crate) fn top_lines(&self, cx: &App) -> TopLines {
+        let diff = self.diff.read(cx);
+        [DiffSide::Modified, DiffSide::Original].map(|side| diff.top_visible_line(side))
+    }
+
+    /// The line that was asked for, while the view is where that put it.
+    pub(crate) fn line_put_at_top(&self, cx: &App) -> Option<DiffLinePosition> {
+        let placed = self.placed.as_ref()?;
+        let is_there = placed.top.is_some() && placed.top == self.top_line(cx);
+        is_there.then(|| placed.line.clone())
+    }
+
+    /// How many rows of this file the header pinned over them covers, beginning
+    /// with the one the diff names as the top one.
+    pub(crate) fn covered_rows(&self, path: &str, cx: &App) -> usize {
+        let share = self.out_of_view.get(path).copied().unwrap_or(1.);
+        (share * rows_under_the_header(cx)).round() as usize
+    }
+
     /// The line to scroll to for the view to stay where it is. Before a line
     /// put in place is drawn the diff does not know what is at the top. A line
     /// in a file closed since is not gone back to: that would open the file.
@@ -772,6 +809,11 @@ impl ReadingScroll {
             }
         }
         let frame = std::mem::take(&mut *self.frame.borrow_mut());
+        if let Some(top) = frame.viewport_top {
+            let share = |y: Pixels| ((top - y) / frame.header_height).clamp(0., 1.);
+            let headers = frame.headers.iter();
+            self.out_of_view = headers.map(|(path, y)| (path.clone(), share(*y))).collect();
+        }
         self.wanted.borrow_mut().take_if(|request| {
             request.frames = request.frames.saturating_sub(1);
             request.frames == 0
@@ -871,6 +913,7 @@ impl Sentinels {
                 let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(window.content_mask().bounds.top());
                 frame.header_slack = header_slack(window);
+                frame.header_height = bounds.size.height;
                 frame.headers.push((path.clone(), bounds.top()));
             },
         )
