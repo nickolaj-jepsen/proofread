@@ -92,17 +92,29 @@ let
     }
   ) cfg.plugins;
 
-  managed = notEmpty (isSet cfg.settings // { plugins = notEmpty plugins; });
+  managed = isSet cfg.settings // notEmpty { plugins = notEmpty plugins; };
 
-  # The keys of a plugin's secrets, where its folder can be read without
-  # building it.
+  # What the module writes itself, and where each is set instead.
+  ownKeys = {
+    plugins = "Use programs.proofread.plugins.";
+    managed_by = "The module writes it.";
+    version = "The module writes it.";
+  };
+
+  # Whether the folder can be read without building anything: a path or a flake
+  # input, and not a package.
+  isReadable =
+    folder: lib.all (from: from == { path = true; }) (lib.attrValues (builtins.getContext folder));
+
+  # The keys of a plugin's secrets, as far as they can be known here.
   secretsOf =
     plugin:
     let
-      file = plugin.source + "/proofread-plugin.json";
+      folder = "${plugin.source}";
+      file = "${folder}/proofread-plugin.json";
       declared = lib.importJSON file;
     in
-    lib.optionals (lib.isPath plugin.source && lib.pathExists file) (
+    lib.optionals (plugin.source != null && isReadable folder && lib.pathExists file) (
       map (setting: setting.key) (
         lib.filter (setting: setting.type or null == "secret") (declared.settings or [ ])
       )
@@ -164,17 +176,22 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.concatLists (
-      lib.mapAttrsToList (
-        id: plugin:
-        map (key: {
-          assertion = !plugin.settings ? ${key};
-          message =
-            "programs.proofread.plugins.\"${id}\".settings.${key} is a secret, and this would put it in "
-            + "the Nix store. Give the path of its file in secretFiles.${key}.";
-        }) (secretsOf plugin)
-      ) cfg.plugins
-    );
+    assertions =
+      lib.mapAttrsToList (key: instead: {
+        assertion = !cfg.settings ? ${key};
+        message = "programs.proofread.settings.${key} would be ignored. ${instead}";
+      }) ownKeys
+      ++ lib.concatLists (
+        lib.mapAttrsToList (
+          id: plugin:
+          map (key: {
+            assertion = !plugin.settings ? ${key};
+            message =
+              "programs.proofread.plugins.\"${id}\".settings.${key} is a secret, and this would put it in "
+              + "the Nix store. Give the path of its file in secretFiles.${key}.";
+          }) (secretsOf plugin)
+        ) cfg.plugins
+      );
 
     home.packages = [ cfg.package ];
 

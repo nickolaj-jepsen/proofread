@@ -89,13 +89,25 @@ let
   secretFile = path: {
     plugins.${id}.secretFiles.api_key = path;
   };
-  withSecret = evaluate {
-    plugins.${id} = {
-      source = plugin;
-      settings.api_key = "made-up key";
+  failed = settings: lib.filter (it: !it.assertion) (evaluate settings).assertions;
+  withSecret =
+    source:
+    failed {
+      plugins.${id} = {
+        inherit source;
+        settings.api_key = "made-up key";
+      };
     };
+  # As a flake input is: in the store already, and an attribute set.
+  input = {
+    outPath = "${plugin}";
   };
-  failed = lib.filter (it: !it.assertion) withSecret.assertions;
+  # It cannot be built, so the check fails if anything tries to.
+  package = derivation {
+    name = "never-built";
+    system = "none";
+    builder = "none";
+  };
 
   checks = {
     "the committed managed.json is what the module writes: ${builtins.toJSON written}" =
@@ -115,12 +127,14 @@ let
             1
             "two"
           ];
+          none = { };
         };
       }).later == {
         some = [
           1
           "two"
         ];
+        none = { };
       };
     "only what is set is written" =
       managed { settings.wrap_lines = false; } == {
@@ -148,7 +162,36 @@ let
       plugins.${id}.source = "/srv/plugin";
     };
     "a secret's value is told of, and not repeated" =
-      lib.length failed == 1 && !lib.hasInfix "made-up" (lib.head failed).message;
+      lib.all
+        (
+          source:
+          let
+            told = withSecret source;
+          in
+          lib.length told == 1 && !lib.hasInfix "made-up" (lib.head told).message
+        )
+        [
+          plugin
+          input
+          "${input}"
+          "${flake}/fixtures/settings-plugin"
+        ];
+    "a package is not built to look for its secrets" = withSecret package == [ ];
+    "nothing is told of where nothing is wrong" =
+      failed { } == [ ] && lib.all (it: it.assertion) everything.assertions;
+    "a key that the module writes itself is refused" =
+      lib.all
+        (
+          settings:
+          lib.length (failed {
+            inherit settings;
+          }) == 1
+        )
+        [
+          { plugins.${id}.on = false; }
+          { version = 2; }
+          { managed_by = "Me"; }
+        ];
   };
   wrong = lib.attrNames (lib.filterAttrs (_: isRight: !isRight) checks);
 in
