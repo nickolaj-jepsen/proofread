@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use proofread_comparison::{BranchComparisonMode, PinnedRevision};
 
 use crate::branch::{BranchRequest, BranchTips, TipMove, new_commits_since};
+use crate::copies::{self, AUTHOR, EMAIL, Last, MESSAGE, folder_path, store_path};
 use crate::open::open_repository;
 use crate::problem::Problem;
 use crate::uncommitted::Checkout;
@@ -123,6 +124,7 @@ fn keep(repository: &git2::Repository) -> Result<Option<Kept>, Problem> {
     if let Some(commit) = last
         && repository.odb().is_ok_and(|odb| odb.exists(commit))
     {
+        // It is held since it was made, so it is not deleted now either.
         return Ok(Some(Kept { head, commit }));
     }
 
@@ -141,6 +143,8 @@ fn keep(repository: &git2::Repository) -> Result<Option<Kept>, Problem> {
     }
 
     let store = open_store(repository)?;
+    // Where it cannot be locked nothing is deleted either.
+    let _alone = copies::lock(repository).ok();
     repository
         .set_odb(&store.odb().map_err(failed)?)
         .map_err(failed)?;
@@ -176,27 +180,16 @@ fn keep(repository: &git2::Repository) -> Result<Option<Kept>, Problem> {
         return Ok(None);
     }
     // The same author and time for every snapshot: its id is its content's.
-    let author = git2::Signature::new("Proofread", "proofread@localhost", &git2::Time::new(0, 0))
-        .map_err(failed)?;
+    let author = git2::Signature::new(AUTHOR, EMAIL, &git2::Time::new(0, 0)).map_err(failed)?;
     let commit = repository
-        .commit(
-            None,
-            &author,
-            &author,
-            "Uncommitted changes\n",
-            &tree,
-            &[&parent],
-        )
+        .commit(None, &author, &author, MESSAGE, &tree, &[&parent])
         .map_err(failed)?;
+    copies::hold_last(repository, Last::MadeOf(workdir.clone()), commit);
     LAST.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_default()
         .insert(workdir, (changes.fingerprint().to_owned(), commit));
     Ok(Some(Kept { head, commit }))
-}
-
-fn store_path(repository: &git2::Repository) -> PathBuf {
-    repository.commondir().join("proofread").join("snapshots")
 }
 
 fn open_store(repository: &git2::Repository) -> Result<git2::Repository, Problem> {
@@ -209,7 +202,7 @@ fn open_store(repository: &git2::Repository) -> Result<git2::Repository, Problem
     };
     let borrowed = path.join("objects/info/alternates");
     if !borrowed.is_file() {
-        let own = repository.commondir().join("proofread");
+        let own = folder_path(repository);
         std::fs::create_dir_all(&own).map_err(|error| failed(&error))?;
         // A file only its owner may read is kept here too.
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700))

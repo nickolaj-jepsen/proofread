@@ -1,6 +1,7 @@
 mod branch;
 mod checkout;
 mod commit;
+mod copies;
 mod file_history;
 mod history;
 mod navigation;
@@ -22,6 +23,7 @@ pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
     describe_commit, read_commit, read_commit_based, read_side_content,
 };
+pub use copies::{Cleared, Copies, CopyInUse, OldCopies, clear_copies, read_copies, use_copy};
 pub use file_history::{
     FILE_HISTORY_LIMIT, FileHistoryChange, FileHistoryChangeKind, FileHistoryEntry,
     FileHistoryPage, FileHistoryPath, MAX_FILE_HISTORY_LIMIT, read_file_history,

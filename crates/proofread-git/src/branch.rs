@@ -445,6 +445,7 @@ pub fn read_branch_comparison(
     request: &BranchRequest,
 ) -> Result<BranchComparison, Problem> {
     let repository = open_repository(path.as_ref())?;
+    crate::copies::hold_read(&repository, request.base().id(), request.head().id());
     let base_commit = find_commit(&repository, request.base())?;
     let head_commit = find_commit(&repository, request.head())?;
     let merge_base = match repository.merge_base(base_commit.id(), head_commit.id()) {
