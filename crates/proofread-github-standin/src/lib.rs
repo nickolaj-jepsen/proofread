@@ -223,6 +223,7 @@ struct Inner {
     required_token: Option<String>,
     hidden: Hidden,
     contents_refused: bool,
+    files_refused: bool,
     received: Vec<Received>,
     superseded: Vec<PullRequest>,
     discussions: BTreeMap<(String, String, u64), Discussion>,
@@ -269,6 +270,8 @@ pub enum SignInState {
     Pending,
     Approved,
     Denied,
+    /// The code was not approved in time.
+    Expired,
 }
 
 pub const SIGN_IN_CODE: &str = "PROO-FRED";
@@ -305,6 +308,7 @@ impl GitHub {
             required_token: None,
             hidden: Hidden::AsNotFound,
             contents_refused: false,
+            files_refused: false,
             received: Vec::new(),
             superseded: Vec::new(),
             discussions: BTreeMap::new(),
@@ -376,6 +380,11 @@ impl GitHub {
     /// described, but its comparison, trees and files are refused.
     pub fn refuse_contents(&self, refused: bool) {
         self.inner.lock().unwrap().contents_refused = refused;
+    }
+
+    /// Whether the files are refused of a pull request that opens all the same.
+    pub fn refuse_files(&self, refused: bool) {
+        self.inner.lock().unwrap().files_refused = refused;
     }
 
     /// Another token that `/user` answers, with whose it is. Without one, and
@@ -869,7 +878,9 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
             br#"{"message":"Not Found"}"#.to_vec(),
         );
     }
-    if inner.contents_refused && matches!(*kind, "compare" | "contents" | "git") {
+    if (inner.contents_refused && matches!(*kind, "compare" | "contents" | "git"))
+        || (inner.files_refused && *kind == "contents")
+    {
         return (
             403,
             "application/json",
@@ -1740,6 +1751,7 @@ fn route_sign_in(inner: &Inner, request: &Received, segments: &[&str]) -> Answer
                 json_answer(200, serde_json::json!({"error": "authorization_pending"}))
             }
             SignInState::Denied => json_answer(200, serde_json::json!({"error": "access_denied"})),
+            SignInState::Expired => json_answer(200, serde_json::json!({"error": "expired_token"})),
             SignInState::Approved => json_answer(
                 200,
                 serde_json::json!({
