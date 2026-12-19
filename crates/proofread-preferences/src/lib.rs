@@ -10,10 +10,11 @@ use serde_json::Value;
 
 use files::{Changes, Managed, Outcome, Values};
 pub use files::{Files, Problem, Reading, Save, Written};
+use keys::Name;
 pub use keys::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
     HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME, Theme, UNCHANGED_LINES,
-    UnchangedLines, WRAP_LINES,
+    UnchangedLines, WRAP_LINES, plugin_on,
 };
 
 /// The layers of every setting, highest first: a change that lasts until
@@ -32,7 +33,7 @@ pub struct Preferences {
     managed_problem: Option<Problem>,
     unsaved: Changes,
     saving: Option<Changes>,
-    until_restart: BTreeMap<&'static str, UntilRestart>,
+    until_restart: BTreeMap<Name, UntilRestart>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +78,7 @@ pub struct Standing<T> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Difference {
-    pub key: &'static str,
+    pub key: String,
     pub declared: Value,
     pub running: Value,
 }
@@ -101,7 +102,7 @@ impl Preferences {
     }
 
     pub fn get<T>(&self, key: &Key<T>) -> T {
-        self.running(key.name)
+        self.running(&key.name)
             .and_then(key.read)
             .unwrap_or_else(key.default)
     }
@@ -109,7 +110,7 @@ impl Preferences {
     /// A value that is to be saved is in [`Preferences::next_save`] afterwards.
     pub fn set<T>(&mut self, key: &Key<T>, value: &T) {
         let value = (key.write)(value);
-        let name = key.name;
+        let name = &key.name;
         let on_its_way = self.on_its_way(name);
         let is_saving = on_its_way.is_some();
         let below = on_its_way.unwrap_or_else(|| self.declared_value(name));
@@ -122,23 +123,23 @@ impl Preferences {
         if self.files.is_none() || self.is_managed(key) {
             let over = self.declared(name);
             self.until_restart
-                .insert(name, UntilRestart { value, over });
+                .insert(name.clone(), UntilRestart { value, over });
         } else {
-            self.unsaved.insert(name, Some(value));
+            self.unsaved.insert(name.clone(), Some(value));
         }
     }
 
     /// Back to what the files declare, or, for a saved value, to the default.
     pub fn reset<T>(&mut self, key: &Key<T>) {
         let undone =
-            self.on_its_way(key.name).is_none() && self.until_restart.remove(key.name).is_some();
+            self.on_its_way(&key.name).is_none() && self.until_restart.remove(&key.name).is_some();
         if !undone && self.files.is_some() && !self.is_managed(key) {
-            self.unsaved.insert(key.name, None);
+            self.unsaved.insert(key.name.clone(), None);
         }
     }
 
     pub fn standing<T>(&self, key: &Key<T>) -> Standing<T> {
-        let name = key.name;
+        let name = &key.name;
         let declared = self.declared_value(name);
         let keeping = if self.is_managed(key) {
             Keeping::Managed
@@ -163,7 +164,7 @@ impl Preferences {
     }
 
     pub fn is_managed<T>(&self, key: &Key<T>) -> bool {
-        self.managed.values.contains_key(key.name)
+        self.managed.values.contains_key(&key.name)
     }
 
     /// The tool that wrote `managed.json`, if it says.
@@ -181,7 +182,7 @@ impl Preferences {
             .iter()
             .filter(|(key, _)| self.on_its_way(key).is_none())
             .map(|(key, change)| Difference {
-                key,
+                key: key.to_string(),
                 declared: match &change.over {
                     Declared::Managed(value) | Declared::Saved(Some(value)) => value.clone(),
                     Declared::Saved(None) => keys::default_value(key),
@@ -215,8 +216,8 @@ impl Preferences {
                 self.saved_problem = None;
                 self.saved_is_read_only = false;
                 for name in changes.into_keys() {
-                    if !self.managed.values.contains_key(name) {
-                        self.until_restart.remove(name);
+                    if !self.managed.values.contains_key(&name) {
+                        self.until_restart.remove(&name);
                     }
                 }
                 self.drop_overruled();
@@ -228,14 +229,14 @@ impl Preferences {
                     self.drop_overruled();
                 }
                 for (name, value) in changes {
-                    if self.managed.values.contains_key(name) {
+                    if self.managed.values.contains_key(&name) {
                         continue;
                     }
-                    self.until_restart.remove(name);
+                    self.until_restart.remove(&name);
                     if let Some(value) = value
-                        && !is_value(name, self.declared_value(name), &value)
+                        && !is_value(&name, self.declared_value(&name), &value)
                     {
-                        let over = self.declared(name);
+                        let over = self.declared(&name);
                         self.until_restart
                             .insert(name, UntilRestart { value, over });
                     }

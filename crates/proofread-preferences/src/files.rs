@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_text, replace_keeping_permissions};
 use serde_json::{Map, Value};
 
-use crate::keys::KEYS;
+use crate::keys::{KEYS, Name, plugin_values, write_value};
 
 const VERSION: u64 = 1;
 
@@ -14,10 +14,10 @@ const NIX_STORE: &str = "/nix/store";
 /// More links in a row than any system follows.
 const MAX_LINKS: usize = 40;
 
-pub(crate) type Values = BTreeMap<&'static str, Value>;
+pub(crate) type Values = BTreeMap<Name, Value>;
 
 /// `None` removes the key.
-pub(crate) type Changes = BTreeMap<&'static str, Option<Value>>;
+pub(crate) type Changes = BTreeMap<Name, Option<Value>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Files {
@@ -140,15 +140,10 @@ impl Save {
         };
         let mut after = before.clone();
         for (name, value) in self.changes {
-            match value {
-                Some(value) => {
-                    after.entry("version").or_insert_with(|| VERSION.into());
-                    after.insert(name.to_owned(), value);
-                }
-                None => {
-                    after.shift_remove(name);
-                }
+            if value.is_some() {
+                after.entry("version").or_insert_with(|| VERSION.into());
             }
+            write_value(&mut after, &name, value);
         }
         if after == before {
             return Outcome::Saved(known_values(&after));
@@ -194,8 +189,10 @@ fn known_values(document: &Map<String, Value>) -> Values {
     KEYS.iter()
         .filter_map(|key| {
             let value = document.get(key.name())?;
-            key.accepts(value).then(|| (key.name(), value.clone()))
+            key.accepts(value)
+                .then(|| (Name::from(key.name().to_owned()), value.clone()))
         })
+        .chain(plugin_values(document))
         .collect()
 }
 

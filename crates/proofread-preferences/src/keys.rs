@@ -1,18 +1,22 @@
+use std::borrow::Cow;
+
 use proofread_coverage::CoverageMode;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Longer than any font, plugin or folder name somebody would give.
 const MAX_TEXT: usize = 4096;
 
+pub(crate) type Name = Cow<'static, str>;
+
 pub struct Key<T: 'static> {
-    pub(crate) name: &'static str,
+    pub(crate) name: Name,
     pub(crate) default: fn() -> T,
     pub(crate) read: fn(&Value) -> Option<T>,
     pub(crate) write: fn(&T) -> Value,
 }
 
 pub static COVERAGE: Key<CoverageMode> = Key {
-    name: "coverage",
+    name: Cow::Borrowed("coverage"),
     default: CoverageMode::default,
     read: |value| CoverageMode::from_token(value.as_str()?),
     write: |mode| mode.token().into(),
@@ -27,7 +31,7 @@ pub enum Theme {
 }
 
 pub static THEME: Key<Theme> = Key {
-    name: "theme",
+    name: Cow::Borrowed("theme"),
     default: Theme::default,
     read: |value| match value.as_str()? {
         "system" => Some(Theme::System),
@@ -47,14 +51,14 @@ pub static THEME: Key<Theme> = Key {
 
 /// In percent.
 pub static INTERFACE_SIZE: Key<u16> = Key {
-    name: "interface_size",
+    name: Cow::Borrowed("interface_size"),
     default: || 100,
     read: |value| percent(value, 80, 200),
     write: |size| (*size).into(),
 };
 
 pub static CODE_FONT: Key<String> = Key {
-    name: "code_font",
+    name: Cow::Borrowed("code_font"),
     default: || "JetBrains Mono".to_owned(),
     read: text,
     write: |font| font.as_str().into(),
@@ -64,14 +68,14 @@ pub static CODE_FONT: Key<String> = Key {
 pub const CODE_SIZES: [u16; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 
 pub static CODE_SIZE: Key<u16> = Key {
-    name: "code_size",
+    name: Cow::Borrowed("code_size"),
     default: || 100,
     read: |value| percent(value, CODE_SIZES[0], CODE_SIZES[CODE_SIZES.len() - 1]),
     write: |size| (*size).into(),
 };
 
 pub static WRAP_LINES: Key<bool> = Key {
-    name: "wrap_lines",
+    name: Cow::Borrowed("wrap_lines"),
     default: || true,
     read: Value::as_bool,
     write: |wrap| (*wrap).into(),
@@ -103,7 +107,7 @@ impl UnchangedLines {
 const WHOLE_FILE: &str = "whole_file";
 
 pub static UNCHANGED_LINES: Key<UnchangedLines> = Key {
-    name: "unchanged_lines",
+    name: Cow::Borrowed("unchanged_lines"),
     default: UnchangedLines::default,
     read: |value| {
         let count = match value.as_str() {
@@ -122,7 +126,7 @@ pub static UNCHANGED_LINES: Key<UnchangedLines> = Key {
 };
 
 pub static CHECK_PULL_REQUESTS: Key<bool> = Key {
-    name: "check_pull_requests",
+    name: Cow::Borrowed("check_pull_requests"),
     default: || true,
     read: Value::as_bool,
     write: |check| (*check).into(),
@@ -136,7 +140,7 @@ pub enum FinishOn {
 }
 
 pub static FINISH_ON: Key<FinishOn> = Key {
-    name: "finish_on",
+    name: Cow::Borrowed("finish_on"),
     default: FinishOn::default,
     read: |value| match value.as_str()? {
         "github" => Some(FinishOn::GitHub),
@@ -154,7 +158,7 @@ pub static FINISH_ON: Key<FinishOn> = Key {
 
 /// A format's id. Without one the first that is there is used.
 pub static HANDOFF_FORMAT: Key<Option<String>> = Key {
-    name: "handoff_format",
+    name: Cow::Borrowed("handoff_format"),
     default: || None,
     read: |value| text(value).map(Some),
     write: |format| format.as_deref().into(),
@@ -162,14 +166,93 @@ pub static HANDOFF_FORMAT: Key<Option<String>> = Key {
 
 /// `~` is the home folder.
 pub static HANDOFF_FOLDER: Key<String> = Key {
-    name: "handoff_folder",
+    name: Cow::Borrowed("handoff_folder"),
     default: || "~".to_owned(),
     read: text,
     write: |folder| folder.as_str().into(),
 };
 
-/// A key that is not listed here is never read from a file. `version`,
-/// `managed_by` and `plugins` are taken by the documents themselves.
+const PLUGINS: &str = "plugins";
+const PLUGIN_ON: &str = "on";
+
+/// Whether a plugin runs: `plugins.<id>.on` in a document.
+pub fn plugin_on(id: &str) -> Key<bool> {
+    Key {
+        name: format!("{PLUGINS}.{id}.{PLUGIN_ON}").into(),
+        default: || true,
+        read: Value::as_bool,
+        write: |on| (*on).into(),
+    }
+}
+
+fn plugin_of(name: &str) -> Option<&str> {
+    name.strip_prefix(PLUGINS)?
+        .strip_prefix('.')?
+        .strip_suffix(PLUGIN_ON)?
+        .strip_suffix('.')
+}
+
+/// What the document says of every plugin. One bad entry hides no other.
+pub(crate) fn plugin_values(document: &Map<String, Value>) -> impl Iterator<Item = (Name, Value)> {
+    document
+        .get(PLUGINS)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, plugin)| {
+            let on = plugin.get(PLUGIN_ON)?;
+            let key = plugin_on(id);
+            key.accepts(on).then(|| (key.name, on.clone()))
+        })
+}
+
+/// `None` removes the value, and what held nothing else.
+pub(crate) fn write_value(document: &mut Map<String, Value>, name: &str, value: Option<Value>) {
+    let Some(id) = plugin_of(name) else {
+        match value {
+            Some(value) => {
+                document.insert(name.to_owned(), value);
+            }
+            None => {
+                document.shift_remove(name);
+            }
+        }
+        return;
+    };
+    match value {
+        Some(value) => {
+            let plugin = object_at(object_at(document, PLUGINS), id);
+            plugin.insert(PLUGIN_ON.to_owned(), value);
+        }
+        None => {
+            let Some(plugins) = document.get_mut(PLUGINS).and_then(Value::as_object_mut) else {
+                return;
+            };
+            let Some(plugin) = plugins.get_mut(id).and_then(Value::as_object_mut) else {
+                return;
+            };
+            plugin.shift_remove(PLUGIN_ON);
+            if plugin.is_empty() {
+                plugins.shift_remove(id);
+            }
+            if plugins.is_empty() {
+                document.shift_remove(PLUGINS);
+            }
+        }
+    }
+}
+
+/// Something else in its place is as good as absent.
+fn object_at<'a>(holder: &'a mut Map<String, Value>, name: &str) -> &'a mut Map<String, Value> {
+    let held = holder.entry(name).or_insert_with(|| Value::Null);
+    if !held.is_object() {
+        *held = Value::Object(Map::new());
+    }
+    held.as_object_mut().expect("an object was put there")
+}
+
+/// Besides these only [`plugin_on`] is read from a file. `version` and
+/// `managed_by` are taken by the documents themselves.
 pub(crate) static KEYS: &[&dyn Known] = &[
     &THEME,
     &INTERFACE_SIZE,
@@ -196,14 +279,14 @@ fn text(value: &Value) -> Option<String> {
 }
 
 pub(crate) trait Known: Sync {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     fn accepts(&self, value: &Value) -> bool;
     fn default_value(&self) -> Value;
 }
 
 impl<T: 'static> Known for Key<T> {
-    fn name(&self) -> &'static str {
-        self.name
+    fn name(&self) -> &str {
+        &self.name
     }
 
     fn accepts(&self, value: &Value) -> bool {
@@ -216,6 +299,9 @@ impl<T: 'static> Known for Key<T> {
 }
 
 pub(crate) fn default_value(name: &str) -> Value {
+    if let Some(id) = plugin_of(name) {
+        return plugin_on(id).default_value();
+    }
     KEYS.iter()
         .find(|key| key.name() == name)
         .map_or(Value::Null, |key| key.default_value())

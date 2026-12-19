@@ -65,7 +65,7 @@ fn choose(preferences: &mut Preferences, mode: CoverageMode) -> Result<(), Probl
 
 fn difference(declared: &str, running: &str) -> Vec<Difference> {
     vec![Difference {
-        key: "coverage",
+        key: "coverage".to_owned(),
         declared: declared.into(),
         running: running.into(),
     }]
@@ -481,7 +481,7 @@ fn without_files_a_change_lasts_until_restart() {
 fn reads<T: PartialEq + std::fmt::Debug>(key: &Key<T>, accepted: &[(Value, T)], refused: &[Value]) {
     let place = Place::new();
     let written = |value: &Value| {
-        let document = serde_json::json!({"version": 1, (key.name): value});
+        let document = serde_json::json!({"version": 1, (key.name.clone()): value});
         place.write("preferences.json", &document.to_string());
         place.open().get(key)
     };
@@ -634,4 +634,74 @@ fn a_file_that_cannot_be_written_is_known_before_a_change() {
     protect(&place.path("preferences.json"), 0o644);
     place.reload(&mut preferences);
     assert_eq!(preferences.standing(&WRAP_LINES).keeping, Keeping::Saved);
+}
+
+#[test]
+fn a_plugin_is_on_until_a_file_says_otherwise_and_managed_json_may() {
+    let place = Place::new();
+    let key = plugin_on("dev.example.on");
+    assert!(place.open().get(&key));
+    place.write(
+        "preferences.json",
+        r#"{"version": 1, "plugins": {"dev.example.on": {"on": false}}}"#,
+    );
+    assert!(!place.open().get(&key));
+    place.write(
+        "managed.json",
+        r#"{"version": 1, "plugins": {"dev.example.on": {"on": true}}}"#,
+    );
+    let mut preferences = place.open();
+    assert!(preferences.get(&key));
+    assert_eq!(preferences.standing(&key).keeping, Keeping::Managed);
+    preferences.set(&key, &false);
+    assert!(!preferences.get(&key));
+    assert!(preferences.next_save().is_none());
+}
+
+#[test]
+fn a_plugin_is_saved_beside_everything_else_the_file_says_of_plugins() {
+    let place = Place::new();
+    place.write(
+        "preferences.json",
+        r#"{"version": 1, "plugins": {"a": {"theirs": 1, "on": "maybe"}, "b": 3, "c": {"on": false}}}"#,
+    );
+    let mut preferences = place.open();
+    assert!(preferences.get(&plugin_on("a")));
+    assert!(preferences.get(&plugin_on("b")));
+    assert!(!preferences.get(&plugin_on("c")));
+    for id in ["a", "b", "d.e"] {
+        preferences.set(&plugin_on(id), &false);
+    }
+    save(&mut preferences).expect("saved");
+    assert_eq!(
+        place.saved(),
+        serde_json::json!({"version": 1, "plugins": {
+            "a": {"theirs": 1, "on": false},
+            "b": {"on": false},
+            "c": {"on": false},
+            "d.e": {"on": false},
+        }})
+    );
+    assert!(!place.open().get(&plugin_on("d.e")));
+
+    for id in ["a", "b", "c", "d.e"] {
+        preferences.reset(&plugin_on(id));
+    }
+    save(&mut preferences).expect("saved");
+    assert_eq!(
+        place.saved(),
+        serde_json::json!({"version": 1, "plugins": {"a": {"theirs": 1}}})
+    );
+    assert!(place.open().get(&plugin_on("c")));
+}
+
+#[test]
+fn a_reset_takes_out_what_held_only_the_plugins_switch() {
+    let place = Place::new();
+    let mut preferences = place.open();
+    preferences.set(&plugin_on("a"), &false);
+    save(&mut preferences).expect("saved");
+    preferences.reset(&plugin_on("a"));
+    save(&mut preferences).expect("saved");
+    assert_eq!(place.saved(), serde_json::json!({"version": 1}));
 }
