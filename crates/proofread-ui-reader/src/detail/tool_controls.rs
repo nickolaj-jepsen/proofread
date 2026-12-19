@@ -17,6 +17,8 @@ pub struct FollowControl {
     pub following: bool,
 }
 
+pub(super) const OPEN_IN_EDITOR: &str = "Open in editor";
+
 impl ReviewDetail {
     pub fn set_tool_choices(
         &mut self,
@@ -47,6 +49,47 @@ impl ReviewDetail {
             self.follow = follow;
             cx.notify();
         }
+    }
+
+    /// Whether the file being read can be opened in the reviewer's editor.
+    pub fn set_editor(&mut self, is_offered: bool, cx: &mut Context<Self>) {
+        if self.editor_is_offered != is_offered {
+            self.editor_is_offered = is_offered;
+            cx.notify();
+        }
+    }
+
+    /// What is said of the file that was last opened there. It stays until
+    /// another one is read.
+    pub fn set_editor_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        let note = note.map(|note| (self.selected_file_id(), note));
+        if self.editor_note != note {
+            self.editor_note = note;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn editor_note(&self) -> Option<String> {
+        let (file, note) = self.editor_note.as_ref()?;
+        (*file == self.selected_file_id()).then(|| note.clone())
+    }
+
+    pub(super) fn render_editor_control(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let owner = self.owner.clone();
+        let control = Button::new("proofread-open-in-editor")
+            .icon(Icon::new(IconName::ExternalLink))
+            .small()
+            .ghost()
+            .flex_shrink_0()
+            .accessibility_label(OPEN_IN_EDITOR)
+            .tooltip("Open this file in your editor \u{b7} press Ctrl+Shift+E")
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(DetailAsk {
+                    review: owner.clone(),
+                    event: DetailEvent::OpenInEditor,
+                });
+            }));
+        self.editor_is_offered.then_some(control)
     }
 
     pub(super) fn render_follow_control(

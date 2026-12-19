@@ -2,6 +2,7 @@ mod accounts;
 mod branch_review;
 mod checkout;
 mod coverage;
+mod editor;
 mod follow_file;
 mod forge_reviews;
 mod github_pull_request;

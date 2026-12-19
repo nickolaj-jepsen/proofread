@@ -8,12 +8,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::SettingItem;
 use proofread_extensions::PluginEntry;
 use proofread_preferences::{
-    HANDOFF_FOLDER, Key, NumberRange, PluginSetting, SettingKind, SettingOption, plugin_number,
-    plugin_switch, plugin_text,
+    EDITOR_COMMAND, HANDOFF_FOLDER, Key, NumberRange, PluginSetting, SettingKind, SettingOption,
+    plugin_number, plugin_switch, plugin_text,
 };
 use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
+use super::settings_editor::refusal;
 use super::settings_managed::Difference;
 use super::settings_pages::{
     About, CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off,
@@ -24,7 +25,7 @@ use super::*;
 
 const PREFIX: &str = "plugin-setting/";
 
-const TEXT_WIDTH: Rems = at_base(250.);
+pub(super) const TEXT_WIDTH: Rems = at_base(250.);
 
 const NUMBER_WIDTH: Rems = at_base(80.);
 
@@ -45,6 +46,7 @@ pub(super) fn plugin_and_key(setting: &str) -> Option<(&str, &str)> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Field {
     HandoffFolder,
+    EditorCommand,
     Plugin(Place),
 }
 
@@ -81,7 +83,7 @@ impl SettingsPages {
     /// are updated.
     pub(super) fn read_declared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut known = BTreeSet::new();
-        let mut typed = BTreeSet::from([Field::HandoffFolder]);
+        let mut typed = BTreeSet::from([Field::HandoffFolder, Field::EditorCommand]);
         for entry in self.extensions.read(cx).entries() {
             for setting in entry.settings().settings() {
                 let place = (entry.id().to_owned(), setting.key().to_owned());
@@ -167,6 +169,7 @@ impl SettingsPages {
     fn kind_at(&self, at: &Field, cx: &App) -> Option<SettingKind> {
         match at {
             Field::HandoffFolder => Some(SettingKind::Folder),
+            Field::EditorCommand => Some(SettingKind::Text),
             Field::Plugin(place) => Some(self.setting_at(place, cx)?.kind().clone()),
         }
     }
@@ -175,6 +178,7 @@ impl SettingsPages {
         let preferences = self.preferences.read(cx);
         let (id, key) = match at {
             Field::HandoffFolder => return preferences.get(&HANDOFF_FOLDER),
+            Field::EditorCommand => return preferences.get(&EDITOR_COMMAND).unwrap_or_default(),
             Field::Plugin(place) => place,
         };
         match self.kind_at(at, cx) {
@@ -192,6 +196,10 @@ impl SettingsPages {
             .update(cx, |preferences, cx| match (at, text) {
                 (Field::HandoffFolder, Some(text)) => preferences.set(&HANDOFF_FOLDER, &text, cx),
                 (Field::HandoffFolder, None) => preferences.reset(&HANDOFF_FOLDER, cx),
+                (Field::EditorCommand, Some(text)) => {
+                    preferences.set(&EDITOR_COMMAND, &Some(text), cx);
+                }
+                (Field::EditorCommand, None) => preferences.reset(&EDITOR_COMMAND, cx),
                 (Field::Plugin((id, key)), Some(text)) => {
                     preferences.set(&plugin_text(id, key), &Some(text), cx);
                 }
@@ -220,7 +228,9 @@ impl SettingsPages {
             typed.is_taken = true;
             return self.set_text(at, None, cx);
         }
+        let command = matches!(at, Field::EditorCommand).then(|| refusal(&text));
         let refused = match (&kind, at) {
+            _ if let Some(Some(why)) = command => why,
             (SettingKind::Number(range), Field::Plugin((id, key))) => match number_in(&text, range)
             {
                 Ok(number) => {
@@ -513,7 +523,7 @@ impl SettingsPages {
         }
     }
 
-    fn typed_field(
+    pub(super) fn typed_field(
         &self,
         at: &Field,
         name: &RowName,
@@ -534,7 +544,7 @@ impl SettingsPages {
     }
 
     /// With what is to be said of the text in its field.
-    fn about_typed(&self, at: &Field, help: String) -> About {
+    pub(super) fn about_typed(&self, at: &Field, help: String) -> About {
         let Some(typed) = self.declared.typed.get(at) else {
             return help.into();
         };

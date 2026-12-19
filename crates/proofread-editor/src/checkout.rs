@@ -13,8 +13,7 @@ pub enum NotInCheckout {
 
 /// The file at `path` in the checkout, with every link followed, so what was
 /// checked is what is opened.
-pub fn file_in(checkout: &Path, path: &str) -> Result<PathBuf, NotInCheckout> {
-    let path = Path::new(path);
+pub fn file_in(checkout: &Path, path: &Path) -> Result<PathBuf, NotInCheckout> {
     if !is_inside(path) {
         return Err(NotInCheckout::Outside);
     }
@@ -83,7 +82,7 @@ mod tests {
         }
 
         fn find(&self, path: &str) -> Result<PathBuf, NotInCheckout> {
-            file_in(&self.path(), path)
+            file_in(&self.path(), Path::new(path))
         }
     }
 

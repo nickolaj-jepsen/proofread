@@ -648,6 +648,8 @@ fn every_setting_there_is_can_be_listed(cx: &mut TestAppContext) {
             it.set(&keys::WRAP_LINES, &true, cx);
             it.set(&keys::COVERAGE, &proofread_coverage::CoverageMode::Off, cx);
             it.set(&keys::UNCHANGED_LINES, &keys::UnchangedLines::Ten, cx);
+            it.set(&keys::EDITOR, &Some(keys::EditorChoice::Zed), cx);
+            it.set(&keys::EDITOR_COMMAND, &Some("ed {file}".to_owned()), cx);
             it.set(&keys::CHECK_PULL_REQUESTS, &true, cx);
             it.set(&keys::FINISH_ON, &keys::FinishOn::GitHub, cx);
             it.set(&keys::HANDOFF_FORMAT, &Some("another".to_owned()), cx);

@@ -72,6 +72,7 @@ mod commits;
 mod composer;
 mod coverage;
 mod discussion;
+mod editor;
 mod file_counts;
 mod file_filters;
 mod finding_actions;
@@ -105,6 +106,7 @@ mod runs;
 mod settings;
 mod settings_accounts;
 mod settings_declared;
+mod settings_editor;
 mod settings_keyboard;
 mod settings_managed;
 mod settings_pages;
@@ -473,6 +475,7 @@ pub struct Proofread {
     _activation: Subscription,
     preferences: Entity<AppPreferences>,
     _preferences_observer: Subscription,
+    editor: editor::EditorState,
 }
 
 impl Proofread {
@@ -558,6 +561,7 @@ impl Proofread {
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
             this.read_shown_remote_sides(cx);
+            this.look_for_file(false, cx);
             if this.follow_control(cx) != this.detail.read(cx).follow() {
                 cx.notify();
             }
@@ -691,6 +695,7 @@ impl Proofread {
             if window.is_window_active() {
                 this.check_unasked(cx);
                 this.refresh_waiting(cx);
+                this.look_for_file(true, cx);
                 this.local
                     .update(cx, |local, cx| local.count_uncommitted(cx));
                 this.preferences.update(cx, AppPreferences::reload);
@@ -800,6 +805,7 @@ impl Proofread {
             _activation: activation,
             preferences,
             _preferences_observer: preferences_observer,
+            editor: editor::EditorState::default(),
         };
         this.apply_preferences(window, cx);
         this.begin_to_follow_plugin_switches(cx);
@@ -3084,6 +3090,9 @@ impl Proofread {
         if self.picker.take().is_some() {
             window.close_dialog(cx);
         }
+        if kind == PickerKind::Commands {
+            self.look_for_file(true, cx);
+        }
         if kind == PickerKind::BranchTarget {
             self.local.update(cx, |local, cx| local.refresh_catalog(cx));
         }
@@ -4821,9 +4830,11 @@ impl Proofread {
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notice = self.review.findings.notice().map(str::to_owned);
         let follow = self.follow_control(cx);
+        let editor = self.offers_the_editor(cx);
         self.detail.update(cx, |detail, cx| {
             detail.set_notice(notice, cx);
             detail.set_follow(follow, cx);
+            detail.set_editor(editor, cx);
         });
         let body = if let Some((choice, item)) = self.range_menu_item(cx) {
             div()

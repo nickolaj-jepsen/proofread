@@ -21,6 +21,7 @@ use proofread_ui_reader::chosen;
 
 use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::settings_declared::{Declared, Field};
+use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW, Editors};
 use super::settings_keyboard::Shortcuts;
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
@@ -31,7 +32,7 @@ use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 14] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -43,6 +44,8 @@ pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
         "Unchanged lines around a change",
         "unchanged lines around a change",
     ),
+    (EDITOR_ROW, "Open files in", "editor to open files in"),
+    (EDITOR_COMMAND_ROW, "Command", "command to open files with"),
     (
         "check-pull-requests",
         "Check an open pull request for new commits",
@@ -141,6 +144,7 @@ pub(super) struct SettingsPages {
     pub(super) declared: Declared,
     pub(super) secrets: Secrets,
     pub(super) shortcuts: Shortcuts,
+    pub(super) editors: Editors,
     /// Whether the files have a page of their own, before those of the plugins.
     pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
@@ -191,10 +195,11 @@ impl SettingsPages {
                     this.set(&CODE_FONT, &font.to_string(), cx);
                 }
             }),
-            // The folder can have been made or removed meanwhile.
+            // A folder or an editor can have come or gone meanwhile.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.look_for_folders(cx);
+                    this.look_for_editors(cx);
                 }
             }),
         ];
@@ -210,6 +215,7 @@ impl SettingsPages {
             declared: Declared::default(),
             secrets: Secrets::default(),
             shortcuts: Shortcuts::new(window, cx),
+            editors: Editors::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             is_stacked: false,
@@ -221,6 +227,7 @@ impl SettingsPages {
         this.read_accounts(window, cx);
         this.read_plugins(cx);
         this.read_declared(window, cx);
+        this.look_for_editors(cx);
         this
     }
 
@@ -233,6 +240,9 @@ impl SettingsPages {
         let at = match at {
             Some(at) if at == ACCOUNTS => self.first_account(cx).or(Some(at)),
             Some(at) if at == MANAGED && !self.has_managed_page => None,
+            Some(at) if at == EDITOR_COMMAND_ROW && !self.takes_a_command(cx) => {
+                Some(EDITOR_ROW.into())
+            }
             at => at.map(|at| self.known_plugin(at)),
         };
         if let Some(id) = &at {
@@ -284,6 +294,7 @@ impl SettingsPages {
                 .update(cx, |fonts, cx| fonts.set_selected_value(&font, window, cx));
         }
         self.follow_managed_page(cx);
+        self.follow_editor(cx);
         self.follow_declared(window, cx);
         cx.notify();
     }
@@ -739,9 +750,12 @@ impl SettingsPages {
             ),
             "update",
         );
+        let mut opening = self.editor_rows(cx);
+        opening.push(updates);
         self.page("Reviewing", IconName::ListChecks)
             .group(SettingGroup::new().item(self.marking(cx)))
-            .group(headed("Changes", vec![context, updates]))
+            .group(headed("Changes", vec![context]))
+            .group(headed("Opening and updating", opening))
     }
 
     fn finishing(&self, cx: &App) -> SettingPage {

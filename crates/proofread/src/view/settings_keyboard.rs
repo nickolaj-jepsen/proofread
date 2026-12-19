@@ -58,6 +58,7 @@ const PLACES: [(&str, &[Entry]); 6] = [
             Command("next-change"),
             Command("previous-change"),
             Command("go-to-file"),
+            Command("open-in-editor"),
             Command("mark-reviewed"),
             Command("unreview"),
             Command("switch-files-view"),

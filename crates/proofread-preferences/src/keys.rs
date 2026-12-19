@@ -170,6 +170,57 @@ pub static CHECK_PULL_REQUESTS: Key<bool> = Key {
     write: |check| (*check).into(),
 };
 
+/// The editor that files are opened in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorChoice {
+    VsCode,
+    VsCodium,
+    Zed,
+    Idea,
+    /// What [`EDITOR_COMMAND`] says.
+    Command,
+}
+
+impl EditorChoice {
+    pub const ALL: [Self; 5] = [
+        Self::VsCode,
+        Self::VsCodium,
+        Self::Zed,
+        Self::Idea,
+        Self::Command,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::VsCode => "vscode",
+            Self::VsCodium => "vscodium",
+            Self::Zed => "zed",
+            Self::Idea => "idea",
+            Self::Command => "command",
+        }
+    }
+}
+
+/// Without one nothing is started: none is guessed.
+pub static EDITOR: Key<Option<EditorChoice>> = Key {
+    name: Name::Own("editor"),
+    default: || None,
+    read: |value| {
+        let token = value.as_str()?;
+        let mut all = EditorChoice::ALL.into_iter();
+        all.find(|editor| editor.token() == token).map(Some)
+    },
+    write: |editor| editor.map(EditorChoice::token).into(),
+};
+
+/// As it was written. The one who starts it says what is wrong with it.
+pub static EDITOR_COMMAND: Key<Option<String>> = Key {
+    name: Name::Own("editor_command"),
+    default: || None,
+    read: |value| text(value).map(Some),
+    write: |command| command.as_deref().into(),
+};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FinishOn {
     #[default]
@@ -367,6 +418,8 @@ pub(crate) static KEYS: &[&dyn Known] = &[
     &WRAP_LINES,
     &COVERAGE,
     &UNCHANGED_LINES,
+    &EDITOR,
+    &EDITOR_COMMAND,
     &CHECK_PULL_REQUESTS,
     &FINISH_ON,
     &HANDOFF_FORMAT,

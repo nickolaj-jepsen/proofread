@@ -5,11 +5,12 @@ use std::rc::Rc;
 use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage};
 use gpui_kit::{Div, SharedString, Stateful};
 use proofread_preferences::{
-    CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, COVERAGE, FINISH_ON, HANDOFF_FOLDER, HANDOFF_FORMAT,
-    INTERFACE_SIZE, Keeping, Key, Preferences, Standing, THEME, UNCHANGED_LINES, WRAP_LINES,
-    plugin_on,
+    CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, COVERAGE, EDITOR, EDITOR_COMMAND, FINISH_ON,
+    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, Preferences, Standing, THEME,
+    UNCHANGED_LINES, WRAP_LINES, plugin_on,
 };
 
+use super::settings_editor::editor_words;
 use super::settings_pages::{
     FIRST_PAGES, MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, coverage_words,
     format_choice_words, heading_beside, lines_words, on_or_off, percent, row_id, start_words,
@@ -114,6 +115,13 @@ impl SettingsPages {
                 "unchanged-lines",
                 &UNCHANGED_LINES,
                 |it| lines_words(*it).to_owned(),
+                cx,
+            ),
+            self.difference("editor", &EDITOR, |it| editor_words(*it).to_owned(), cx),
+            self.difference(
+                "editor-command",
+                &EDITOR_COMMAND,
+                |it| it.clone().unwrap_or_else(|| "No command".to_owned()),
                 cx,
             ),
             self.difference("check-pull-requests", &CHECK_PULL_REQUESTS, on_or_off, cx),

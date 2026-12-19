@@ -17,9 +17,10 @@ use files::{Changes, Managed, Outcome, Values};
 pub use files::{DeclaredPlugin, Files, Problem, Reading, Save, Written};
 use keys::Name;
 pub use keys::{
-    CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
-    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME, Theme, UNCHANGED_LINES,
-    UnchangedLines, WRAP_LINES, plugin_number, plugin_on, plugin_switch, plugin_text,
+    CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, EDITOR, EDITOR_COMMAND,
+    EditorChoice, FINISH_ON, FinishOn, HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Key, THEME,
+    Theme, UNCHANGED_LINES, UnchangedLines, WRAP_LINES, plugin_number, plugin_on, plugin_switch,
+    plugin_text,
 };
 
 /// The layers of every setting, highest first: a change that lasts until

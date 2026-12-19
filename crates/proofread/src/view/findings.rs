@@ -139,6 +139,7 @@ impl Proofread {
             DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
             DetailEvent::RetryRead(_) => self.retry_remote_sides(cx),
             DetailEvent::Narrow(ask) => self.on_narrow_ask(*ask, window, cx),
+            DetailEvent::OpenInEditor => self.open_in_editor(window, cx),
             DetailEvent::FollowFile => {
                 if self.follow.is_some() {
                     self.return_to_review(cx);

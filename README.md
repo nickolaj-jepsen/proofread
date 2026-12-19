@@ -100,6 +100,8 @@ The other keys:
 | `code_size` | 80 to 150, in percent of the interface | 100 |
 | `wrap_lines` | `true`, `false` | `true` |
 | `unchanged_lines` | `3`, `10`, `25`, `"whole_file"` | `3` |
+| `editor` | `"vscode"`, `"vscodium"`, `"zed"`, `"idea"`, or `"command"` for what `editor_command` says | None. It is not guessed |
+| `editor_command` | See [below](#the-editors-command) | None |
 | `check_pull_requests` | `true`, `false` | `true` |
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
@@ -125,6 +127,16 @@ programs.proofread = {
   };
 };
 ```
+
+### The editor's command
+
+`editor_command` is the program and its arguments, such as `foot vim +{line} {file}`. No shell reads it. Before anything is filled in, it is split once by these rules:
+
+- Blanks separate arguments.
+- What stands between two `'` or two `"` belongs to one argument, as it is.
+- Nothing else has a meaning: no backslash, variable, `~` or `;`.
+
+The program is a name on your `PATH` or a full path. In the arguments, `{file}` becomes the full path of the file, and `{line}` the number of the line. `{file}` is needed, and cannot stand in an argument that has a blank, as in `sh -c "vim {file}"`: a shell would run what a hostile branch calls a file.
 
 ## Remote repositories
 
@@ -191,6 +203,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-P / Ctrl-N | Compare a merge commit with its previous or next parent |
 | Ctrl-Shift-F / Ctrl-Shift-R | Follow the selected file through history / return |
 | Ctrl-G | Go to a changed file by name |
+| Ctrl-Shift-E | Open the file in your [editor](#the-editors-command), at the selected line or the first change |
 | `[` `]` / `p` `n` | Previous or next file / change |
 | `o` / `v` | One scroll or one file at a time / unified or split |
 | `w` | Show or hide whitespace changes |

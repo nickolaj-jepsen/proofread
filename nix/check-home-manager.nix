@@ -55,6 +55,8 @@ let
       wrap_lines = false;
       coverage = "automatic";
       unchanged_lines = "whole_file";
+      editor = "command";
+      editor_command = "foot vim +{line} {file}";
       check_pull_requests = false;
       finish_on = "handoff";
       handoff_format = "markdown";

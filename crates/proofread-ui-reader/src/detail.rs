@@ -41,7 +41,7 @@ pub use tool_controls::{FollowControl, ToolChoice};
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
-use crate::lines::Folding;
+use crate::lines::{self, Folding, Spot};
 use crate::pick::LinePick;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
@@ -102,6 +102,7 @@ pub enum DetailEvent {
     ReadingChoicesChanged,
     Narrow(NarrowAsk),
     FollowFile,
+    OpenInEditor,
     ChooseReviewed {
         path: String,
         reviewed: bool,
@@ -146,6 +147,7 @@ impl DetailEvent {
             DetailEvent::ReadingChoicesChanged
             | DetailEvent::Narrow(_)
             | DetailEvent::FollowFile
+            | DetailEvent::OpenInEditor
             | DetailEvent::RetryRead(_)
             | DetailEvent::LeftAfterItsEnd { .. } => false,
         }
@@ -331,6 +333,8 @@ pub struct ReviewDetail {
     one_sided: bool,
     narrow: Option<NarrowBar>,
     follow: Option<FollowControl>,
+    editor_is_offered: bool,
+    editor_note: Option<(Option<FileId>, String)>,
     near_view: Vec<FileId>,
     tools: Arc<ComparisonTools>,
     wrap: bool,
@@ -509,6 +513,8 @@ impl ReviewDetail {
             unfolded: std::collections::HashSet::new(),
             folds: std::collections::HashMap::new(),
             thread_note: None,
+            editor_is_offered: false,
+            editor_note: None,
             picked: None,
             reveal: None,
             composer: None,
@@ -1066,6 +1072,27 @@ impl ReviewDetail {
         }
     }
 
+    /// The line of the new version that another program should show of the file
+    /// being read: the selected one, or the first change from the top of the
+    /// view on.
+    pub fn line_to_open(&self, cx: &App) -> Option<usize> {
+        let file = self.selected()?;
+        if let Some(selected) = self.selected_line(cx).filter(|it| it.path == file.path) {
+            let at = Spot {
+                side: selected.side,
+                line: selected.line,
+            };
+            return lines::on_new_side(&file.lines, at);
+        }
+        let top = self.scroll.top_line(cx);
+        let top = top.filter(|top| top.path().as_ref() == file.path.as_str());
+        let top = top.map(|top| Spot {
+            side: side_of(top.side()),
+            line: top.line(),
+        });
+        lines::change_from(&file.lines, top)
+    }
+
     /// The lines of the selected run in order, on the side the run ends on. A
     /// run that starts on the other side is just its last line.
     pub fn selected_run(&self, cx: &App) -> Vec<LinePick> {
@@ -1440,6 +1467,7 @@ impl ReviewDetail {
         self.unfolded.clear();
         self.folds.clear();
         self.thread_note = None;
+        self.editor_note = None;
         self.composer = None;
         self.composer_drawn = Drawn::default();
         self.waiting.clear();

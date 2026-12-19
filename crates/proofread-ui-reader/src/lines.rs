@@ -241,9 +241,57 @@ pub(crate) fn nearest_shown(lines: &[PatchLine], shown: &[bool], from: Spot) -> 
     lines[nearest].spot()
 }
 
+/// The number on the new side of the line at `index`, or of the one closest to
+/// it that has one. Of two as close it is the one below: what replaces a line
+/// stands under it.
+fn nearest_modified(lines: &[PatchLine], index: usize) -> Option<usize> {
+    let on_new = |(at, line): (usize, &PatchLine)| Some((at, line.modified?));
+    { lines.iter().enumerate().filter_map(on_new) }
+        .min_by_key(|(at, _)| (at.abs_diff(index), *at < index))
+        .map(|(_, line)| line)
+}
+
+/// Where this line is in the new version of the file.
+pub(crate) fn on_new_side(lines: &[PatchLine], at: Spot) -> Option<usize> {
+    match at.side {
+        Side::Modified => Some(at.line),
+        Side::Original => nearest_modified(lines, index_of(lines, at)?),
+    }
+}
+
+/// Where the first change is from `top` on, or the first of all when there is
+/// none below it.
+pub(crate) fn change_from(lines: &[PatchLine], top: Option<Spot>) -> Option<usize> {
+    let top = top.and_then(|top| index_of(lines, top)).unwrap_or(0);
+    let mut changed = (0..lines.len()).filter(|index| lines[*index].changed);
+    let first = { changed.clone() }.find(|index| *index >= top);
+    nearest_modified(lines, first.or_else(|| changed.next())?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_the_old_side_is_the_nearest_of_the_new_one() {
+        // a, -b, -c, +C, d, -e
+        let lines = patch_lines("@@ -1,5 +1,3 @@\n a\n-b\n-c\n+C\n d\n-e\n");
+        let old = |line| on_new_side(&lines, spot(Side::Original, line));
+        assert_eq!([1, 2, 3, 4, 5].map(old), [1, 1, 2, 3, 3].map(Some));
+        assert_eq!(old(9), None);
+        assert_eq!(on_new_side(&lines, spot(Side::Modified, 2)), Some(2));
+        let gone = patch_lines("@@ -1,1 +0,0 @@\n-a\n");
+        assert_eq!(on_new_side(&gone, spot(Side::Original, 1)), None);
+    }
+
+    #[test]
+    fn the_first_change_is_sought_from_the_top_of_the_view() {
+        let lines = patch_lines(PATCH);
+        let from = |line| change_from(&lines, Some(spot(Side::Modified, line)));
+        assert_eq!(change_from(&lines, None), Some(2), "what replaces it");
+        assert_eq!([1, 2, 3, 11, 12].map(from), [2, 2, 11, 11, 2].map(Some));
+        assert_eq!(change_from(&[], None), None);
+    }
 
     const PATCH: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n\
                          @@ -10,2 +10,3 @@\n x\n+y\n z\n\\ No newline at end of file\n";

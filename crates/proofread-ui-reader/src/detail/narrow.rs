@@ -1,5 +1,6 @@
 use gpui_kit::component::kbd::Kbd;
 
+use super::tool_controls::OPEN_IN_EDITOR;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct NarrowBar {
     pub filter: Option<String>,
     pub plugin_runs: String,
     pub follow: (String, Option<String>),
+    /// Why the file cannot be opened in an editor.
+    pub editor_unavailable: Option<String>,
     pub details: Vec<String>,
 }
 
@@ -139,6 +142,7 @@ impl ReviewDetail {
         let has_commits = bar.has_commits;
         let details = bar.details.clone();
         let (follow_name, follow_unavailable) = bar.follow.clone();
+        let editor_unavailable = bar.editor_unavailable.clone();
         let totals = self.change_totals().map(|totals| {
             format!(
                 "+{} \u{2212}{} \u{b7} {} file{}",
@@ -149,9 +153,9 @@ impl ReviewDetail {
             )
         });
         let name = if has_commits {
-            "More: diff switches, commits, plugin runs, follow file, file filter, branch details"
+            "More: diff switches, commits, plugin runs, follow file, open in editor, file filter, branch details"
         } else {
-            "More: diff switches, plugin runs, follow file, file filter, review details"
+            "More: diff switches, plugin runs, follow file, open in editor, file filter, review details"
         };
         Button::new("proofread-narrow-overflow")
             .small()
@@ -236,23 +240,35 @@ impl ReviewDetail {
                         PopupMenuItem::new(filter.clone()).on_click(ask(NarrowAsk::FileFilter)),
                     );
                 }
-                menu = match &follow_unavailable {
-                    None => menu.item(PopupMenuItem::new(follow_name.clone()).on_click({
-                        let detail = detail.clone();
-                        let owner = owner.clone();
-                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            detail.update(cx, |_, cx| {
-                                cx.emit(DetailAsk {
-                                    review: owner.clone(),
-                                    event: DetailEvent::FollowFile,
-                                })
-                            });
-                        }
-                    })),
-                    Some(reason) => menu.item(
-                        PopupMenuItem::new(format!("{follow_name}: {reason}")).disabled(true),
+                for (name, unavailable, event) in [
+                    (
+                        follow_name.as_str(),
+                        &follow_unavailable,
+                        DetailEvent::FollowFile,
                     ),
-                };
+                    (
+                        OPEN_IN_EDITOR,
+                        &editor_unavailable,
+                        DetailEvent::OpenInEditor,
+                    ),
+                ] {
+                    menu = match unavailable {
+                        None => menu.item(PopupMenuItem::new(name.to_owned()).on_click({
+                            let detail = detail.clone();
+                            let owner = owner.clone();
+                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                detail.update(cx, |_, cx| {
+                                    cx.emit(DetailAsk {
+                                        review: owner.clone(),
+                                        event: event.clone(),
+                                    })
+                                });
+                            }
+                        })),
+                        Some(reason) => menu
+                            .item(PopupMenuItem::new(format!("{name}: {reason}")).disabled(true)),
+                    };
+                }
                 if let Some(totals) = &totals {
                     let totals = totals.clone();
                     menu = menu.separator().item(PopupMenuItem::element(move |_, _| {

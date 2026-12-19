@@ -28,6 +28,7 @@ impl ReviewDetail {
                 .child(Self::file_indicator(&nav, true))
                 .children(totals)
                 .children(self.render_follow_control(cx))
+                .children(self.render_editor_control(cx))
                 .children(self.render_comparison_tools(cx))
                 .child(self.render_view_menu(cx))
                 .children(self.finding_menu(cx))
@@ -69,6 +70,10 @@ impl ReviewDetail {
             self.thread_note
                 .clone()
                 .map(|note| said("proofread-thread-notice", note)),
+        );
+        lines.extend(
+            self.editor_note()
+                .map(|note| said("proofread-editor-note", note)),
         );
         let crossed = self.crossing_note().filter(|_| !in_header).map(|note| {
             div()
@@ -151,6 +156,7 @@ impl ReviewDetail {
         .child(Self::file_indicator(nav, false))
         .child(div().flex_1())
         .children(self.render_follow_control(cx))
+        .children(self.render_editor_control(cx))
         .children(self.render_comparison_tools(cx))
         .child(self.render_view_menu(cx))
         .children(self.finding_menu(cx))

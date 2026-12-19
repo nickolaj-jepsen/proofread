@@ -256,6 +256,10 @@ pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "Choose a file first.".to_owned())
 }
 
+pub(super) fn open_in_editor(this: &Proofread, cx: &App) -> Option<String> {
+    needs_files(this, cx).or_else(|| this.editor_unavailable(cx))
+}
+
 fn history_to_leave(this: &Proofread, _: &App) -> Option<String> {
     this.follow
         .is_none()
@@ -462,6 +466,8 @@ commands! {
         };
     "follow-file", "Follow the file through history", [FollowFile], follow_file,
         |this, window, cx| this.follow_selected_file(window, cx);
+    "open-in-editor", "Open the file in your editor", [OpenInEditor], open_in_editor,
+        |this, window, cx| this.open_in_editor(window, cx);
     "return-to-review", "Return to the review", [ReturnToReview], history_to_leave,
         |this, _, cx| this.return_to_review(cx);
     "previous-parent", "Compare with the previous parent", [SelectPreviousParent], needs_a_comparison,
@@ -999,6 +1005,7 @@ mod tests {
             ("settings", "Ctrl+,"),
             ("keyboard-shortcuts", "?"),
             ("send-review", "Ctrl+Shift+Enter"),
+            ("open-in-editor", "Ctrl+Shift+E"),
             ("update-review", "Ctrl+Shift+U"),
             ("review-selected-commit", "Enter"),
         ];

@@ -12,6 +12,7 @@ gpui-kit.workspace = true
 proofread-clock = { path = "../proofread-clock" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
+proofread-editor = { path = "../proofread-editor" }
 proofread-extensions = { path = "../proofread-extensions" }
 proofread-git = { path = "../proofread-git" }
 proofread-keys = { path = "../proofread-keys" }

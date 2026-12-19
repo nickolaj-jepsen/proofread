@@ -157,6 +157,14 @@ in
             25
             "whole_file"
           ]) "The unchanged lines shown around a change.";
+          editor = setting (types.enum [
+            "vscode"
+            "vscodium"
+            "zed"
+            "idea"
+            "command"
+          ]) "The editor files are opened in. With command it is what editor_command says.";
+          editor_command = setting (types.strMatching ".*[{]file[}].*") "The program and its arguments. {file} and {line} are filled in, and no shell reads it.";
           check_pull_requests = setting types.bool "Whether an open pull request is checked for new commits.";
           finish_on = setting (types.enum [
             "github"

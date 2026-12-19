@@ -4,6 +4,7 @@ mod assets;
 mod branch;
 mod close_guard;
 mod coverage;
+mod editor;
 mod filters;
 mod findings;
 mod follow;
@@ -30,6 +31,7 @@ mod ui_sources;
 mod view;
 mod words;
 
+pub use editor::set_environment;
 pub use host::RepositoryLocation;
 pub use preferences::AppPreferences;
 use preferences::Zoom;
@@ -113,6 +115,7 @@ gpui_kit::actions!(
         ToggleReviewContext,
         LoadMoreHistory,
         FollowFile,
+        OpenInEditor,
         ReturnToReview,
         SelectPreviousLine,
         SelectNextLine,
@@ -368,6 +371,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-e", OpenInEditor, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-r", ReturnToReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", ReviewWhatsNew, Some(WORKSPACE_KEY_CONTEXT)),

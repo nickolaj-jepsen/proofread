@@ -6596,6 +6596,7 @@ dependencies = [
  "proofread-clock",
  "proofread-comparison",
  "proofread-coverage",
+ "proofread-editor",
  "proofread-extensions",
  "proofread-git",
  "proofread-github-standin",
