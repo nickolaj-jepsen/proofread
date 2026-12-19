@@ -8,14 +8,15 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::SettingItem;
 use proofread_extensions::PluginEntry;
 use proofread_preferences::{
-    NumberRange, PluginSetting, SettingKind, SettingOption, plugin_number, plugin_switch,
-    plugin_text,
+    HANDOFF_FOLDER, Key, NumberRange, PluginSetting, SettingKind, SettingOption, plugin_number,
+    plugin_switch, plugin_text,
 };
 use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
 use super::settings_pages::{
-    CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off, stepper,
+    About, CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off,
+    stepper,
 };
 use super::settings_plugins::{alert, section, status};
 use super::*;
@@ -39,7 +40,14 @@ pub(super) fn plugin_and_key(setting: &str) -> Option<(&str, &str)> {
     setting.strip_prefix(PREFIX)?.rsplit_once('/')
 }
 
-/// A setting whose value is typed.
+/// Which setting is typed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Field {
+    HandoffFolder,
+    Plugin(Place),
+}
+
+/// What is typed for it.
 struct Typed {
     field: Entity<InputState>,
     /// The text the field was last given, to tell a change elsewhere from what
@@ -58,7 +66,7 @@ struct Typed {
 #[derive(Default)]
 pub(super) struct Declared {
     known: BTreeSet<Place>,
-    typed: BTreeMap<Place, Typed>,
+    typed: BTreeMap<Field, Typed>,
 }
 
 impl Declared {
@@ -72,25 +80,25 @@ impl SettingsPages {
     /// are updated.
     pub(super) fn read_declared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut known = BTreeSet::new();
-        let mut typed = BTreeSet::new();
+        let mut typed = BTreeSet::from([Field::HandoffFolder]);
         for entry in self.extensions.read(cx).entries() {
             for setting in entry.settings().settings() {
                 let place = (entry.id().to_owned(), setting.key().to_owned());
                 if is_typed(setting.kind()) {
-                    typed.insert(place.clone());
+                    typed.insert(Field::Plugin(place.clone()));
                 }
                 known.insert(place);
             }
         }
         self.declared.known = known;
-        self.declared.typed.retain(|place, _| typed.contains(place));
-        for place in typed {
-            if self.declared.typed.contains_key(&place) {
+        self.declared.typed.retain(|at, _| typed.contains(at));
+        for at in typed {
+            if self.declared.typed.contains_key(&at) {
                 continue;
             }
-            let given = self.given_text(&place, cx);
+            let given = self.given_text(&at, cx);
             let field = cx.new(|cx| InputState::new(window, cx).default_value(given.clone()));
-            let of = place.clone();
+            let of = at.clone();
             let events = cx.subscribe(&field, move |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.keep_typed_at(&of, cx),
                 InputEvent::Change => {
@@ -103,7 +111,7 @@ impl SettingsPages {
                 _ => {}
             });
             self.declared.typed.insert(
-                place.clone(),
+                at.clone(),
                 Typed {
                     field,
                     given,
@@ -115,7 +123,7 @@ impl SettingsPages {
                     _events: events,
                 },
             );
-            self.look_for_declared_folder(&place, cx);
+            self.look_for_folder(&at, cx);
         }
         self.follow_declared(window, cx);
         self.follow_secrets(cx);
@@ -123,10 +131,10 @@ impl SettingsPages {
 
     /// The fields show a value that was changed elsewhere.
     pub(super) fn follow_declared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let places: Vec<Place> = self.declared.typed.keys().cloned().collect();
-        for place in places {
-            let now = self.given_text(&place, cx);
-            let Some(typed) = self.declared.typed.get_mut(&place) else {
+        let fields: Vec<Field> = self.declared.typed.keys().cloned().collect();
+        for at in fields {
+            let now = self.given_text(&at, cx);
+            let Some(typed) = self.declared.typed.get_mut(&at) else {
                 continue;
             };
             let shown = typed.field.read(cx).value();
@@ -144,7 +152,7 @@ impl SettingsPages {
             if is_other {
                 typed.refused = None;
                 typed.chooser_failed = false;
-                self.look_for_declared_folder(&place, cx);
+                self.look_for_folder(&at, cx);
             }
         }
     }
@@ -155,10 +163,20 @@ impl SettingsPages {
         entry.settings().setting(&place.1).cloned()
     }
 
-    fn given_text(&self, place: &Place, cx: &App) -> String {
+    fn kind_at(&self, at: &Field, cx: &App) -> Option<SettingKind> {
+        match at {
+            Field::HandoffFolder => Some(SettingKind::Folder),
+            Field::Plugin(place) => Some(self.setting_at(place, cx)?.kind().clone()),
+        }
+    }
+
+    fn given_text(&self, at: &Field, cx: &App) -> String {
         let preferences = self.preferences.read(cx);
-        let (id, key) = place;
-        match self.setting_at(place, cx).as_ref().map(PluginSetting::kind) {
+        let (id, key) = match at {
+            Field::HandoffFolder => return preferences.get(&HANDOFF_FOLDER),
+            Field::Plugin(place) => place,
+        };
+        match self.kind_at(at, cx) {
             Some(SettingKind::Number(_)) => preferences
                 .get(&plugin_number(id, key))
                 .map(|number| number.to_string()),
@@ -167,68 +185,74 @@ impl SettingsPages {
         .unwrap_or_default()
     }
 
-    pub(super) fn keep_typed_for_plugins(&mut self, cx: &mut Context<Self>) {
-        let places: Vec<Place> = self.declared.typed.keys().cloned().collect();
-        for place in places {
-            self.keep_typed_at(&place, cx);
+    /// `None` puts it back to what it is when nothing is chosen.
+    fn set_text(&mut self, at: &Field, text: Option<String>, cx: &mut Context<Self>) {
+        self.preferences
+            .update(cx, |preferences, cx| match (at, text) {
+                (Field::HandoffFolder, Some(text)) => preferences.set(&HANDOFF_FOLDER, &text, cx),
+                (Field::HandoffFolder, None) => preferences.reset(&HANDOFF_FOLDER, cx),
+                (Field::Plugin((id, key)), Some(text)) => {
+                    preferences.set(&plugin_text(id, key), &Some(text), cx);
+                }
+                (Field::Plugin((id, key)), None) => preferences.reset(&plugin_text(id, key), cx),
+            });
+    }
+
+    /// Text counts once it is entered or the field is left.
+    pub(super) fn keep_typed(&mut self, cx: &mut Context<Self>) {
+        let fields: Vec<Field> = self.declared.typed.keys().cloned().collect();
+        for at in fields {
+            self.keep_typed_at(&at, cx);
         }
     }
 
-    fn keep_typed_at(&mut self, place: &Place, cx: &mut Context<Self>) {
-        let Some((setting, typed)) = self
-            .setting_at(place, cx)
-            .zip(self.declared.typed.get_mut(place))
-        else {
+    fn keep_typed_at(&mut self, at: &Field, cx: &mut Context<Self>) {
+        let Some((kind, typed)) = self.kind_at(at, cx).zip(self.declared.typed.get_mut(at)) else {
             return;
         };
         let text = typed.field.read(cx).value().trim().to_owned();
         if text == typed.given {
-            self.look_for_declared_folder(place, cx);
+            self.look_for_folder(at, cx);
             return;
         }
-        let (id, key) = place;
-        let taken = match setting.kind() {
-            _ if text.is_empty() => {
-                typed.is_taken = true;
-                self.preferences.update(cx, |preferences, cx| {
-                    preferences.reset(&plugin_text(id, key), cx);
-                });
-                return;
-            }
-            SettingKind::Number(range) => number_in(&text, range).map(Choice::Number),
-            _ if setting.accepts(&text.as_str().into()) => Ok(Choice::Text(text)),
-            SettingKind::Folder => {
-                Err("It has to be a full path, or one that starts with ~/.".to_owned())
-            }
-            _ => Err("It is too long, or holds characters that cannot be seen.".to_owned()),
-        };
-        match taken {
-            Ok(choice) => {
-                typed.is_taken = true;
-                match choice {
-                    Choice::Number(number) => self.set(&plugin_number(id, key), &Some(number), cx),
-                    Choice::Text(text) => self.set(&plugin_text(id, key), &Some(text), cx),
+        if text.is_empty() {
+            typed.is_taken = true;
+            return self.set_text(at, None, cx);
+        }
+        let refused = match (&kind, at) {
+            (SettingKind::Number(range), Field::Plugin((id, key))) => match number_in(&text, range)
+            {
+                Ok(number) => {
+                    typed.is_taken = true;
+                    return self.set(&plugin_number(id, key), &Some(number), cx);
                 }
+                Err(why) => why,
+            },
+            _ if kind.accepts(&text.as_str().into()) => {
+                typed.is_taken = true;
+                return self.set_text(at, Some(text), cx);
             }
-            Err(why) => {
-                typed.refused = Some(format!("What is typed does not count. {why}"));
-                cx.notify();
+            (SettingKind::Folder, _) => {
+                "It has to be a full path, or one that starts with ~/.".to_owned()
             }
+            _ => "It is too long, or holds characters that cannot be seen.".to_owned(),
+        };
+        typed.refused = Some(format!("What is typed does not count. {refused}"));
+        cx.notify();
+    }
+
+    pub(super) fn look_for_folders(&mut self, cx: &mut Context<Self>) {
+        let fields: Vec<Field> = self.declared.typed.keys().cloned().collect();
+        for at in fields {
+            self.look_for_folder(&at, cx);
         }
     }
 
-    pub(super) fn look_for_declared_folders(&mut self, cx: &mut Context<Self>) {
-        let places: Vec<Place> = self.declared.typed.keys().cloned().collect();
-        for place in places {
-            self.look_for_declared_folder(&place, cx);
-        }
-    }
-
-    fn look_for_declared_folder(&mut self, place: &Place, cx: &mut Context<Self>) {
-        let is_folder = self
-            .setting_at(place, cx)
-            .is_some_and(|setting| *setting.kind() == SettingKind::Folder);
-        let Some(typed) = self.declared.typed.get_mut(place).filter(|_| is_folder) else {
+    /// Off the interface's thread: the folder can be on a disk that is slow to
+    /// answer.
+    fn look_for_folder(&mut self, at: &Field, cx: &mut Context<Self>) {
+        let is_folder = self.kind_at(at, cx) == Some(SettingKind::Folder);
+        let Some(typed) = self.declared.typed.get_mut(at).filter(|_| is_folder) else {
             return;
         };
         let folder = typed.given.clone();
@@ -236,13 +260,13 @@ impl SettingsPages {
             typed.folder_is_missing = false;
             return;
         }
-        let place = place.clone();
+        let at = at.clone();
         typed.look = Some(cx.spawn(async move |this, cx| {
             let missing = cx
                 .background_spawn(async move { existing_folder(&folder).is_none() })
                 .await;
             this.update(cx, |this, cx| {
-                if let Some(typed) = this.declared.typed.get_mut(&place)
+                if let Some(typed) = this.declared.typed.get_mut(&at)
                     && typed.folder_is_missing != missing
                 {
                     typed.folder_is_missing = missing;
@@ -253,23 +277,61 @@ impl SettingsPages {
         }));
     }
 
-    fn choose_declared_folder(
-        &mut self,
-        place: &Place,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let place = place.clone();
+    fn choose_folder_for(&mut self, at: &Field, window: &mut Window, cx: &mut Context<Self>) {
+        let at = at.clone();
         self.choose_folder(window, cx, move |this, chosen, cx| {
-            if let Some(typed) = this.declared.typed.get_mut(&place) {
+            if let Some(typed) = this.declared.typed.get_mut(&at) {
                 typed.chooser_failed = chosen.is_none();
                 typed.refused = None;
                 typed.is_taken = chosen.is_some();
             }
             if chosen.is_some() {
-                this.set(&plugin_text(&place.0, &place.1), &chosen, cx);
+                this.set_text(&at, chosen, cx);
+                this.look_for_folder(&at, cx);
             }
         });
+    }
+
+    pub(super) fn folder_row<T: PartialEq + 'static>(
+        &self,
+        at: Field,
+        name: RowName,
+        key: &Key<T>,
+        help: String,
+        words: impl Fn(&T) -> String,
+        cx: &App,
+    ) -> SettingItem {
+        let about = self.about_typed(&at, help);
+        let field = self.typed_field(&at, &name, FOLDER_WIDTH);
+        let this = self.this.clone();
+        let (choose, title) = (
+            element_id("proofread-setting-choose", &name.id),
+            name.title.clone(),
+        );
+        let control = move |stacked: bool, _: &mut Window, _: &mut App| {
+            let (pages, at) = (this.clone(), at.clone());
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(stacked, |row| row.w_full())
+                .children(field())
+                .child(
+                    Button::new(choose.clone())
+                        .small()
+                        .outline()
+                        .label("Choose folder…")
+                        .accessibility_label(format!("{title}: choose folder…"))
+                        .on_click(move |_, window, cx| {
+                            pages
+                                .update(cx, |pages, cx| pages.choose_folder_for(&at, window, cx))
+                                .ok();
+                        }),
+                )
+                .into_any_element()
+        };
+        self.row(name, key, about, words, control, cx)
     }
 
     /// Nothing for a plugin that declares nothing.
@@ -287,8 +349,10 @@ impl SettingsPages {
             .settings()
             .settings()
             .iter()
-            .filter_map(|setting| self.declared_row(entry, setting, cx))
+            .map(|setting| self.declared_row(entry, setting, cx))
             .collect();
+        let has_settings = !rows.is_empty();
+        rows.extend(self.unasked_secrets_row(entry, cx));
         for (at, problem) in entry.settings().problems().iter().enumerate() {
             let (id, words) = (
                 format!("proofread-plugin-setting-problem-{at}/{id}"),
@@ -302,7 +366,7 @@ impl SettingsPages {
         if rows.is_empty() {
             return rows;
         }
-        if is_waiting {
+        if is_waiting && has_settings {
             let id = format!("proofread-plugin-settings-before/{id}");
             rows.insert(
                 0,
@@ -312,7 +376,7 @@ impl SettingsPages {
                 }),
             );
         }
-        if host.handoff_formats().iter().any(|it| it.plugin() == id) {
+        if has_settings && host.handoff_formats().iter().any(|it| it.plugin() == id) {
             let id = format!("proofread-plugin-settings-next/{id}");
             rows.push(SettingItem::render(move |_, _, cx| {
                 let words = "Changes apply to the next handoff you prepare.";
@@ -322,12 +386,7 @@ impl SettingsPages {
         section("Settings", rows)
     }
 
-    fn declared_row(
-        &self,
-        entry: &PluginEntry,
-        setting: &PluginSetting,
-        cx: &App,
-    ) -> Option<SettingItem> {
+    fn declared_row(&self, entry: &PluginEntry, setting: &PluginSetting, cx: &App) -> SettingItem {
         let place = (entry.id().to_owned(), setting.key().to_owned());
         let name = RowName {
             id: declared_setting(&place.0, &place.1),
@@ -336,7 +395,7 @@ impl SettingsPages {
         let preferences = self.preferences.read(cx);
         let (id, key) = (place.0.as_str(), place.1.as_str());
         let about = |is_set: bool| about(setting, is_set);
-        Some(match setting.kind() {
+        match setting.kind() {
             SettingKind::Switch => {
                 let key = plugin_switch(id, key);
                 let is_on = preferences.get(&key);
@@ -388,14 +447,18 @@ impl SettingsPages {
             SettingKind::Number(range) => {
                 let key = plugin_number(id, key);
                 let unit = range.unit.clone();
-                let about = self.about_typed(&place, about(preferences.get(&key).is_some()));
-                let field = self.typed_field(&place, &name, NUMBER_WIDTH)?;
+                let reach = format!("From {} to {}.", range.min, range.words(range.max));
+                let help = [about(preferences.get(&key).is_some()), reach];
+                let help = help.into_iter().filter(|part| !part.is_empty());
+                let at = Field::Plugin(place);
+                let about = self.about_typed(&at, help.collect::<Vec<_>>().join(" "));
+                let field = self.typed_field(&at, &name, NUMBER_WIDTH);
                 let control = move |_: bool, _: &mut Window, _: &mut App| {
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(field())
+                        .children(field())
                         .children(unit.clone().map(|unit| div().text_size(SMALL).child(unit)))
                         .into_any_element()
                 };
@@ -403,95 +466,64 @@ impl SettingsPages {
             }
             SettingKind::Text => {
                 let key = plugin_text(id, key);
-                let about = self.about_typed(&place, about(preferences.get(&key).is_some()));
-                let field = self.typed_field(&place, &name, TEXT_WIDTH)?;
-                let control = move |_: bool, _: &mut Window, _: &mut App| field();
+                let help = about(preferences.get(&key).is_some());
+                let at = Field::Plugin(place);
+                let field = self.typed_field(&at, &name, TEXT_WIDTH);
+                let about = self.about_typed(&at, help);
+                let control = move |_: bool, _: &mut Window, _: &mut App| {
+                    div().max_w_full().children(field()).into_any_element()
+                };
                 self.row(name, &key, about, text_words, control, cx)
             }
             SettingKind::Folder => {
                 let key = plugin_text(id, key);
-                let about = self.about_typed(&place, about(preferences.get(&key).is_some()));
-                let field = self.typed_field(&place, &name, FOLDER_WIDTH)?;
-                let this = self.this.clone();
-                let (choose, title) = (
-                    element_id("proofread-setting-choose", &name.id),
-                    name.title.clone(),
-                );
-                let control = move |stacked: bool, _: &mut Window, _: &mut App| {
-                    let (pages, place) = (this.clone(), place.clone());
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .when(stacked, |row| row.w_full())
-                        .child(field())
-                        .child(
-                            Button::new(choose.clone())
-                                .small()
-                                .outline()
-                                .label("Choose folder…")
-                                .accessibility_label(format!("Choose folder for {title}…"))
-                                .on_click(move |_, window, cx| {
-                                    pages
-                                        .update(cx, |pages, cx| {
-                                            pages.choose_declared_folder(&place, window, cx);
-                                        })
-                                        .ok();
-                                }),
-                        )
-                        .into_any_element()
-                };
-                self.row(name, &key, about, text_words, control, cx)
+                let help = about(preferences.get(&key).is_some());
+                self.folder_row(Field::Plugin(place), name, &key, help, text_words, cx)
             }
             SettingKind::Secret => self.secret_row(entry, setting, cx),
-        })
+        }
     }
 
     fn typed_field(
         &self,
-        place: &Place,
+        at: &Field,
         name: &RowName,
         width: Rems,
-    ) -> Option<impl Fn() -> AnyElement + 'static + use<>> {
-        let field = self.declared.typed.get(place)?.field.clone();
+    ) -> impl Fn() -> Option<AnyElement> + 'static + use<> {
+        let field = self.declared.typed.get(at).map(|it| it.field.clone());
         let name = name.clone();
-        Some(move || {
-            Input::new(&field)
+        move || {
+            let field = field.as_ref()?;
+            let input = Input::new(field)
                 .id(element_id("proofread-setting", &name.id))
                 .small()
                 .w(width)
                 .max_w_full()
-                .aria_label(name.title.clone())
-                .into_any_element()
-        })
+                .aria_label(name.title.clone());
+            Some(input.into_any_element())
+        }
     }
 
     /// With what is to be said of the text in its field.
-    fn about_typed(&self, place: &Place, about: String) -> String {
-        let Some(typed) = self.declared.typed.get(place) else {
-            return about;
+    fn about_typed(&self, at: &Field, help: String) -> About {
+        let Some(typed) = self.declared.typed.get(at) else {
+            return help.into();
         };
-        let said = if let Some(refused) = &typed.refused {
-            refused.clone()
-        } else if typed.chooser_failed {
-            CHOOSER_UNAVAILABLE.to_owned()
-        } else if typed.folder_is_missing {
-            format!("There is no folder {}.", typed.given)
-        } else {
-            return about;
+        let chooser = typed.chooser_failed.then(|| CHOOSER_UNAVAILABLE.to_owned());
+        let problem = typed.refused.clone().or(chooser);
+        let missing = typed
+            .folder_is_missing
+            .then(|| format!("There is no folder {}.", typed.given));
+        let help = match missing {
+            Some(missing) if *at == Field::HandoffFolder => {
+                format!("{missing} Saving starts in your home folder until there is.")
+            }
+            Some(missing) if help.is_empty() => missing,
+            Some(missing) => format!("{help}\n{missing}"),
+            None => help,
         };
-        [about, said]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        About { help, problem }
     }
-}
-
-enum Choice {
-    Number(f64),
-    Text(String),
 }
 
 pub(super) fn about(setting: &PluginSetting, is_set: bool) -> String {

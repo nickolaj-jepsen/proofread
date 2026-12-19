@@ -1,6 +1,5 @@
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -20,10 +19,9 @@ use proofread_preferences::{
 use proofread_theme::{CodeFont, SMALL, at_base};
 use proofread_ui_reader::chosen;
 
-use super::finish_handoff::existing_folder;
 use super::settings_accounts::{ACCOUNTS, Accounts};
-use super::settings_declared::Declared;
-use super::settings_plugins::Plugins;
+use super::settings_declared::{Declared, Field};
+use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
 use super::*;
 use crate::MarkReviewedAndNext;
@@ -67,6 +65,13 @@ const ROW_WIDTH: Rems = at_base(600.);
 
 pub(super) const FOLDER_WIDTH: Rems = at_base(220.);
 
+/// The most a control or what is wrong with its value takes beside the name.
+const BESIDE_WIDTH: Rems = at_base(250.);
+
+/// The room a control surely has below the name, in the smallest window at the
+/// largest size.
+const BELOW_WIDTH: Rems = at_base(150.);
+
 pub(super) const CHOOSER_UNAVAILABLE: &str = "Choosing a folder needs your desktop's file chooser, and it \
      could not be opened here. Type the folder instead.";
 
@@ -91,6 +96,29 @@ impl From<&'static str> for RowName {
     }
 }
 
+/// What is said of the setting in a row.
+#[derive(Default)]
+pub(super) struct About {
+    pub(super) help: String,
+    /// What went wrong or does not count, said at its control.
+    pub(super) problem: Option<String>,
+}
+
+impl From<String> for About {
+    fn from(help: String) -> Self {
+        Self {
+            help,
+            problem: None,
+        }
+    }
+}
+
+impl From<&str> for About {
+    fn from(help: &str) -> Self {
+        help.to_owned().into()
+    }
+}
+
 pub(super) struct SettingsPages {
     pub(super) this: gpui_kit::WeakEntity<Self>,
     /// What a plugin's page does can close the review, which is the
@@ -104,15 +132,8 @@ pub(super) struct SettingsPages {
     pub(super) secrets: Secrets,
     pub(super) state: Entity<SettingsState>,
     fonts: Entity<Fonts>,
-    folder: Entity<InputState>,
-    /// The folder the field was last given, to tell a change elsewhere from
-    /// what is being typed.
-    folder_set: String,
-    folder_is_missing: bool,
-    chooser_failed: bool,
     /// Whether a page is too narrow for a control beside its name.
     pub(super) is_stacked: bool,
-    folder_look: Option<Task<()>>,
     /// The setting whose control gets the keyboard once it is drawn.
     wanted: Option<SharedString>,
     wanted_focus: FocusHandle,
@@ -142,8 +163,6 @@ impl SettingsPages {
             })
             .ok();
         });
-        let folder_set = preferences.read(cx).get(&HANDOFF_FOLDER);
-        let folder = cx.new(|cx| InputState::new(window, cx).default_value(folder_set.clone()));
         let subscriptions = vec![
             cx.observe_in(&preferences, window, |this, _, window, cx| {
                 this.follow_preferences(window, cx);
@@ -159,16 +178,10 @@ impl SettingsPages {
                     this.set(&CODE_FONT, &font.to_string(), cx);
                 }
             }),
-            cx.subscribe(&folder, |this, _, event, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.keep_folder(cx);
-                }
-            }),
             // The folder can have been made or removed meanwhile.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.look_for_folder(cx);
-                    this.look_for_declared_folders(cx);
+                    this.look_for_folders(cx);
                 }
             }),
         ];
@@ -183,18 +196,12 @@ impl SettingsPages {
             secrets: Secrets::default(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
-            folder,
-            folder_set,
-            folder_is_missing: false,
-            chooser_failed: false,
             is_stacked: false,
-            folder_look: None,
             wanted: None,
             wanted_focus: cx.focus_handle(),
             _fonts_read: fonts_read,
             _subscriptions: subscriptions,
         };
-        this.look_for_folder(cx);
         this.read_accounts(window, cx);
         this.read_plugins(cx);
         this.read_declared(window, cx);
@@ -247,26 +254,6 @@ impl SettingsPages {
         cx.notify();
     }
 
-    /// Text counts once it is entered or the field is left.
-    pub(super) fn keep_typed(&mut self, cx: &mut Context<Self>) {
-        self.keep_typed_for_plugins(cx);
-        self.keep_folder(cx);
-    }
-
-    fn keep_folder(&mut self, cx: &mut Context<Self>) {
-        let typed = self.folder.read(cx).value().trim().to_owned();
-        if typed == self.folder_set {
-            self.look_for_folder(cx);
-            return;
-        }
-        if typed.is_empty() {
-            self.preferences
-                .update(cx, |preferences, cx| preferences.reset(&HANDOFF_FOLDER, cx));
-        } else {
-            self.set(&HANDOFF_FOLDER, &typed, cx);
-        }
-    }
-
     pub(super) fn set<T>(&self, key: &Key<T>, value: &T, cx: &mut Context<Self>) {
         self.preferences
             .update(cx, |preferences, cx| preferences.set(key, value, cx));
@@ -278,17 +265,6 @@ impl SettingsPages {
         if self.fonts.read(cx).selected_value() != Some(&font) {
             self.fonts
                 .update(cx, |fonts, cx| fonts.set_selected_value(&font, window, cx));
-        }
-        let folder = self.preferences.read(cx).get(&HANDOFF_FOLDER);
-        let typed = self.folder.read(cx).value().trim().to_owned();
-        if folder != self.folder_set || typed.is_empty() {
-            self.folder_set = folder.clone();
-            self.chooser_failed = false;
-            if typed != folder {
-                self.folder
-                    .update(cx, |field, cx| field.set_value(folder, window, cx));
-            }
-            self.look_for_folder(cx);
         }
         self.follow_declared(window, cx);
         cx.notify();
@@ -309,22 +285,6 @@ impl SettingsPages {
             fonts.set_selected_value(&chosen, window, cx);
         });
         cx.notify();
-    }
-
-    /// Off the interface's thread: the folder can be on a disk that is slow to
-    /// answer.
-    fn look_for_folder(&mut self, cx: &mut Context<Self>) {
-        let folder = self.folder_set.clone();
-        self.folder_look = Some(cx.spawn(async move |this, cx| {
-            let missing = cx
-                .background_spawn(async move { existing_folder(&folder).is_none() })
-                .await;
-            this.update(cx, |this, cx| {
-                this.folder_is_missing = missing;
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     /// `None` in the end when the chooser could not be opened.
@@ -359,16 +319,6 @@ impl SettingsPages {
             .ok();
         })
         .detach();
-    }
-
-    fn take_folder(&mut self, chosen: Option<String>, cx: &mut Context<Self>) {
-        match chosen {
-            Some(folder) => {
-                self.set(&HANDOFF_FOLDER, &folder, cx);
-                self.look_for_folder(cx);
-            }
-            None => self.chooser_failed = true,
-        }
     }
 
     /// What is said of a value that is not simply saved, and the way back from
@@ -447,19 +397,20 @@ impl SettingsPages {
         &self,
         name: impl Into<RowName>,
         key: &Key<T>,
-        about: impl Into<String>,
+        about: impl Into<About>,
         words: impl Fn(&T) -> String,
         control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &App,
     ) -> SettingItem {
         let name = name.into();
         let (note, reset) = self.standing(&name, key, words, cx);
-        let about = [Some(about.into()), note]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut about = about.into();
+        if let Some(note) = note {
+            if !about.help.is_empty() {
+                about.help.push('\n');
+            }
+            about.help.push_str(&note);
+        }
         self.plain_row(name, about, reset, control)
     }
 
@@ -467,25 +418,44 @@ impl SettingsPages {
     pub(super) fn plain_row(
         &self,
         name: RowName,
-        about: String,
+        about: impl Into<About>,
         reset: Option<Reset>,
         control: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> SettingItem {
-        let field = self.field(name.id.clone(), name.title.clone(), about.clone());
+        let About { help, problem } = about.into();
+        let field = self.field(name.id.clone(), name.title.clone(), help.clone());
+        let said = problem.clone().map(|problem| {
+            let id = format!("proofread-setting-problem/{}", name.id);
+            (id, problem)
+        });
         let field = SettingField::render(move |options, window, cx| {
             let stacked = options.layout() == Axis::Vertical;
+            let controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                // Read from the left where the control stands under its
+                // name, so the control keeps its place when the button
+                // comes and goes.
+                .when(!stacked, |field| field.justify_end().flex_row_reverse())
+                .child(control(stacked, window, cx))
+                .children(reset.as_ref().map(|reset| reset(cx)));
+            let problem = said.clone().map(|(id, problem)| {
+                div()
+                    .when(!stacked, |said| said.max_w(BESIDE_WIDTH).text_right())
+                    .child(alert(id, problem, cx))
+            });
             field(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    // Read from the left where the control stands under its
-                    // name, so the control keeps its place when the button
-                    // comes and goes.
-                    .when(!stacked, |field| field.justify_end().flex_row_reverse())
-                    .child(control(stacked, window, cx))
-                    .children(reset.as_ref().map(|reset| reset(cx))),
+                    .flex_col()
+                    .gap_1()
+                    .max_w_full()
+                    .when(stacked, |field| field.w_full())
+                    .when(!stacked, |field| field.items_end())
+                    .child(controls)
+                    .children(problem),
             )
         });
         let layout = if self.is_stacked {
@@ -496,10 +466,11 @@ impl SettingsPages {
         let item = SettingItem::new(name.title, field)
             .id(row_id(&name.id))
             .layout(layout);
-        if about.is_empty() {
+        let item = item.keywords(problem);
+        if help.is_empty() {
             item
         } else {
-            item.description(about.clone()).keywords([about])
+            item.description(help.clone()).keywords([help])
         }
     }
 
@@ -791,54 +762,12 @@ impl SettingsPages {
             ),
             cx,
         );
-        let folder_note = if self.chooser_failed {
-            CHOOSER_UNAVAILABLE.to_owned()
-        } else if self.folder_is_missing {
-            format!(
-                "There is no folder {}. Saving starts in your home folder until there is.",
-                self.folder_set
-            )
-        } else {
-            "Where the file chooser opens.".to_owned()
-        };
-        let this = self.this.clone();
-        let field = self.folder.clone();
-        let folder = self.row(
-            "handoff-folder",
+        let folder = self.folder_row(
+            Field::HandoffFolder,
+            "handoff-folder".into(),
             &HANDOFF_FOLDER,
-            folder_note,
+            "Where the file chooser opens.".to_owned(),
             Clone::clone,
-            move |stacked, _, _| {
-                let pages = this.clone();
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .when(stacked, |row| row.w_full())
-                    .child(
-                        Input::new(&field)
-                            .id("proofread-setting-handoff-folder")
-                            .small()
-                            .w(FOLDER_WIDTH)
-                            .max_w_full()
-                            .aria_label("Save handoffs to"),
-                    )
-                    .child(
-                        Button::new("proofread-setting-handoff-folder-choose")
-                            .small()
-                            .outline()
-                            .label("Choose folder…")
-                            .on_click(move |_, window, cx| {
-                                pages
-                                    .update(cx, |pages, cx| {
-                                        pages.choose_folder(window, cx, Self::take_folder);
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .into_any_element()
-            },
             cx,
         );
         self.page("Finishing", IconName::Send)
@@ -883,12 +812,15 @@ impl SettingsPages {
     ) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static {
         let preferences = self.preferences.clone();
         let (name, key) = (name.into(), key.clone());
-        move |_, _, _| {
+        move |stacked, _, _| {
             let (preferences, key) = (preferences.clone(), key.clone());
             let options = options.clone();
             Button::new(element_id("proofread-setting", &name.id))
                 .small()
                 .outline()
+                // A long name is cut short, and read in full in the menu.
+                .min_w_0()
+                .max_w(if stacked { BELOW_WIDTH } else { BESIDE_WIDTH })
                 .dropdown_caret(true)
                 .label(shown.clone())
                 .accessibility_label(format!("{}: {shown}", name.title))

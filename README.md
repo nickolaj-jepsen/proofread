@@ -104,7 +104,7 @@ The other keys:
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
 | `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
-| `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. It does not approve a plugin. The keys are those its `proofread-plugin.json` declares | On, and what the plugin declares |
+| `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. It does not approve a plugin. The keys are those its `proofread-plugin.json` declares. A secret is not read from here: enter it on the plugin's page in the settings | On, and what the plugin declares |
 
 ## Remote repositories
 

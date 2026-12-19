@@ -421,7 +421,7 @@ fn a_command_gives_the_keyboard_to_the_control_of_its_setting(cx: &mut TestAppCo
         ("mark files Reviewed", "proofread-setting-coverage"),
         (
             "folder for saved handoffs",
-            "proofread-setting-handoff-folder",
+            "proofread-setting/handoff-folder",
         ),
     ] {
         reviewer.settings_at(cx, command);
@@ -1013,7 +1013,7 @@ fn the_folder_for_handoffs_is_typed_or_chosen_and_a_missing_one_is_said(cx: &mut
     reviewer.write(cx, "Why is this here?");
     reviewer.press(cx, "ctrl-enter");
     reviewer.settings_at(cx, "folder for saved handoffs");
-    let field = "proofread-setting-handoff-folder";
+    let field = "proofread-setting/handoff-folder";
     let type_folder = |cx: &mut TestAppContext, path: &Path| {
         reviewer.click(cx, field);
         reviewer.press(cx, "ctrl-a");
@@ -1037,7 +1037,7 @@ fn the_folder_for_handoffs_is_typed_or_chosen_and_a_missing_one_is_said(cx: &mut
     assert!(reviewer.frame(cx, is_open), "Enter leaves the window open");
     assert!(!missing.exists(), "it is not made unasked");
 
-    reviewer.click(cx, "proofread-setting-handoff-folder-choose");
+    reviewer.click(cx, "proofread-setting-choose/handoff-folder");
     assert!(cx.did_prompt_for_paths());
     let chosen = folder.clone();
     cx.simulate_path_prompt_response(move |options| {
@@ -1262,7 +1262,7 @@ fn the_settings_fit_small_windows_and_the_largest_interface(cx: &mut TestAppCont
             (
                 "handoff-folder",
                 "folder for saved handoffs",
-                "proofread-setting-handoff-folder",
+                "proofread-setting/handoff-folder",
             ),
             ("code-font", "code font", "proofread-setting-code-font"),
             (

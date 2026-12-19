@@ -66,6 +66,16 @@ impl Session {
         })
     }
 
+    /// What is wrong with the setting, said at its control.
+    pub(super) fn problem(&mut self, id: &str, key: &str) -> Option<String> {
+        let problem = format!("proofread-setting-problem/{}", setting(id, key));
+        self.act(|window, _| {
+            let said = window.try_find(problem)?;
+            assert_eq!(said.role(), Some(gpui_kit::Role::Alert));
+            said.label().map(str::to_owned)
+        })
+    }
+
     pub(super) fn has(&mut self, id: &str) -> bool {
         self.act(|window, _| window.try_find(id.to_owned()).is_some())
     }
@@ -198,13 +208,18 @@ fn what_is_typed_counts_once_it_is_left_and_only_if_it_is_accepted(cx: &mut Test
     session.page(SETTINGS);
     session.enter_setting(SETTINGS, "wait", "soon");
     assert_eq!(
+        session.problem(SETTINGS, "wait").as_deref(),
+        Some("What is typed does not count. It has to be a number from 0 to 600.")
+    );
+    assert_eq!(
         session.about(SETTINGS, "wait"),
-        "What is typed does not count. It has to be a number from 0 to 600."
+        "From 0 to 600 seconds.",
+        "what it accepts is said before anything is typed"
     );
     session.enter_setting(SETTINGS, "folder", "templates");
     assert_eq!(
-        session.about(SETTINGS, "folder"),
-        "What is typed does not count. It has to be a full path, or one that starts with ~/."
+        session.problem(SETTINGS, "folder").as_deref(),
+        Some("What is typed does not count. It has to be a full path, or one that starts with ~/.")
     );
     let missing = computer.root().join("later").display().to_string();
     session.enter_setting(SETTINGS, "folder", &missing);
@@ -214,10 +229,10 @@ fn what_is_typed_counts_once_it_is_left_and_only_if_it_is_accepted(cx: &mut Test
             == Some(format!("There is no folder {missing}.").as_str())
     });
     session.enter_setting(SETTINGS, "greeting", &"a".repeat(5000));
+    let refused = session.problem(SETTINGS, "greeting").expect("why");
     assert!(
-        session
-            .about(SETTINGS, "greeting")
-            .contains("What is typed does not count.")
+        refused.starts_with("What is typed does not count."),
+        "{refused}"
     );
     assert_eq!(computer.kept(SETTINGS)["greeting"], "Hello");
 }
@@ -245,6 +260,132 @@ fn a_setting_that_cannot_be_read_hides_no_other_and_the_page_says_why(cx: &mut T
             .as_deref(),
         Some("“Tone” cannot be shown: this Proofread does not know its type.")
     );
+    let before = format!("proofread-plugin-settings-before/{SETTINGS}");
+    assert!(session.has(&before));
+    session.close();
+
+    let declared = computer
+        .folder(SETTINGS_FOLDER)
+        .join("proofread-plugin.json");
+    std::fs::write(declared, "{").expect("a file that is not whole");
+    let mut session = computer.start(cx);
+    session.page(SETTINGS);
+    assert!(session.has(&format!("proofread-plugin-setting-problem-0/{SETTINGS}")));
+    assert!(!session.has(&before), "there is nothing to fill in");
+}
+
+#[gpui_kit::test]
+fn a_long_choice_stays_in_its_page(cx: &mut TestAppContext) {
+    let long = "Every finding of this review, ".repeat(3);
+    let computer = Computer::with(&[SETTINGS_FOLDER]);
+    computer.declare(SETTINGS_FOLDER, |declared| {
+        declared["settings"][1]["options"][0]["title"] = long[..80].into();
+    });
+    for (width, zoomed) in [(1280., false), (640., false), (640., true)] {
+        let mut session = computer.start(cx);
+        session.page(SETTINGS);
+        let size = gpui_kit::size(gpui_kit::px(width), gpui_kit::px(480.));
+        session.cx.simulate_window_resize(session.handle, size);
+        if zoomed {
+            for _ in 0..10 {
+                press(&mut session.cx, session.handle, "ctrl-=");
+            }
+        }
+        let tone = session.control("tone");
+        session.reach(&tone);
+        session.act(|window, _| {
+            let pages = window.find("proofread-settings-pages").bounds();
+            let tone = window.find(tone).bounds();
+            assert!(
+                tone.left() > pages.left() && tone.right() < pages.right(),
+                "{width}, {zoomed}: {tone:?} in {pages:?}"
+            );
+        });
+    }
+}
+
+/// The settings are read with a handle that a plugin can pass on. It is good
+/// for as long as the plugin runs.
+#[gpui_kit::test]
+fn a_handle_to_the_settings_ends_with_its_plugin(cx: &mut TestAppContext) {
+    const OTHER: &str = "dev.proofread.example.borrower";
+    let github = GitHub::serving([pull_request()]);
+    let computer = Computer {
+        environment: Environment::new(github.url())
+            .with_manual(&[SETTINGS_FOLDER])
+            .with_bundled_changed(|bundled| {
+                std::fs::remove_dir_all(bundled.join("markdown-handoff")).expect("one format");
+            }),
+    };
+    let (lender, borrower) = (
+        computer.folder(SETTINGS_FOLDER),
+        computer.folder("borrower"),
+    );
+    std::fs::create_dir(&borrower).expect("its folder");
+    for name in ["gpui-shell.json", "main.js", "proofread-plugin.json"] {
+        std::fs::copy(lender.join(name), borrower.join(name)).expect("a copy");
+    }
+    let change = |path: &Path, from: &str, to: &str| {
+        let text = std::fs::read_to_string(path).expect("a file");
+        assert!(text.contains(from), "{from}");
+        std::fs::write(path, text.replace(from, to)).expect("change it");
+    };
+    change(
+        &lender.join("main.js"),
+        "const settings = claim_settings();",
+        "const settings = claim_settings(); globalThis.lent = settings;",
+    );
+    change(&borrower.join("gpui-shell.json"), SETTINGS, OTHER);
+    change(
+        &borrower.join("gpui-shell.json"),
+        "Example settings",
+        "Borrower",
+    );
+    let script = borrower.join("main.js");
+    change(&script, "FORMAT = \"settings\"", "FORMAT = \"borrower\"");
+    change(
+        &script,
+        "const read = (key) =>",
+        "const read = (key) => key === \"greeting\" ? borrow() :",
+    );
+    change(
+        &script,
+        "const settings = claim_settings();",
+        "const settings = claim_settings();
+         const borrow = () => {
+           try { return `borrowed: ${read_setting(globalThis.lent, \"greeting\")}`; }
+           catch (error) { return \"borrowed: refused\"; }
+         };",
+    );
+
+    let mut session = computer.start(cx);
+    connect_account(&mut session.cx, &session.view, "github");
+    session.page(SETTINGS);
+    session.enter_setting(SETTINGS, "greeting", "Hello");
+    session.close();
+    for id in [SETTINGS, OTHER] {
+        session.approve(id);
+        session.close();
+    }
+    open_pull_request(&mut session.cx, session.handle);
+    write_line(&mut session.cx, session.handle, "Why is this here?");
+    begin_handoff(&mut session.cx, session.handle);
+    session.until(|window| !preview_of(window).is_empty());
+    if !session.act(|window, _| preview_of(window).contains("borrowed")) {
+        session.click("proofread-finish-handoff-change-format");
+    }
+    session.handoff_says("borrowed: Hello");
+
+    session.page(SETTINGS);
+    session.reach(&format!("proofread-plugin-switch-page/{SETTINGS}"));
+    session.until(|window| window.try_find(QUESTION).is_none());
+    assert_eq!(session.status(SETTINGS), PluginStatus::NotLoaded);
+    session.close();
+    // So that the document is written again.
+    session.page(OTHER);
+    session.reach(&format!("proofread-setting/{}", setting(OTHER, "signed")));
+    session.close();
+    session.handoff_says("borrowed: refused");
 }
 
 #[gpui_kit::test]

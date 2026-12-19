@@ -191,7 +191,8 @@ fn a_key_of_several_lines_is_pasted_as_it_is_and_one_too_long_is_refused(cx: &mu
         session.secret_part("pasted", SETTINGS).as_deref(),
         Some("Pasted, 3 lines")
     );
-    session.reach_secret("save", SETTINGS);
+    // What was pasted is saved from the keyboard, as what is typed is.
+    press(&mut session.cx, session.handle, "enter");
     session.saved();
     session.until(|_| true);
     let kept = std::fs::read_to_string(computer.secret(SETTINGS)).expect("it");
@@ -199,10 +200,9 @@ fn a_key_of_several_lines_is_pasted_as_it_is_and_one_too_long_is_refused(cx: &mu
 
     paste(&mut session, "a\n".repeat(40_000));
     session.reach_secret("save", SETTINGS);
-    let about = session.about(SETTINGS, API_KEY);
-    assert!(
-        about.ends_with("\nIt is longer than 64 KB, the most that can be kept."),
-        "{about}"
+    assert_eq!(
+        session.problem(SETTINGS, API_KEY).as_deref(),
+        Some("It is longer than 64 KB, the most that can be kept.")
     );
     session.saved();
     let still = std::fs::read_to_string(computer.secret(SETTINGS)).expect("it");
@@ -217,9 +217,9 @@ fn a_secret_that_cannot_be_saved_is_said_and_never_shown_as_set(cx: &mut TestApp
     std::fs::write(computer.secrets(), "in the way").expect("a file");
     session.page(SETTINGS);
     session.enter_secret(SETTINGS, SECRET);
-    let about = session.about(SETTINGS, API_KEY);
-    assert!(about.contains("\nIt could not be saved: "), "{about}");
-    assert!(!about.contains(SECRET));
+    let problem = session.problem(SETTINGS, API_KEY).expect("why");
+    assert!(problem.starts_with("It could not be saved: "), "{problem}");
+    assert!(!problem.contains(SECRET));
     assert_eq!(
         session.secret_part("state", SETTINGS),
         None,
@@ -234,7 +234,78 @@ fn a_secret_that_cannot_be_saved_is_said_and_never_shown_as_set(cx: &mut TestApp
         session.secret_part("state", SETTINGS).as_deref(),
         Some("Set")
     );
-    assert!(!session.about(SETTINGS, API_KEY).contains("could not"));
+    assert_eq!(session.problem(SETTINGS, API_KEY), None);
+}
+
+#[gpui_kit::test]
+fn a_secret_is_typed_and_saved_or_left_from_the_keyboard(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[SETTINGS_FOLDER]);
+    let mut session = computer.start(cx);
+    session.page(SETTINGS);
+    session.type_secret(SETTINGS, SECRET);
+    for part in ["save", "cancel"] {
+        press(&mut session.cx, session.handle, "tab");
+        let button = format!("proofread-secret-{part}/{}", setting(SETTINGS, API_KEY));
+        let is_focused = session.act(|window, _| window.find(button).focused());
+        assert_eq!(is_focused, Some(true), "{part}");
+    }
+    press(&mut session.cx, session.handle, "shift-tab");
+    press(&mut session.cx, session.handle, "enter");
+    session.saved();
+    let kept = std::fs::read_to_string(computer.secret(SETTINGS)).expect("it");
+    assert_eq!(kept, SECRET);
+}
+
+#[gpui_kit::test]
+fn a_secret_written_in_the_preferences_is_said_to_be_unused_and_deleted(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[SETTINGS_FOLDER]);
+    computer.write_preferences(&format!(
+        r#""plugins": {{"{SETTINGS}": {{"settings": {{"api_key": "{SECRET}", "rows": 4}}}}}}"#
+    ));
+    let mut session = computer.start(cx);
+    session.page(SETTINGS);
+    assert_eq!(
+        session.secret_part("state", SETTINGS).as_deref(),
+        Some("Not set")
+    );
+    assert_eq!(
+        session.problem(SETTINGS, API_KEY).as_deref(),
+        Some("preferences.json holds a value for it, which is not used and not kept secret.")
+    );
+    assert!(!session.says_anywhere(SECRET));
+    session.reach_secret("forget", SETTINGS);
+    session.saved();
+    session.until(|_| true);
+    assert_eq!(session.problem(SETTINGS, API_KEY), None);
+    assert_eq!(session.secret_part("forget", SETTINGS), None);
+    assert!(computer.files_with(SECRET).is_empty());
+    assert_eq!(computer.kept(SETTINGS)["rows"].as_f64(), Some(4.));
+}
+
+#[gpui_kit::test]
+fn a_secret_an_update_asks_for_no_more_is_named_and_removed(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[SETTINGS_FOLDER]);
+    let mut first = computer.start(cx);
+    first.page(SETTINGS);
+    first.enter_secret(SETTINGS, SECRET);
+    let row = format!("plugin-secrets-unasked/{SETTINGS}");
+    assert!(!first.has(&format!("proofread-setting-field/{row}")));
+    computer.declare(SETTINGS_FOLDER, |declared| {
+        let settings = declared["settings"].as_array_mut().expect("settings");
+        settings.retain(|it| it["key"] != API_KEY);
+    });
+    let mut second = computer.start(cx);
+    second.page(SETTINGS);
+    let about = second.act(|window, _| {
+        let row = window.find(format!("proofread-setting-field/{row}"));
+        row.description().map(str::to_owned)
+    });
+    assert_eq!(about.as_deref(), Some("Still kept from before: api_key."));
+    second.reach(&format!("proofread-secret-remove/{row}"));
+    second.saved();
+    second.until(|_| true);
+    assert!(!second.has(&format!("proofread-setting-field/{row}")));
+    assert!(computer.files_with(SECRET).is_empty());
 }
 
 #[gpui_kit::test]
@@ -243,6 +314,13 @@ fn a_secret_changed_on_disk_is_seen_by_looking_again(cx: &mut TestAppContext) {
     let mut session = computer.start(cx);
     std::fs::create_dir_all(computer.secrets().join(SETTINGS)).expect("its folder");
     std::fs::write(computer.secret(SETTINGS), SECRET).expect("a secret");
+    #[cfg(unix)]
+    let mode = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).expect("it").permissions().mode() & 0o077
+    };
+    #[cfg(unix)]
+    assert_ne!(mode(&computer.secret(SETTINGS)), 0, "others can read it");
     for state in ["Set", "Not set"] {
         session.plugins();
         session.click("proofread-plugins-look-again");
@@ -253,6 +331,12 @@ fn a_secret_changed_on_disk_is_seen_by_looking_again(cx: &mut TestAppContext) {
             Some(state)
         );
         session.close();
+        #[cfg(unix)]
+        if state == "Set" {
+            for path in [computer.secret(SETTINGS), computer.secrets()] {
+                assert_eq!(mode(&path), 0, "{}", path.display());
+            }
+        }
         std::fs::remove_file(computer.secret(SETTINGS)).ok();
     }
 }
@@ -341,8 +425,7 @@ fn removing_a_plugin_deletes_its_secrets_and_the_question_names_them(cx: &mut Te
     let asked = ask_to_remove(&mut session, SETTINGS);
     for part in [
         "Its settings: Greeting",
-        "What you entered to be kept secret: API key. It still works at its service until you \
-         revoke it there",
+        "Its secret: API key. It still works at its service until you revoke it there",
     ] {
         assert!(asked.contains(part), "{part} in {asked}");
     }

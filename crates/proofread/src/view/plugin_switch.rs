@@ -492,19 +492,21 @@ impl Proofread {
             let setting = declared.setting(key);
             setting.is_some_and(|setting| *setting.kind() == SettingKind::Secret)
         };
-        if !removal.secrets().iter().all(is_secret) {
+        let has_older = !removal.secrets().iter().all(is_secret);
+        if has_older {
             named.push("what older versions asked for");
         }
-        let (last, others) = named.split_last()?;
-        let what = if others.is_empty() {
-            (*last).to_owned()
+        if named.is_empty() {
+            return None;
+        }
+        let names = named.join(", ");
+        Some(if named.len() > 1 || has_older {
+            format!(
+                "Its secrets: {names}. They still work at their service until you revoke them there"
+            )
         } else {
-            format!("{} and {last}", others.join(", "))
-        };
-        Some(format!(
-            "What you entered to be kept secret: {what}. It still works at its service until you \
-             revoke it there"
-        ))
+            format!("Its secret: {names}. It still works at its service until you revoke it there")
+        })
     }
 
     fn plugin_question(

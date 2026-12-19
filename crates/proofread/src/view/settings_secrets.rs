@@ -6,17 +6,18 @@ use gpui_kit::component::setting::SettingItem;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::{Focusable as _, SharedString};
 use proofread_extensions::PluginEntry;
-use proofread_preferences::{PluginSetting, SettingKind};
+use proofread_preferences::{PluginSetting, SettingKind, plugin_text};
 use proofread_theme::{SMALL, at_base};
 
-use super::settings_accounts::answers;
 use super::settings_declared::{Place, about, declared_setting};
-use super::settings_pages::{RowName, SettingsPages, element_id};
+use super::settings_pages::{About, RowName, SettingsPages, element_id};
 use super::*;
 
 const FIELD_WIDTH: Rems = at_base(170.);
 
 const WHERE_IT_IS: &str = "Kept in a file only you can read. The plugin can read it too.";
+
+const WHO_READS_IT: &str = "The plugin can read it.";
 
 /// What is being entered. It goes with the settings when they close.
 struct Form {
@@ -44,7 +45,7 @@ impl SettingsPages {
     fn open_secret(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste the key")
+                .placeholder("Paste or type it")
                 .masked(true)
         });
         let of = place.clone();
@@ -115,6 +116,66 @@ impl SettingsPages {
         cx.notify();
     }
 
+    fn delete_from_preferences(
+        &mut self,
+        (id, key): Place,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preferences.update(cx, |preferences, cx| {
+            preferences.reset(&plugin_text(&id, &key), cx);
+        });
+        self.want(declared_setting(&id, &key), cx);
+    }
+
+    /// What is kept for a plugin that declares it no longer, so that it can be
+    /// removed before the plugin is.
+    pub(super) fn unasked_secrets_row(&self, entry: &PluginEntry, cx: &App) -> Option<SettingItem> {
+        let host = self.extensions.read(cx);
+        let keys = host.unasked_secrets(entry.id());
+        if keys.is_empty() {
+            return None;
+        }
+        let id: SharedString = format!("plugin-secrets-unasked/{}", entry.id()).into();
+        let standings = keys.iter().map(|key| host.secret(entry.id(), key));
+        let (changing, problems): (Vec<bool>, Vec<Option<String>>) = standings
+            .map(|standing| (standing.is_changing, standing.problem))
+            .unzip();
+        let is_changing = changing.contains(&true);
+        let problems: Vec<String> = problems.into_iter().flatten().collect();
+        let name = RowName {
+            id: id.clone(),
+            title: "Secrets it does not ask for now".into(),
+        };
+        let about = About {
+            help: format!("Still kept from before: {}.", keys.join(", ")),
+            problem: (!problems.is_empty()).then(|| problems.join("\n")),
+        };
+        let (this, plugin) = (self.this.clone(), entry.id().to_owned());
+        Some(self.plain_row(name, about, None, move |_, _, _| {
+            let (this, plugin, keys) = (this.clone(), plugin.clone(), keys.clone());
+            Button::new(element_id("proofread-secret-remove", &id))
+                .small()
+                .outline()
+                .label("Remove")
+                .accessibility_label("Remove the secrets it does not ask for now")
+                .disabled(is_changing)
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.extensions.update(cx, |host, cx| {
+                            for key in &keys {
+                                host.remove_secret(&plugin, key, cx);
+                            }
+                        });
+                        // The row goes with what it removes.
+                        this.state.focus_handle(cx).focus(window, cx);
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        }))
+    }
+
     /// What was sent is saved or not, and only then is it said to be.
     pub(super) fn follow_secrets(&mut self, cx: &mut Context<Self>) {
         let host = self.extensions.read(cx);
@@ -160,14 +221,28 @@ impl SettingsPages {
         let said = form
             .and_then(|form| form.refused.clone())
             .or(standing.problem.clone());
-        let about = [about(setting, standing.is_set), WHERE_IT_IS.to_owned()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let about = match said {
-            Some(said) => format!("{about}\n{said}"),
-            None => about,
+        let preferences = self.preferences.read(cx).layers();
+        let is_in_preferences = preferences
+            .saved_plugin_settings(&place.0)
+            .contains(&place.1.as_str());
+        let not_used = is_in_preferences.then(|| {
+            "preferences.json holds a value for it, which is not used and not kept secret."
+                .to_owned()
+        });
+        let is_deletable = is_in_preferences && !preferences.is_read_only();
+        let kept = if standing.is_exposed {
+            WHO_READS_IT
+        } else {
+            WHERE_IT_IS
+        };
+        let problems: Vec<String> = said.into_iter().chain(not_used).collect();
+        let about = About {
+            help: [about(setting, standing.is_set).as_str(), kept]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            problem: (!problems.is_empty()).then(|| problems.join("\n")),
         };
         let name = RowName {
             id: id.clone(),
@@ -230,6 +305,17 @@ impl SettingsPages {
                                 .on_click(act(|this, place, _, cx| this.remove_secret(place, cx))),
                         )
                     })
+                    .when(is_deletable, |row| {
+                        row.child(
+                            button("proofread-secret-forget")
+                                .ghost()
+                                .label("Delete it from preferences.json")
+                                .accessibility_label(format!(
+                                    "Delete {title} from preferences.json"
+                                ))
+                                .on_click(act(Self::delete_from_preferences)),
+                        )
+                    })
                     .into_any_element()
             });
         };
@@ -274,19 +360,23 @@ impl SettingsPages {
                             .aria_label(title.clone()),
                     ),
                 })
-                .child(answers(
-                    button("proofread-secret-cancel")
-                        .ghost()
-                        .label("Cancel")
-                        .disabled(is_sent)
-                        .on_click(act(Self::close_secret)),
+                // The keyboard goes from the field, or from what was pasted,
+                // to Save.
+                .child(
                     button("proofread-secret-save")
                         .primary()
                         .label("Save")
                         .accessibility_label(format!("Save {title}"))
                         .disabled(is_sent)
                         .on_click(act(Self::save_secret)),
-                ))
+                )
+                .child(
+                    button("proofread-secret-cancel")
+                        .ghost()
+                        .label("Cancel")
+                        .disabled(is_sent)
+                        .on_click(act(Self::close_secret)),
+                )
                 .into_any_element()
         })
     }
