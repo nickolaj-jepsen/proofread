@@ -745,6 +745,13 @@ impl ReviewDetail {
         self.collecting_automatically() && self.layout() == Layout::Single
     }
 
+    /// Whether some of what changed in the file is not on show. Its end says
+    /// nothing then: the automatic rule leaves the file to the reviewer.
+    fn hides_changes(&self, path: &str) -> bool {
+        let files = self.shown.iter().flat_map(|shown| &shown.files);
+        { files }.any(|file| file.path == path && file.whitespace_hidden > 0)
+    }
+
     fn visit_of_selected(&self, end_shown: bool, unmarked: bool) -> Option<Visit> {
         let review = self.coverage.as_ref()?.review.clone()?;
         let comparison = self.comparison.as_ref()?;
@@ -766,6 +773,9 @@ impl ReviewDetail {
 
     fn end_painted(&mut self, path: &str, visible: bool, cx: &mut Context<Self>) {
         if !visible || !self.visiting() || self.selected_file_path().as_deref() != Some(path) {
+            return;
+        }
+        if self.hides_changes(path) {
             return;
         }
         let selected = self.selected_file_id();
@@ -3046,6 +3056,9 @@ impl ReviewDetail {
         let Some(file) = shown.files.iter().find(|file| file.path == path) else {
             return;
         };
+        if file.whitespace_hidden > 0 {
+            return;
+        }
         let Some(change) = self
             .comparison
             .as_ref()
@@ -3081,7 +3094,7 @@ impl ReviewDetail {
                 continue;
             }
             self.scrolled_out.insert(file.file.clone());
-            if !self.scroll.end_seen(&file.path) {
+            if !self.scroll.end_seen(&file.path) || file.whitespace_hidden > 0 {
                 continue;
             }
             if self.not_remarked.remove(&file.file) {
@@ -3267,6 +3280,9 @@ impl ReviewDetail {
         let path = self.selected_file_path()?;
         if !self.has_end_of_diff() {
             return Some("No diff end: mark it");
+        }
+        if self.hides_changes(&path) {
+            return Some("Whitespace hidden: mark it");
         }
         if self.layout() == Layout::Continuous {
             return Some(if self.not_remarked.contains(&file) {

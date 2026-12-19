@@ -3790,3 +3790,152 @@ fn every_entry_point_changes_the_mode(cx: &mut TestAppContext) {
         assert_eq!(data.saved_preferences().exists(), saves);
     }
 }
+
+/// `a-spaced.txt` has a line indented anew and one edited, the other two one
+/// edited line each.
+fn spaced_fixture() -> Fixture {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let commit = |branch: &str, spaced: &[u8], plain: &[u8], parents: &[&git2::Commit<'_>]| {
+        let tree = tree(
+            &repository,
+            &[
+                ("a-spaced.txt", spaced),
+                ("b-plain.txt", plain),
+                ("c-last.txt", plain),
+            ],
+        );
+        repository
+            .commit(
+                Some(&format!("refs/heads/{branch}")),
+                &signature,
+                &signature,
+                branch,
+                &tree,
+                parents,
+            )
+            .expect("a commit")
+    };
+    let root = commit("main", b"one\ntwo\nthree\nfour\n", b"up\ndown\n", &[]);
+    let root = repository.find_commit(root).expect("the root");
+    commit(
+        "topic",
+        b"one\n  two\nthree\nFOUR\n",
+        b"up\nDOWN\n",
+        &[&root],
+    );
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("populate the working tree");
+    drop(root);
+    Fixture { dir }
+}
+
+const SPACED: &str = "Modified: a-spaced.txt";
+const UNSPACED: &str = "Modified: b-plain.txt";
+
+fn a_file_with_hidden_whitespace_is_marked_by_hand_alone(cx: &mut TestAppContext, scroll: Scroll) {
+    let fixture = spaced_fixture();
+    let data = Data::preferring("automatic");
+    let handle = data.open(cx);
+    review_reading(cx, handle, &fixture, scroll);
+    open_file(cx, handle, SPACED);
+    settle_frames(cx, handle);
+    let ruled = |cx: &mut TestAppContext, said: &str| {
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(rule(window).as_deref(), Some(said));
+        })
+        .expect("the rule at the file");
+    };
+    let leave_and_come_back = |cx: &mut TestAppContext| {
+        for key in ["down", "down", "up", "up"] {
+            press(cx, handle, key);
+            settle_frames(cx, handle);
+        }
+    };
+    ruled(cx, "End shown: marks on leaving");
+
+    // What was read to its end counts no more once some of it is hidden.
+    press(cx, handle, "w");
+    settle_frames(cx, handle);
+    ruled(cx, "Whitespace hidden: mark it");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-whitespace/a-spaced.txt").as_deref(),
+            Some("Whitespace changes hidden on 1 line")
+        );
+    })
+    .expect("it says how much is hidden");
+    leave_and_come_back(cx);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &automatically(SPACED)), "{:#?}", rows(window));
+        assert!(
+            sees(window, &automatically(UNSPACED)),
+            "a file that hides nothing is marked as ever: {:#?}",
+            rows(window)
+        );
+    })
+    .expect("only the other one is marked");
+
+    // Shown again it is read again, and then the rule is back.
+    press(cx, handle, "w");
+    settle_frames(cx, handle);
+    ruled(cx, "End shown: marks on leaving");
+    press(cx, handle, "w");
+    settle_frames(cx, handle);
+    ruled(cx, "Whitespace hidden: mark it");
+
+    write_finding(cx, handle, "Why is this indented?");
+    press(cx, handle, "r");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            rows(window)
+                .iter()
+                .any(|row| row.starts_with(SPACED) && row.ends_with(", reviewed")),
+            "{:#?}",
+            rows(window)
+        );
+    })
+    .expect("marked by hand, with a finding");
+}
+in_both_scrolls!(a_file_with_hidden_whitespace_is_marked_by_hand_alone);
+
+fn showing_whitespace_again_brings_the_automatic_rule_back(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
+    let fixture = spaced_fixture();
+    let data = Data::preferring("automatic");
+    let handle = data.open(cx);
+    review_reading(cx, handle, &fixture, scroll);
+    open_file(cx, handle, SPACED);
+    press(cx, handle, "w");
+    settle_frames(cx, handle);
+    press(cx, handle, "down");
+    settle_frames(cx, handle);
+    // Shown while another file is read, it was still not read whole.
+    press(cx, handle, "w");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &automatically(SPACED)), "{:#?}", rows(window));
+    })
+    .expect("not marked");
+    press(cx, handle, "up");
+    settle_frames(cx, handle);
+    press(cx, handle, "down");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &automatically(SPACED)), "{:#?}", rows(window));
+    })
+    .expect("marked once it was read with everything on show");
+}
+in_both_scrolls!(showing_whitespace_again_brings_the_automatic_rule_back);

@@ -41,6 +41,12 @@ impl ReviewDetail {
             let (added, removed) = file.line_counts();
             let entry = shown.entries[index].clone();
             shown.entries[index] = entry.with_lines(added, removed);
+            // The end that was seen is that of the other version.
+            self.scroll.forget_end(&file.path);
+            self.ends_seen.remove(&file.file);
+            if let Some(visit) = self.visit.as_mut().filter(|it| it.file == file.file) {
+                visit.end_shown = false;
+            }
             exchanged.push((index, read_file(file)));
         }
         let Some(file) = shown.files.get(selected).filter(|_| !exchanged.is_empty()) else {

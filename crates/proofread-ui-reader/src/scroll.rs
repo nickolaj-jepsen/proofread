@@ -230,6 +230,10 @@ impl ReadingScroll {
         self.ended.clear();
     }
 
+    pub(crate) fn forget_end(&mut self, path: &str) {
+        self.ended.remove(path);
+    }
+
     pub(crate) fn mark_ended(&mut self, path: &str) {
         if self.by_path.contains_key(path) {
             self.ended.insert(path.to_owned());
