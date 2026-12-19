@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "key": "group_by",
+      "type": "choice",
+      "title": "Group findings by",
+      "options": [
+        { "value": "file", "title": "File" },
+        { "value": "written", "title": "Order written" }
+      ],
+      "default": "written"
+    },
+    {
+      "key": "quoted_lines",
+      "type": "number",
+      "title": "Code quoted around a finding",
+      "description": "Lines before and after the one it is on.",
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "default": 2
+    },
+    {
+      "key": "include_commits",
+      "type": "switch",
+      "title": "Include the commit list",
+      "default": false
+    }
+  ]
+}

@@ -1,7 +1,12 @@
 // Proofread's bundled Markdown handoff formatter.
 import { View, div } from "gpui-kit";
 import { HandoffFormatter } from "proofread-native";
-import { declare_headless, register_handoff_format } from "proofread";
+import {
+  claim_settings,
+  declare_headless,
+  read_setting,
+  register_handoff_format,
+} from "proofread";
 
 const FORMAT = "markdown";
 const FORMAT_TITLE = "Markdown";
@@ -167,19 +172,43 @@ function sideWords(side, finding) {
     : "the modified side (the head of the comparison)";
 }
 
-function heading(index, finding) {
+function describeCommits(commits) {
+  if (!commits) {
+    return ["## Commits", "", "The commits were not read, so none are listed here."];
+  }
+  const { listed, truncated } = commits;
+  const out = [`## Commits (${plural(listed.length, "commit", "commits")}, newest first)`, ""];
+  if (listed.length === 0) out.push("The change has no commits of its own.");
+  for (const commit of listed) {
+    out.push(`- ${inline(commit.id)} ${inline(commit.subject)} by ${inline(commit.author)}`);
+  }
+  if (truncated) out.push("", "There are older commits that are not listed.");
+  return out;
+}
+
+function heading(index, finding, level) {
   const earlier = finding.standing === "unmatched" ? ", as written on earlier revisions" : "";
-  if (finding.scope === "comparison") return `### ${index}. The whole comparison`;
-  if (finding.scope === "file") return `### ${index}. File ${inline(finding.path)}${earlier}`;
+  if (finding.scope === "comparison") return `${level} ${index}. The whole comparison`;
+  if (finding.scope === "file") return `${level} ${index}. File ${inline(finding.path)}${earlier}`;
   return (
-    `### ${index}. Line ${Number(finding.line)} of ${inline(finding.path)}, ` +
+    `${level} ${index}. Line ${Number(finding.line)} of ${inline(finding.path)}, ` +
     (finding.side === "original" ? "original side" : "modified side") +
     earlier
   );
 }
 
-function snippetBlock(finding) {
-  const snippet = finding.snippet;
+// `around` lines on each side of the one written on, or as many as there are.
+function cut(snippet, around) {
+  const from = Math.max(0, snippet.focus - around);
+  return {
+    first_line: snippet.first_line + from,
+    focus: snippet.focus - from,
+    lines: snippet.lines.slice(from, snippet.focus + around + 1),
+  };
+}
+
+function snippetBlock(finding, around) {
+  const snippet = cut(finding.snippet, around);
   const last = snippet.first_line + snippet.lines.length - 1;
   const width = String(last).length;
   const lines = snippet.lines.map((text, at) => {
@@ -199,8 +228,8 @@ function snippetBlock(finding) {
   ].join("\n");
 }
 
-function describeFinding(index, finding, uncommitted) {
-  const parts = [heading(index, finding), "", quote(finding.text)];
+function describeFinding(index, finding, uncommitted, around, level) {
+  const parts = [heading(index, finding, level), "", quote(finding.text)];
   const notes = [];
   if (finding.old_path) {
     notes.push(`The file was renamed; it was ${inline(finding.old_path)} before.`);
@@ -233,8 +262,38 @@ function describeFinding(index, finding, uncommitted) {
     );
   }
   if (notes.length > 0) parts.push("", notes.join("\n\n"));
-  if (finding.scope === "line") parts.push("", snippetBlock(finding));
+  if (finding.scope === "line") parts.push("", snippetBlock(finding, around));
   return parts.join("\n");
+}
+
+// The files in the order they are first written on, after what is about the
+// whole comparison. Without a path: the findings that name no file.
+function byFile(findings) {
+  const groups = new Map([[null, []]]);
+  for (const finding of findings) {
+    const path = finding.scope === "comparison" ? null : finding.path;
+    if (!groups.has(path)) groups.set(path, []);
+    groups.get(path).push(finding);
+  }
+  return [...groups].filter(([, findings]) => findings.length > 0);
+}
+
+function describeFindings(findings, uncommitted, choices) {
+  const out = [];
+  let index = 0;
+  const add = (finding, level) => {
+    index += 1;
+    out.push("", describeFinding(index, finding, uncommitted, choices.around, level));
+  };
+  if (!choices.byFile) {
+    for (const finding of findings) add(finding, "###");
+    return out;
+  }
+  for (const [path, its] of byFile(findings)) {
+    out.push("", path === null ? "### About all of it" : `### In ${inline(path)}`);
+    for (const finding of its) add(finding, "####");
+  }
+  return out;
 }
 
 function suggestedName(request) {
@@ -247,7 +306,7 @@ function suggestedName(request) {
   return `handoff-${base}-${head}.md`;
 }
 
-function format(request, contract, document) {
+function format(choices, request, contract, document) {
   if (contract !== CONTRACT) {
     throw new Error(`unsupported handoff contract ${contract}`);
   }
@@ -259,6 +318,7 @@ function format(request, contract, document) {
     throw new Error(`the request document is for ${data.request}, not ${request}`);
   }
   const revisions = describeRevisions(data.revisions);
+  const uncommitted = isUncommitted(data.revisions);
   const outcome = clean(data.outcome ?? "").trim();
   const findings = data.findings;
   const out = [
@@ -278,6 +338,7 @@ function format(request, contract, document) {
     "",
     revisions.command,
     "",
+    ...(choices.commits && !uncommitted ? [...describeCommits(data.commits), ""] : []),
     "## Requested outcome",
     "",
     outcome === ""
@@ -286,9 +347,7 @@ function format(request, contract, document) {
     "",
     `## Observations (${plural(findings.length, "observation", "observations")})`,
   ];
-  findings.forEach((finding, at) => {
-    out.push("", describeFinding(at + 1, finding, isUncommitted(data.revisions)));
-  });
+  out.push(...describeFindings(findings, uncommitted, choices));
   return {
     schema: DOCUMENT_SCHEMA,
     request,
@@ -302,7 +361,18 @@ export default class MarkdownHandoff extends View {
   init(_props, _cx) {
     declare_headless();
     this.token = register_handoff_format(FORMAT, FORMAT_TITLE, MEDIA_TYPE);
-    this.format = format;
+    const settings = claim_settings();
+    this.format = (request, contract, document) =>
+      format(
+        {
+          byFile: read_setting(settings, "group_by") === "file",
+          around: read_setting(settings, "quoted_lines"),
+          commits: read_setting(settings, "include_commits"),
+        },
+        request,
+        contract,
+        document,
+      );
   }
 
   render(_cx) {

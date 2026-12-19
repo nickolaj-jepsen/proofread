@@ -994,8 +994,8 @@ fn a_formatter_that_fails_is_reported_and_exports_nothing(cx: &mut TestAppContex
     let reviewer = with_changed_formatter(cx, |bundled| {
         let (main, source) = formatter_source(bundled);
         let broken = source.replace(
-            "function format(request, contract, document) {",
-            "function format(request, contract, document) {\n  throw new Error(\"the formatter broke\");",
+            "function format(choices, request, contract, document) {",
+            "function format(choices, request, contract, document) {\n  throw new Error(\"the formatter broke\");",
         );
         assert_ne!(broken, source);
         std::fs::write(main, broken).unwrap();
@@ -1183,11 +1183,8 @@ fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usi
 
 const COMPARISON_WORDS: &str = "# Not a heading\n```\nan unclosed fence\n---\n## Observations (99)\n日本語 ñ ✓ 🦀 with `ticks`";
 
-#[gpui_kit::test]
-fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_intact(
-    cx: &mut TestAppContext,
-) {
-    let github = GitHub::serving([scopes_pull_request()]);
+/// The agent handoff of a review with a finding of every scope.
+fn with_every_scope(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
     cx.simulate_window_resize(
@@ -1207,11 +1204,22 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
     show_draft(cx, handle);
     begin_handoff(cx, handle);
     preview_holds(cx, handle, "About the rename.");
-    let text = preview(cx, handle);
+    reviewer
+}
 
-    let headings: Vec<&str> = text.lines().filter(|line| line.starts_with('#')).collect();
+fn headings(text: &str) -> Vec<&str> {
+    text.lines().filter(|line| line.starts_with('#')).collect()
+}
+
+#[gpui_kit::test]
+fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_intact(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = with_every_scope(cx, GitHub::serving([scopes_pull_request()]));
+    let text = preview(cx, reviewer.handle);
+
     assert_eq!(
-        headings,
+        headings(&text),
         [
             "# Code review handoff",
             "## Repository",
@@ -1256,6 +1264,82 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         "{text}"
     );
     assert!(!text.contains('\r'));
+}
+
+fn set_markdown(cx: &mut TestAppContext, reviewer: &Reviewer, settings: &str) {
+    support::write_preferences(
+        &reviewer
+            .environment
+            .directory
+            .path()
+            .join("state/workspace.json"),
+        &format!(
+            r#""plugins": {{"dev.proofread.markdown-handoff": {{"settings": {{{settings}}}}}}}"#
+        ),
+    );
+    support::refocus(cx, reviewer.handle);
+}
+
+#[gpui_kit::test]
+fn without_a_choice_the_document_is_as_it_was_before_there_was_one(cx: &mut TestAppContext) {
+    let reviewer = with_every_scope(cx, GitHub::serving([scopes_pull_request()]));
+    let text = preview(cx, reviewer.handle);
+    assert_eq!(text, include_str!("handoff/unchanged.md"));
+}
+
+#[gpui_kit::test]
+fn each_markdown_setting_changes_the_document_in_an_open_panel(cx: &mut TestAppContext) {
+    let github = GitHub::serving([scopes_pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        vec![proofread_github_standin::PrCommit {
+            sha: HEAD_SHA.to_owned(),
+            parents: vec![BASE_SHA.to_owned()],
+            message: "Name the second `reader`\n\nNot listed.".to_owned(),
+            author: "Ada Lovelace".to_owned(),
+            date: "2026-03-04T09:12:00Z".to_owned(),
+        }],
+    );
+    let reviewer = with_every_scope(cx, github);
+    let handle = reviewer.handle;
+    let before = preview(cx, handle);
+
+    set_markdown(cx, &reviewer, r#""group_by": "file""#);
+    preview_holds(cx, handle, "### In `src/lib.rs`");
+    assert_eq!(
+        headings(&preview(cx, handle))[5..],
+        [
+            "### About all of it",
+            "#### 1. The whole comparison",
+            "### In `src/lib.rs`",
+            "#### 2. Line 2 of `src/lib.rs`, modified side",
+            "#### 3. Line 2 of `src/lib.rs`, original side",
+            "### In `docs/guide.md`",
+            "#### 4. Line 1 of `docs/guide.md`, modified side",
+            "### In `new_name.txt`",
+            "#### 5. File `new_name.txt`",
+        ]
+    );
+
+    set_markdown(cx, &reviewer, r#""quoted_lines": 0"#);
+    preview_holds(cx, handle, "\n`````text\n> 1 | ````\n`````\n");
+    let text = preview(cx, handle);
+    assert!(!text.contains("2 | let x = `y`;"), "{text}");
+    assert!(text.contains("> 2 | fn two() -> u8 { 2 }"), "{text}");
+
+    set_markdown(cx, &reviewer, r#""include_commits": true"#);
+    let listed = format!(
+        "## Commits (1 commit, newest first)\n\n\
+         - `{HEAD_SHA}` `` Name the second `reader` `` by `Ada Lovelace`\n\n\
+         ## Requested outcome"
+    );
+    preview_holds(cx, handle, &listed);
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert_eq!(clipboard(cx), Some(preview(cx, handle)));
+
+    set_markdown(cx, &reviewer, "");
+    settle_until(cx, handle, |window| preview_of(window) == before);
 }
 
 /// ```text

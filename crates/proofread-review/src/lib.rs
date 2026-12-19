@@ -19,9 +19,10 @@ pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,
 };
 pub use handoff::{
-    HANDOFF_CONTRACT_VERSION, HandoffComparison, HandoffFinding, HandoffPlace, HandoffProblem,
-    HandoffRemote, HandoffRepository, HandoffRequest, HandoffRevisions, HandoffSnippet,
-    HandoffStanding, MAX_HANDOFF_FINDINGS, MAX_HANDOFF_TEXT_BYTES, handoff_finding,
+    HANDOFF_CONTRACT_VERSION, HandoffCommit, HandoffCommits, HandoffComparison, HandoffFinding,
+    HandoffPlace, HandoffProblem, HandoffRemote, HandoffRepository, HandoffRequest,
+    HandoffRevisions, HandoffSnippet, HandoffStanding, MAX_HANDOFF_FINDINGS,
+    MAX_HANDOFF_TEXT_BYTES, handoff_finding,
 };
 pub use id::{
     ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewKey, ReviewSourceId,

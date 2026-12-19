@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::carry::{CarriedPlace, Shown};
 use crate::draft::{Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft};
 use proofread_comparison::PinnedRevision;
@@ -54,6 +56,21 @@ pub struct HandoffRevisions {
     pub head: PinnedRevision,
     pub merge_base: Option<String>,
     pub since: Option<String>,
+}
+
+/// The commits of the change, newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffCommits {
+    pub listed: Vec<HandoffCommit>,
+    /// There are older ones that were not read.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffCommit {
+    pub id: String,
+    pub subject: String,
+    pub author: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +161,7 @@ pub struct HandoffRequest {
     revisions: HandoffRevisions,
     outcome: String,
     findings: Vec<HandoffFinding>,
+    commits: Option<Arc<HandoffCommits>>,
 }
 
 impl HandoffRequest {
@@ -175,7 +193,18 @@ impl HandoffRequest {
             revisions,
             outcome,
             findings,
+            commits: None,
         })
+    }
+
+    pub fn with_commits(mut self, commits: Option<Arc<HandoffCommits>>) -> Self {
+        self.commits = commits;
+        self
+    }
+
+    /// `None` when they were not read.
+    pub fn commits(&self) -> Option<&HandoffCommits> {
+        self.commits.as_deref()
     }
 
     pub fn repository(&self) -> &HandoffRepository {

@@ -332,6 +332,18 @@ fn request_json(generation: u64, request: &HandoffRequest) -> Value {
         "revisions": revisions,
         "outcome": request.outcome(),
         "findings": request.findings().iter().map(finding_json).collect::<Vec<_>>(),
+        "commits": request.commits().map(|commits| json!({
+            "listed": commits
+                .listed
+                .iter()
+                .map(|commit| json!({
+                    "id": commit.id,
+                    "subject": commit.subject,
+                    "author": commit.author,
+                }))
+                .collect::<Vec<_>>(),
+            "truncated": commits.truncated,
+        })),
     })
 }
 
@@ -710,6 +722,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "commits",
                 "findings",
                 "outcome",
                 "repository",
