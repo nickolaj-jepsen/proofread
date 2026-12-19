@@ -97,7 +97,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
+        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\", \"account\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -2127,7 +2127,7 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
         assert_eq!(
             label_of(window, "proofread-finish-connect").as_deref(),
-            Some("Connect your GitHub account")
+            Some("Connect your GitHub account…")
         );
         // A button's own label is not recorded as painted text, so the
         // check is that it is drawn.
@@ -2140,7 +2140,7 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
         assert!(
             window.try_find("proofread-account-token").is_some()
                 || window.try_find("proofread-account-connect").is_some(),
-            "the account dialog is open"
+            "the account is open in the settings"
         );
         assert!(
             window.try_find("proofread-finish").is_some(),

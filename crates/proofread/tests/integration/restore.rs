@@ -3616,6 +3616,10 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-forge-connect", cx);
         window.render_frame(cx);
+    })
+    .expect("open the account");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.input(token, cx);
         window.press("enter", cx);
         window.render_frame(cx);
@@ -3645,6 +3649,33 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
             assert!(sees(window, "1 finding saved on this device"));
         })
         .expect("the notice");
+
+    let restarted = &mut restarted;
+    for id in ["proofread-resume-connect", "proofread-account-replace"] {
+        restarted
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx);
+            })
+            .expect("to the token's field");
+        restarted.run_until_parked();
+    }
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                label_of(window, "proofread-account-reason")
+                    .is_some_and(|why| why.contains("Connect to reopen")),
+                "the settings say what the account is for"
+            );
+            window.input("another", cx);
+            window.press("enter", cx);
+        })
+        .expect("connect the account");
+    settle_until(restarted, handle, |window| {
+        window.try_find("proofread-settings-pages").is_none()
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
 }
 
 #[gpui_kit::test]

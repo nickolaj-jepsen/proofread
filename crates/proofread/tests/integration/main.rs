@@ -1,3 +1,4 @@
+mod accounts;
 mod branch_review;
 mod checkout;
 mod coverage;

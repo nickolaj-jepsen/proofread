@@ -83,7 +83,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
+        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\", \"account\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -387,8 +387,12 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
             .to_string();
         assert!(
             explanation.contains("never receives it") && explanation.contains("127.0.0.1"),
-            "the dialog says who keeps the token and where it goes: {explanation}"
+            "the settings say who keeps the token and where it goes: {explanation}"
         );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.input(TOKEN, cx);
         window.render_frame(cx);
         window.press("enter", cx);
@@ -423,7 +427,7 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
 }
 
 #[gpui_kit::test]
-fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mut TestAppContext) {
+fn the_account_page_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
@@ -447,8 +451,8 @@ fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mu
         assert_eq!(
             explanation,
             format!(
-                "Proofread keeps this token for {origin} and sends it nowhere else. \
-                 The GitHub plugin never receives it."
+                "Token for {origin}. It is sent nowhere else, and the GitHub plugin never \
+                 receives it."
             ),
         );
         assert!(
@@ -474,13 +478,26 @@ fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>,
     .expect("keep the account");
 }
 
-fn connect_with_dialog(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, token: &str) {
-    window.click("proofread-forge-connect", cx);
-    window.render_frame(cx);
-    window.input(token, cx);
-    window.render_frame(cx);
-    window.click("proofread-account-connect", cx);
-    window.render_frame(cx);
+/// From the notice's button. An account that is refused is replaced.
+fn connect_on_the_page(cx: &mut TestAppContext, handle: AnyWindowHandle, token: &str) {
+    for id in ["proofread-forge-connect", "proofread-account-replace"] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            if window.try_find(id).is_some() {
+                window.click(id, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(token, cx);
+        window.render_frame(cx);
+        window.click("proofread-account-connect", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -576,7 +593,7 @@ fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAp
             .try_find("proofread-forge-account-rejected")
             .is_some()
     });
-    cx.update_window(handle, |_, window, cx| {
+    cx.update_window(handle, |_, window, _| {
         let message = alert(window, "proofread-forge-account-rejected");
         assert!(
             message.contains("refused the connected account"),
@@ -587,9 +604,9 @@ fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAp
                 .try_find("proofread-forge-account-required")
                 .is_none()
         );
-        connect_with_dialog(window, cx, TOKEN);
     })
     .unwrap();
+    connect_on_the_page(cx, handle, TOKEN);
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-title").is_some()
     });
@@ -2162,13 +2179,11 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
         window.render_frame(cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("proofread-reply-no-account").is_none(),
-            "an account is connected now"
-        );
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-reply-no-account").is_none()
+            && window.try_find("proofread-settings-pages").is_none()
+    });
+    cx.update_window(handle, |_, window, _| {
         let input = window
             .find_all_by_role(Role::MultilineTextInput)
             .into_iter()
@@ -6524,7 +6539,7 @@ mod sign_in {
         panic!("the workspace did not reach the expected state; alerts: {alerts:?}");
     }
 
-    fn open_account_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    fn open_account_page(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         cx.update_window(handle, |_, window, cx| {
             open_pull_request(window, cx, PR_URL)
         })
@@ -6559,13 +6574,17 @@ mod sign_in {
             .signing_in(TOKEN);
         let environment = Environment::new(github.url()).with_github_sign_in(true);
         let (handle, _view) = open(cx, &environment);
-        open_account_dialog(cx, handle);
+        open_account_page(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 window.find("proofread-account-sign-in").label(),
                 Some("Sign in on GitHub…")
             );
-            assert!(window.find("proofread-account-token").visible());
+            assert!(window.find("proofread-account-paste").visible());
+            assert!(
+                window.try_find("proofread-account-token").is_none(),
+                "signing in leads"
+            );
         })
         .unwrap();
 
@@ -6605,7 +6624,7 @@ mod sign_in {
         cx.update_window(handle, |_, window, _| {
             assert!(
                 window.try_find("proofread-account-code").is_none(),
-                "the dialog closed"
+                "the settings closed"
             );
             assert!(visible_label(window, "fn two_reader() {}"));
             assert!(
@@ -6646,7 +6665,7 @@ mod sign_in {
             .signing_in(TOKEN);
         let environment = Environment::new(github.url()).with_github_sign_in(true);
         let (handle, _view) = open(cx, &environment);
-        open_account_dialog(cx, handle);
+        open_account_page(cx, handle);
         start_sign_in(cx, handle);
 
         github.set_sign_in(SignInState::Denied);
@@ -6672,13 +6691,13 @@ mod sign_in {
     }
 
     #[gpui_kit::test]
-    fn cancelling_the_dialog_stops_asking_github(cx: &mut TestAppContext) {
+    fn cancelling_the_sign_in_stops_asking_github(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()])
             .require_token(TOKEN, Hidden::AsNotFound)
             .signing_in(TOKEN);
         let environment = Environment::new(github.url()).with_github_sign_in(true);
         let (handle, _view) = open(cx, &environment);
-        open_account_dialog(cx, handle);
+        open_account_page(cx, handle);
         start_sign_in(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-account-cancel", cx);
@@ -6712,7 +6731,7 @@ mod sign_in {
             .signing_in(TOKEN);
         let environment = Environment::new(github.url()).with_github_sign_in(false);
         let (handle, _view) = open(cx, &environment);
-        open_account_dialog(cx, handle);
+        open_account_page(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-account-sign-in").is_none());
             assert!(window.find("proofread-account-token").visible());

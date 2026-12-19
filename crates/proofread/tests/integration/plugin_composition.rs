@@ -466,7 +466,7 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     .unwrap();
 }
 
-const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
+const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"resolve\", \"react\", \"revisions\", \"commits\", \"submit\", \"pull\", \"account\"],";
 
 fn github_declaring(api: String, operations: &str) -> Environment {
     let operations = format!("operations: {operations},");
