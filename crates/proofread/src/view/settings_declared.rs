@@ -11,11 +11,11 @@ use proofread_preferences::{
     NumberRange, PluginSetting, SettingKind, SettingOption, plugin_number, plugin_switch,
     plugin_text,
 };
-use proofread_theme::at_base;
+use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
 use super::settings_pages::{
-    CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, foot, on_or_off, stepper,
+    CHOOSER_UNAVAILABLE, FOLDER_WIDTH, RowName, SettingsPages, element_id, on_or_off, stepper,
 };
 use super::settings_plugins::{alert, section, status};
 use super::*;
@@ -313,8 +313,10 @@ impl SettingsPages {
             );
         }
         if host.handoff_formats().iter().any(|it| it.plugin() == id) {
-            rows.push(SettingItem::render(|_, _, _| {
-                foot("Changes apply to the next handoff you prepare.".to_owned())
+            let id = format!("proofread-plugin-settings-next/{id}");
+            rows.push(SettingItem::render(move |_, _, cx| {
+                let words = "Changes apply to the next handoff you prepare.";
+                status(id.clone(), words.to_owned(), cx)
             }));
         }
         section("Settings", rows)
@@ -394,7 +396,7 @@ impl SettingsPages {
                         .items_center()
                         .gap_2()
                         .child(field())
-                        .children(unit.clone())
+                        .children(unit.clone().map(|unit| div().text_size(SMALL).child(unit)))
                         .into_any_element()
                 };
                 self.row(name, &key, about, number_words(range), control, cx)

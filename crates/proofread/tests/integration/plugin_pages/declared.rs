@@ -412,3 +412,21 @@ fn a_plugin_that_declares_nothing_has_no_settings_group(cx: &mut TestAppContext)
     session.page(SETTINGS);
     assert!(session.has("proofread-settings-heading/Settings"));
 }
+
+#[gpui_kit::test]
+fn a_plugin_that_writes_handoffs_says_when_a_change_applies(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[SETTINGS_FOLDER]);
+    let mut session = computer.start(cx);
+    let next = |id: &str| format!("proofread-plugin-settings-next/{id}");
+    session.page(MARKDOWN_ID);
+    assert_eq!(
+        session.label(&next(MARKDOWN_ID)).as_deref(),
+        Some("Changes apply to the next handoff you prepare.")
+    );
+    session.close();
+    session.page(SETTINGS);
+    assert!(
+        !session.has(&next(SETTINGS)),
+        "only its code says what it adds"
+    );
+}
