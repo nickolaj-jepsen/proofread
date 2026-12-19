@@ -17,6 +17,7 @@ mod plugin_composition;
 mod plugin_families;
 mod plugin_groups;
 mod plugin_lifecycle;
+mod plugin_pages;
 mod plugin_side_by_side;
 mod plugin_view;
 mod private_findings;
