@@ -67,6 +67,7 @@ gpui_kit::actions!(
         ToggleSidebar,
         OpenCommandPalette,
         OpenSettings,
+        ShowShortcuts,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -228,6 +229,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-k", OpenCommandPalette, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("?", ShowShortcuts, Some(WORKSPACE_SINGLE_KEYS)),
         // A plus is a key of its own on some layouts and a shifted one on
         // others. The last is the one the palette shows.
         KeyBinding::new("ctrl-shift-=", ZoomIn, None),

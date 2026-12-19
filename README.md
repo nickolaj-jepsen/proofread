@@ -177,6 +177,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | --- | --- |
 | Ctrl-K | Command palette |
 | Ctrl-, | Settings |
+| `?` | Every key, in the settings |
 | Ctrl-O / Ctrl-Shift-O | Open a repository / switch to one you visited |
 | Ctrl-Shift-P / Ctrl-Shift-D | Review a pull request / compare two branches |
 | Ctrl-Shift-C / Ctrl-Shift-W / Ctrl-Shift-B | Check out a branch / choose a worktree / inspect a ref |

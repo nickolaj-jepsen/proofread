@@ -2613,7 +2613,7 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(
     let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_reading(cx, handle, &fixture, scroll);
-    for key in ["enter", "?", "?", "escape"] {
+    for key in ["enter", "?", "escape"] {
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about the short file.");

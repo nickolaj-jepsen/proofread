@@ -14,8 +14,8 @@ use super::plugin_switch::{PluginAsk, PluginQuestion};
 use super::settings_accounts::{account_setting, answers, sentence};
 use super::settings_declared::plugin_and_key;
 use super::settings_pages::{
-    MANAGED_FILE, PREFERENCES_FILE, SettingsPages, done_by, foot, heading, row_id, standing_note,
-    under_heading,
+    FIRST_PAGES, MANAGED_FILE, PREFERENCES_FILE, SettingsPages, done_by, foot, heading, row_id,
+    standing_note, under_heading,
 };
 use super::*;
 
@@ -24,9 +24,8 @@ pub(super) const PLUGINS: &str = "plugins";
 
 const PREFIX: &str = "plugin/";
 
-/// The pages that always stand before the one of the first plugin: Appearance,
-/// Reviewing, Finishing, Accounts, All plugins.
-const PAGES_BEFORE: usize = 5;
+/// With the page of all plugins.
+const PAGES_BEFORE: usize = FIRST_PAGES + 1;
 
 const NO_CODE_HAS_RUN: &str = "None of its code has run.";
 

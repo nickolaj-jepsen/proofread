@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::settings_declared::declared_setting;
+use super::settings_keyboard::KEYBOARD;
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_pages::SETTINGS;
 use super::settings_plugins::{PLUGINS, plugin_setting};
@@ -50,6 +51,12 @@ pub(super) struct CommandChoice {
 impl CommandChoice {
     pub(super) fn key_text(&self) -> Option<String> {
         self.key.as_ref().map(Kbd::format)
+    }
+}
+
+impl CommandDef {
+    pub(super) fn bound_action(&self) -> Option<Box<dyn Action>> {
+        self.action.map(|action| action())
     }
 }
 
@@ -425,6 +432,8 @@ commands! {
         |this, window, cx| this.open_settings(Some(PLUGINS.into()), window, cx);
     "settings", "Settings…", [OpenSettings external], ready,
         |this, window, cx| this.open_settings(None, window, cx);
+    "keyboard-shortcuts", "Keyboard shortcuts…", [ShowShortcuts], ready,
+        |this, window, cx| this.open_settings(Some(KEYBOARD.into()), window, cx);
     "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
         |this, _, cx| this.refresh_waiting(cx);
     "switch-review", "Switch review…", [], ready,
@@ -988,6 +997,7 @@ mod tests {
             ("zoom-out", "Ctrl+-"),
             ("reset-zoom", "Ctrl+0"),
             ("settings", "Ctrl+,"),
+            ("keyboard-shortcuts", "?"),
             ("send-review", "Ctrl+Shift+Enter"),
             ("update-review", "Ctrl+Shift+U"),
             ("review-selected-commit", "Enter"),

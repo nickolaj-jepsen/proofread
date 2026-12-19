@@ -21,6 +21,7 @@ use proofread_ui_reader::chosen;
 
 use super::settings_accounts::{ACCOUNTS, Accounts};
 use super::settings_declared::{Declared, Field};
+use super::settings_keyboard::Shortcuts;
 use super::settings_managed::{MANAGED, managed_page};
 use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
@@ -60,6 +61,10 @@ pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
 pub(super) const MANAGED_FILE: &str = "managed.json";
 
 pub(super) const PREFERENCES_FILE: &str = "preferences.json";
+
+/// The pages that always stand first: Appearance, Reviewing, Finishing,
+/// Accounts, Keyboard.
+pub(super) const FIRST_PAGES: usize = 5;
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -135,6 +140,7 @@ pub(super) struct SettingsPages {
     pub(super) plugins: Plugins,
     pub(super) declared: Declared,
     pub(super) secrets: Secrets,
+    pub(super) shortcuts: Shortcuts,
     /// Whether the files have a page of their own, before those of the plugins.
     pub(super) has_managed_page: bool,
     pub(super) state: Entity<SettingsState>,
@@ -203,6 +209,7 @@ impl SettingsPages {
             plugins: Plugins::default(),
             declared: Declared::default(),
             secrets: Secrets::default(),
+            shortcuts: Shortcuts::new(window, cx),
             state: cx.new(|cx| SettingsState::new(window, cx)),
             fonts,
             is_stacked: false,
@@ -897,7 +904,8 @@ impl Render for SettingsPages {
             .page(self.appearance(cx))
             .page(self.reviewing(cx))
             .page(self.finishing(cx))
-            .page(self.accounts_page(cx));
+            .page(self.accounts_page(cx))
+            .page(self.keyboard_page(cx));
         if let Some(managed) = self.managed(cx) {
             settings = settings.page(managed);
         }

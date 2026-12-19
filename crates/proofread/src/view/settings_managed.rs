@@ -11,9 +11,9 @@ use proofread_preferences::{
 };
 
 use super::settings_pages::{
-    MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, coverage_words, format_choice_words,
-    heading_beside, lines_words, on_or_off, percent, row_id, start_words, theme_words,
-    under_drawn_heading,
+    FIRST_PAGES, MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, coverage_words,
+    format_choice_words, heading_beside, lines_words, on_or_off, percent, row_id, start_words,
+    theme_words, under_drawn_heading,
 };
 use super::settings_plugins::{
     Waits, apply_now, column, plugin_setting, section, status, whole_page,
@@ -23,8 +23,7 @@ use super::*;
 /// The setting the palette names when it means the page.
 pub(super) const MANAGED: &str = "managed";
 
-/// The page stands after Appearance, Reviewing, Finishing and Accounts.
-const PAGE: usize = 4;
+const PAGE: usize = FIRST_PAGES;
 
 /// What the page is called: after whoever wrote `managed.json`. None when
 /// nothing but a person decides what is saved.

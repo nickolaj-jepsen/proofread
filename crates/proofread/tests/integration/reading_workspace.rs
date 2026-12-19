@@ -2072,9 +2072,6 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
             );
         }
         window.press("escape", cx);
-        window.press("?", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("proofread-keys-hint").is_none());
     })
     .expect("the keys on their controls");
 }

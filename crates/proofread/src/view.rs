@@ -105,6 +105,7 @@ mod runs;
 mod settings;
 mod settings_accounts;
 mod settings_declared;
+mod settings_keyboard;
 mod settings_managed;
 mod settings_pages;
 mod settings_plugins;

@@ -1,3 +1,5 @@
+mod keyboard;
+
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
