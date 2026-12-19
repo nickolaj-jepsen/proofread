@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use proofread_coverage::CoverageMode::{self, Automatic, Manual, Off};
 use tempfile::TempDir;
 
+use serde_json::Map;
+
 use super::*;
+use crate::keys::KEYS;
 
 struct Place(TempDir);
 
@@ -913,4 +916,52 @@ fn a_secrets_value_in_managed_json_does_not_count() {
     assert!(!preferences.is_in_managed(PLUGIN, "rows"));
     assert!(!preferences.plugin_values(PLUGIN).contains_key("pass"));
     assert!(!format!("{:?}", preferences.differences()).contains("typed"));
+}
+
+/// `nix/check-home-manager.nix` holds the module to writing this document.
+#[test]
+fn everything_the_home_manager_module_writes_is_taken_up() {
+    let place = Place::new();
+    place.write("managed.json", include_str!("tests/managed.json"));
+    let mut preferences = place.open();
+    assert_eq!(preferences.problems().count(), 0);
+    assert_eq!(preferences.managed_by(), Some("Home Manager"));
+
+    const ID: &str = "dev.proofread.example.settings";
+    let declared = PluginSettings::parse(include_str!(
+        "../../../fixtures/settings-plugin/proofread-plugin.json"
+    ));
+    preferences.declare(BTreeMap::from([(ID.to_owned(), declared.clone())]));
+    let written = json(&place.path("managed.json"));
+    let mut own = written.as_object().expect("a document").clone();
+    for of_the_document in ["version", "managed_by", "plugins"] {
+        own.remove(of_the_document).expect("it is written");
+    }
+    for key in KEYS {
+        let value = own.remove(key.name()).expect("every setting is written");
+        let name = Name::Own(key.name());
+        assert_eq!(preferences.running(&name), Some(&value), "{name}");
+        assert_ne!(value, key.default_value(), "{name} shows nothing");
+    }
+    assert!(own.is_empty(), "no key is unknown: {own:?}");
+
+    let plugins = &written["plugins"];
+    assert_eq!(plugins.as_object().map(Map::len), Some(2));
+    assert!(preferences.get(&plugin_on("dev.proofread.github")));
+    assert!(!preferences.get(&plugin_on(ID)));
+    let plugin = &plugins[ID];
+    let values = serde_json::to_value(preferences.plugin_values(ID)).expect("a document");
+    assert_eq!(values, plugin["settings"]);
+    let known = &preferences.declared_plugins()[ID];
+    assert_eq!(known.folder, plugin["folder"].as_str().map(Into::into));
+    let secrets = declared.settings().iter();
+    let secrets = secrets.filter(|setting| *setting.kind() == SettingKind::Secret);
+    for secret in secrets {
+        let path = plugin["secret_files"][secret.key()].as_str();
+        assert_eq!(
+            known.secret_files.get(secret.key()).map(String::as_str),
+            path
+        );
+        assert!(path.is_some());
+    }
 }

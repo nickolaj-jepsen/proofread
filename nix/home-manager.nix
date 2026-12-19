@@ -1,0 +1,196 @@
+# The Home Manager module. It writes what is set here to managed.json, which
+# Proofread reads and never changes.
+{ self }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.programs.proofread;
+
+  # A JSON value. A Nix path is none: it would be copied to the Nix store, and a
+  # secret with it.
+  value =
+    with types;
+    nullOr (oneOf [
+      bool
+      int
+      float
+      str
+      (listOf value)
+      (attrsOf value)
+    ])
+    // {
+      description = "JSON value (a path is written as text)";
+    };
+
+  secretPath = types.mkOptionType {
+    name = "secretPath";
+    description = ''
+      path of a decrypted file, given as text, such as "/run/agenix/name" or
+      config.age.secrets.name.path. A Nix path, or anything else in the Nix
+      store, is refused, because every user of the computer can read it there'';
+    descriptionClass = "noun";
+    check =
+      path:
+      lib.isString path
+      && !lib.hasPrefix builtins.storeDir path
+      && lib.any (start: lib.hasPrefix start path) [
+        "/"
+        "~/"
+        "%r/"
+        "\${XDG_RUNTIME_DIR}/"
+      ];
+    merge = lib.options.mergeEqualOption;
+  };
+
+  # Text would leave the folder where Home Manager copies it from, and Proofread
+  # would not find the same one.
+  source = types.addCheck types.path (path: !lib.isString path || builtins.hasContext path) // {
+    description = "path or package (a path is written without quotes)";
+  };
+
+  setting =
+    type: description:
+    mkOption {
+      type = types.nullOr type;
+      default = null;
+      inherit description;
+    };
+
+  plugin = types.submodule {
+    options = {
+      source = setting source "The folder of the plugin. It counts as approved. Null for one that comes with Proofread.";
+      enable = setting types.bool "Whether it runs. Null leaves it to its switch in Proofread.";
+      settings = mkOption {
+        type = types.attrsOf value;
+        default = { };
+        description = "The settings on its page, by the keys in its proofread-plugin.json. Never a secret.";
+      };
+      secretFiles = mkOption {
+        type = types.attrsOf secretPath;
+        default = { };
+        example = lib.literalExpression "{ api_key = config.age.secrets.example.path; }";
+        description = "The paths of the files its secrets are in, by the keys of their settings.";
+      };
+    };
+  };
+
+  isSet = lib.filterAttrs (_: value: value != null);
+  notEmpty = lib.filterAttrs (_: value: value != null && value != { });
+
+  plugins = lib.mapAttrs (
+    _: plugin:
+    notEmpty {
+      folder = if plugin.source == null then null else "${plugin.source}";
+      on = plugin.enable;
+      settings = isSet plugin.settings;
+      secret_files = plugin.secretFiles;
+    }
+  ) cfg.plugins;
+
+  managed = notEmpty (isSet cfg.settings // { plugins = notEmpty plugins; });
+
+  # The keys of a plugin's secrets, where its folder can be read without
+  # building it.
+  secretsOf =
+    plugin:
+    let
+      file = plugin.source + "/proofread-plugin.json";
+      declared = lib.importJSON file;
+    in
+    lib.optionals (lib.isPath plugin.source && lib.pathExists file) (
+      map (setting: setting.key) (
+        lib.filter (setting: setting.type or null == "secret") (declared.settings or [ ])
+      )
+    );
+in
+{
+  options.programs.proofread = {
+    enable = lib.mkEnableOption "Proofread";
+
+    package = mkOption {
+      type = types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      defaultText = lib.literalMD "the package of Proofread's flake";
+      description = "The Proofread package to install.";
+    };
+
+    settings = mkOption {
+      default = { };
+      description = "The settings to manage. Null, as each is at first, leaves one to Proofread.";
+      type = types.submodule {
+        freeformType = types.attrsOf value;
+        options = {
+          theme = setting (types.enum [
+            "system"
+            "light"
+            "dark"
+          ]) "The theme. System follows the desktop.";
+          interface_size = setting (types.ints.between 80 200) "The size of the interface, in percent.";
+          code_font = setting types.str "The font of code.";
+          code_size = setting (types.ints.between 80 150) "The size of code, in percent of the interface's.";
+          wrap_lines = setting types.bool "Whether long lines are wrapped.";
+          coverage = setting (types.enum [
+            "manual"
+            "automatic"
+            "off"
+          ]) "How files are marked Reviewed: by hand, also when read, or not at all.";
+          unchanged_lines = setting (types.enum [
+            3
+            10
+            25
+            "whole_file"
+          ]) "The unchanged lines shown around a change.";
+          check_pull_requests = setting types.bool "Whether an open pull request is checked for new commits.";
+          finish_on = setting (types.enum [
+            "github"
+            "handoff"
+          ]) "Where Finish review starts.";
+          handoff_format = setting types.str "The id of the format of an agent handoff.";
+          handoff_folder = setting types.str "The folder handoffs are saved to. A leading ~ is the home folder.";
+        };
+      };
+    };
+
+    plugins = mkOption {
+      type = types.attrsOf plugin;
+      default = { };
+      description = "The plugins to install, turn on or off and set, by their ids.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = lib.concatLists (
+      lib.mapAttrsToList (
+        id: plugin:
+        map (key: {
+          assertion = !plugin.settings ? ${key};
+          message =
+            "programs.proofread.plugins.\"${id}\".settings.${key} is a secret, and this would put it in "
+            + "the Nix store. Give the path of its file in secretFiles.${key}.";
+        }) (secretsOf plugin)
+      ) cfg.plugins
+    );
+
+    home.packages = [ cfg.package ];
+
+    xdg.configFile."proofread/managed.json" = lib.mkIf (managed != { }) {
+      text = builtins.toJSON (
+        managed
+        // {
+          version = 1;
+          managed_by = "Home Manager";
+        }
+      );
+    };
+
+    # Also one that is off, or there would be nothing to turn on.
+    xdg.dataFile = lib.mapAttrs' (
+      id: plugin: lib.nameValuePair "proofread/plugins/${id}" { source = plugin.folder; }
+    ) (lib.filterAttrs (_: plugin: plugin ? folder) plugins);
+  };
+}

@@ -17,8 +17,8 @@ build:
 fmt:
     cargo fmt --all
 
-# Check Rust formatting, lint all workspace targets and hold the crate boundaries.
-check: boundaries house-lints spelling unused-dependencies
+# Check Rust formatting, lint all workspace targets, hold the crate boundaries and evaluate the Home Manager module.
+check: boundaries house-lints spelling unused-dependencies home-manager-module
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -39,6 +39,10 @@ spelling:
 # Reject dependencies no crate uses (cargo-machete; exceptions live in each manifest's [package.metadata.cargo-machete]).
 unused-dependencies:
     cargo machete
+
+# Evaluate the Home Manager module with stand-ins for Home Manager, and hold it to the managed.json the Rust tests read. Builds nothing.
+home-manager-module:
+    nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-home-manager.nix
 
 # Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
 [positional-arguments]

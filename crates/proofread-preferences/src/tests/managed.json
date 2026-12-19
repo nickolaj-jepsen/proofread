@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "managed_by": "Home Manager",
+  "theme": "dark",
+  "interface_size": 110,
+  "code_font": "Fira Code",
+  "code_size": 90,
+  "wrap_lines": false,
+  "coverage": "automatic",
+  "unchanged_lines": "whole_file",
+  "check_pull_requests": false,
+  "finish_on": "handoff",
+  "handoff_format": "markdown",
+  "handoff_folder": "~/handoffs",
+  "plugins": {
+    "dev.proofread.github": { "on": true },
+    "dev.proofread.example.settings": {
+      "folder": "/nix/store/settings-plugin",
+      "on": false,
+      "settings": {
+        "greeting": "Hello",
+        "tone": "warm",
+        "rows": 2,
+        "wait": 30,
+        "signed": true,
+        "folder": "~/templates"
+      },
+      "secret_files": { "api_key": "${XDG_RUNTIME_DIR}/agenix/example" }
+    }
+  }
+}

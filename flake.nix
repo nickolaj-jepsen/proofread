@@ -10,6 +10,7 @@
 
   outputs =
     {
+      self,
       crane,
       nixpkgs,
       rust-overlay,
@@ -312,6 +313,8 @@
           '';
         };
       });
+
+      homeModules.default = nixpkgs.lib.modules.importApply ./nix/home-manager.nix { inherit self; };
 
       formatter = eachSystem (pkgs: pkgs.nixfmt-rfc-style);
     };
