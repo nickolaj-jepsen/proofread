@@ -51,7 +51,7 @@ In the data directory:
 | --- | --- |
 | `accounts/<provider id>.token` | Two lines: the origin the account was connected for, then the token. Mode `0600` in a `0700` directory |
 | `accounts/<provider id>.json` | What was last known of that account: its name, whether the token was accepted, and the review or repository it was refused for. Never the token |
-| `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings before any of it runs |
+| `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings, or its folder in `managed.json`, before any of it runs |
 | `plugin-approvals.json` | The plugins you approved, each with its folder, its version and what it asked for. Mode `0600` |
 | `plugin-secrets/<plugin id>/<key>` | A key or password you entered for a plugin, at most 64 KB. Mode `0600` in a `0700` directory |
 | `gpui-shell/plugins/<id>/` | What a plugin saved |
@@ -80,9 +80,9 @@ Things to know:
 { "version": 1, "coverage": "manual" }
 ```
 
-Both files are read when Proofread starts and again when its window gets the focus. A key that is missing from a file, or has an unknown value there, is skipped: `managed.json` falls back to `preferences.json`, and that to the default. A file that cannot be read is never overwritten, and its last good values stay in use.
+Both files are read when Proofread starts, and again when its window gets the focus or you press **Look again** under Plugins. A key that is missing from a file, or has an unknown value there, is skipped: `managed.json` falls back to `preferences.json`, and that to the default. A file that cannot be read is never overwritten, and its last good values stay in use.
 
-`managed.json` takes the same keys, and `"managed_by"` may name the tool that writes it. Its values win over `preferences.json`. A value changed in Proofread over a managed one, or while `preferences.json` is read-only, lasts until restart, or until the file says something else.
+`managed.json` takes the same keys, and `"managed_by"` may name the tool that writes it. Its values win over `preferences.json`. A value changed in Proofread over a managed one, or while `preferences.json` is read-only, lasts until restart, or until the file says something else. What `managed.json` says of whether a plugin runs, or of its folder, counts from the next start.
 
 `coverage`:
 
@@ -104,7 +104,27 @@ The other keys:
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
 | `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
-| `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. It does not approve a plugin. The keys are those its `proofread-plugin.json` declares. A secret is not read from here: enter it on the plugin's page in the settings | On, and what the plugin declares |
+| `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. The keys are those its `proofread-plugin.json` declares. A secret is not read from here: enter it on the plugin's page in the settings | On, and what the plugin declares |
+
+Only `managed.json` can say these of a plugin, beside `on` and `settings`:
+
+| Key | Value |
+| --- | --- |
+| `folder` | The absolute path the plugin was installed from. The plugin with this id counts as approved while its folder, with every link followed, is this one |
+| `secret_files` | `{ "<key>": "<path>" }`, for the secrets it declares. The path is absolute, or starts with `~/`, `${XDG_RUNTIME_DIR}/` or `%r/`, as agenix and sops-nix write it. The file holds at most 64 KB and is not in the Nix store |
+
+With Home Manager, import `homeModules.default` of this flake, and it writes `managed.json` and installs the plugins. Every setting above is an option:
+
+```nix
+programs.proofread = {
+  enable = true;
+  settings.theme = "dark";
+  plugins."dev.example.lint" = {
+    source = inputs.lint-plugin;
+    secretFiles.api_key = config.age.secrets.lint.path;
+  };
+};
+```
 
 ## Remote repositories
 
@@ -214,7 +234,7 @@ The `just` recipes enter the pinned shell themselves; `just --list` shows them a
 ```sh
 just t proofread-theme       # one crate's tests; add a filter to narrow
 just ui-test navigation      # one module of the proofread integration target
-just check                   # formatting, Clippy, crate boundaries, house lints, spelling, unused dependencies
+just check                   # formatting, Clippy, crate boundaries, house lints, spelling, unused dependencies, the Home Manager module
 just test                    # workspace tests
 just gate                    # check, then test: the full verification before handing work back
 ```
