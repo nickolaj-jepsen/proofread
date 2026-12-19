@@ -7,6 +7,22 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace(path, bytes, None)
 }
 
+/// Only the current user may read or write the new file.
+pub fn replace_privately(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, private())
+}
+
+#[cfg(unix)]
+fn private() -> Option<Permissions> {
+    use std::os::unix::fs::PermissionsExt as _;
+    Some(Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn private() -> Option<Permissions> {
+    None
+}
+
 /// For a file that somebody else made: the new one takes its permissions.
 pub fn replace_keeping_permissions(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let permissions = match std::fs::metadata(path) {
@@ -119,6 +135,20 @@ mod tests {
             assert_eq!(kept & 0o777, mode);
         }
         assert_eq!(std::fs::read(&file).expect("readable"), b"second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_replacement_is_private_whatever_the_file_was() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = TempDir::new().expect("a temporary directory");
+        let file = directory.path().join("document.json");
+        for _ in 0..2 {
+            replace_privately(&file, b"mine").expect("written");
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        }
     }
 
     #[test]
