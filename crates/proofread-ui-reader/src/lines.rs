@@ -329,7 +329,7 @@ pub(crate) fn rows_below(shown: &[bool], rows: &[usize], from: usize, count: usi
     let is_shown = |index: &usize| shown.get(*index).copied().unwrap_or(true);
     let below = (0..rows.len()).filter(is_shown).map(|index| rows[index]);
     let below: std::collections::BTreeSet<usize> = below.filter(|row| *row > from).collect();
-    below.into_iter().take(count).last().unwrap_or(from)
+    below.into_iter().take(count).next_back().unwrap_or(from)
 }
 
 /// Where the first change is from this row on, or the first of all when there

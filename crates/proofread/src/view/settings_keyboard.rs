@@ -588,9 +588,9 @@ mod tests {
         });
         assert_eq!(rows, seen.len(), "a row has no key");
         for (index, action) in seen.iter().enumerate() {
-            let is_again = |other: &Box<dyn Action>| other.partial_eq(action.as_ref());
-            let name = action.name();
-            assert!(!seen[..index].iter().any(is_again), "{name} has two rows");
+            let mut before = seen[..index].iter();
+            let is_again = before.any(|other| other.partial_eq(action.as_ref()));
+            assert!(!is_again, "{} has two rows", action.name());
         }
     }
 
