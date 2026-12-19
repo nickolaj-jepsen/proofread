@@ -600,7 +600,10 @@ impl ExtensionHost {
 
     /// What a plugin that has been loaded calls itself, else its id.
     pub fn plugin_name(&self, plugin: &str) -> String {
-        self.bridge.borrow().plugin_name(plugin)
+        match self.entry(plugin) {
+            Some(entry) => entry.name.clone(),
+            None => self.bridge.borrow().plugin_name(plugin),
+        }
     }
 
     pub fn handoff_state(&self) -> HandoffState {

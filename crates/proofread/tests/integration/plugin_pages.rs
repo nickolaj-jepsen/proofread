@@ -724,6 +724,17 @@ fn removing_a_plugin_deletes_what_the_question_lists_and_nothing_else(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_plugin_that_never_ran_is_asked_about_by_its_name(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[NETWORK_FOLDER]);
+    let mut session = computer.start(cx);
+    session.page(NETWORK);
+    session.reach(&format!("proofread-plugin-remove/{NETWORK}"));
+    session.until(|window| window.try_find(QUESTION).is_some());
+    let asked = session.label(QUESTION).expect("the question");
+    assert!(asked.contains("Remove Network fixture?"), "{asked}");
+}
+
+#[gpui_kit::test]
 fn removal_asks_nobody_who_has_gone_elsewhere_while_the_folder_was_looked_at(
     cx: &mut TestAppContext,
 ) {
