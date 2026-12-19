@@ -15,6 +15,7 @@ const LOOK_AGAIN: &str = "proofread-plugins-look-again";
 const UNDO_ALL: &str = "proofread-managed-undo-all";
 const NONE: &str = "proofread-managed-none";
 const ABOUT: &str = "proofread-managed-about";
+const FILE_PROBLEM: &str = "proofread-settings-problem";
 
 impl Computer {
     /// Installs the fixtures as a tool does: each is a folder elsewhere, and a
@@ -125,6 +126,15 @@ impl Session {
     fn undo(&mut self, id: &str) {
         self.click(&format!("proofread-managed-undo/{id}"));
         self.until(|_| true);
+    }
+
+    /// What has the keyboard, by the path to it.
+    fn focused(&mut self) -> String {
+        self.act(|window, _| {
+            let elements = window.elements();
+            let focused = elements.iter().rfind(|it| it.focused() == Some(true));
+            focused.map_or_else(String::new, |it| format!("{:?}", it.path()))
+        })
     }
 
     fn switch_is_on(&mut self, id: &str) -> bool {
@@ -447,7 +457,9 @@ fn every_difference_is_listed_and_undone(cx: &mut TestAppContext) {
     );
     assert_eq!(
         session.label(ABOUT).as_deref(),
-        Some("Home Manager sets some of your settings. What you change here lasts until restart.")
+        Some(
+            "Home Manager sets some of your settings. A change to one of them lasts until restart."
+        )
     );
 
     session.flip("wrap long lines", "wrap-lines");
@@ -472,6 +484,18 @@ fn every_difference_is_listed_and_undone(cx: &mut TestAppContext) {
     session.undo(&signed);
     assert_eq!(session.row(&signed), None);
     assert_eq!(session.rows().len(), 3);
+    let focused = session.focused();
+    let next = format!("proofread-managed-undo/plugin/{VIEWER}");
+    assert!(focused.contains(&next), "the next row: {focused}");
+    session.act(|window, _| {
+        let all = window.find(UNDO_ALL).bounds();
+        let heading = window
+            .find("proofread-settings-heading/Changed until restart")
+            .bounds();
+        assert!(all.left() > heading.right(), "{all:?} beside {heading:?}");
+        let middle = heading.center().y;
+        assert!(all.top() < middle && middle < all.bottom());
+    });
 
     session.click(UNDO_ALL);
     session.until(|window| window.try_find(NONE).is_some());
@@ -481,6 +505,43 @@ fn every_difference_is_listed_and_undone(cx: &mut TestAppContext) {
     session.close();
     assert!(session.act(|window, _| visible(window, "proofread-review-title")));
     assert_eq!(session.act(|window, _| support::read_path(window)), place);
+}
+
+/// The committed `managed.json` holds every key there is, and the tests of
+/// `proofread-preferences` see to that.
+#[gpui_kit::test]
+fn every_setting_there_is_can_be_listed(cx: &mut TestAppContext) {
+    use proofread_preferences as keys;
+    let all = include_str!("../../../../proofread-preferences/src/tests/managed.json");
+    let mut all: Value = serde_json::from_str(all).expect("a document");
+    let own = all.as_object_mut().expect("its keys");
+    for of_the_document in ["version", "managed_by", "plugins"] {
+        own.remove(of_the_document).expect("it is there");
+    }
+    let count = own.len();
+    let computer = Computer::installed(&[]);
+    computer.manage(all);
+    let mut session = computer.start(cx);
+    let view = session.view.clone();
+    session.cx.update(|cx| {
+        let preferences = view.read(cx).preferences().clone();
+        preferences.update(cx, |it, cx| {
+            it.set(&keys::THEME, &keys::Theme::Light, cx);
+            it.set(&keys::INTERFACE_SIZE, &100, cx);
+            it.set(&keys::CODE_FONT, &"Noto Sans Mono".to_owned(), cx);
+            it.set(&keys::CODE_SIZE, &100, cx);
+            it.set(&keys::WRAP_LINES, &true, cx);
+            it.set(&keys::COVERAGE, &proofread_coverage::CoverageMode::Off, cx);
+            it.set(&keys::UNCHANGED_LINES, &keys::UnchangedLines::Ten, cx);
+            it.set(&keys::CHECK_PULL_REQUESTS, &true, cx);
+            it.set(&keys::FINISH_ON, &keys::FinishOn::GitHub, cx);
+            it.set(&keys::HANDOFF_FORMAT, &Some("another".to_owned()), cx);
+            it.set(&keys::HANDOFF_FOLDER, &"/srv".to_owned(), cx);
+        });
+    });
+    session.differences_page();
+    let rows = session.rows();
+    assert_eq!(rows.len(), count, "{rows:?}");
 }
 
 #[gpui_kit::test]
@@ -589,16 +650,31 @@ fn the_page_comes_and_goes_with_the_file_and_says_when_it_cannot_be_read(cx: &mu
 
     std::fs::write(computer.managed(), "{").expect("damage it");
     session.refocus();
-    session.until(|window| window.try_find("proofread-managed-problem").is_some());
-    assert_eq!(
-        session.label("proofread-managed-problem").as_deref(),
-        Some("managed.json cannot be read. Its last good values are in use.")
+    session.until(|window| window.try_find(FILE_PROBLEM).is_some());
+    let problem = session.label(FILE_PROBLEM).expect("what is wrong");
+    assert!(
+        problem.starts_with("managed.json is not valid JSON")
+            && problem.ends_with(" Its last good values are in use."),
+        "{problem}"
+    );
+    assert!(
+        session
+            .label(ABOUT)
+            .is_some_and(|about| about.starts_with("Home Manager sets some of your settings."))
     );
     let mut later = computer.start(cx);
     later.command("Settings: managed.json…", ABOUT);
     assert_eq!(
-        later.label("proofread-managed-problem").as_deref(),
-        Some("managed.json cannot be read, so nothing it says counts.")
+        later.label(ABOUT).as_deref(),
+        Some(
+            "Nothing in managed.json counts until it can be read. Your changes are saved as usual."
+        )
+    );
+    assert_eq!(later.label(NONE), None);
+    let problem = later.label(FILE_PROBLEM).expect("what is wrong");
+    assert!(
+        problem.ends_with(" Correct the file for its settings to count."),
+        "{problem}"
     );
 
     std::fs::remove_file(computer.managed()).expect("remove it");
@@ -626,6 +702,10 @@ fn a_read_only_preferences_json_has_the_page_too(cx: &mut TestAppContext) {
         "check-pull-requests",
     );
     session.command("Settings: preferences.json…", ABOUT);
+    assert_eq!(
+        session.label(ABOUT).as_deref(),
+        Some("preferences.json is read-only. What you change lasts until restart.")
+    );
     session.until(|window| {
         window
             .try_find("proofread-managed-row/wrap-lines")

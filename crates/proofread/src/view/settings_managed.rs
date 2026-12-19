@@ -2,28 +2,26 @@
 
 use std::rc::Rc;
 
-use gpui_kit::SharedString;
 use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage};
+use gpui_kit::{Div, SharedString, Stateful};
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, COVERAGE, FINISH_ON, HANDOFF_FOLDER, HANDOFF_FORMAT,
     INTERFACE_SIZE, Keeping, Key, Preferences, Standing, THEME, UNCHANGED_LINES, WRAP_LINES,
     plugin_on,
 };
-use proofread_theme::{BODY, SMALL};
 
 use super::settings_pages::{
-    MANAGED_FILE, RowName, SettingsPages, coverage_words, format_choice_words, lines_words,
-    on_or_off, percent, row_id, start_words, theme_words,
+    MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, coverage_words, format_choice_words,
+    heading_beside, lines_words, on_or_off, percent, row_id, start_words, theme_words,
+    under_drawn_heading,
 };
 use super::settings_plugins::{
-    Waits, alert, apply_now, column, plugin_setting, section, status, whole_page,
+    Waits, apply_now, column, plugin_setting, section, status, whole_page,
 };
 use super::*;
 
 /// The setting the palette names when it means the page.
 pub(super) const MANAGED: &str = "managed";
-
-const PREFERENCES_FILE: &str = "preferences.json";
 
 /// The page stands after Appearance, Reviewing, Finishing and Accounts.
 const PAGE: usize = 4;
@@ -146,9 +144,23 @@ impl SettingsPages {
         all
     }
 
-    fn undo(&mut self, all: Vec<Difference>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The row that the keyboard goes to once this one is undone.
+    fn row_beside(&self, id: &SharedString, cx: &App) -> SharedString {
+        let all = self.differences(cx);
+        let at = all.iter().position(|it| it.name.id == *id);
+        at.and_then(|at| all.get(at + 1).or_else(|| all.get(at.checked_sub(1)?)))
+            .map_or_else(|| MANAGED.into(), |it| managed_row(&it.name.id))
+    }
+
+    fn undo(
+        &mut self,
+        all: Vec<Difference>,
+        next: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Its button goes, and a question takes the keyboard to its own page.
-        self.want(MANAGED.into(), cx);
+        self.want(next, cx);
         let mut switches = Vec::new();
         for difference in all {
             match difference.undo {
@@ -195,30 +207,33 @@ impl SettingsPages {
     pub(super) fn managed(&self, cx: &App) -> Option<SettingPage> {
         let layers = self.preferences.read(cx).layers();
         let title = managed_page(layers)?;
-        let is_managed = layers.has_managed();
-        let lasts = "What you change here lasts until restart.";
-        let about = match (is_managed, layers.is_read_only()) {
-            (true, false) => format!("{title} sets some of your settings. {lasts}"),
+        let lasts = "What you change lasts until restart.";
+        let said = match (layers.is_managed_known(), layers.is_read_only()) {
+            (true, false) => format!(
+                "{title} sets some of your settings. A change to one of them lasts until restart."
+            ),
             (true, true) => format!(
                 "{title} sets some of your settings, and {PREFERENCES_FILE} is read-only. {lasts}"
             ),
-            (false, _) => format!("{PREFERENCES_FILE} is read-only. {lasts}"),
+            (false, true) => format!("{PREFERENCES_FILE} is read-only. {lasts}"),
+            (false, false) => "Your changes are saved as usual.".to_owned(),
         };
-        let problem = layers.managed_problem().map(|_| {
-            if layers.is_managed_known() {
-                format!("{MANAGED_FILE} cannot be read. Its last good values are in use.")
-            } else {
-                format!("{MANAGED_FILE} cannot be read, so nothing it says counts.")
-            }
-        });
+        // What is wrong with the file stands above every page.
+        let is_unread = layers.has_managed() && !layers.is_managed_known();
+        let about = if is_unread {
+            format!("Nothing in {MANAGED_FILE} counts until it can be read. {said}")
+        } else {
+            said
+        };
         let differences = self.differences(cx);
         let waiting = self.waiting_plugins(cx);
-        let none = (differences.is_empty() && waiting.is_empty())
+        let none = (differences.is_empty() && waiting.is_empty() && !is_unread)
             .then(|| format!("Nothing differs from {title}."));
-        let mut items = vec![self.managed_top(&title, about, problem, none, &differences)];
+        let mut items = vec![self.managed_top(&title, about, none)];
         if !differences.is_empty() {
             let rows = differences.iter().map(|it| self.difference_row(it));
-            items.extend(section("Changed until restart", rows.collect()));
+            let heading = self.changed_heading(&differences);
+            items.extend(under_drawn_heading(heading, true, rows.collect()));
         }
         if !waiting.is_empty() {
             items.extend(section("Applied at the next start", waiting));
@@ -230,15 +245,28 @@ impl SettingsPages {
         &self,
         title: &SharedString,
         about: String,
-        problem: Option<String>,
         none: Option<String>,
-        differences: &[Difference],
     ) -> SettingItem {
         let field = self.field(MANAGED.into(), title.clone(), about.clone());
-        let several = (differences.len() > 1).then(|| differences.to_vec());
-        let this = self.this.clone();
         let keywords = [title.to_string(), "undo, restart, managed".to_owned()];
         SettingItem::render(move |_, _, cx| {
+            let none = none
+                .clone()
+                .map(|none| status("proofread-managed-none", none, cx));
+            field(
+                column()
+                    .child(status("proofread-managed-about", about.clone(), cx))
+                    .children(none),
+            )
+        })
+        .id(row_id(MANAGED))
+        .keywords(keywords)
+    }
+
+    fn changed_heading(&self, differences: &[Difference]) -> impl Fn(&App) -> AnyElement + 'static {
+        let several = (differences.len() > 1).then(|| differences.to_vec());
+        let this = self.this.clone();
+        move |cx| {
             let undo_all = several.clone().map(|all| {
                 let this = this.clone();
                 Button::new("proofread-managed-undo-all")
@@ -246,27 +274,15 @@ impl SettingsPages {
                     .outline()
                     .label("Undo all")
                     .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.undo(all.clone(), window, cx))
-                            .ok();
+                        this.update(cx, |this, cx| {
+                            this.undo(all.clone(), MANAGED.into(), window, cx);
+                        })
+                        .ok();
                     })
+                    .into_any_element()
             });
-            let said = none
-                .clone()
-                .map(|none| status("proofread-managed-none", none, cx));
-            field(
-                column()
-                    .child(status("proofread-managed-about", about.clone(), cx))
-                    .children(
-                        problem
-                            .clone()
-                            .map(|problem| alert("proofread-managed-problem", problem, cx)),
-                    )
-                    .children(said)
-                    .children(undo_all.map(|button| div().flex().child(button))),
-            )
-        })
-        .id(row_id(MANAGED))
-        .keywords(keywords)
+            heading_beside("Changed until restart", undo_all, cx).into_any_element()
+        }
     }
 
     fn difference_row(&self, difference: &Difference) -> SettingItem {
@@ -274,6 +290,7 @@ impl SettingsPages {
         let RowName { id, title } = difference.name.clone();
         let words = difference.words.clone();
         let keywords = [title.to_string(), words.clone()];
+        let wanted = self.if_wanted(&managed_row(&id));
         SettingItem::render(move |_, _, cx| {
             let (this, difference) = (this.clone(), difference.clone());
             let button = Button::new(format!("proofread-managed-undo/{id}"))
@@ -285,17 +302,13 @@ impl SettingsPages {
                 .text_color(cx.theme().muted_foreground)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        this.undo(vec![difference.clone()], window, cx);
+                        let next = this.row_beside(&difference.name.id, cx);
+                        this.undo(vec![difference.clone()], next, window, cx);
                     })
                     .ok();
                 });
-            named_row(
-                format!("proofread-managed-row/{id}"),
-                &title,
-                &words,
-                button,
-                cx,
-            )
+            let row = wanted(div().id(format!("proofread-managed-row/{id}")));
+            named_row(row, &title, &words, button, cx)
         })
         .keywords(keywords)
     }
@@ -315,7 +328,7 @@ impl SettingsPages {
         let keywords = [name.clone(), "Apply now".to_owned()];
         SettingItem::render(move |_, _, cx| {
             named_row(
-                format!("proofread-managed-waits/{id}"),
+                div().id(format!("proofread-managed-waits/{id}")),
                 &waits.title,
                 &waits.about,
                 apply_now(&app, &id, &name, &waits),
@@ -326,10 +339,14 @@ impl SettingsPages {
     }
 }
 
-fn named_row(id: String, title: &str, words: &str, button: Button, cx: &App) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Group)
+/// What the keyboard finds the row of a difference by.
+fn managed_row(id: &str) -> SharedString {
+    format!("managed/{id}").into()
+}
+
+/// Its title and words are as large as the Kit draws those of a setting.
+fn named_row(row: Stateful<Div>, title: &str, words: &str, button: Button, cx: &App) -> AnyElement {
+    row.role(Role::Group)
         .test_support()
         .aria_label(format!("{title}. {words}"))
         .flex()
@@ -342,11 +359,10 @@ fn named_row(id: String, title: &str, words: &str, button: Button, cx: &App) -> 
             div()
                 .flex_1()
                 .min_w(super::settings_plugins::WORDS_WIDTH)
-                .text_size(BODY)
+                .text_sm()
                 .child(title.to_owned())
                 .child(
                     div()
-                        .text_size(SMALL)
                         .text_color(cx.theme().muted_foreground)
                         .child(words.to_owned()),
                 ),

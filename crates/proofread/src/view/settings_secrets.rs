@@ -10,7 +10,9 @@ use proofread_preferences::{PluginSetting, SettingKind, plugin_text};
 use proofread_theme::{SMALL, at_base};
 
 use super::settings_declared::{Place, about, declared_setting};
-use super::settings_pages::{About, MANAGED_FILE, RowName, SettingsPages, done_by, element_id};
+use super::settings_pages::{
+    About, MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, done_by, element_id,
+};
 use super::*;
 
 const FIELD_WIDTH: Rems = at_base(170.);
@@ -214,7 +216,7 @@ impl SettingsPages {
         let is_saved = layers.saved_plugin_settings(id).contains(&key.as_str());
         let said = [
             (MANAGED_FILE, layers.is_in_managed(id, key)),
-            ("preferences.json", is_saved),
+            (PREFERENCES_FILE, is_saved),
         ]
         .into_iter()
         .filter(|(_, is_there)| *is_there)
@@ -457,8 +459,8 @@ fn forget_button(
     Button::new(element_id("proofread-secret-forget", id))
         .small()
         .ghost()
-        .label("Delete it from preferences.json")
-        .accessibility_label(format!("Delete {title} from preferences.json"))
+        .label(format!("Delete it from {PREFERENCES_FILE}"))
+        .accessibility_label(format!("Delete {title} from {PREFERENCES_FILE}"))
         .on_click(forget)
 }
 

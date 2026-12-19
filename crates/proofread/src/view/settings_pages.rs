@@ -7,7 +7,7 @@ use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, SettingSection, Settings, SettingsState,
 };
 use gpui_kit::component::switch::Switch;
-use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, StyleRefinement};
+use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, Stateful, StyleRefinement};
 use proofread_coverage::CoverageMode;
 use proofread_extensions::HandoffFormat;
 use proofread_keys::key_text;
@@ -58,6 +58,8 @@ pub(super) const SETTINGS: [(&str, &str, &str); 12] = [
 ];
 
 pub(super) const MANAGED_FILE: &str = "managed.json";
+
+pub(super) const PREFERENCES_FILE: &str = "preferences.json";
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -377,28 +379,38 @@ impl SettingsPages {
         name: SharedString,
         about: String,
     ) -> impl Fn(Div) -> AnyElement + 'static {
-        let wanted = (self.wanted.as_ref() == Some(&id))
-            .then(|| (self.this.clone(), self.wanted_focus.clone()));
+        let wanted = self.if_wanted(&id);
         move |body| {
-            body.id(element_id("proofread-setting-field", &id))
+            let field = body
+                .id(element_id("proofread-setting-field", &id))
                 .role(Role::Group)
                 .aria_label(name.clone())
                 .when(!about.is_empty(), |field| {
                     field.aria_description(about.clone())
+                });
+            wanted(field).test_support().into_any_element()
+        }
+    }
+
+    /// Hands the keyboard to what is drawn under this id, if it is for it.
+    pub(super) fn if_wanted(
+        &self,
+        id: &SharedString,
+    ) -> impl Fn(Stateful<Div>) -> Stateful<Div> + 'static + use<> {
+        let wanted = (self.wanted.as_ref() == Some(id))
+            .then(|| (self.this.clone(), self.wanted_focus.clone()));
+        move |row| {
+            row.when_some(wanted.clone(), |row, (pages, focus)| {
+                row.track_focus(&focus).on_prepaint(move |_, window, cx| {
+                    let pages = pages.clone();
+                    // Its controls can be focused once the frame is drawn.
+                    window.defer(cx, move |window, cx| {
+                        pages
+                            .update(cx, |pages, cx| pages.focus_wanted(window, cx))
+                            .ok();
+                    });
                 })
-                .when_some(wanted.clone(), |field, (pages, focus)| {
-                    field.track_focus(&focus).on_prepaint(move |_, window, cx| {
-                        let pages = pages.clone();
-                        // Its controls can be focused once the frame is drawn.
-                        window.defer(cx, move |window, cx| {
-                            pages
-                                .update(cx, |pages, cx| pages.focus_wanted(window, cx))
-                                .ok();
-                        });
-                    })
-                })
-                .test_support()
-                .into_any_element()
+            })
         }
     }
 
@@ -502,15 +514,8 @@ impl SettingsPages {
                     .map(|mode| format!("{} {}", coverage_words(mode), coverage_about(mode, cx))),
             );
         let item = SettingItem::render(move |_, _, cx| {
-            let heading = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .min_h(at_base(24.))
-                .child(heading(title_of(ID), cx))
-                .children(reset.as_ref().map(|reset| reset(cx)));
+            let reset = reset.as_ref().map(|reset| reset(cx));
+            let heading = heading_beside(title_of(ID), reset, cx);
             field(
                 div()
                     .flex()
@@ -859,12 +864,16 @@ impl SettingsPages {
             .map(|problem| format!("{problem}. The change was undone."))
             .into_iter()
             .collect();
-        problems.extend(
-            preferences
-                .layers()
-                .problems()
-                .map(|problem| format!("{problem}. Correct the file for its settings to count.")),
-        );
+        let layers = preferences.layers();
+        problems.extend(layers.problems().map(|problem| {
+            let is_in_use = layers.is_managed_known() && layers.managed_problem() == Some(problem);
+            let then = if is_in_use {
+                "Its last good values are in use."
+            } else {
+                "Correct the file for its settings to count."
+            };
+            format!("{problem}. {then}")
+        }));
         problems
     }
 }
@@ -946,6 +955,23 @@ pub(super) fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// A heading with what acts on all that is under it.
+pub(super) fn heading_beside(
+    title: impl Into<SharedString>,
+    button: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .min_h(at_base(24.))
+        .child(heading(title, cx))
+        .children(button)
+}
+
 pub(super) fn headed(title: impl Into<SharedString>, rows: Vec<SettingItem>) -> SettingGroup {
     SettingGroup::new().items(under_heading(title, false, rows))
 }
@@ -958,7 +984,16 @@ pub(super) fn under_heading(
     is_further: bool,
     rows: Vec<SettingItem>,
 ) -> Vec<SettingItem> {
-    let shown = title.into();
+    let title = title.into();
+    let shown = move |cx: &App| heading(title.clone(), cx);
+    under_drawn_heading(shown, is_further, rows)
+}
+
+pub(super) fn under_drawn_heading(
+    heading: impl Fn(&App) -> AnyElement + 'static,
+    is_further: bool,
+    rows: Vec<SettingItem>,
+) -> Vec<SettingItem> {
     let mut found_by = Vec::new();
     for row in &rows {
         if let SettingItem::Item { title, .. } = row {
@@ -970,7 +1005,7 @@ pub(super) fn under_heading(
     let heading = SettingItem::render(move |_, _, cx| {
         div()
             .when(is_further, |heading| heading.pt_4())
-            .child(heading(shown.clone(), cx))
+            .child(heading(cx))
             .into_any_element()
     })
     .keywords(found_by);
@@ -1015,9 +1050,9 @@ pub(super) fn standing_note<T>(
     let source = match standing.keeping {
         Keeping::Saved => return None,
         Keeping::Managed => managed_by.unwrap_or(MANAGED_FILE),
-        Keeping::ReadOnly { declared: true } => "preferences.json",
+        Keeping::ReadOnly { declared: true } => PREFERENCES_FILE,
         Keeping::ReadOnly { declared: false } => {
-            return Some(format!("preferences.json is read-only. {lasts}"));
+            return Some(format!("{PREFERENCES_FILE} is read-only. {lasts}"));
         }
         Keeping::Nowhere => return Some(format!("There is no settings folder. {lasts}")),
     };
