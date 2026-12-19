@@ -90,8 +90,15 @@ impl Proofread {
 
     pub(super) fn approve_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_plugin_question(cx);
+        let terms = {
+            let mut entries = self.extensions.read(cx).entries().iter();
+            entries.find(|it| it.id() == id).and_then(|it| it.terms())
+        };
+        let Some(terms) = terms else {
+            return;
+        };
         self.extensions
-            .update(cx, |host, cx| host.approve(id, window, cx));
+            .update(cx, |host, cx| host.approve(id, &terms, window, cx));
         if !self.plugin_is_on(id, cx) {
             self.set_plugin_on(id, true, cx);
         }

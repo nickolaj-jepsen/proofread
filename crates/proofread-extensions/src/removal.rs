@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 const NIX_STORE: &str = "/nix/store";
 
@@ -84,32 +85,36 @@ pub(crate) fn delete_folder(
         return Err("Its folder has changed since you were asked.".to_owned());
     }
     match found {
-        PluginFolder::Link { .. } => remove_link(path),
+        PluginFolder::Link { .. } => fs::remove_file(path),
         // It follows no link, neither this one nor one inside.
         PluginFolder::Own => fs::remove_dir_all(path),
     }
     .map_err(|error| format!("{error}."))
 }
 
-#[cfg(not(windows))]
-fn remove_link(path: &Path) -> std::io::Result<()> {
-    fs::remove_file(path)
-}
+/// How long a write that the plugin began can come after the plugin stopped:
+/// the runtime finishes it in the background, and makes the folder for it.
+const LATE_WRITES: [Duration; 3] = [Duration::from_millis(100); 3];
 
-#[cfg(windows)]
-fn remove_link(path: &Path) -> std::io::Result<()> {
-    fs::remove_dir(path)
-}
-
-/// `all` is the folder that holds every plugin's data.
+/// Deletes a plugin's data until it stays deleted. `all` is the folder that
+/// holds every plugin's data.
 pub(crate) fn delete_data(all: &Path, path: &Path) -> Result<(), String> {
+    let mut deleted = delete_data_once(all, path);
+    for wait in LATE_WRITES {
+        std::thread::sleep(wait);
+        deleted = delete_data_once(all, path);
+    }
+    deleted
+}
+
+fn delete_data_once(all: &Path, path: &Path) -> Result<(), String> {
     if !is_child(all, path) {
         return Err("It is not where plugins keep their data.".to_owned());
     }
     let deleted = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => Err(error),
-        Ok(found) if found.file_type().is_symlink() => remove_link(path),
+        Ok(found) if found.file_type().is_symlink() => fs::remove_file(path),
         Ok(_) => fs::remove_dir_all(path),
     };
     deleted.map_err(|error| format!("{error}."))
@@ -221,7 +226,8 @@ mod tests {
             assert!(folder_of(&place.plugins, &path).is_err(), "{path:?}");
             let deleted = delete_folder(&place.plugins, &path, &PluginFolder::Own);
             assert!(deleted.is_err(), "{path:?}");
-            assert!(delete_data(&place.plugins, &path).is_err(), "{path:?}");
+            let deleted = delete_data_once(&place.plugins, &path);
+            assert!(deleted.is_err(), "{path:?}");
         }
         assert!(elsewhere.join("inner/main.js").is_file());
         assert!(deep.join("main.js").is_file());
@@ -252,6 +258,23 @@ mod tests {
         protect(&place.plugins, 0o755);
         assert!(refused.is_err_and(|why| why.contains("plugins folder")));
         assert!(path.join("inner/main.js").is_file());
+    }
+
+    #[test]
+    fn data_that_a_late_write_brings_back_is_deleted_again() {
+        let place = Place::new();
+        let data = place.folder("plugins/data");
+        let late = data.clone();
+        let writer = std::thread::spawn(move || {
+            while late.exists() {
+                std::thread::yield_now();
+            }
+            fs::create_dir_all(&late).expect("the folder again");
+            fs::write(late.join("store.json"), "{}").expect("a late write");
+        });
+        assert_eq!(delete_data(&place.plugins, &data), Ok(()));
+        writer.join().expect("the late write");
+        assert!(!data.exists());
     }
 
     #[test]

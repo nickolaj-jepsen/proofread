@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use gpui_shell::plugin::PluginManifest;
 use serde_json::Value;
 
 const MANIFEST: &str = "gpui-shell.json";
@@ -86,11 +87,13 @@ impl RequestedAuthority {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FoundFolder {
     pub(crate) root: PathBuf,
-    /// None when the block could not be read.
-    pub(crate) requests: Option<RequestedAuthority>,
+    /// From the same reading as `requests`, to tell that what is loaded is what
+    /// was listed.
+    pub(crate) manifest: PluginManifest,
+    pub(crate) requests: RequestedAuthority,
 }
 
 /// gpui-shell publishes readers for some granted classes but no way to
@@ -98,28 +101,43 @@ pub(crate) struct FoundFolder {
 /// only from the resolved grant can silently hide authority.
 ///
 /// This mirrors the discovery gpui-shell documents, its order included: the
-/// first folder with an id has it. A directory is one plugin when it holds a
-/// manifest, otherwise its subdirectories are.
+/// first folder with an id has it, and one whose manifest the runtime refuses
+/// has none. A directory is one plugin when it holds a manifest, otherwise its
+/// subdirectories are.
 pub(crate) fn find_folders<'a>(
     directories: impl IntoIterator<Item = &'a Path>,
 ) -> BTreeMap<String, FoundFolder> {
     let mut found = BTreeMap::new();
     for root in directories.into_iter().flat_map(manifest_roots) {
-        let manifest = std::fs::read_to_string(root.join(MANIFEST))
-            .ok()
-            .and_then(|source| serde_json::from_str::<Value>(&source).ok());
-        let Some(manifest) = manifest else {
+        let Ok(source) = std::fs::read_to_string(root.join(MANIFEST)) else {
             continue;
         };
-        let Some(id) = manifest.get("id").and_then(Value::as_str) else {
+        let (Ok(manifest), Ok(fields)) = (
+            PluginManifest::parse(&source),
+            serde_json::from_str::<Value>(&source),
+        ) else {
             continue;
         };
-        found.entry(id.to_owned()).or_insert_with(|| FoundFolder {
-            requests: Some(requested_authority(manifest.get("capabilities"))),
-            root,
-        });
+        found
+            .entry(manifest.id().to_owned())
+            .or_insert_with(|| FoundFolder {
+                requests: requested_authority(fields.get("capabilities")),
+                manifest,
+                root,
+            });
     }
     found
+}
+
+/// The ids the manifests in a directory name, also those of manifests the
+/// runtime refuses.
+pub(crate) fn claimed_ids(directory: &Path) -> BTreeSet<String> {
+    manifest_roots(directory)
+        .iter()
+        .filter_map(|root| std::fs::read_to_string(root.join(MANIFEST)).ok())
+        .filter_map(|source| serde_json::from_str::<Value>(&source).ok())
+        .filter_map(|fields| Some(fields.get("id")?.as_str()?.to_owned()))
+        .collect()
 }
 
 pub(crate) fn manifest_roots(directory: &Path) -> Vec<PathBuf> {
@@ -429,23 +447,47 @@ mod tests {
         );
     }
 
+    fn write_manifest(folder: &Path, host: &str, shell_version: &str) {
+        std::fs::create_dir_all(folder).expect("a folder");
+        let manifest = json!({
+            "id": "same",
+            "name": "Same",
+            "entry": "main.js",
+            "shell-version": shell_version,
+            "capabilities": { "network": { "hosts": [host] } }
+        });
+        std::fs::write(folder.join(MANIFEST), manifest.to_string()).expect("a manifest");
+    }
+
+    #[test]
+    fn a_folder_the_runtime_refuses_does_not_have_its_id() {
+        let place = tempfile::TempDir::new().expect("a temporary directory");
+        write_manifest(&place.path().join("a"), "one", "99.0.0");
+        write_manifest(&place.path().join("b"), "two", "1.0.0");
+        let found = find_folders([place.path()]);
+        assert_eq!(found["same"].root, place.path().join("b"));
+        assert_eq!(
+            found["same"].requests.requests(),
+            [Request::new("network: two"), Request::new("storage")]
+        );
+        assert_eq!(
+            claimed_ids(place.path()),
+            BTreeSet::from(["same".to_owned()])
+        );
+    }
+
     #[test]
     fn the_first_folder_with_an_id_has_it() {
         let place = tempfile::TempDir::new().expect("a temporary directory");
         for (folder, host) in [("bundled/z", "one"), ("mine/a", "two"), ("mine/b", "three")] {
-            let folder = place.path().join(folder);
-            std::fs::create_dir_all(&folder).expect("a folder");
-            let manifest = json!({
-                "id": "same", "capabilities": { "network": { "hosts": [host] } }
-            });
-            std::fs::write(folder.join(MANIFEST), manifest.to_string()).expect("a manifest");
+            write_manifest(&place.path().join(folder), host, "1.0.0");
         }
         let (bundled, mine) = (place.path().join("bundled"), place.path().join("mine"));
         let both = find_folders([bundled.as_path(), mine.as_path()]);
         assert_eq!(both["same"].root, bundled.join("z"));
         let mine = find_folders([mine.as_path()]);
         assert!(mine["same"].root.ends_with("a"));
-        let requests = mine["same"].requests.as_ref().expect("read");
+        let requests = &mine["same"].requests;
         assert!(requests.requests().contains(&Request::new("network: two")));
     }
 }

@@ -1431,8 +1431,8 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
         assert_eq!(
             said.as_deref(),
             Some(
-                "Example analyzer: result discarded: the plugin was disabled or unloaded before \
-                 it answered. Nothing was written."
+                "Example analyzer: result discarded: the plugin was turned off before it answered. \
+                 Nothing was written."
             )
         );
         assert_eq!(

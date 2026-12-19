@@ -2177,7 +2177,7 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
     cx.update_window(handle, |_, window, _| {
         let notice = notice_of(window).unwrap_or_default();
         assert!(
-            notice.contains("its plugin was disabled or unloaded before it answered"),
+            notice.contains("its plugin was turned off before it answered"),
             "{notice}"
         );
         assert!(window.try_find("proofread-composer").is_none());

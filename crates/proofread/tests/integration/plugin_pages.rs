@@ -247,6 +247,65 @@ fn an_approved_id_in_another_folder_asks_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_approval_is_of_the_folder_that_is_loaded_and_not_of_one_that_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let refused = computer.folder("a-newer-copy");
+    copy_directory(&fixture(VIEWER_FOLDER), &refused);
+    computer.change_manifest("a-newer-copy", |manifest| {
+        manifest["shell-version"] = "99.0.0".into()
+    });
+    let mut first = computer.start(cx);
+    first.plugins();
+    let problem = first
+        .label("proofread-plugin-folder-problem/0")
+        .expect("that the first folder is refused");
+    assert!(problem.contains("needs a newer Proofread"), "{problem}");
+    first.close();
+    first.approve(VIEWER);
+    first.saved();
+    let approvals = std::fs::read_to_string(computer.approvals()).expect("the approvals");
+    let used = computer.folder(VIEWER_FOLDER).display().to_string();
+    assert!(
+        approvals.contains(&used) && !approvals.contains("a-newer-copy"),
+        "{approvals}"
+    );
+
+    computer.change_manifest("a-newer-copy", |manifest| {
+        manifest["shell-version"] = "1.0.0".into()
+    });
+    let mut second = computer.start(cx);
+    assert_eq!(second.status(VIEWER), PluginStatus::NotLoaded);
+}
+
+#[gpui_kit::test]
+fn the_id_of_a_bundled_plugin_that_cannot_be_loaded_is_not_free(cx: &mut TestAppContext) {
+    let environment =
+        Environment::new("http://127.0.0.1:9".to_owned()).with_bundled_changed(|bundled| {
+            let manifest = bundled.join("markdown-handoff/gpui-shell.json");
+            let text = std::fs::read_to_string(&manifest).expect("the manifest");
+            let mut fields: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            fields["shell-version"] = "99.0.0".into();
+            std::fs::write(&manifest, fields.to_string()).expect("break it");
+        });
+    let computer = Computer { environment };
+    copy_directory(
+        &bundled_plugins().join("markdown-handoff"),
+        &computer.folder("mine"),
+    );
+    let mut session = computer.start(cx);
+    session.plugins();
+    assert_eq!(session.says("waiting", MARKDOWN_ID), None);
+    assert_eq!(session.says("row", MARKDOWN_ID), None);
+    assert!(
+        session
+            .label("proofread-plugin-folder-problem/1")
+            .is_some_and(|words| words.contains("a plugin that comes with Proofread"))
+    );
+}
+
+#[gpui_kit::test]
 fn a_damaged_approvals_file_approves_nothing_is_said_and_stays_as_it_is(cx: &mut TestAppContext) {
     let computer = Computer::with(&[VIEWER_FOLDER]);
     let damaged = "{ \"version\": 1, \"plugins\": ";

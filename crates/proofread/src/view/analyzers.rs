@@ -125,8 +125,8 @@ impl Proofread {
             .find(|analyzer| analyzer.id() == id)
         else {
             return Err(
-                "That analyzer is not available: its plugin is not loaded. Approve or enable \
-                 the plugin first."
+                "That analyzer is not available: its plugin is not loaded. Approve the \
+                 plugin or turn it on first."
                     .to_owned(),
             );
         };

@@ -43,10 +43,9 @@ impl Approval {
     }
 }
 
-pub(crate) type Approvals = BTreeMap<String, Approval>;
-
-/// `None` takes the approval back.
-pub(crate) type Changes = BTreeMap<String, Option<Approval>>;
+/// `None` is an entry that cannot be read, or in a change one that is taken
+/// back. Neither approves anything.
+pub(crate) type Approvals = BTreeMap<String, Option<Approval>>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ApprovalsFile(PathBuf);
@@ -64,7 +63,7 @@ impl ApprovalsFile {
 
     /// Returns what the file then approves. Read again first: another window
     /// may have saved since.
-    pub(crate) fn save(&self, changes: &Changes) -> Result<Approvals, String> {
+    pub(crate) fn save(&self, changes: &Approvals) -> Result<Approvals, String> {
         let before = self.document()?;
         let mut after = before.clone();
         after.insert("version".to_owned(), VERSION.into());
@@ -131,7 +130,7 @@ fn known(document: &Map<String, Value>) -> Approvals {
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(|(id, entry)| Some((id.clone(), Approval::read(entry)?)))
+        .map(|(id, entry)| (id.clone(), Approval::read(entry)))
         .collect()
 }
 
@@ -148,8 +147,8 @@ mod tests {
         }
     }
 
-    fn change(id: &str, approval: Option<Approval>) -> Changes {
-        Changes::from([(id.to_owned(), approval)])
+    fn change(id: &str, approval: Option<Approval>) -> Approvals {
+        Approvals::from([(id.to_owned(), approval)])
     }
 
     fn file(place: &TempDir) -> ApprovalsFile {
@@ -162,11 +161,9 @@ mod tests {
         assert_eq!(file(&place).read(), Ok(Approvals::new()));
         let one = approval("/plugins/one", &["network: a", "storage"]);
         let saved = file(&place).save(&change("one", Some(one.clone())));
-        assert_eq!(saved.as_ref().map(|saved| &saved["one"]), Ok(&one));
-        assert_eq!(
-            file(&place).read().map(|found| found["one"].clone()),
-            Ok(one)
-        );
+        let only_one = Ok(change("one", Some(one)));
+        assert_eq!(saved, only_one);
+        assert_eq!(file(&place).read(), only_one);
         assert_eq!(
             file(&place).save(&change("one", None)),
             Ok(Approvals::new())
@@ -201,7 +198,8 @@ mod tests {
         });
         std::fs::write(&path, theirs.to_string()).expect("written");
         let read = file(&place).read().expect("read");
-        assert_eq!(read.keys().collect::<Vec<_>>(), ["one"]);
+        assert!(read["one"].is_some());
+        assert_eq!((&read["bad"], &read["worse"]), (&None, &None));
         file(&place)
             .save(&change("two", Some(approval("/two", &[]))))
             .expect("saved");

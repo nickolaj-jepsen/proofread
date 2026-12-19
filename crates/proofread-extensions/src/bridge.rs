@@ -330,7 +330,7 @@ impl BridgeState {
             && owner != plugin
         {
             return Err(format!(
-                "comparison tools are already provided by `{owner}`; unload it before \
+                "comparison tools are already provided by `{owner}`; turn that plugin off before \
                  loading `{plugin}`"
             ));
         }
@@ -561,7 +561,7 @@ impl BridgeState {
             && *owner != plugin
         {
             return Err(format!(
-                "review groups are already provided by `{owner}`; unload it before \
+                "review groups are already provided by `{owner}`; turn that plugin off before \
                  loading `{plugin}`"
             ));
         }

@@ -59,8 +59,7 @@ pub(crate) fn failed(pending: &Pending, message: &str) -> String {
 
 pub(crate) fn unloaded(pending: &Pending) -> String {
     format!(
-        "{} (plugin {}): its plugin was disabled or unloaded before it answered. Nothing was \
-         changed.",
+        "{} (plugin {}): its plugin was turned off before it answered. Nothing was changed.",
         pending.title, pending.provider
     )
 }

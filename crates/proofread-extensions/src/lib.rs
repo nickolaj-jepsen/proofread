@@ -66,8 +66,8 @@ pub use handoff::{
 };
 pub use host::{
     ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, ForgeSignIn, HOST_MODULE_DECLARATIONS,
-    LoadFailure, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, Removed, Sending,
-    SubmissionJournal,
+    LoadFailure, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, PluginTerms, Removed,
+    Sending, SubmissionJournal,
 };
 pub use proofread_forge_transport::accounts::{
     AccountRecord, KeptAccount, Limit, LimitedRequest, Standing,

@@ -173,7 +173,7 @@ impl AnalyzerFamily {
             .find(|held| held.analyzer.id == id || held.analyzer.title == title)
         {
             return Err(format!(
-                "the analyzer `{}` ({}) is already provided by `{}`; unload it before loading \
+                "the analyzer `{}` ({}) is already provided by `{}`; turn that plugin off before loading \
                  `{plugin}`",
                 held.analyzer.id, held.analyzer.title, held.analyzer.plugin
             ));
@@ -211,7 +211,7 @@ impl AnalyzerFamily {
                 generation: run.generation,
                 run: run.run,
                 outcome: AnalysisOutcome::Dropped(
-                    "the plugin was disabled or unloaded before it answered".to_owned(),
+                    "the plugin was turned off before it answered".to_owned(),
                 ),
                 analyzer: analyzer.clone(),
             });
@@ -1376,7 +1376,7 @@ mod tests {
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0].generation, lint);
         assert!(
-            matches!(&ends[0].outcome, AnalysisOutcome::Dropped(why) if why.contains("unloaded"))
+            matches!(&ends[0].outcome, AnalysisOutcome::Dropped(why) if why.contains("turned off"))
         );
         assert_eq!(ends[0].analyzer.title(), "Lint");
         let late = object(&[

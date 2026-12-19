@@ -5,11 +5,11 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context, Task, Window};
-use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
+use gpui_shell::plugin::{ManifestError, ManifestProblem, PluginManager, PluginManifest};
 
 use super::{ExtensionHost, ForgeSignIn, PluginEntry, PluginOrigin, PluginStatus};
-use crate::approvals::{Approval, Approvals, ApprovalsFile, Changes};
-use crate::authority::{Request, find_folders};
+use crate::approvals::{Approval, Approvals, ApprovalsFile};
+use crate::authority::{Request, claimed_ids, find_folders};
 use crate::forge::{ForgeCapability, ForgeSubmission, ForgeWrite};
 use crate::removal::{Removal, delete_data, delete_folder, folder_of, size_of};
 use crate::sources::ExtensionSources;
@@ -23,6 +23,13 @@ pub struct DiscoveryProblem {
 }
 
 impl DiscoveryProblem {
+    pub(super) fn of(root: &Path, message: String) -> Self {
+        Self {
+            path: Some(root.to_owned()),
+            message,
+        }
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -46,6 +53,13 @@ pub enum PluginApproval {
         /// What it asks for beyond what was approved.
         new: Vec<Request>,
     },
+}
+
+/// What a person says yes to when they approve a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTerms {
+    pub(super) root: PathBuf,
+    pub(super) requests: Vec<Request>,
 }
 
 /// What a plugin asks a person to wait for before it is stopped.
@@ -79,10 +93,10 @@ pub(super) struct ApprovalState {
     given: Approvals,
     /// Why the file could not be read.
     problem: Option<String>,
-    unsaved: Changes,
-    saving: Changes,
+    unsaved: Approvals,
+    saving: Approvals,
     /// Changes that stand only until Proofread closes, and why.
-    unkept: Changes,
+    unkept: Approvals,
     unkept_why: String,
     removals: Vec<(String, String, Removal)>,
     removing: BTreeSet<String>,
@@ -117,10 +131,13 @@ impl ApprovalState {
     }
 
     fn of(&self, id: &str) -> Option<&Approval> {
-        [&self.unsaved, &self.saving, &self.unkept]
+        self.last_word(id)?.as_ref()
+    }
+
+    fn last_word(&self, id: &str) -> Option<&Option<Approval>> {
+        [&self.unsaved, &self.saving, &self.unkept, &self.given]
             .into_iter()
-            .find_map(|changes| changes.get(id))
-            .map_or_else(|| self.given.get(id), Option::as_ref)
+            .find_map(|approvals| approvals.get(id))
     }
 }
 
@@ -132,6 +149,8 @@ pub(super) struct Discovery {
 pub(super) fn discover(sources: &ExtensionSources, manager: &mut PluginManager) -> Discovery {
     let bundled = sources.bundled_dir();
     let mut folders = find_folders(bundled.into_iter().chain([sources.plugin_dir()]));
+    // Also when the bundled plugin cannot be loaded itself.
+    let reserved = bundled.map(claimed_ids).unwrap_or_default();
     let mut entries = Vec::new();
     let mut problems = Vec::new();
     for result in manager.discover() {
@@ -139,12 +158,21 @@ pub(super) fn discover(sources: &ExtensionSources, manager: &mut PluginManager) 
             Ok(manifest) => {
                 let folder = folders.remove(manifest.id());
                 let (root, requests) = match folder {
-                    Some(folder) => (folder.root, folder.requests),
-                    // It was there for one reading and not for the other.
+                    Some(folder) if folder.manifest == manifest => {
+                        (folder.root, Some(folder.requests))
+                    }
+                    // It changed between the two readings.
+                    Some(folder) => (folder.root, None),
                     None => (PathBuf::new(), None),
                 };
                 let is_bundled = bundled.is_some_and(|bundled| root.starts_with(bundled));
-                entries.push(entry_for(&manifest, is_bundled, root, requests));
+                if !is_bundled && reserved.contains(manifest.id()) {
+                    let why = "its id is that of a plugin that comes with Proofread";
+                    problems.push(DiscoveryProblem::of(&root, why.to_owned()));
+                    continue;
+                }
+                let has_data = manager.data_dir(manifest.id()).exists();
+                entries.push(entry_for(&manifest, is_bundled, root, requests, has_data));
             }
             Err(error) => problems.push(problem_for(&error)),
         }
@@ -157,6 +185,7 @@ fn entry_for(
     is_bundled: bool,
     root: PathBuf,
     requests: Option<crate::authority::RequestedAuthority>,
+    has_data: bool,
 ) -> PluginEntry {
     PluginEntry {
         id: manifest.id().to_owned(),
@@ -170,14 +199,21 @@ fn entry_for(
         stamp: stamp(&root),
         root,
         requests,
+        has_data,
         is_missing: false,
+        broken: None,
     }
 }
 
 fn problem_for(error: &ManifestError) -> DiscoveryProblem {
     DiscoveryProblem {
         path: error.path().map(Path::to_path_buf),
-        message: error.problem().to_string(),
+        message: match error.problem() {
+            ManifestProblem::IncompatibleShellVersion { .. } => {
+                "it needs a newer Proofread".to_owned()
+            }
+            problem => problem.to_string(),
+        },
     }
 }
 
@@ -243,7 +279,7 @@ impl ExtensionHost {
     /// Whether the plugin runs without being asked about.
     pub fn may_run(&self, id: &str) -> bool {
         self.entry(id)
-            .is_some_and(|entry| entry.requests.is_some() && !entry.is_missing)
+            .is_some_and(|entry| entry.requests.is_some() && entry.is_whole())
             && !self.approvals.removing.contains(id)
             && !matches!(self.approval(id), PluginApproval::Waiting { .. })
     }
@@ -270,13 +306,38 @@ impl ExtensionHost {
         }
     }
 
-    /// Lets an installed plugin run from now on, and loads it.
-    pub fn approve(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.approvals.removing.contains(id) {
-            return;
+    /// Whether it is known that none of the plugin's code ran on this computer.
+    /// The runtime makes a data folder for what it loads.
+    pub fn has_never_run(&self, id: &str) -> bool {
+        self.entry(id).is_some_and(|entry| !entry.has_data)
+            && !self.has_run.contains(id)
+            && self.approvals.problem.is_none()
+            && self.approvals.last_word(id).is_none()
+    }
+
+    /// Finds the plugins again, and tells whether this one still is what a
+    /// person was shown.
+    pub fn still_asks(&mut self, id: &str, terms: &PluginTerms, cx: &mut Context<Self>) -> bool {
+        self.find_plugins();
+        cx.notify();
+        self.entry(id).and_then(PluginEntry::terms).as_ref() == Some(terms)
+    }
+
+    /// Lets an installed plugin run from now on, and loads it, if it is what a
+    /// person was shown.
+    pub fn approve(
+        &mut self,
+        id: &str,
+        terms: &PluginTerms,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.approvals.removing.contains(id) || !self.still_asks(id, terms, cx) {
+            return false;
         }
         self.keep_approval(id, cx);
-        self.load(id, window, cx);
+        self.load_found(id, window, cx);
+        true
     }
 
     /// Takes up what the plugin asks for now into its approval.
@@ -290,7 +351,7 @@ impl ExtensionHost {
     fn keep_approval(&mut self, id: &str, cx: &mut Context<Self>) {
         let approval = self
             .entry(id)
-            .filter(|entry| entry.origin.needs_approval() && !entry.is_missing)
+            .filter(|entry| entry.origin.needs_approval() && entry.is_whole())
             .and_then(|entry| {
                 Some(Approval {
                     path: entry.root.clone(),
@@ -398,7 +459,8 @@ impl ExtensionHost {
         let has_removed = !removed.is_empty();
         for mut end in removed {
             state.removing.remove(&end.id);
-            if state.unkept.remove(&end.id).is_some() {
+            // It stays known as taken back: the file still approves it.
+            if state.unkept.contains_key(&end.id) {
                 end.left
                     .push(format!("Its approval: {}.", state.unkept_why));
             }
@@ -428,10 +490,18 @@ impl ExtensionHost {
         self.entries = found.entries;
         self.problems = found.problems;
         for mut entry in before {
-            if self.manager.plugin(&entry.id).is_some() && self.entry(&entry.id).is_none() {
-                entry.is_missing = true;
-                self.entries.push(entry);
+            if self.manager.plugin(&entry.id).is_none() || self.entry(&entry.id).is_some() {
+                continue;
             }
+            let its = |problem: &DiscoveryProblem| {
+                problem
+                    .path()
+                    .is_some_and(|path| path.parent() == Some(&entry.root))
+            };
+            let broken = self.problems.iter().position(its);
+            entry.broken = broken.map(|at| self.problems.remove(at).message);
+            entry.is_missing = entry.broken.is_none();
+            self.entries.push(entry);
         }
         let entries = &self.entries;
         self.failures
@@ -443,7 +513,7 @@ impl ExtensionHost {
         let Some((entry, running)) = self.entry(id).zip(self.running.get(id)) else {
             return false;
         };
-        !entry.is_missing && (entry.stamp != running.stamp || entry.root != running.root)
+        entry.is_whole() && (entry.stamp != running.stamp || entry.root != running.root)
     }
 
     /// The version that runs, which a changed folder no longer tells.
@@ -577,6 +647,7 @@ impl ExtensionHost {
         // The load session is what a contribution declared during this load is
         // bound to; module evaluation and the view's `init` run inside
         // `PluginManager::load`, before it returns.
+        self.has_run.insert(id.to_owned());
         self.bridge.borrow_mut().name_plugin(id, &name);
         self.bridge.borrow_mut().begin_load(id);
         self.forge.borrow_mut().begin_load(id);
@@ -588,6 +659,17 @@ impl ExtensionHost {
             window,
             cx,
         );
+        let result = result.and_then(|()| {
+            let is_listed = self
+                .manager
+                .plugin(id)
+                .is_some_and(|plugin| plugin.root() == running.root);
+            if !is_listed {
+                self.manager.unload(id);
+                anyhow::bail!("its folder changed while it was loaded");
+            }
+            Ok(())
+        });
         match result {
             Ok(()) => {
                 self.bridge.borrow_mut().finish_load(id);

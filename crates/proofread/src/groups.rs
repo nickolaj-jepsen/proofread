@@ -140,12 +140,12 @@ pub fn review_groups(
                     .id("proofread-groups-recovery")
                     .role(Role::Status)
                     .test_support()
-                    .aria_label("Fix the plugin's groups or unload it to review without them.")
+                    .aria_label("Fix the plugin's groups or turn it off to review without them.")
                     .px(proofread_theme::INSET)
                     .pb_2()
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
-                    .child("Fix the plugin's groups, or unload it to review without them."),
+                    .child("Fix the plugin's groups, or turn it off to review without them."),
             )
             .into_any_element(),
         GroupingState::Loading { .. } => band

@@ -808,7 +808,7 @@ impl ForgeState {
                 format!("forge provider `{id}` is already declared")
             } else {
                 format!(
-                    "forge provider `{id}` is already provided by `{}`; unload it before \
+                    "forge provider `{id}` is already provided by `{}`; turn that plugin off before \
                      loading `{plugin}`",
                     existing.plugin
                 )

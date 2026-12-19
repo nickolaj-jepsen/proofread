@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,7 +40,7 @@ use crate::surface;
 mod installed;
 
 use installed::{ApprovalState, Discovery, Failures, Running, discover};
-pub use installed::{DiscoveryProblem, PluginApproval, Removed, Sending};
+pub use installed::{DiscoveryProblem, PluginApproval, PluginTerms, Removed, Sending};
 
 pub const ANALYSIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -73,7 +73,9 @@ pub struct PluginEntry {
     root: PathBuf,
     stamp: u64,
     requests: Option<RequestedAuthority>,
+    has_data: bool,
     is_missing: bool,
+    broken: Option<String>,
 }
 
 impl PluginEntry {
@@ -102,9 +104,25 @@ impl PluginEntry {
         self.requests.as_ref().map(RequestedAuthority::requests)
     }
 
-    /// Its folder is gone, and it runs on.
+    pub fn terms(&self) -> Option<PluginTerms> {
+        Some(PluginTerms {
+            root: self.root.clone(),
+            requests: self.requests()?.to_vec(),
+        })
+    }
+
+    /// Its folder is gone or holds something else, and it runs on.
     pub fn is_missing(&self) -> bool {
         self.is_missing
+    }
+
+    /// Why its folder cannot be loaded any more, while it runs on.
+    pub fn broken(&self) -> Option<&str> {
+        self.broken.as_deref()
+    }
+
+    fn is_whole(&self) -> bool {
+        !self.is_missing && self.broken.is_none()
     }
 }
 
@@ -144,6 +162,8 @@ pub struct ExtensionHost {
     problems: Vec<DiscoveryProblem>,
     approvals: ApprovalState,
     running: BTreeMap<String, Running>,
+    /// What began to load since Proofread started.
+    has_run: BTreeSet<String>,
     /// The plugin that last provided each forge.
     provided_by: BTreeMap<String, String>,
     loaded: Vec<LoadedView>,
@@ -330,6 +350,7 @@ impl ExtensionHost {
             entries: found.entries,
             problems: found.problems,
             running: BTreeMap::new(),
+            has_run: BTreeSet::new(),
             provided_by: BTreeMap::new(),
             loaded: Vec::new(),
             failures: Failures::new(),
@@ -389,6 +410,16 @@ impl ExtensionHost {
 
     pub fn unload(&mut self, id: &str, cx: &mut Context<Self>) {
         self.unload_plugin(id);
+        // It was listed only because it ran.
+        if let Some(gone) = self
+            .entries
+            .iter()
+            .position(|it| it.id == id && !it.is_whole())
+        {
+            let gone = self.entries.remove(gone);
+            let problem = gone.broken.map(|why| DiscoveryProblem::of(&gone.root, why));
+            self.problems.extend(problem);
+        }
         self.refresh_loaded_view(cx);
         cx.notify();
     }
@@ -1437,7 +1468,7 @@ impl ExtensionHost {
                 name: plugin.manifest().name().to_owned(),
                 view: plugin.view().clone(),
                 // Only first-party code may hide its own band: a manually
-                // installed plugin always shows its identity and Unload.
+                // installed plugin always shows its identity and the way to turn it off.
                 headless: self.forge.borrow().is_headless(plugin.id())
                     && self.entries.iter().any(|entry| {
                         entry.id == plugin.id() && entry.origin == PluginOrigin::Bundled

@@ -178,7 +178,7 @@ impl HandoffFamily {
         }
         if let Some(held) = self.formats.iter().find(|held| held.format.id == id) {
             return Err(format!(
-                "the handoff format `{id}` is already provided by `{}`; unload it before loading \
+                "the handoff format `{id}` is already provided by `{}`; turn that plugin off before loading \
                  `{plugin}`",
                 held.format.plugin
             ));
