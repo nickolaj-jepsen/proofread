@@ -353,6 +353,12 @@ pub fn choose_reading(window: &mut Window, cx: &mut App, choice_id: &str) {
     window.render_frame(cx);
 }
 
+pub fn has_file_history_button(window: &Window) -> bool {
+    window.find_all_by_role(Role::Button).iter().any(|button| {
+        matches!(button.path().last(), Some(gpui_kit::ElementId::Name(id)) if id.starts_with("proofread-follow-file/"))
+    })
+}
+
 fn current_change(window: &Window) -> Option<(String, String)> {
     window.elements().into_iter().find_map(|element| {
         let path = match element.path().last()? {

@@ -466,7 +466,7 @@ commands! {
             }
         };
     "follow-file", "Follow the file through history", [FollowFile], follow_file,
-        |this, window, cx| this.follow_selected_file(window, cx);
+        |this, window, cx| this.follow_file(None, window, cx);
     "open-in-editor", "Open the file in your editor", [OpenInEditor], open_in_editor,
         |this, window, cx| this.open_in_editor(window, cx);
     "return-to-review", "Return to the review", [ReturnToReview], history_to_leave,

@@ -40,6 +40,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         "icons/message-square.svg",
         include_bytes!("../assets/icons/message-square.svg"),
     ),
+    (
+        "icons/rotate-ccw-clock.svg",
+        include_bytes!("../assets/icons/rotate-ccw-clock.svg"),
+    ),
     ("icons/send.svg", include_bytes!("../assets/icons/send.svg")),
     ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
     (
@@ -128,6 +132,7 @@ mod tests {
             IconName::Keyboard,
             IconName::Layers,
             IconName::ListChecks,
+            IconName::RotateCcwClock,
             IconName::Send,
         ] {
             let path = icon.path();

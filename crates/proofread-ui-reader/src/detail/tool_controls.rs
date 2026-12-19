@@ -30,6 +30,36 @@ pub struct EditorControl {
 pub(super) const OPEN_IN_EDITOR: &str = "Open in editor";
 
 impl ReviewDetail {
+    pub(super) fn follow_button(&self, path: &str, detail: &Entity<Self>) -> Option<Button> {
+        let control = self.follow?;
+        if control.following {
+            return None;
+        }
+        let detail = detail.clone();
+        let owner = self.owner.clone();
+        let path = path.to_owned();
+        Some(
+            Button::new(ElementId::Name(
+                format!("proofread-follow-file/{path}").into(),
+            ))
+            .icon(Icon::new(IconName::RotateCcwClock))
+            .small()
+            .ghost()
+            .flex_shrink_0()
+            .accessibility_label(format!("Follow {path} through history"))
+            .tooltip("Show this file's history across commits")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                detail.update(cx, |_, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner.clone(),
+                        event: DetailEvent::FollowFile(Some(path.clone())),
+                    });
+                });
+            }),
+        )
+    }
+
     pub fn set_tool_choices(
         &mut self,
         tools: Vec<ToolChoice>,
@@ -136,37 +166,25 @@ impl ReviewDetail {
         Some(control)
     }
 
-    pub(super) fn render_follow_control(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::AnyElement> {
-        let follow = self.follow?;
-        let following = follow.following;
+    pub(super) fn render_return_to_review(&self, cx: &mut Context<Self>) -> Option<Button> {
+        if !self.follow?.following {
+            return None;
+        }
         let owner = self.owner.clone();
         Some(
-            Button::new("proofread-follow-file")
-                .icon(Icon::new(IconName::ListTree))
+            Button::new("proofread-return-from-history")
+                .icon(Icon::new(IconName::ArrowLeft))
                 .small()
                 .ghost()
                 .flex_shrink_0()
-                .selected(following)
-                .accessibility_label(if following {
-                    "Return to review"
-                } else {
-                    "Follow this file"
-                })
-                .tooltip(if following {
-                    "Return to the comparison and position you left"
-                } else {
-                    "Show this file's history across commits"
-                })
+                .accessibility_label("Return to review")
+                .tooltip("Return to the comparison and position you left")
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(DetailAsk {
                         review: owner.clone(),
-                        event: DetailEvent::FollowFile,
+                        event: DetailEvent::ReturnToReview,
                     });
-                }))
-                .into_any_element(),
+                })),
         )
     }
 

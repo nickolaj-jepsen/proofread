@@ -142,6 +142,11 @@ impl ReviewDetail {
         let has_commits = bar.has_commits;
         let details = bar.details.clone();
         let (follow_name, follow_unavailable) = bar.follow.clone();
+        let follow_event = if self.follow.is_some_and(|control| control.following) {
+            DetailEvent::ReturnToReview
+        } else {
+            DetailEvent::FollowFile(None)
+        };
         let editor_unavailable = bar.editor_unavailable.clone();
         let totals = self.change_totals().map(|totals| {
             format!(
@@ -244,7 +249,7 @@ impl ReviewDetail {
                     (
                         follow_name.as_str(),
                         &follow_unavailable,
-                        DetailEvent::FollowFile,
+                        follow_event.clone(),
                     ),
                     (
                         OPEN_IN_EDITOR,

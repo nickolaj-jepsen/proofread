@@ -51,7 +51,6 @@ use crate::{
     SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
 };
 use gpui_kit::Action as _;
-use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
 use proofread_keys::key_text;
 use proofread_ui_discussion::discussion::{self, ShownThread, ThreadHandler};
@@ -102,7 +101,8 @@ pub enum DetailEvent {
     RetryRead(FileId),
     ReadingChoicesChanged,
     Narrow(NarrowAsk),
-    FollowFile,
+    FollowFile(Option<String>),
+    ReturnToReview,
     OpenInEditor,
     ChooseReviewed {
         path: String,
@@ -147,7 +147,8 @@ impl DetailEvent {
             | DetailEvent::ReplyConnect(_) => true,
             DetailEvent::ReadingChoicesChanged
             | DetailEvent::Narrow(_)
-            | DetailEvent::FollowFile
+            | DetailEvent::FollowFile(_)
+            | DetailEvent::ReturnToReview
             | DetailEvent::OpenInEditor
             | DetailEvent::RetryRead(_)
             | DetailEvent::LeftAfterItsEnd { .. } => false,
@@ -2266,6 +2267,7 @@ fn file_header(
                                 .child(scope)
                         })),
                 )
+                .children(detail.read(cx).follow_button(&path, detail))
                 .children(
                     info.and_then(|info| info.selection.clone())
                         .map(|lines| write_on_selection(&path, &lines, detail, owner.clone())),
@@ -2318,6 +2320,7 @@ fn file_header(
                     .label("Retry")
                     .accessibility_label(format!("Read {path} again"))
                     .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
                         let (file, owner) = (file.clone(), owner.clone());
                         detail.update(cx, |_, cx| {
                             cx.emit(DetailAsk {
@@ -2398,6 +2401,7 @@ fn write_on_selection(
     .label(format!("Finding on {lines}"))
     .tooltip("Write a finding on the selected lines \u{b7} press c")
     .on_click(move |_, _, cx| {
+        cx.stop_propagation();
         let owner = owner.clone();
         detail.update(cx, |_, cx| {
             cx.emit(DetailAsk {
@@ -2435,6 +2439,7 @@ fn reviewed_control(
         let detail = detail.clone();
         let path = path.to_owned();
         move |checked: &bool, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
             let (path, reviewed, owner) = (path.clone(), *checked, owner.clone());
             detail.update(cx, |_, cx| {
                 cx.emit(DetailAsk {
@@ -2532,6 +2537,7 @@ fn coverage_notes(
                              yourself with r also ends this",
                         )
                         .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
                             let (path, owner) = (path.clone(), owner.clone());
                             detail.update(cx, |detail, cx| {
                                 detail.allow_analyzers_on(owner, &path, cx)
@@ -2565,6 +2571,7 @@ fn coverage_notes(
                         .outline()
                         .label("Go to first unreviewed file")
                         .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
                             reader.update(cx, |detail, cx| detail.select_file(&first, cx));
                         })
                 }))
@@ -3468,6 +3475,7 @@ impl ReviewDetail {
                     .gap_2()
                     .child(Self::render_selected_path(&file.path, "proofread-selected-path", cx))
                     .children(is_generated.then(|| generated::label(&file.path, cx)))
+                    .children(self.follow_button(&file.path, &cx.entity()))
             }))
             .child(div().text_color(theme.foreground).child(summary))
             .child(format!(

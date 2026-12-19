@@ -305,26 +305,21 @@ fn selected_row(window: &gpui_kit::Window) -> Option<String> {
 }
 
 #[gpui_kit::test]
-fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
-    cx: &mut TestAppContext,
-) {
+fn following_the_second_file_from_its_header_keeps_the_reading_position(cx: &mut TestAppContext) {
     let (fixture, history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-main-area", cx);
-        window.press("]", cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
-            Some("File 2 of 3"),
-            "the detail region is showing the followed file"
+            Some("File 1 of 3")
         );
-        assert_eq!(
-            window.find("proofread-follow-file").label(),
-            Some("Follow this file"),
-            "the file scope is offered beside the comparison it acts on"
-        );
-        window.click("proofread-follow-file", cx);
+        let follow = "proofread-follow-file/src/view.rs";
+        let button = window.find(follow);
+        assert_eq!(button.label(), Some("Follow src/view.rs through history"));
+        let header = window.find("proofread-file-collapse/src/view.rs").bounds();
+        assert!(header.contains(&button.bounds().center()));
+        window.click(follow, cx);
     })
     .expect("follow the displayed file");
     settle_until(cx, handle, |window| {
@@ -334,6 +329,16 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
     cx.update_window(handle, |_, window, _| {
         let band = band(window);
         assert_eq!(band.path.as_deref(), Some("src/view.rs"));
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 3")
+        );
+        assert!(
+            window
+                .try_find("proofread-follow-file/src/view.rs")
+                .is_none()
+        );
+        assert!(!window.find_all_by_label("Collapse src/view.rs").is_empty());
         assert_eq!(
             window.find("proofread-list-column-header").label(),
             Some("File history"),
@@ -376,7 +381,7 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
             "the unrelated commit's identity appears nowhere"
         );
         assert_eq!(
-            window.find("proofread-follow-file").label(),
+            window.find("proofread-return-from-history").label(),
             Some("Return to review"),
             "the command states the scope is open beside the comparison"
         );
@@ -505,9 +510,11 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             Some("Commits"),
             "the pane is the repository's history again"
         );
-        assert_eq!(
-            window.find("proofread-follow-file").label(),
-            Some("Follow this file"),
+        assert!(
+            window
+                .find_all_by_label("Follow src/view.rs through history")
+                .iter()
+                .any(|button| button.visible()),
             "the command offers the scope again"
         );
         assert_eq!(
@@ -665,7 +672,7 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-follow-file").is_none(),
+            !support::has_file_history_button(window),
             "no command without a comparison"
         );
         support::run_command(window, cx, "Open sample review");
@@ -675,7 +682,7 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
             Some("Sample review")
         );
         assert!(
-            window.try_find("proofread-follow-file").is_none(),
+            !support::has_file_history_button(window),
             "a sample comparison offers no repository file to follow"
         );
         let row = support::command_label(window, cx, "follow the file", "follow-file")
@@ -749,7 +756,7 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
             "the newest commit is still on screen at the smallest size"
         );
         assert_eq!(
-            window.find("proofread-follow-file").label(),
+            window.find("proofread-return-from-history").label(),
             Some("Return to review"),
             "the detail heading still says the scope is open"
         );
@@ -816,7 +823,7 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
             "an empty history is an answer, not a failure"
         );
         assert_eq!(
-            window.find("proofread-follow-file").label(),
+            window.find("proofread-return-from-history").label(),
             Some("Return to review"),
             "the scope is open and can be left"
         );
@@ -886,9 +893,9 @@ fn the_control_is_offered_at_the_first_file_of_a_commit_too(cx: &mut TestAppCont
         );
         assert_eq!(
             window
-                .try_find("proofread-follow-file")
+                .try_find("proofread-follow-file/src/detail.rs")
                 .and_then(|e| e.label().map(str::to_owned)),
-            Some("Follow this file".to_owned()),
+            Some("Follow src/detail.rs through history".to_owned()),
             "the file scope is offered at the first file, as the palette offers it"
         );
     })

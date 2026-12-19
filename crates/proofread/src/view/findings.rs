@@ -140,13 +140,8 @@ impl Proofread {
             DetailEvent::RetryRead(_) => self.retry_remote_sides(cx),
             DetailEvent::Narrow(ask) => self.on_narrow_ask(*ask, window, cx),
             DetailEvent::OpenInEditor => self.open_in_editor(window, cx),
-            DetailEvent::FollowFile => {
-                if self.follow.is_some() {
-                    self.return_to_review(cx);
-                } else {
-                    self.follow_selected_file(window, cx);
-                }
-            }
+            DetailEvent::FollowFile(path) => self.follow_file(path.as_deref(), window, cx),
+            DetailEvent::ReturnToReview => self.return_to_review(cx),
             DetailEvent::LeftAfterItsEnd {
                 review,
                 file,

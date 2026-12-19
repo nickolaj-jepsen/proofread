@@ -843,12 +843,12 @@ fn a_remote_file_is_followed_through_its_history(cx: &mut TestAppContext) {
     let handle = opened(cx, &state, &root, "Trim the notes");
     assert!(
         settle_until(cx, handle, |window| window
-            .try_find("proofread-follow-file")
+            .try_find("proofread-follow-file/notes.txt")
             .is_some()),
         "the file scope is offered beside the commit"
     );
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-follow-file", cx)
+        window.click("proofread-follow-file/notes.txt", cx)
     })
     .expect("follow the file");
     assert!(
@@ -1100,13 +1100,13 @@ fn a_read_after_the_connection_dropped_reconnects_by_itself(cx: &mut TestAppCont
     );
     assert!(
         settle_until(cx, handle, |window| window
-            .try_find("proofread-follow-file")
+            .try_find("proofread-follow-file/notes.txt")
             .is_some()),
         "the commit is read and its file can be followed"
     );
     link.cut();
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-follow-file", cx)
+        window.click("proofread-follow-file/notes.txt", cx)
     })
     .expect("follow the file");
     assert!(

@@ -630,7 +630,7 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
             "a branch review is not shown as a commit"
         );
         assert!(
-            window.try_find("proofread-follow-file").is_none(),
+            !support::has_file_history_button(window),
             "following one commit's file history is not offered on a branch"
         );
         let row = support::command_label(window, cx, "follow the file", "follow-file")

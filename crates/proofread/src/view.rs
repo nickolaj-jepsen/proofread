@@ -2148,7 +2148,7 @@ impl Proofread {
         cx.notify();
     }
 
-    fn follow_selected_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_file(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         // A scope that is already open is left by its own command, not replaced:
         // re-following from inside the scope would move the review position the
         // return is for, which is the one thing the scope promises not to lose.
@@ -2170,13 +2170,17 @@ impl Proofread {
         let Some(commit) = self.selected.clone() else {
             return;
         };
-        let (Some(path), Some(position)) = (
-            self.detail.read(cx).selected_file_path(),
-            self.detail.read(cx).position(),
-        ) else {
+        let detail = self.detail.read(cx);
+        let Some(position) = detail.position() else {
             return;
         };
-        let Some(file) = FileHistoryPath::from_display(&path) else {
+        if path.is_some_and(|path| detail.file_at_path(path).is_none()) {
+            return;
+        }
+        let Some(path) = path.or(position.path()) else {
+            return;
+        };
+        let Some(file) = FileHistoryPath::from_display(path) else {
             self.history_notice = Some(format!(
                 "`{path}` cannot be followed: it is not a path this repository reported."
             ));
