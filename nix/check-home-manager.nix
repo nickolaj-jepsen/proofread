@@ -66,6 +66,10 @@ let
       finish_on = "handoff";
       handoff_format = "markdown";
       handoff_folder = "~/handoffs";
+      notify_review_requests = true;
+      notify_pull_request = true;
+      notify_branch = true;
+      notify_runs = true;
     };
     plugins = {
       "dev.proofread.github".enable = true;

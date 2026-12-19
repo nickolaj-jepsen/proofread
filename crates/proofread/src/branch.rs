@@ -14,6 +14,7 @@ use gpui_kit::{
 use proofread_comparison::BranchComparison;
 use proofread_comparison::BranchComparisonMode;
 use proofread_comparison::PinnedRevision;
+use proofread_comparison::ReviewFacts;
 use proofread_git::BranchRequest;
 use proofread_workspace_store::SavedSince;
 
@@ -249,16 +250,25 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
         .into_any_element()
 }
 
+pub(crate) fn title(review: &BranchReview) -> String {
+    let facts = facts_of(review);
+    review_name::title(&review_kind(review.request()), &facts)
+}
+
+fn facts_of(review: &BranchReview) -> ReviewFacts {
+    review
+        .own_comparison()
+        .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
+        .unwrap_or_default()
+}
+
 pub(crate) fn header_identity(
     review: &BranchReview,
     cx: &mut Context<Proofread>,
 ) -> (String, Vec<AnyElement>) {
     let request = review.request();
     let kind = review_kind(request);
-    let facts = review
-        .own_comparison()
-        .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
-        .unwrap_or_default();
+    let facts = facts_of(review);
     let title = review_name::title(&kind, &facts);
     let line = review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx));
     let muted_text = cx.theme().muted_foreground;

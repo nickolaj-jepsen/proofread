@@ -253,6 +253,15 @@ impl Proofread {
             scope.as_ref(),
             comparison.as_ref(),
         );
+        let finished_well = match &end.outcome {
+            AnalysisOutcome::Answered(_) => Some(true),
+            AnalysisOutcome::Failed(_) => Some(false),
+            AnalysisOutcome::Dropped(_) => None,
+        };
+        // One whose review was left or changed is let go, not finished.
+        if let Some(well) = finished_well.filter(|_| wanted.is_ok()) {
+            self.tell_of_run(&title, well, cx);
+        }
         match end.outcome {
             AnalysisOutcome::Failed(why) => {
                 let why = why

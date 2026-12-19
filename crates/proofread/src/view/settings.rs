@@ -73,6 +73,7 @@ impl Proofread {
                 this.clone(),
                 self.preferences.clone(),
                 self.extensions.clone(),
+                self.telling.notices.clone(),
                 window,
                 cx,
             )

@@ -85,6 +85,7 @@ mod finish_history;
 mod finish_panel;
 mod loading;
 mod narrow;
+mod notices;
 mod open_remote;
 mod open_repository;
 mod open_review;
@@ -111,6 +112,7 @@ mod settings_files;
 mod settings_generated;
 mod settings_keyboard;
 mod settings_managed;
+mod settings_notifications;
 mod settings_pages;
 mod settings_plugins;
 mod settings_secrets;
@@ -383,6 +385,7 @@ pub struct Proofread {
     focus_outside_seen: bool,
     sidebar: SidebarState,
     waiting: waiting::WaitingState,
+    telling: notices::Telling,
     history_focus: FocusHandle,
     detail_focus: FocusHandle,
     review: OpenReview,
@@ -633,6 +636,7 @@ impl Proofread {
             this.advance_forge_update(cx);
             this.sync_discussion(cx);
             this.sync_waiting(cx);
+            this.tell_of_requests(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
             this.stop_unused_plugins(cx);
@@ -695,6 +699,7 @@ impl Proofread {
             }
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.follow_window_activation(window.is_window_active(), cx);
             if window.is_window_active() {
                 this.check_unasked(cx);
                 this.refresh_waiting(cx);
@@ -752,6 +757,7 @@ impl Proofread {
             held: std::collections::VecDeque::new(),
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
+            telling: notices::Telling::new(window, cx),
             history_scroll: VirtualListScrollHandle::new(),
             history_sizes: RefCell::default(),
             files_scroll: VirtualListScrollHandle::new(),
@@ -811,6 +817,7 @@ impl Proofread {
             _preferences_observer: preferences_observer,
             editor: editor::EditorState::default(),
         };
+        this.follow_window_activation(window.is_window_active(), cx);
         this.apply_preferences(window, cx);
         this.begin_to_follow_plugin_switches(cx);
         // Applied before the first frame, so a saved width can never arrive late

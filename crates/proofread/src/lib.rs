@@ -13,6 +13,7 @@ mod groups;
 mod host;
 pub mod identity;
 mod local_git;
+mod notices;
 mod preferences;
 mod publications;
 mod replies;
@@ -34,6 +35,7 @@ mod words;
 
 pub use editor::set_environment;
 pub use host::RepositoryLocation;
+pub use notices::{NoticeService, probe_notice_service};
 pub use preferences::AppPreferences;
 use preferences::Zoom;
 pub use proofread_extensions::ExtensionSources;
@@ -62,6 +64,8 @@ use gpui_kit::{
 };
 use proofread_theme::at_base;
 use proofread_ui_discussion::REPLY_CONFIRM_KEY_CONTEXT;
+
+const APP_ID: &str = "dev.proofread.Proofread";
 
 gpui_kit::actions!(
     proofread,
@@ -208,6 +212,8 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
 }
 
 pub fn init(cx: &mut App) {
+    // Notifications carry it.
+    cx.set_app_identity(APP_ID, "Proofread");
     gpui_kit::init(cx);
     proofread_theme::install(cx);
     proofread_extensions::init(cx);
@@ -546,7 +552,7 @@ fn window_options(cx: &App) -> WindowOptions {
             title: Some(APP_NAME.into()),
             ..Default::default()
         }),
-        app_id: Some("dev.proofread.Proofread".into()),
+        app_id: Some(APP_ID.into()),
         ..Default::default()
     }
 }

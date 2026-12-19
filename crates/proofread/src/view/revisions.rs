@@ -39,6 +39,12 @@ impl Proofread {
             self.local
                 .update(cx, |local, cx| local.tick_uncommitted(cx));
         }
+        if self
+            .revision_ticks
+            .is_multiple_of(super::notices::REQUESTS_EVERY)
+        {
+            self.ask_for_requests(cx);
+        }
         let minute = self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY);
         if self.review.branch.is_some() || minute {
             self.check_unasked(cx);
@@ -178,6 +184,7 @@ impl Proofread {
                 moves,
             }));
         }
+        self.tell_of_revision(cx);
         if catch_up
             && self
                 .review
@@ -819,6 +826,7 @@ impl Proofread {
         });
         if behind.as_ref() != self.review.revisions.behind() {
             self.review.revisions.found(behind);
+            self.tell_of_revision(cx);
             cx.notify();
         }
         if latest_known {

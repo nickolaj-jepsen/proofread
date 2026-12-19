@@ -6630,6 +6630,7 @@ name = "proofread-app"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "notify-rust",
  "proofread",
  "tempfile",
 ]

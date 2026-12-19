@@ -124,7 +124,7 @@ impl Proofread {
         self.reviews.generation = generation;
     }
 
-    fn open_review_key(&self, cx: &App) -> Option<ReviewKey> {
+    pub(super) fn open_review_key(&self, cx: &App) -> Option<ReviewKey> {
         self.shown_scope(cx)
             .or_else(|| self.resume_scope())
             .map(|scope| scope.key)

@@ -47,6 +47,11 @@ impl WaitingList {
     pub fn reviews(&self) -> &[WaitingReview] {
         &self.reviews
     }
+
+    /// Whether there can be more than it holds.
+    pub fn is_full(&self) -> bool {
+        self.reviews.len() >= MAX_WAITING
+    }
 }
 
 pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList, String> {

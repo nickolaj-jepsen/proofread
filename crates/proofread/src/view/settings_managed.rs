@@ -6,7 +6,8 @@ use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage};
 use gpui_kit::{Div, SharedString, Stateful};
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, COVERAGE, EDITOR, EDITOR_COMMAND, FINISH_ON,
-    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, Preferences, Standing, THEME,
+    HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, NOTIFY_BRANCH,
+    NOTIFY_PULL_REQUEST, NOTIFY_REVIEW_REQUESTS, NOTIFY_RUNS, Preferences, Standing, THEME,
     UNCHANGED_LINES, WRAP_LINES, plugin_on,
 };
 
@@ -148,6 +149,15 @@ impl SettingsPages {
             ),
             self.difference("handoff-format", &HANDOFF_FORMAT, format, cx),
             self.difference("handoff-folder", &HANDOFF_FOLDER, Clone::clone, cx),
+            self.difference(
+                "notify-review-requests",
+                &NOTIFY_REVIEW_REQUESTS,
+                on_or_off,
+                cx,
+            ),
+            self.difference("notify-pull-request", &NOTIFY_PULL_REQUEST, on_or_off, cx),
+            self.difference("notify-branch", &NOTIFY_BRANCH, on_or_off, cx),
+            self.difference("notify-runs", &NOTIFY_RUNS, on_or_off, cx),
         ];
         let mut all: Vec<Difference> = own.into_iter().flatten().collect();
         for entry in self.extensions.read(cx).entries() {

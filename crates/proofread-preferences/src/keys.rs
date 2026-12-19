@@ -163,6 +163,20 @@ pub static UNCHANGED_LINES: Key<UnchangedLines> = Key {
     },
 };
 
+pub static NOTIFY_REVIEW_REQUESTS: Key<bool> = notice("notify_review_requests");
+pub static NOTIFY_PULL_REQUEST: Key<bool> = notice("notify_pull_request");
+pub static NOTIFY_BRANCH: Key<bool> = notice("notify_branch");
+pub static NOTIFY_RUNS: Key<bool> = notice("notify_runs");
+
+const fn notice(name: &'static str) -> Key<bool> {
+    Key {
+        name: Name::Own(name),
+        default: || false,
+        read: Value::as_bool,
+        write: |is_on| (*is_on).into(),
+    }
+}
+
 pub static CHECK_PULL_REQUESTS: Key<bool> = Key {
     name: Name::Own("check_pull_requests"),
     default: || true,
@@ -437,6 +451,10 @@ pub(crate) static KEYS: &[&dyn Known] = &[
     &FINISH_ON,
     &HANDOFF_FORMAT,
     &HANDOFF_FOLDER,
+    &NOTIFY_REVIEW_REQUESTS,
+    &NOTIFY_PULL_REQUEST,
+    &NOTIFY_BRANCH,
+    &NOTIFY_RUNS,
 ];
 
 fn percent(value: &Value, least: u16, most: u16) -> Option<u16> {

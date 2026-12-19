@@ -22,7 +22,20 @@ fn main() {
             std::process::exit(2);
         }
     };
-    proofread::application().run(move |cx| proofread::launch(repository, cx));
+    proofread::application().run(move |cx| {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        proofread::probe_notice_service(notice_service, cx);
+        proofread::launch(repository, cx);
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn notice_service() -> Result<proofread::NoticeService, String> {
+    let takes = notify_rust::get_capabilities()
+        .map_err(|_| "No notification service answers on this desktop.".to_owned())?;
+    Ok(proofread::NoticeService {
+        reads_markup: takes.iter().any(|it| it == "body-markup"),
+    })
 }
 
 fn repository_argument(

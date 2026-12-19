@@ -587,6 +587,16 @@ fn every_setting_reads_what_it_writes_and_refuses_the_rest() {
         &[(json!("~/handoffs"), "~/handoffs".to_owned())],
         &[json!(" ")],
     );
+    for key in [
+        &NOTIFY_REVIEW_REQUESTS,
+        &NOTIFY_PULL_REQUEST,
+        &NOTIFY_BRANCH,
+        &NOTIFY_RUNS,
+    ] {
+        let values = [(json!(true), true), (json!(false), false)];
+        reads(key, &values, &[json!("on"), json!(1)]);
+        assert!(!Place::new().open().get(key), "nothing is sent unasked");
+    }
 }
 
 #[test]

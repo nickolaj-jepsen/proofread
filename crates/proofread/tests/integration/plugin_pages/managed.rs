@@ -655,6 +655,10 @@ fn every_setting_there_is_can_be_listed(cx: &mut TestAppContext) {
             it.set(&keys::FINISH_ON, &keys::FinishOn::GitHub, cx);
             it.set(&keys::HANDOFF_FORMAT, &Some("another".to_owned()), cx);
             it.set(&keys::HANDOFF_FOLDER, &"/srv".to_owned(), cx);
+            it.set(&keys::NOTIFY_REVIEW_REQUESTS, &false, cx);
+            it.set(&keys::NOTIFY_PULL_REQUEST, &false, cx);
+            it.set(&keys::NOTIFY_BRANCH, &false, cx);
+            it.set(&keys::NOTIFY_RUNS, &false, cx);
         });
     });
     session.differences_page();

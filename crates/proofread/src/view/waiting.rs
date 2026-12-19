@@ -174,6 +174,13 @@ impl Proofread {
         }
     }
 
+    pub(super) fn waiting_provider(&self, cx: &App) -> Option<(String, String)> {
+        match self.waiting_target(cx)? {
+            Target::Provider { id, repository, .. } => Some((id, repository)),
+            _ => None,
+        }
+    }
+
     pub(super) fn note_repository_for_waiting(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.repository_key(cx) else {
             return;
@@ -340,7 +347,7 @@ impl Proofread {
     }
 }
 
-fn same_address(left: &str, right: &str) -> bool {
+pub(super) fn same_address(left: &str, right: &str) -> bool {
     let plain = |address: &str| {
         address
             .trim()

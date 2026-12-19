@@ -33,11 +33,12 @@ use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
 use super::*;
 use crate::MarkReviewedAndNext;
+use crate::notices::Notices;
 use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 19] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 23] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -64,6 +65,26 @@ pub(super) const SETTINGS: [(&str, &str, &str); 19] = [
         "Save handoffs to",
         "folder for saved handoffs",
     ),
+    (
+        "notify-review-requests",
+        "Someone asks for your review",
+        "notify me of review requests",
+    ),
+    (
+        "notify-pull-request",
+        "New commits on the pull request you are reviewing",
+        "notify me of new commits on a pull request",
+    ),
+    (
+        "notify-branch",
+        "New commits on the branch you are reviewing",
+        "notify me of new commits on a branch",
+    ),
+    (
+        "notify-runs",
+        "A plugin run you started has finished",
+        "notify me of finished plugin runs",
+    ),
     (ACCOUNTS, "Accounts", "accounts and access tokens"),
     (PREFERENCES_ROW, "Preferences", "preferences file"),
     (
@@ -84,8 +105,8 @@ pub(super) const MANAGED_FILE: &str = "managed.json";
 pub(super) const PREFERENCES_FILE: &str = "preferences.json";
 
 /// The pages that always stand first: Appearance, Reviewing, Finishing,
-/// Accounts, Keyboard, Files on this device.
-pub(super) const FIRST_PAGES: usize = 6;
+/// Notifications, Accounts, Keyboard, Files on this device.
+pub(super) const FIRST_PAGES: usize = 7;
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -157,6 +178,7 @@ pub(super) struct SettingsPages {
     pub(super) app: gpui_kit::WeakEntity<Proofread>,
     pub(super) preferences: Entity<AppPreferences>,
     pub(super) extensions: Entity<ExtensionHost>,
+    pub(super) notices: Entity<Notices>,
     pub(super) accounts: Accounts,
     pub(super) plugins: Plugins,
     pub(super) declared: Declared,
@@ -183,6 +205,7 @@ impl SettingsPages {
         app: gpui_kit::WeakEntity<Proofread>,
         preferences: Entity<AppPreferences>,
         extensions: Entity<ExtensionHost>,
+        notices: Entity<Notices>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -209,6 +232,7 @@ impl SettingsPages {
                 this.read_plugins(cx);
                 this.read_declared(window, cx);
             }),
+            cx.observe(&notices, |_, _, cx| cx.notify()),
             cx.subscribe(&fonts, |this, _, event, cx| {
                 let SelectEvent::Confirm(chosen) = event;
                 if let Some(font) = chosen {
@@ -232,6 +256,7 @@ impl SettingsPages {
             app,
             preferences,
             extensions,
+            notices,
             accounts: Accounts::default(),
             plugins: Plugins::default(),
             declared: Declared::default(),
@@ -955,6 +980,7 @@ impl Render for SettingsPages {
             .page(self.appearance(cx))
             .page(self.reviewing(cx))
             .page(self.finishing(cx))
+            .page(self.notifications(cx))
             .page(self.accounts_page(cx))
             .page(self.keyboard_page(cx))
             .page(self.files_page(cx));

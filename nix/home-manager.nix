@@ -173,6 +173,10 @@ in
           ]) "Where Finish review starts.";
           handoff_format = setting types.str "The id of the format of an agent handoff.";
           handoff_folder = setting types.str "The folder handoffs are saved to. A leading ~ is the home folder.";
+          notify_review_requests = setting types.bool "Whether a notification tells that someone asks for your review in the open repository.";
+          notify_pull_request = setting types.bool "Whether a notification tells of new commits on the pull request under review. It needs check_pull_requests.";
+          notify_branch = setting types.bool "Whether a notification tells of new commits on the branch under review.";
+          notify_runs = setting types.bool "Whether a notification tells that a plugin run has finished.";
         };
       };
     };

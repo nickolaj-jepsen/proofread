@@ -112,6 +112,10 @@ The other keys:
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |
 | `handoff_folder` | An absolute path, or one that starts with `~` | `"~"` |
+| `notify_review_requests` | `true`, `false`. Asks the forge about every 5 minutes | `false` |
+| `notify_pull_request` | `true`, `false`. Needs `check_pull_requests` | `false` |
+| `notify_branch` | `true`, `false` | `false` |
+| `notify_runs` | `true`, `false` | `false` |
 | `plugins` | `{ "<plugin id>": { "on": false, "settings": { "<key>": … } } }`. The keys are those its `proofread-plugin.json` declares. A secret is not read from here: enter it on the plugin's page in the settings | On, and what the plugin declares |
 
 Only `managed.json` can say these of a plugin, beside `on` and `settings`:
