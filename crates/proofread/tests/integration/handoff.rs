@@ -6,7 +6,7 @@ use proofread_extensions::ExtensionSources;
 
 use crate::support;
 
-use proofread_github_standin::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest, commit_sha, many_commits};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
@@ -1289,17 +1289,14 @@ fn without_a_choice_the_document_is_as_it_was_before_there_was_one(cx: &mut Test
 
 #[gpui_kit::test]
 fn each_markdown_setting_changes_the_document_in_an_open_panel(cx: &mut TestAppContext) {
+    let mut commits = many_commits(2);
+    commits[1].message = "Name the second `reader`\n\nNot listed.".to_owned();
+    commits[1].author = "Ada Lovelace".to_owned();
     let github = GitHub::serving([scopes_pull_request()]).with_commits(
         "octo",
         "proofread",
         HEAD_SHA,
-        vec![proofread_github_standin::PrCommit {
-            sha: HEAD_SHA.to_owned(),
-            parents: vec![BASE_SHA.to_owned()],
-            message: "Name the second `reader`\n\nNot listed.".to_owned(),
-            author: "Ada Lovelace".to_owned(),
-            date: "2026-03-04T09:12:00Z".to_owned(),
-        }],
+        commits,
     );
     let reviewer = with_every_scope(cx, github);
     let handle = reviewer.handle;
@@ -1330,16 +1327,134 @@ fn each_markdown_setting_changes_the_document_in_an_open_panel(cx: &mut TestAppC
 
     set_markdown(cx, &reviewer, r#""include_commits": true"#);
     let listed = format!(
-        "## Commits (1 commit, newest first)\n\n\
-         - `{HEAD_SHA}` `` Name the second `reader` `` by `Ada Lovelace`\n\n\
-         ## Requested outcome"
+        "## Commits (2 commits, newest first)\n\n\
+         - `{}` `` Name the second `reader` `` by `Ada Lovelace`\n\
+         - `{}` `Step 0` by `Ada`\n\n\
+         ## Requested outcome",
+        commit_sha(2),
+        commit_sha(1)
     );
     preview_holds(cx, handle, &listed);
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), Some(preview(cx, handle)));
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Copied to the clipboard.")
+    );
 
     set_markdown(cx, &reviewer, "");
     settle_until(cx, handle, |window| preview_of(window) == before);
+    assert_eq!(note_of(cx, handle), None, "another text was copied");
+}
+
+fn commits_asked_for(reviewer: &Reviewer) -> usize {
+    let received = reviewer.github.received();
+    let compared = received.iter().filter(|it| it.target.contains("/compare/"));
+    compared.count()
+}
+
+#[gpui_kit::test]
+fn the_newest_commits_are_said_to_be_missing_from_a_list_github_cut_short(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(301),
+    );
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, "Why is this here?");
+    set_markdown(cx, &reviewer, r#""include_commits": true"#);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "There are newer commits that are not listed.");
+    let text = preview(cx, handle);
+    assert!(
+        text.contains(&format!(
+            "## Commits (250 commits, newest first)\n\n- `{}` `Step 249`",
+            commit_sha(250)
+        )),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_handoff_that_lists_commits_waits_for_them_and_no_other_asks_for_them(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(2),
+    );
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, "Why is this here?");
+    let before = commits_asked_for(&reviewer);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "Why is this here?");
+    assert_eq!(commits_asked_for(&reviewer), before);
+    press(cx, handle, "escape");
+
+    set_markdown(cx, &reviewer, r#""include_commits": true"#);
+    cx.run_until_parked();
+    assert_eq!(commits_asked_for(&reviewer), before, "the panel is closed");
+    // Nothing is answered before the window has drawn this.
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "Agent handoff…");
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(preview_of(window), "");
+        assert_eq!(
+            label_of(window, "proofread-finish-handoff-blocked").as_deref(),
+            Some("The commits are still being read.")
+        );
+        let copy = window.find("proofread-finish-handoff-copy");
+        assert_eq!(copy.disabled(), Some(true));
+    })
+    .unwrap();
+    preview_holds(cx, handle, "## Commits (2 commits, newest first)");
+    assert_eq!(commits_asked_for(&reviewer), before + 1);
+}
+
+#[gpui_kit::test]
+fn commits_that_could_not_be_read_are_said_and_read_again(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(2),
+    );
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, "Why is this here?");
+    set_markdown(cx, &reviewer, r#""include_commits": true"#);
+    let problem = "proofread-finish-handoff-commits";
+    let retry = "proofread-finish-handoff-commits-retry";
+    reviewer.github.fail_comparisons(Some(500));
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "The commits could not be read");
+    let said = cx
+        .update_window(handle, |_, window, _| label_of(window, problem))
+        .unwrap()
+        .expect("what is wrong");
+    assert!(
+        said.starts_with("The commits could not be read, so the handoff lists none. "),
+        "{said}"
+    );
+    let asked = commits_asked_for(&reviewer);
+    after_the_pause(cx, handle);
+    assert_eq!(commits_asked_for(&reviewer), asked, "it is not a loop");
+    press(cx, handle, "escape");
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| {
+        commits_asked_for(&reviewer) > asked && window.try_find(retry).is_some()
+    });
+    reviewer.github.fail_comparisons(None);
+    click(cx, handle, retry);
+    preview_holds(cx, handle, "## Commits (2 commits, newest first)");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find(problem).is_none());
+    })
+    .unwrap();
 }
 
 /// ```text

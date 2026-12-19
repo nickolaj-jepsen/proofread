@@ -60,6 +60,7 @@ pub(super) enum FinishEvent {
     HandoffTick(FindingId),
     HandoffOutcome(String),
     HandoffNextFormat,
+    HandoffReadCommits,
     HandoffCopy,
     HandoffSave,
     GoToOpenFinding,

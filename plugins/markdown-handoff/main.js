@@ -174,15 +174,15 @@ function sideWords(side, finding) {
 
 function describeCommits(commits) {
   if (!commits) {
-    return ["## Commits", "", "The commits were not read, so none are listed here."];
+    return ["## Commits", "", "The commits could not be read, so none are listed here."];
   }
-  const { listed, truncated } = commits;
+  const { listed, missing } = commits;
   const out = [`## Commits (${plural(listed.length, "commit", "commits")}, newest first)`, ""];
   if (listed.length === 0) out.push("The change has no commits of its own.");
   for (const commit of listed) {
     out.push(`- ${inline(commit.id)} ${inline(commit.subject)} by ${inline(commit.author)}`);
   }
-  if (truncated) out.push("", "There are older commits that are not listed.");
+  if (missing) out.push("", `There are ${missing} commits that are not listed.`);
   return out;
 }
 
@@ -360,7 +360,9 @@ function format(choices, request, contract, document) {
 export default class MarkdownHandoff extends View {
   init(_props, _cx) {
     declare_headless();
-    this.token = register_handoff_format(FORMAT, FORMAT_TITLE, MEDIA_TYPE);
+    this.token = register_handoff_format(FORMAT, FORMAT_TITLE, MEDIA_TYPE, {
+      commits: "include_commits",
+    });
     const settings = claim_settings();
     this.format = (request, contract, document) =>
       format(

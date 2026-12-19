@@ -22,7 +22,7 @@ pub use handoff::{
     HANDOFF_CONTRACT_VERSION, HandoffCommit, HandoffCommits, HandoffComparison, HandoffFinding,
     HandoffPlace, HandoffProblem, HandoffRemote, HandoffRepository, HandoffRequest,
     HandoffRevisions, HandoffSnippet, HandoffStanding, MAX_HANDOFF_FINDINGS,
-    MAX_HANDOFF_TEXT_BYTES, handoff_finding,
+    MAX_HANDOFF_TEXT_BYTES, MissingCommits, handoff_finding,
 };
 pub use id::{
     ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewKey, ReviewSourceId,

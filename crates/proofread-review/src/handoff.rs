@@ -62,8 +62,23 @@ pub struct HandoffRevisions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffCommits {
     pub listed: Vec<HandoffCommit>,
-    /// There are older ones that were not read.
-    pub truncated: bool,
+    /// Which were left out of a list that was cut short.
+    pub missing: Option<MissingCommits>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingCommits {
+    Older,
+    Newer,
+}
+
+impl MissingCommits {
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Older => "older",
+            Self::Newer => "newer",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +217,7 @@ impl HandoffRequest {
         self
     }
 
-    /// `None` when they were not read.
+    /// `None` when they were not asked for or not read.
     pub fn commits(&self) -> Option<&HandoffCommits> {
         self.commits.as_deref()
     }

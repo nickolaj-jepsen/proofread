@@ -110,6 +110,7 @@ impl Proofread {
             FinishEvent::HandoffTick(id) => self.toggle_handoff_tick(&id, cx),
             FinishEvent::HandoffOutcome(typed) => self.outcome_changed(&typed, cx),
             FinishEvent::HandoffNextFormat => self.next_handoff_format(window, cx),
+            FinishEvent::HandoffReadCommits => self.retry_handoff_commits(window, cx),
             // The panel decides from the inputs it holds, so give it what is
             // true now: a click may arrive before the next frame is drawn.
             FinishEvent::HandoffCopy => {

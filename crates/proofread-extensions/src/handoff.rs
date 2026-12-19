@@ -5,11 +5,12 @@ use gpui_shell::{ComponentDataValue, HostArguments, HostError, HostResult, HostV
 use proofread_comparison::Side;
 use proofread_review::{
     HANDOFF_CONTRACT_VERSION, HandoffFinding, HandoffPlace, HandoffRepository, HandoffRequest,
-    HandoffStanding,
+    HandoffStanding, MissingCommits,
 };
 use serde_json::{Value, json};
 
 use crate::bridge::BridgeState;
+use crate::settings::SettingsState;
 
 pub const HANDOFF_HOST_FUNCTION: &str = "register_handoff_format";
 
@@ -35,6 +36,44 @@ pub struct HandoffFormat {
     title: String,
     media_type: String,
     plugin: String,
+    commits: ListsCommits,
+}
+
+/// Whether a format lists the commits of the change. They are read from the
+/// forge for no other.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ListsCommits {
+    #[default]
+    Never,
+    Always,
+    /// While the plugin's switch with this key is on.
+    If(String),
+}
+
+impl ListsCommits {
+    fn from_options(options: &HostValue, settings: &SettingsState) -> Result<Self, String> {
+        let Some(fields) = options.as_object() else {
+            return Err("the handoff format options must be an object".to_owned());
+        };
+        let mut commits = Self::Never;
+        for (name, value) in fields {
+            if name != "commits" {
+                return Err(format!("unknown handoff format option `{name}`"));
+            }
+            commits = match (value.as_bool(), value.as_str()) {
+                (Some(is_listed), _) if is_listed => Self::Always,
+                (Some(_), _) => Self::Never,
+                (_, Some(key)) if settings.loading_declares_switch(key) => Self::If(key.to_owned()),
+                _ => {
+                    return Err(format!(
+                        "`commits` must be true, false or the key of a switch that {} declares",
+                        proofread_preferences::PLUGIN_FILE
+                    ));
+                }
+            };
+        }
+        Ok(commits)
+    }
 }
 
 impl HandoffFormat {
@@ -52,6 +91,10 @@ impl HandoffFormat {
 
     pub fn plugin(&self) -> &str {
         &self.plugin
+    }
+
+    pub(crate) fn lists_commits(&self) -> &ListsCommits {
+        &self.commits
     }
 }
 
@@ -140,6 +183,7 @@ impl HandoffFamily {
         id: &str,
         title: &str,
         media_type: &str,
+        commits: ListsCommits,
     ) -> Result<u64, String> {
         let id = id.trim();
         if id.is_empty()
@@ -189,6 +233,7 @@ impl HandoffFamily {
                 title: title.to_owned(),
                 media_type: media_type.to_owned(),
                 plugin: plugin.to_owned(),
+                commits,
             },
             session,
         });
@@ -342,7 +387,7 @@ fn request_json(generation: u64, request: &HandoffRequest) -> Value {
                     "author": commit.author,
                 }))
                 .collect::<Vec<_>>(),
-            "truncated": commits.truncated,
+            "missing": commits.missing.map(MissingCommits::token),
         })),
     })
 }
@@ -592,14 +637,21 @@ fn describe(value: &ComponentDataValue) -> &'static str {
 
 pub(crate) fn register_format(
     bridge: &Rc<RefCell<BridgeState>>,
+    settings: &RefCell<SettingsState>,
     arguments: &HostArguments,
 ) -> HostResult {
     let id = arguments.string(0)?;
     let title = arguments.string(1)?;
     let media_type = arguments.string(2)?;
+    let commits = match arguments.get(3) {
+        Some(options) if !options.is_null() => {
+            ListsCommits::from_options(options, &settings.borrow()).map_err(HostError::new)?
+        }
+        _ => ListsCommits::Never,
+    };
     let session = bridge
         .borrow_mut()
-        .register_handoff_format(id, title, media_type)
+        .register_handoff_format(id, title, media_type, commits)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
 }
@@ -665,7 +717,14 @@ mod tests {
     fn family() -> HandoffFamily {
         let mut family = HandoffFamily::default();
         family
-            .register("formatter", 7, "markdown", "Markdown", "text/markdown")
+            .register(
+                "formatter",
+                7,
+                "markdown",
+                "Markdown",
+                "text/markdown",
+                ListsCommits::Never,
+            )
             .unwrap();
         family
     }
@@ -851,16 +910,37 @@ mod tests {
     fn two_plugins_may_provide_different_formats_but_not_the_same_one() {
         let mut family = family();
         family
-            .register("other", 9, "plain", "Plain text", "text/plain")
+            .register(
+                "other",
+                9,
+                "plain",
+                "Plain text",
+                "text/plain",
+                ListsCommits::Never,
+            )
             .unwrap();
         assert_eq!(family.formats().len(), 2);
         let refusal = family
-            .register("third", 10, "markdown", "Markdown again", "text/markdown")
+            .register(
+                "third",
+                10,
+                "markdown",
+                "Markdown again",
+                "text/markdown",
+                ListsCommits::Never,
+            )
             .unwrap_err();
         assert!(refusal.contains("`formatter`"), "{refusal}");
         assert!(
             family
-                .register("third", 10, "x", "X", "application/json")
+                .register(
+                    "third",
+                    10,
+                    "x",
+                    "X",
+                    "application/json",
+                    ListsCommits::Never
+                )
                 .is_err(),
             "a handoff is text"
         );

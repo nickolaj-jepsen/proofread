@@ -34,7 +34,7 @@ use crate::forge::{
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
 use crate::handoff;
-use crate::handoff::{HandoffFormat, HandoffState};
+use crate::handoff::{HandoffFormat, HandoffState, ListsCommits};
 use crate::secrets::SecretState;
 use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
@@ -242,8 +242,10 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      api?: string; token_note?: string; access_pages?: string[][] }): number;\n\
      export function declare_headless(): void;\n\
      export function register_grouping_provider(id: string, title: string): number;\n\
+     /** `commits` is true when the documents list the commits of the change, or the key of the \
+     switch in proofread-plugin.json that says so. Only then are they read and in the request. */\n\
      export function register_handoff_format(id: string, title: string, \
-     mediaType: string): number;\n\
+     mediaType: string, options?: { commits?: boolean | string }): number;\n\
      export function register_analyzer(id: string, title: string): number;\n\
      export function register_file_filter(id: string, title: string): number;\n\
      export function register_finding_action(id: string, title: string): number;\n\
@@ -309,6 +311,7 @@ impl ExtensionHost {
         let module_analyzer = bridge.clone();
         let module_filter = bridge.clone();
         let module_action = bridge.clone();
+        let module_switches = settings.clone();
         let module_claim = settings.clone();
         let module_read = settings.clone();
         let module = HostModule::new(HOST_MODULE)
@@ -333,7 +336,7 @@ impl ExtensionHost {
             .function(
                 handoff::HANDOFF_HOST_FUNCTION,
                 move |arguments: &HostArguments| {
-                    handoff::register_format(&module_handoff, arguments)
+                    handoff::register_format(&module_handoff, &module_switches, arguments)
                 },
             )
             .function(
@@ -584,6 +587,15 @@ impl ExtensionHost {
 
     pub fn handoff_formats(&self) -> Vec<HandoffFormat> {
         self.bridge.borrow().handoff_formats()
+    }
+
+    /// Whether the format would list the commits of the change now.
+    pub fn lists_commits(&self, format: &HandoffFormat) -> bool {
+        match format.lists_commits() {
+            ListsCommits::Never => false,
+            ListsCommits::Always => true,
+            ListsCommits::If(key) => self.settings.borrow().is_on(format.plugin(), key),
+        }
     }
 
     /// What a plugin that has been loaded calls itself, else its id.

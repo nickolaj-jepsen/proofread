@@ -6,11 +6,11 @@ use proofread_extensions::{ForgeCommits, HandoffDocument, HandoffFormat, Handoff
 use proofread_preferences::{HANDOFF_FOLDER, HANDOFF_FORMAT};
 use proofread_review::{
     Destination, FindingId, HandoffCommit, HandoffCommits, HandoffComparison, HandoffRemote,
-    HandoffRepository, HandoffRequest, HandoffRevisions, Inclusion,
+    HandoffRepository, HandoffRequest, HandoffRevisions, Inclusion, MissingCommits,
 };
 use proofread_ui_findings::words as finding_words;
 
-use super::finish_handoff::{HandoffInputs, HandoffRow, Subject};
+use super::finish_handoff::{CommitsProblem, HandoffInputs, HandoffRow, Subject};
 use super::finish_panel::FinishDestination;
 use super::*;
 
@@ -19,11 +19,24 @@ pub(super) struct HandoffUi {
     format: Option<SwitchedFormat>,
     subject: Option<Result<Subject, String>>,
     revisions: Option<HandoffRevisions>,
-    commits: Option<Arc<HandoffCommits>>,
+    commits: Commits,
+    has_asked_for_commits: bool,
     /// What the host was last asked about. It is asked again only when what
     /// the reviewer has decided differs, so a failure is never retried in a
     /// loop.
     asked: Option<Asked>,
+}
+
+/// What is known of the commits of the change.
+#[derive(Default, PartialEq)]
+enum Commits {
+    /// The format does not list them.
+    #[default]
+    Unwanted,
+    Loading,
+    Read(Arc<HandoffCommits>),
+    Unsupported,
+    Failed(String),
 }
 
 #[derive(PartialEq)]
@@ -122,33 +135,70 @@ impl Proofread {
         })
     }
 
-    /// What is known of the commits: those of a pull request are read once the
-    /// handoff is prepared, and it does not wait for them.
-    fn handoff_commits(&self, cx: &App) -> Option<HandoffCommits> {
-        if let Some(branch) = &self.review.branch {
-            let ready = branch.own_comparison()?;
-            let listed = ready.commits().iter().map(|commit| HandoffCommit {
-                id: commit.id().to_owned(),
-                subject: commit.subject().to_owned(),
-                author: commit.author().to_owned(),
-            });
-            return Some(HandoffCommits {
-                listed: listed.collect(),
-                truncated: ready.commits_truncated(),
-            });
+    fn handoff_commits(&self, cx: &App) -> Commits {
+        let host = self.extensions.read(cx);
+        let is_listed = self
+            .handoff_format(cx)
+            .is_some_and(|format| host.lists_commits(&format));
+        if !is_listed {
+            return Commits::Unwanted;
         }
-        let Some(ForgeCommits::Loaded(read)) = self.extensions.read(cx).forge_commits() else {
-            return None;
+        let commit = |id: &str, subject: &str, author: &str| HandoffCommit {
+            id: id.to_owned(),
+            subject: subject.to_owned(),
+            author: author.to_owned(),
         };
-        let listed = read.commits().iter().map(|commit| HandoffCommit {
-            id: commit.id().to_owned(),
-            subject: commit.subject().to_owned(),
-            author: commit.author().to_owned(),
-        });
-        Some(HandoffCommits {
-            listed: listed.collect(),
-            truncated: read.truncated(),
-        })
+        let read = |listed: Vec<HandoffCommit>, missing: Option<MissingCommits>| {
+            Commits::Read(Arc::new(HandoffCommits { listed, missing }))
+        };
+        if let Some(branch) = &self.review.branch {
+            let Some(ready) = branch.own_comparison() else {
+                return Commits::Loading;
+            };
+            return read(
+                ready
+                    .commits()
+                    .iter()
+                    .map(|it| commit(it.id(), it.subject(), it.author()))
+                    .collect(),
+                ready.commits_truncated().then_some(MissingCommits::Older),
+            );
+        }
+        match host.forge_commits() {
+            None | Some(ForgeCommits::Loading) => Commits::Loading,
+            // A forge lists the oldest first, and stops before the newest.
+            Some(ForgeCommits::Loaded(list)) => read(
+                list.commits()
+                    .iter()
+                    .rev()
+                    .map(|it| commit(it.id(), it.subject(), it.author()))
+                    .collect(),
+                list.truncated().then_some(MissingCommits::Newer),
+            ),
+            Some(ForgeCommits::Failed(failure)) => Commits::Failed(failure.message().to_owned()),
+            Some(ForgeCommits::Unsupported) => Commits::Unsupported,
+        }
+    }
+
+    /// Asks for the commits of a pull request if the format lists them. After a
+    /// failure they are asked for once more each time the panel is opened.
+    fn read_handoff_commits(&mut self, cx: &mut Context<Self>) {
+        let is_forge = matches!(&self.active, Some(ActiveSource::Forge { .. }));
+        if !is_forge || self.handoff_commits(cx) == Commits::Unwanted {
+            return;
+        }
+        let was_asked = std::mem::replace(&mut self.review.handoff.has_asked_for_commits, true);
+        self.extensions
+            .update(cx, |host, cx| match host.forge_commits() {
+                None => host.show_forge_commits(cx),
+                Some(ForgeCommits::Failed(_)) if !was_asked => host.refresh_forge_commits(cx),
+                _ => {}
+            });
+    }
+
+    pub(super) fn retry_handoff_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review.handoff.has_asked_for_commits = false;
+        self.advance_handoff(window, cx);
     }
 
     fn handoff_repository(&self, cx: &App) -> Result<HandoffRepository, String> {
@@ -269,6 +319,11 @@ impl Proofread {
         else {
             return Err("There is no draft to hand off.".to_owned());
         };
+        let commits = match &self.review.handoff.commits {
+            Commits::Loading => return Err("The commits are still being read.".to_owned()),
+            Commits::Read(commits) => Some(commits.clone()),
+            Commits::Unwanted | Commits::Unsupported | Commits::Failed(_) => None,
+        };
         HandoffRequest::of_draft(
             draft,
             repository,
@@ -276,7 +331,7 @@ impl Proofread {
             &scope.base_revision,
             &scope.head_revision,
         )
-        .map(|request| request.with_commits(self.review.handoff.commits.clone()))
+        .map(|request| request.with_commits(commits))
         .map_err(|problem| problem.message())
     }
 
@@ -324,7 +379,8 @@ impl Proofread {
         let state = &mut self.review.handoff;
         state.subject = None;
         state.revisions = None;
-        state.commits = None;
+        state.commits = Commits::Unwanted;
+        state.has_asked_for_commits = false;
         state.asked = None;
         self.extensions
             .update(cx, |host, cx| host.release_handoff(cx));
@@ -332,6 +388,7 @@ impl Proofread {
 
     pub(super) fn release_handoff_side(&mut self, cx: &mut Context<Self>) {
         self.review.handoff.asked = None;
+        self.review.handoff.has_asked_for_commits = false;
         self.review
             .finish
             .update(cx, |panel, _| panel.release_handoff_side());
@@ -350,6 +407,7 @@ impl Proofread {
             .unwrap_or_default();
         state.subject.is_none()
             || state.revisions != self.handoff_revisions(cx).ok()
+            || state.commits != self.handoff_commits(cx)
             || state.asked != self.wanted_handoff(cx)
             || self.review.finish.read(cx).handoff_previewed() != shown
     }
@@ -360,16 +418,8 @@ impl Proofread {
         }
         self.review.handoff.revisions = self.handoff_revisions(cx).ok();
         self.review.handoff.subject = Some(self.handoff_subject(cx));
-        if matches!(&self.active, Some(ActiveSource::Forge { .. }))
-            && self.extensions.read(cx).forge_commits().is_none()
-        {
-            self.extensions
-                .update(cx, |host, cx| host.show_forge_commits(cx));
-        }
-        let commits = self.handoff_commits(cx);
-        if self.review.handoff.commits.as_deref() != commits.as_ref() {
-            self.review.handoff.commits = commits.map(Arc::new);
-        }
+        self.read_handoff_commits(cx);
+        self.review.handoff.commits = self.handoff_commits(cx);
         let wanted = self.wanted_handoff(cx);
         if self.review.handoff.asked != wanted {
             match &wanted {
@@ -494,6 +544,11 @@ impl Proofread {
                 _ => None,
             },
             unprepared: self.desired_handoff().err(),
+            commits: match &self.review.handoff.commits {
+                Commits::Failed(why) => Some(CommitsProblem::Failed(why.clone())),
+                Commits::Unsupported => Some(CommitsProblem::Unsupported(provider.clone())),
+                _ => None,
+            },
             writing_open: self.writing_is_open(),
             unsaved_draft: !self.review.findings.unsaved_places().is_empty(),
             local: self.review.branch.is_some(),

@@ -7,7 +7,9 @@ use crate::action::ActionFamily;
 use crate::analyzer::{AnalysisEnd, AnalysisSubject, Analyzer, AnalyzerFamily, PendingAsk};
 use crate::filter::FilterFamily;
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
-use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState};
+use crate::handoff::{
+    HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState, ListsCommits,
+};
 
 use gpui_kit::{App, Global};
 use proofread_review::ArtifactInput;
@@ -575,6 +577,7 @@ impl BridgeState {
         id: &str,
         title: &str,
         media_type: &str,
+        commits: ListsCommits,
     ) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
@@ -583,7 +586,7 @@ impl BridgeState {
             ));
         };
         self.handoff
-            .register(&plugin, session, id, title, media_type)
+            .register(&plugin, session, id, title, media_type, commits)
     }
 
     pub(crate) fn handoff_formats(&self) -> Vec<HandoffFormat> {

@@ -66,6 +66,13 @@ impl HandoffPane {
     }
 }
 
+/// Why a handoff that lists the commits of the change lists none.
+pub(super) enum CommitsProblem {
+    Failed(String),
+    /// By the forge of this name.
+    Unsupported(String),
+}
+
 struct Note {
     text: String,
     alert: bool,
@@ -76,6 +83,8 @@ struct Note {
 pub(super) struct HandoffSide {
     saving: bool,
     note: Option<Note>,
+    /// What was copied or saved, as the note says.
+    handed: Option<String>,
     previewed: String,
     typing: u64,
     typing_pending: bool,
@@ -84,6 +93,7 @@ pub(super) struct HandoffSide {
 impl HandoffSide {
     pub(super) fn reset(&mut self) {
         self.note = None;
+        self.handed = None;
         self.saving = false;
         self.previewed = String::new();
         self.typing_pending = false;
@@ -111,6 +121,7 @@ pub(super) struct HandoffInputs {
     pub(super) document: Option<HandoffDocument>,
     pub(super) failure: Option<String>,
     pub(super) unprepared: Option<String>,
+    pub(super) commits: Option<CommitsProblem>,
     pub(super) writing_open: bool,
     pub(super) unsaved_draft: bool,
     pub(super) local: bool,
@@ -231,6 +242,10 @@ impl FinishPanel {
         };
         let shown = text.clone();
         preview.update(cx, |state, cx| state.set_value(shown, window, cx));
+        let is_other = |handed: &mut String| !text.is_empty() && *handed != text;
+        if self.handoff.handed.take_if(is_other).is_some() {
+            self.handoff.note = None;
+        }
         self.handoff.previewed = text;
     }
 
@@ -285,6 +300,7 @@ impl FinishPanel {
             alert: false,
             detail: None,
         });
+        self.handoff.handed = Some(document.text().to_owned());
         cx.notify();
         true
     }
@@ -322,12 +338,14 @@ impl FinishPanel {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
+            let mut handed = None;
             let mut outcome = match chosen {
                 Ok(Ok(Some(path))) => {
-                    let target = path.clone();
+                    let (target, written) = (path.clone(), text.clone());
                     let written = cx
-                        .background_spawn(async move { write_atomic(&target, &text) })
+                        .background_spawn(async move { write_atomic(&target, &written) })
                         .await;
+                    handed = written.is_ok().then_some(text);
                     Some(match written {
                         Ok(()) => Note {
                             text: format!("Saved to {}.", path.display()),
@@ -355,8 +373,16 @@ impl FinishPanel {
                 note.text.push_str(&missing);
             }
             this.update(cx, |this, cx| {
-                this.handoff.saving = false;
-                this.handoff.note = outcome;
+                let side = &mut this.handoff;
+                side.saving = false;
+                let is_other = handed
+                    .as_ref()
+                    .is_some_and(|text| !side.previewed.is_empty() && *text != side.previewed);
+                if let Some(note) = outcome.as_mut().filter(|_| is_other) {
+                    note.text.push_str(" The handoff has changed since.");
+                }
+                side.note = outcome;
+                side.handed = handed.filter(|_| !is_other);
                 cx.notify();
             })
             .ok();
@@ -743,6 +769,39 @@ impl FinishPanel {
             } else {
                 foot.child(alert(block.id, block.words.clone(), block.alert))
             };
+        }
+        if let Some(problem) = &inputs.commits {
+            let (words, can_retry) = match problem {
+                CommitsProblem::Failed(why) => (
+                    format!("The commits could not be read, so the handoff lists none. {why}"),
+                    true,
+                ),
+                CommitsProblem::Unsupported(forge) => (
+                    format!(
+                        "{forge} does not list a pull request's commits, so the handoff lists \
+                         none."
+                    ),
+                    false,
+                ),
+            };
+            foot = foot.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(alert("proofread-finish-handoff-commits", words, can_retry))
+                    .when(can_retry, |row| {
+                        row.child(
+                            Button::new("proofread-finish-handoff-commits-retry")
+                                .small()
+                                .outline()
+                                .label("Try again")
+                                .accessibility_label("Try reading the commits again")
+                                .on_click(self.on(|| FinishEvent::HandoffReadCommits)),
+                        )
+                    }),
+            );
         }
         if let Some(note) = &state.note {
             foot = foot.child(alert(

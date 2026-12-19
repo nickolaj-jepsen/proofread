@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use gpui_shell::HostValue;
-use proofread_preferences::{PluginSettings, SettingKind};
+use proofread_preferences::{PluginSetting, PluginSettings, SettingKind};
 use serde_json::Value;
 
 use crate::secrets::Secret;
@@ -25,6 +25,16 @@ struct Claim {
     values: SettingValues,
     secrets: BTreeMap<String, Secret>,
     handle: Option<String>,
+}
+
+impl Claim {
+    /// What is chosen for a setting that is no secret, or its default.
+    fn value<'a>(&'a self, setting: &'a PluginSetting) -> Option<&'a Value> {
+        self.values
+            .get(setting.key())
+            .filter(|value| setting.accepts(value))
+            .or(setting.default_value())
+    }
 }
 
 #[derive(Default)]
@@ -60,6 +70,22 @@ impl SettingsState {
     pub(crate) fn release(&mut self, plugin: &str) {
         self.loading.take_if(|loading| loading == plugin);
         self.running.remove(plugin);
+    }
+
+    /// Whether the plugin that loads declares a switch with this key.
+    pub(crate) fn loading_declares_switch(&self, key: &str) -> bool {
+        let loading = self.loading.as_ref();
+        loading
+            .and_then(|plugin| self.running.get(plugin)?.declared.setting(key))
+            .is_some_and(|setting| *setting.kind() == SettingKind::Switch)
+    }
+
+    pub(crate) fn is_on(&self, plugin: &str, key: &str) -> bool {
+        self.running
+            .get(plugin)
+            .and_then(|claim| claim.value(claim.declared.setting(key)?))
+            .and_then(Value::as_bool)
+            .unwrap_or_default()
     }
 
     /// Takes up new values and tells whether the plugin would read another. A
@@ -127,12 +153,7 @@ impl SettingsState {
             let secret = claim.secrets.get(key);
             return Ok(secret.map_or(HostValue::Null, |secret| HostValue::from(secret.text())));
         }
-        let value = claim
-            .values
-            .get(key)
-            .filter(|value| setting.accepts(value))
-            .or(setting.default_value());
-        Ok(match value {
+        Ok(match claim.value(setting) {
             Some(Value::Bool(is_on)) => HostValue::from(*is_on),
             Some(Value::Number(number)) => number.as_f64().map_or(HostValue::Null, HostValue::from),
             Some(Value::String(text)) => HostValue::from(text.as_str()),
@@ -176,6 +197,7 @@ mod tests {
                 {"key": "rows", "type": "number", "title": "Rows", "min": 0, "max": 9, "step": 1,
                  "default": default},
                 {"key": "note", "type": "text", "title": "Note"},
+                {"key": "loud", "type": "switch", "title": "Loud", "default": true},
             ]})
             .to_string(),
         )
@@ -216,6 +238,22 @@ mod tests {
         assert!(state.claim().unwrap_err().contains("already called"));
         state.finish_load();
         assert!(state.claim().is_err());
+    }
+
+    #[test]
+    fn a_switch_is_followed_for_the_plugin_that_names_it() {
+        let mut state = SettingsState::default();
+        state.begin_load("one", declared(3), values(1), BTreeMap::new());
+        assert!(state.loading_declares_switch("loud"));
+        for key in ["rows", "other"] {
+            assert!(!state.loading_declares_switch(key), "{key}");
+        }
+        state.finish_load();
+        assert!(!state.loading_declares_switch("loud"));
+        assert!(state.is_on("one", "loud") && !state.is_on("two", "loud"));
+        let off = BTreeMap::from([("loud".to_owned(), json!(false))]);
+        assert!(follow(&mut state, "one", &declared(3), off));
+        assert!(!state.is_on("one", "loud") && !state.is_on("one", "rows"));
     }
 
     #[test]
