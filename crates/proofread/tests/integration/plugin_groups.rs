@@ -390,9 +390,10 @@ fn reload_fixture(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
     fixtures: &Fixtures,
+    asked: support::Asked,
     change: impl FnOnce(&str) -> String,
 ) {
-    support::turn_off_from_band(window, cx, FIXTURE_ID);
+    support::turn_off_from_band(window, cx, FIXTURE_ID, asked);
     render(window, cx);
     let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -472,7 +473,7 @@ fn a_group_that_names_content_outside_the_review_is_refused_and_recovers(cx: &mu
         approve_fixture(window, cx);
         assert!(window.find("proofread-groups-list").visible());
 
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::No, |source| {
             source.replace("comparison: id,", "comparison: \"sample/commit/unknown\",")
         });
 
@@ -494,7 +495,7 @@ fn a_group_that_names_content_outside_the_review_is_refused_and_recovers(cx: &mu
             "the built-in review stays usable while the outline is refused"
         );
 
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::No, |source| {
             source.replace("comparison: \"sample/commit/unknown\",", "comparison: id,")
         });
         assert!(window.find("proofread-groups-list").visible());
@@ -518,7 +519,7 @@ fn groups_that_answer_an_obsolete_review_are_refused(cx: &mut TestAppContext) {
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::No, |source| {
             source.replace(
                 "return { schema: SCHEMA, request, groups };",
                 "return { schema: SCHEMA, request: request + 7, groups };",
@@ -556,7 +557,7 @@ fn reordering_the_providers_groups_does_not_redirect_their_references(cx: &mut T
         window.click(format!("proofread-group-row/{}", expected[0].id), cx);
         render(window, cx);
 
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::Yes, |source| {
             source.replace(
                 "return { schema: SCHEMA, request, groups };",
                 "groups.reverse();\n  return { schema: SCHEMA, request, groups };",
@@ -620,7 +621,7 @@ fn the_first_reference_in_the_providers_order_is_the_groups_entry(cx: &mut TestA
 
         // Reverse each group's references: the entry must follow the
         // provider's order rather than the review's history order.
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::No, |source| {
             source.replace("references.push({", "references.unshift({")
         });
 
@@ -656,7 +657,7 @@ fn an_empty_group_result_is_stated_and_the_built_in_review_stays(cx: &mut TestAp
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::No, |source| {
             source.replace(
                 "if (references.length === 0) continue;",
                 "if (references.length >= 0) continue;",
@@ -681,7 +682,7 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
         approve_fixture(window, cx);
         assert!(window.find("proofread-groups").visible());
 
-        support::turn_off_from_band(window, cx, FIXTURE_ID);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::No);
         render(window, cx);
         assert!(
             window.try_find("proofread-groups").is_none(),
@@ -729,7 +730,7 @@ fn the_same_review_regroups_when_the_separately_supplied_plugin_logic_changes(
             .to_string();
         assert!(before.contains("revision 1"));
 
-        reload_fixture(window, cx, &fixtures, |source| {
+        reload_fixture(window, cx, &fixtures, support::Asked::Yes, |source| {
             source.replace(
                 "const REVISION = \"revision 1\";",
                 "const REVISION = \"revision 9\";",

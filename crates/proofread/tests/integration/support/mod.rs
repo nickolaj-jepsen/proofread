@@ -732,7 +732,7 @@ pub fn plugin_page_says(window: &Window, part: &str, id: &str) -> Option<String>
 #[allow(dead_code)]
 pub fn load_plugin(window: &mut Window, cx: &mut App, id: &str) {
     open_plugin_page(window, cx, id);
-    let button = ["approve", "retry"]
+    let button = ["approve", "retry", "load"]
         .map(|button| format!("proofread-plugin-{button}/{id}"))
         .into_iter()
         .find(|button| window.try_find(button.clone()).is_some());
@@ -751,28 +751,39 @@ pub fn approve_plugin(window: &mut Window, cx: &mut App, id: &str) {
     close_settings(window, cx);
 }
 
-/// From the band it has beside the review, with the question answered where
-/// the review uses it.
+/// Whether turning a plugin off has to ask first, because the review uses it.
 #[allow(dead_code)]
-pub fn turn_off_from_band(window: &mut Window, cx: &mut App, id: &str) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Yes,
+    No,
+}
+
+/// From the band it has beside the review.
+#[allow(dead_code)]
+#[track_caller]
+pub fn turn_off_from_band(window: &mut Window, cx: &mut App, id: &str, asked: Asked) {
     window.click(format!("proofread-plugin-turn-off/{id}"), cx);
-    confirm_turning_off(window, cx);
+    confirm_turning_off(window, cx, asked);
 }
 
 #[allow(dead_code)]
-pub fn turn_off_on_page(window: &mut Window, cx: &mut App, id: &str) {
+#[track_caller]
+pub fn turn_off_on_page(window: &mut Window, cx: &mut App, id: &str, asked: Asked) {
     open_plugin_page(window, cx, id);
     window.click(format!("proofread-plugin-switch-page/{id}"), cx);
-    confirm_turning_off(window, cx);
+    confirm_turning_off(window, cx, asked);
 }
 
-fn confirm_turning_off(window: &mut Window, cx: &mut App) {
+#[track_caller]
+fn confirm_turning_off(window: &mut Window, cx: &mut App, asked: Asked) {
     window.render_frame(cx);
     window.render_frame(cx);
-    if window
-        .try_find("proofread-plugin-question-confirm")
-        .is_some()
-    {
+    let question = window
+        .try_find("proofread-plugin-question")
+        .map(|question| question.label().unwrap_or_default().to_owned());
+    assert_eq!(question.is_some(), asked == Asked::Yes, "{question:?}");
+    if question.is_some() {
         window.click("proofread-plugin-question-confirm", cx);
         window.render_frame(cx);
     }

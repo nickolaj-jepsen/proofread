@@ -1015,6 +1015,44 @@ fn a_sign_in_ends_with_the_plugin_it_is_for(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn turning_a_forge_off_names_the_sign_in_it_ends(cx: &mut TestAppContext) {
+    let github = github().signing_in(TOKEN);
+    let person = Person::signing_in(cx, &github);
+    person.account(cx);
+    person.click(cx, "proofread-account-sign-in");
+    person.until_polled(cx, "the code", |window| {
+        shows(window, "proofread-account-code")
+    });
+    cx.update_window(person.handle, |_, window, cx| {
+        window.render_frame(cx);
+        // From the list of pages: the palette would close the settings, and
+        // end the sign-in with them.
+        let named = support::find_all_by_name(window, "GitHub");
+        let left = |it: &gpui_kit::test::ElementSnapshot| it.bounds().left();
+        let listed = named
+            .iter()
+            .filter(|it| it.visible())
+            .min_by(|a, b| left(a).partial_cmp(&left(b)).expect("a place"))
+            .expect("the plugin's page");
+        let center = listed.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.render_frame(cx);
+        window.click("proofread-plugin-switch-page/dev.proofread.github", cx);
+    })
+    .expect("turn it off");
+    cx.run_until_parked();
+    let asked = person.frame(cx, |window| {
+        let question = window.find("proofread-plugin-question");
+        question.label().unwrap_or_default().to_owned()
+    });
+    assert_eq!(
+        asked,
+        "Turn off GitHub?\nThe account you are connecting is not connected."
+    );
+}
+
+#[gpui_kit::test]
 fn every_way_out_ends_a_sign_in_and_drops_its_token(cx: &mut TestAppContext) {
     for way in ["cancel", "escape", "close", "palette"] {
         let mut cx = cx.new_app();

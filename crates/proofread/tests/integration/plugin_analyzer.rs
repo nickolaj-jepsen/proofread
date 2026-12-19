@@ -1361,7 +1361,7 @@ fn a_dropped_result_from_before_the_same_review_was_opened_again_keeps_the_newer
     run(cx, handle, "second-analyzer");
     wait_for_status(cx, handle, "Second analyzer: added 3 findings");
 
-    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN, support::Asked::Yes);
     wait_for_draft(cx, handle, &world, "\"outcome\": \"discarded\"");
     let said = status_line(cx, handle);
     assert!(
@@ -1424,7 +1424,7 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     run(cx, handle, ANALYZER);
     settle_frames(cx, handle);
 
-    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN, support::Asked::Yes);
     wait_for_status(cx, handle, "result discarded");
     let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1673,10 +1673,15 @@ fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     settle_frames(cx, handle);
 }
 
-fn turn_off_from_band(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+fn turn_off_from_band(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    id: &str,
+    asked: support::Asked,
+) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::turn_off_from_band(window, cx, id);
+        support::turn_off_from_band(window, cx, id, asked);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2110,9 +2115,11 @@ fn plugin_controls_are_reachable_at(
     ] {
         reach(cx, format!("proofread-plugin-switch-list/{id}"));
     }
-    for id in [waiting, last] {
-        reach(cx, format!("proofread-plugin-open/{id}"));
-    }
+    reach(cx, format!("proofread-plugin-open/{ANALYZER_PLUGIN}"));
+    press(cx, handle, "escape");
+    support::run_command_via(cx, handle, "Plugins…");
+    settle_frames(cx, handle);
+    reach(cx, format!("proofread-plugin-review/{last}"));
     press(cx, handle, "enter");
     for button in ["approve", "deny", "remove"] {
         reach(cx, format!("proofread-plugin-{button}/{last}"));
@@ -3133,7 +3140,7 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     review_topic(cx, handle, &repository);
     mixed_run(cx, handle);
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
-    turn_off_from_band(cx, handle, ANALYZER_PLUGIN);
+    turn_off_from_band(cx, handle, ANALYZER_PLUGIN, support::Asked::No);
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
     })

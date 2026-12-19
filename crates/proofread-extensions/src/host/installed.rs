@@ -323,6 +323,14 @@ impl ExtensionHost {
         self.entry(id).and_then(PluginEntry::terms).as_ref() == Some(terms)
     }
 
+    /// Finds the plugins again, and tells whether this one may be loaded as it
+    /// is in its folder now.
+    pub fn is_loadable_again(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.find_plugins();
+        cx.notify();
+        self.may_run(id)
+    }
+
     /// Lets an installed plugin run from now on, and loads it, if it is what a
     /// person was shown.
     pub fn approve(
@@ -554,7 +562,9 @@ impl ExtensionHost {
             return;
         };
         let name = entry.name.clone();
-        self.unload(id, cx);
+        // It stays listed until its folder is gone.
+        self.unload_plugin(id);
+        self.refresh_loaded_view(cx);
         self.approvals.removed = None;
         self.approvals.removing.insert(id.to_owned());
         self.approvals.removals.push((id.to_owned(), name, removal));
@@ -571,8 +581,11 @@ impl ExtensionHost {
         self.approvals.removed.as_ref()
     }
 
-    pub fn forget_removed(&mut self) {
-        self.approvals.removed = None;
+    /// What is left of a plugin is told of until it is looked for again.
+    pub fn forget_whole_removal(&mut self) {
+        self.approvals
+            .removed
+            .take_if(|removed| removed.left.is_empty());
     }
 
     /// A sign-in or a token check that the plugin's forge runs.
@@ -674,7 +687,13 @@ impl ExtensionHost {
             Ok(()) => {
                 self.bridge.borrow_mut().finish_load(id);
                 self.forge.borrow_mut().finish_load(id);
-                self.running.insert(id.to_owned(), running);
+                // Loading writes the runtime's declarations beside the code.
+                let stamp = stamp(&running.root);
+                if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+                    entry.stamp = stamp;
+                }
+                self.running
+                    .insert(id.to_owned(), Running { stamp, ..running });
                 for provider in self.forge.borrow().providers() {
                     self.provided_by
                         .insert(provider.id().to_owned(), provider.plugin().to_owned());

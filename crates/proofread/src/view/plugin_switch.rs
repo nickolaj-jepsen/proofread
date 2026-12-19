@@ -1,4 +1,6 @@
-use proofread_extensions::{PluginFolder, PluginStatus, Removal, Sending};
+use std::collections::BTreeMap;
+
+use proofread_extensions::{PluginFolder, PluginStatus, PluginTerms, Removal, Sending};
 use proofread_preferences::plugin_on;
 use proofread_workspace_store::{SavedReview, SavedSubject};
 
@@ -11,8 +13,26 @@ use crate::review_index::pull_number;
 pub(super) enum PluginAsk {
     TurnOff,
     Reload,
+    /// One that runs already, though no approval of it counts.
+    Approve(PluginTerms),
     Withdraw,
     Remove(Removal),
+}
+
+impl PluginAsk {
+    /// Asked and answered where its button is, at the end of the page.
+    pub(super) fn is_at_the_end(&self) -> bool {
+        matches!(self, PluginAsk::Withdraw | PluginAsk::Remove(_))
+    }
+
+    /// Whether the review it closes opens again by itself.
+    fn loads_again(&self) -> bool {
+        matches!(self, PluginAsk::Reload | PluginAsk::Approve(_))
+    }
+
+    pub(super) fn takes_away(&self) -> bool {
+        !self.loads_again()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,54 +74,60 @@ impl Proofread {
         });
     }
 
-    /// Makes what runs agree with the switches, wherever they were changed.
-    /// What the open review needs is not taken from it unasked.
+    fn plugin_switches(&self, cx: &App) -> BTreeMap<String, bool> {
+        let entries = self.extensions.read(cx).entries().iter();
+        entries
+            .map(|entry| (entry.id().to_owned(), self.plugin_is_on(entry.id(), cx)))
+            .collect()
+    }
+
+    /// The switches as they are count as followed: what they let run is loaded.
+    pub(super) fn begin_to_follow_plugin_switches(&mut self, cx: &App) {
+        self.followed_switches = self.plugin_switches(cx);
+    }
+
+    /// Makes what runs agree with the switches that changed, wherever they
+    /// were. A plugin that was on and is not loaded waits to be asked for.
     pub(super) fn follow_plugin_switches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let known: Vec<(String, PluginStatus, bool)> = {
+        let now = self.plugin_switches(cx);
+        let before = std::mem::replace(&mut self.followed_switches, now.clone());
+        for (id, is_on) in now {
+            if is_on && before.get(&id) == Some(&false) {
+                self.load_unless_loaded(&id, window, cx);
+            }
+        }
+        self.stop_unused_plugins(cx);
+    }
+
+    fn load_unless_loaded(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.extensions.update(cx, |host, cx| {
+            if host.status(id) == PluginStatus::NotLoaded && host.may_run(id) {
+                host.load(id, window, cx);
+            }
+        });
+    }
+
+    /// Stops what is off and runs on. What the open review needs is not taken
+    /// from it unasked, so it stops once the review no longer does.
+    pub(super) fn stop_unused_plugins(&mut self, cx: &mut Context<Self>) {
+        let stopping: Vec<String> = {
             let host = self.extensions.read(cx);
-            let entries = host.entries().iter();
-            entries
-                .map(|entry| {
-                    let id = entry.id();
-                    (id.to_owned(), host.status(id), host.may_run(id))
-                })
+            let off = host.entries().iter().map(|entry| entry.id()).filter(|id| {
+                host.status(id) != PluginStatus::NotLoaded && !self.plugin_is_on(id, cx)
+            });
+            off.filter(|id| self.plugin_use(id, cx).is_none())
+                .map(str::to_owned)
                 .collect()
         };
-        for (id, status, may_run) in known {
-            match (self.plugin_is_on(&id, cx), status) {
-                (true, PluginStatus::NotLoaded) if may_run => {
-                    self.extensions
-                        .update(cx, |host, cx| host.load(&id, window, cx));
-                }
-                (false, PluginStatus::Loaded) if !self.plugin_use(&id, cx).is_none() => {}
-                (false, PluginStatus::Loaded | PluginStatus::Failed) => {
-                    self.extensions.update(cx, |host, cx| host.unload(&id, cx));
-                }
-                _ => {}
-            }
+        for id in stopping {
+            self.extensions.update(cx, |host, cx| host.unload(&id, cx));
         }
     }
 
     pub(super) fn turn_plugin_on(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_plugin_question(cx);
         self.set_plugin_on(id, true, cx);
-        self.follow_plugin_switches(window, cx);
-    }
-
-    pub(super) fn approve_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_plugin_question(cx);
-        let terms = {
-            let mut entries = self.extensions.read(cx).entries().iter();
-            entries.find(|it| it.id() == id).and_then(|it| it.terms())
-        };
-        let Some(terms) = terms else {
-            return;
-        };
-        self.extensions
-            .update(cx, |host, cx| host.approve(id, &terms, window, cx));
-        if !self.plugin_is_on(id, cx) {
-            self.set_plugin_on(id, true, cx);
-        }
+        self.load_unless_loaded(id, window, cx);
     }
 
     /// Kept as off, so that it is not asked about again at the next start.
@@ -119,21 +145,36 @@ impl Proofread {
             .update(cx, |host, cx| host.load(id, window, cx));
     }
 
-    /// Reads the folder and its data in the background, and then asks.
+    /// Reads the folder and its data in the background, and then asks, if the
+    /// person is still there to be asked.
     pub(super) fn ask_to_remove_plugin(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(pages) = self.settings.as_ref().map(|open| open.pages.clone()) else {
+            return;
+        };
         let look = self.extensions.read(cx).look_at_removal(id);
+        pages.update(cx, |pages, cx| pages.look_at_plugin_folder(id, cx));
         let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx.background_spawn(async move { look() }).await;
-            this.update_in(cx, |this, window, cx| match found {
-                Ok(removal) => this.ask_about_plugin(&id, PluginAsk::Remove(removal), window, cx),
-                Err(why) => {
-                    this.say_of_plugin(&id, format!("It cannot be removed here. {why}"), cx)
+            this.update_in(cx, |this, window, cx| {
+                let is_open = this.settings.as_ref().map(|open| &open.pages) == Some(&pages);
+                if !is_open || !pages.update(cx, |pages, cx| pages.looked_at_plugin_folder(&id, cx))
+                {
+                    return;
+                }
+                match found {
+                    Ok(removal) => {
+                        this.ask_about_plugin(&id, PluginAsk::Remove(removal), window, cx)
+                    }
+                    Err(why) => {
+                        let why = format!("It cannot be removed here. {why}");
+                        this.say_of_plugin(&id, why, true, window, cx);
+                    }
                 }
             })
             .ok();
@@ -152,6 +193,7 @@ impl Proofread {
     ) {
         let use_of = self.plugin_use(id, cx);
         if use_of.is_none() && !matches!(ask, PluginAsk::Remove(_)) {
+            self.forget_plugin_question(cx);
             self.carry_out_for_plugin(id, ask, window, cx);
             return;
         }
@@ -211,10 +253,21 @@ impl Proofread {
         }
     }
 
-    fn say_of_plugin(&self, id: &str, problem: String, cx: &mut Context<Self>) {
+    fn say_of_plugin(
+        &mut self,
+        id: &str,
+        problem: String,
+        at_the_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.is_none() {
+            self.open_settings(Some(plugin_setting(id)), window, cx);
+        }
         if let Some(open) = &self.settings {
-            open.pages
-                .update(cx, |pages, cx| pages.say_of_plugin(id, problem, cx));
+            open.pages.update(cx, |pages, cx| {
+                pages.say_of_plugin(id, problem, at_the_end, cx);
+            });
         }
     }
 
@@ -228,19 +281,34 @@ impl Proofread {
         if self.extensions.read(cx).sending_through(id).is_some() {
             return;
         }
-        if self.keep_composer_words(cx).is_err() {
-            let why = "What you are writing could not be saved, so the plugin was left as it is.";
-            return self.say_of_plugin(id, why.to_owned(), cx);
+        let refused = self.extensions.update(cx, |host, cx| match &ask {
+            PluginAsk::Approve(terms) if !host.still_asks(id, terms, cx) => Some(
+                "It has changed since this page showed it. Look at what it asks for now before \
+                 you approve it.",
+            ),
+            PluginAsk::Reload if !host.is_loadable_again(id, cx) => {
+                Some("What is in its folder now cannot be loaded, so it was left running as it is.")
+            }
+            _ => None,
+        });
+        let closes = self.shows_provider_of(id, cx);
+        let refused = refused.or_else(|| {
+            let is_kept = self.keep_composer_words(cx).is_ok()
+                && (!closes || self.review.discussion.replies.keep());
+            (!is_kept).then_some(
+                "What you are writing could not be saved, so the plugin was left as it is.",
+            )
+        });
+        if let Some(why) = refused {
+            return self.say_of_plugin(id, why.to_owned(), ask.is_at_the_end(), window, cx);
         }
-        let open = self
-            .shows_provider_of(id, cx)
-            .then(|| self.current_saved_review(cx));
+        let open = closes.then(|| self.current_saved_review(cx));
         if open.is_some() {
             self.extensions
                 .update(cx, |host, cx| host.cancel_forge_submission(cx));
         }
         self.extensions.update(cx, |host, cx| match &ask {
-            PluginAsk::TurnOff | PluginAsk::Reload => host.unload(id, cx),
+            PluginAsk::TurnOff | PluginAsk::Reload | PluginAsk::Approve(_) => host.unload(id, cx),
             PluginAsk::Withdraw => host.withdraw_approval(id, cx),
             PluginAsk::Remove(removal) => host.remove(id, removal.clone(), cx),
         });
@@ -248,12 +316,18 @@ impl Proofread {
             self.set_review_aside(saved, cx);
         }
         match ask {
-            PluginAsk::TurnOff => self.set_plugin_on(id, false, cx),
+            // Withdrawn is kept as off too, so that it is not asked about again.
+            PluginAsk::TurnOff | PluginAsk::Withdraw => self.set_plugin_on(id, false, cx),
             PluginAsk::Reload => {
                 self.extensions
                     .update(cx, |host, cx| host.load(id, window, cx));
             }
-            PluginAsk::Withdraw => {}
+            PluginAsk::Approve(terms) => {
+                self.set_plugin_on(id, true, cx);
+                self.extensions.update(cx, |host, cx| {
+                    host.approve(id, &terms, window, cx);
+                });
+            }
             PluginAsk::Remove(_) => self.preferences.update(cx, |preferences, cx| {
                 preferences.reset(&plugin_on(id), cx);
             }),
@@ -305,7 +379,7 @@ impl Proofread {
             .clone()
             .filter(|review| matches!(review.subject(), SavedSubject::PullRequest(_)));
         // What cannot be kept stays on screen, with the reason beside it.
-        if self.keep_composer_words(cx).is_ok() {
+        if self.keep_composer_words(cx).is_ok() && self.review.discussion.replies.keep() {
             self.set_review_aside(saved, cx);
         }
     }
@@ -333,10 +407,12 @@ impl Proofread {
         let host = self.extensions.read(cx);
         let mut stops = Vec::new();
         let review = self.shown_pull_request_of(id, cx);
-        if review.is_none() && self.shows_provider_of(id, cx) {
+        // What other plugins do for the review ends with it.
+        let closes = self.shows_provider_of(id, cx);
+        if review.is_none() && closes {
             stops.push("The reviews it lists, or the one it is opening, close.".to_owned());
         }
-        for analyzer in self.review.analyzers.running_of(id) {
+        for analyzer in self.review.analyzers.running_of((!closes).then_some(id)) {
             stops.push(format!("{analyzer} stops, and adds nothing."));
         }
         if host.comparing_plugin().as_deref() == Some(id) {
@@ -360,7 +436,7 @@ impl Proofread {
             its.any(|it| it.key() == key)
         };
         let action = self.review.action.pending.as_ref();
-        if let Some(action) = action.filter(|action| is_action(&action.key)) {
+        if let Some(action) = action.filter(|action| closes || is_action(&action.key)) {
             stops.push(format!("{} stops, and changes nothing.", action.title));
         }
         if self.shown_handoff_plugin(cx).as_deref() == Some(id) {
@@ -388,6 +464,7 @@ impl Proofread {
         let verb = match &ask {
             PluginAsk::TurnOff => "Turn off",
             PluginAsk::Reload => "Reload",
+            PluginAsk::Approve(_) => "Approve and load",
             PluginAsk::Withdraw => "Withdraw the approval of",
             PluginAsk::Remove(_) => "Remove",
         };
@@ -400,7 +477,7 @@ impl Proofread {
                 (review.as_str(), review.as_str())
             };
             let again = match &ask {
-                PluginAsk::Reload => {
+                PluginAsk::Reload | PluginAsk::Approve(_) => {
                     title.push_str(&format!(" and open {pull} again"));
                     about.push(
                         "The pull request you have open closes while the plugin loads again."
@@ -445,6 +522,7 @@ impl Proofread {
             yes: match &ask {
                 PluginAsk::TurnOff => "Turn off",
                 PluginAsk::Reload => "Reload",
+                PluginAsk::Approve(_) => "Approve and load",
                 PluginAsk::Withdraw => "Withdraw approval",
                 PluginAsk::Remove(_) => "Remove plugin",
             },
@@ -476,14 +554,19 @@ fn deleted(removal: &Removal) -> Vec<String> {
 }
 
 fn bytes(size: u64) -> String {
-    const UNITS: [&str; 4] = ["bytes", "KB", "MB", "GB"];
-    let mut unit = 0;
-    let mut left = size;
-    while left >= 1000 && unit < UNITS.len() - 1 {
-        left = left.div_ceil(1000);
-        unit += 1;
+    if size < 1000 {
+        return format!("{size} bytes");
     }
-    format!("{left} {}", UNITS[unit])
+    let (unit, of) = [(1_000, "KB"), (1_000_000, "MB"), (1_000_000_000, "GB")]
+        .into_iter()
+        .rfind(|(unit, _)| size >= *unit)
+        .unwrap_or((1_000, "KB"));
+    let tenths = (size + unit / 20) / (unit / 10);
+    if tenths < 100 {
+        format!("{}.{} {of}", tenths / 10, tenths % 10)
+    } else {
+        format!("{} {of}", (size + unit / 2) / unit)
+    }
 }
 
 #[cfg(test)]
@@ -494,7 +577,11 @@ mod tests {
     fn a_size_is_told_in_the_unit_it_has_few_of() {
         assert_eq!(bytes(0), "0 bytes");
         assert_eq!(bytes(999), "999 bytes");
-        assert_eq!(bytes(4_100), "5 KB");
+        assert_eq!(bytes(1_000), "1.0 KB");
+        assert_eq!(bytes(4_160), "4.2 KB");
+        assert_eq!(bytes(9_960), "10 KB");
+        assert_eq!(bytes(12_400), "12 KB");
+        assert_eq!(bytes(1_000_001), "1.0 MB");
         assert_eq!(bytes(221_000_000), "221 MB");
     }
 }

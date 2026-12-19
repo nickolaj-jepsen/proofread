@@ -91,7 +91,7 @@ pub(super) struct SettingsPages {
     folder_is_missing: bool,
     chooser_failed: bool,
     /// Whether a page is too narrow for a control beside its name.
-    is_stacked: bool,
+    pub(super) is_stacked: bool,
     folder_look: Option<Task<()>>,
     /// The setting whose control gets the keyboard once it is drawn.
     wanted: Option<SharedString>,
@@ -933,7 +933,7 @@ pub(super) fn row_id(id: &str) -> ElementId {
 }
 
 /// The Kit writes a group's own title small and muted, under its rows in rank.
-fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub(super) fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
     let title = title.into();
     div()
         .id(element_id("proofread-settings-heading", &title))
@@ -948,12 +948,15 @@ fn heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
 }
 
 pub(super) fn headed(title: impl Into<SharedString>, rows: Vec<SettingItem>) -> SettingGroup {
-    SettingGroup::new().items(under_heading(title, rows))
+    SettingGroup::new().items(under_heading(title, false, rows))
 }
 
 /// The heading is an item too, so it is found with whichever row is.
+/// `is_further` sets it as far from the rows above it in its group as the Kit
+/// sets one group from another.
 pub(super) fn under_heading(
     title: impl Into<SharedString>,
+    is_further: bool,
     rows: Vec<SettingItem>,
 ) -> Vec<SettingItem> {
     let shown = title.into();
@@ -965,8 +968,13 @@ pub(super) fn under_heading(
         let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = row;
         found_by.extend(keywords.iter().cloned());
     }
-    let heading =
-        SettingItem::render(move |_, _, cx| heading(shown.clone(), cx)).keywords(found_by);
+    let heading = SettingItem::render(move |_, _, cx| {
+        div()
+            .when(is_further, |heading| heading.pt_4())
+            .child(heading(shown.clone(), cx))
+            .into_any_element()
+    })
+    .keywords(found_by);
     std::iter::once(heading).chain(rows).collect()
 }
 

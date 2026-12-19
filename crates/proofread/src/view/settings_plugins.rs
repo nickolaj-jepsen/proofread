@@ -1,16 +1,18 @@
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{Div, SharedString, WeakEntity};
 use proofread_extensions::{
-    ForgeCapability, PluginApproval, PluginEntry, PluginOrigin, PluginStatus, Request,
+    ExtensionHost, ForgeCapability, PluginApproval, PluginEntry, PluginOrigin, PluginStatus,
+    PluginTerms, Request,
 };
 use proofread_preferences::plugin_on;
 use proofread_theme::{BODY, SMALL};
 
 use super::plugin_switch::{PluginAsk, PluginQuestion};
 use super::settings_accounts::{account_setting, answers, sentence};
-use super::settings_pages::{SettingsPages, foot, row_id, standing_note, under_heading};
+use super::settings_pages::{SettingsPages, foot, heading, row_id, standing_note, under_heading};
 use super::*;
 
 /// The setting the palette and the commands name when they mean no plugin.
@@ -24,6 +26,8 @@ const PAGES_BEFORE: usize = 5;
 
 const NO_CODE_HAS_RUN: &str = "None of its code has run.";
 
+const RUNS_ON: &str = "It runs until you turn it off or close Proofread.";
+
 const TRUST: &str = "Plugins are not sandboxed. Approving one trusts its code with the review data \
     it is given. The list above is what it asks the runtime for, not a limit on what it can do, \
     and turning it off cannot take back what it already sent. Every plugin can also read a few \
@@ -34,14 +38,31 @@ pub(super) fn plugin_setting(id: &str) -> SharedString {
     format!("{PREFIX}{id}").into()
 }
 
+/// The row at the end of the plugin's page.
+fn end_setting(id: &str) -> SharedString {
+    format!("plugin-end/{id}").into()
+}
+
+/// Why something could not be done to a plugin.
+struct Problem {
+    of: String,
+    words: String,
+    at_the_end: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Plugins {
     /// The plugins in the order of their pages, which the Kit knows only by
     /// their place.
     order: Vec<String>,
     question: Option<PluginQuestion>,
-    /// Why something could not be done, beside the plugin it is about.
-    problem: Option<(String, String)>,
+    problem: Option<Problem>,
+    /// Whether the question or the problem is still to be brought into view.
+    is_unseen: bool,
+    /// The plugin whose folder is looked at before its removal is asked about.
+    looking: Option<String>,
+    /// What looking again found.
+    found: Option<String>,
     folder_problem: Option<String>,
 }
 
@@ -63,6 +84,9 @@ struct Shown {
     running_version: Option<String>,
     is_changed: bool,
     is_missing: bool,
+    broken: Option<String>,
+    has_never_run: bool,
+    terms: Option<PluginTerms>,
     is_removing: bool,
     not_kept: Option<String>,
     standing: Option<String>,
@@ -77,9 +101,43 @@ impl Shown {
         matches!(self.approval, PluginApproval::Waiting { .. })
     }
 
+    fn is_loaded(&self) -> bool {
+        self.status == PluginStatus::Loaded
+    }
+
+    /// There is something in its folder to load.
+    fn is_whole(&self) -> bool {
+        self.requests.is_some() && !self.is_missing && self.broken.is_none() && !self.is_removing
+    }
+
     /// It was neither approved nor denied, and can be.
     fn asks(&self) -> bool {
-        self.is_waiting() && self.is_on && self.requests.is_some() && !self.is_removing
+        self.is_waiting() && self.is_on && self.is_whole()
+    }
+
+    /// It may run and does not, which nothing but a person changes now.
+    fn is_not_loaded_yet(&self) -> bool {
+        self.is_on
+            && !self.is_waiting()
+            && self.is_whole()
+            && self.status == PluginStatus::NotLoaded
+    }
+
+    /// Whether the code of a plugin without an approval runs or ran, as far as
+    /// is known.
+    fn unapproved_words(&self) -> &'static str {
+        if self.is_loaded() {
+            RUNS_ON
+        } else if self.has_never_run {
+            NO_CODE_HAS_RUN
+        } else if let PluginApproval::Waiting {
+            approved_at: Some(_),
+        } = self.approval
+        {
+            "This copy has not run."
+        } else {
+            "It does not run."
+        }
     }
 
     fn new_requests(&self) -> &[Request] {
@@ -95,6 +153,8 @@ impl Shown {
             || self.failure.is_some()
             || self.is_changed
             || self.is_missing
+            || self.broken.is_some()
+            || self.is_not_loaded_yet()
     }
 
     fn in_short(&self) -> String {
@@ -104,21 +164,28 @@ impl Shown {
         if self.requests.is_none() {
             return "What it asks for cannot be read. It cannot be loaded.".to_owned();
         }
-        if let PluginApproval::Waiting { .. } = self.approval {
-            return if self.is_on {
-                format!("Waiting for your approval. {NO_CODE_HAS_RUN}")
+        if self.is_missing {
+            return format!("It is no longer in its folder. {RUNS_ON}");
+        }
+        if self.broken.is_some() {
+            return format!("What is in its folder cannot be loaded. {RUNS_ON}");
+        }
+        if self.is_waiting() {
+            let state = if self.is_on {
+                "Waiting for your approval."
             } else {
-                format!("Not approved. {NO_CODE_HAS_RUN}")
+                "Not approved."
             };
+            return format!("{state} {}", self.unapproved_words());
         }
         if self.failure.is_some() {
             return "It could not be loaded.".to_owned();
         }
-        if self.status != PluginStatus::Loaded {
-            return "Off".to_owned();
+        if self.is_not_loaded_yet() {
+            return "Not loaded yet".to_owned();
         }
-        if self.is_missing {
-            return "Its folder is gone. It runs until you turn it off.".to_owned();
+        if !self.is_loaded() {
+            return "Off".to_owned();
         }
         if self.is_changed {
             return "It has changed since it was loaded.".to_owned();
@@ -204,11 +271,22 @@ impl SettingsPages {
         self.plugins.question.as_ref()
     }
 
+    fn shows_plugin(&self, id: &str, cx: &App) -> bool {
+        let page = self.state.read(cx).selected_index().page_ix;
+        let shown = page.checked_sub(PAGES_BEFORE);
+        shown.and_then(|at| self.plugins.order.get(at)) == Some(&id.to_owned())
+    }
+
+    /// Nothing but the question moves where the page is shown already.
     pub(super) fn ask_of_plugin(&mut self, question: PluginQuestion, cx: &mut Context<Self>) {
+        let row = row_of(&question);
+        if !self.shows_plugin(&question.id, cx) {
+            self.show_row(plugin_setting(&question.id), cx);
+        }
         self.plugins.problem = None;
-        let setting = plugin_setting(&question.id);
         self.plugins.question = Some(question);
-        self.show_row(setting, cx);
+        self.plugins.is_unseen = true;
+        self.want(row, cx);
     }
 
     pub(super) fn reword_plugin_question(
@@ -223,14 +301,61 @@ impl SettingsPages {
     pub(super) fn forget_plugin_question(&mut self, cx: &mut Context<Self>) {
         self.plugins.problem = None;
         if let Some(asked) = self.plugins.question.take() {
-            self.want(plugin_setting(&asked.id), cx);
+            self.want(row_of(&asked), cx);
         }
         cx.notify();
     }
 
-    pub(super) fn say_of_plugin(&mut self, id: &str, problem: String, cx: &mut Context<Self>) {
-        self.plugins.problem = Some((id.to_owned(), problem));
+    pub(super) fn say_of_plugin(
+        &mut self,
+        id: &str,
+        words: String,
+        at_the_end: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugins.problem = Some(Problem {
+            of: id.to_owned(),
+            words,
+            at_the_end,
+        });
+        self.plugins.is_unseen = true;
         cx.notify();
+    }
+
+    pub(super) fn look_at_plugin_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.plugins.problem = None;
+        self.plugins.looking = Some(id.to_owned());
+        cx.notify();
+    }
+
+    /// Whether what was found is still waited for: the person can have gone to
+    /// another page.
+    pub(super) fn looked_at_plugin_folder(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        let is_it = self.plugins.looking.take_if(|looking| looking == id);
+        is_it.is_some() && self.shows_plugin(id, cx)
+    }
+
+    /// Brings what was just put on the page into view, once, and moves nothing
+    /// that is in view.
+    fn brought_into_view(&self) -> impl Fn(AnyElement) -> AnyElement + 'static {
+        let pages = self.plugins.is_unseen.then(|| self.this.clone());
+        move |shown| {
+            let Some(pages) = pages.clone() else {
+                return shown;
+            };
+            div()
+                .child(shown)
+                .on_prepaint(move |bounds, window, cx| {
+                    window.request_autoscroll(bounds);
+                    window.defer(cx, move |_, cx| {
+                        pages
+                            .update(cx, |pages, _| pages.plugins.is_unseen = false)
+                            .ok();
+                    });
+                })
+                .into_any_element()
+        }
     }
 
     fn open_plugins_folder(&mut self, cx: &mut Context<Self>) {
@@ -248,7 +373,11 @@ impl SettingsPages {
     fn look_for_plugins(&mut self, cx: &mut Context<Self>) {
         self.plugins.problem = None;
         self.plugins.folder_problem = None;
+        let before = Listed::of(self.extensions.read(cx));
         self.extensions.update(cx, |host, cx| host.look_again(cx));
+        let now = Listed::of(self.extensions.read(cx));
+        self.plugins.found = Some(now.since(&before));
+        cx.notify();
     }
 
     fn shown_plugin(&self, entry: &PluginEntry, cx: &App) -> Shown {
@@ -279,6 +408,9 @@ impl SettingsPages {
             running_version: host.running_version(id).map(str::to_owned),
             is_changed: host.is_changed(id),
             is_missing: entry.is_missing(),
+            broken: entry.broken().map(str::to_owned),
+            has_never_run: host.has_never_run(id),
+            terms: entry.terms(),
             is_removing: host.is_removing(id),
             not_kept: host.approval_not_kept(id).map(str::to_owned),
             standing: standing_note(&standing, preferences.layers().managed_by(), words),
@@ -350,7 +482,7 @@ impl SettingsPages {
         if let Some(problem) = &self.plugins.folder_problem {
             alerts.push(("proofread-plugins-folder", problem.clone()));
         }
-        let mut said = None;
+        let mut said = self.plugins.found.clone();
         if let Some(removed) = host.removed() {
             if removed.left.is_empty() {
                 said = Some(format!("{} was removed.", removed.name));
@@ -386,7 +518,8 @@ impl SettingsPages {
         let rows = |is_bundled: bool| -> Vec<SettingItem> {
             shown
                 .iter()
-                .filter(|plugin| plugin.is_bundled() == is_bundled)
+                // One that asks is told of above.
+                .filter(|plugin| plugin.is_bundled() == is_bundled && !plugin.asks())
                 .map(|plugin| self.plugin_row(plugin))
                 .collect()
         };
@@ -401,7 +534,8 @@ impl SettingsPages {
                 .enumerate()
                 .map(|(at, problem)| problem_row(at, problem.path(), problem.message())),
         );
-        if installed.is_empty() {
+        let is_any_waiting = shown.iter().any(Shown::asks);
+        if installed.is_empty() && !is_any_waiting {
             installed.push(
                 SettingItem::render(|_, _, cx| {
                     status("proofread-plugins-none", "No plugins.".to_owned(), cx)
@@ -414,20 +548,24 @@ impl SettingsPages {
              when it updates.",
             host.plugin_dir().display()
         );
-        items.extend(section("Installed by you", installed));
+        if !installed.is_empty() {
+            items.extend(section("Installed by you", installed));
+        }
+        let footer = move |_: &mut Window, _: &mut App| div().pt_2().child(foot(folder.clone()));
         self.page("All plugins", IconName::Blocks)
-            .group(whole_page(items).footer(move |_, _| foot(folder.clone())))
+            .group(whole_page(items).footer(footer))
     }
 
     fn waiting_strip(&self, plugin: &Shown) -> SettingItem {
         let (id, name) = (plugin.id.clone(), plugin.name.clone());
         let app = self.app.clone();
+        let about = plugin.unapproved_words();
         SettingItem::render(move |_, _, cx| {
             let words = format!("{name} is waiting for your approval");
             strip(
                 &element("waiting", &id),
                 &words,
-                NO_CODE_HAS_RUN,
+                about,
                 Some(
                     Button::new(element("review", &id))
                         .small()
@@ -483,6 +621,8 @@ impl SettingsPages {
                         .flex()
                         .items_center()
                         .gap_3()
+                        .children(switch.as_ref().map(|switch| switch("list")))
+                        // Last, so that they stand under one another.
                         .child(
                             Button::new(element("open", &id))
                                 .small()
@@ -490,8 +630,7 @@ impl SettingsPages {
                                 .label("Open")
                                 .accessibility_label(format!("Open {name}"))
                                 .on_click(open_page(&app, &id)),
-                        )
-                        .children(switch.as_ref().map(|switch| switch("list"))),
+                        ),
                 )
                 .into_any_element()
         })
@@ -500,7 +639,7 @@ impl SettingsPages {
 
     /// What runs counts as on, though its switch was turned off in a file.
     fn switch_of(&self, plugin: &Shown) -> impl Fn(&str) -> AnyElement + 'static {
-        let is_on = plugin.is_on || plugin.status == PluginStatus::Loaded;
+        let is_on = plugin.is_on || plugin.is_loaded();
         let (app, id, name) = (self.app.clone(), plugin.id.clone(), plugin.name.clone());
         move |place| {
             let (app, id) = (app.clone(), id.clone());
@@ -523,7 +662,8 @@ impl SettingsPages {
     }
 
     fn plugin_page(&self, plugin: Shown, cx: &App) -> SettingPage {
-        let icon = if plugin.wants_attention() {
+        let wants_attention = plugin.wants_attention();
+        let icon = if wants_attention {
             IconName::CircleAlert
         } else {
             IconName::Blocks
@@ -557,11 +697,20 @@ impl SettingsPages {
                     .keywords(["sandbox, trust"]),
             );
         }
-        items.extend(section("Asks for", asks));
+        // What is part of Proofread asks nobody, unless for something.
+        let asks_for_nothing = plugin.requests.as_ref().is_some_and(Vec::is_empty);
+        if !(plugin.is_bundled() && asks_for_nothing) {
+            items.extend(section("Asks for", asks));
+        }
         if !plugin.is_bundled() {
             items.extend(self.plugin_end(&plugin));
         }
-        self.page(plugin.name, icon).group(whole_page(items))
+        let mut page = self.page(plugin.name, icon);
+        // The narrow list has room for no other mark.
+        if wants_attention {
+            page = page.icon(IconName::CircleAlert);
+        }
+        page.group(whole_page(items))
     }
 
     /// Its switch, or the way to approve it, and what has to be known now.
@@ -573,12 +722,11 @@ impl SettingsPages {
         } else {
             format!("Installed by you · {} · {}", plugin.id, plugin.version)
         };
-        let question = self
-            .plugins
-            .question
-            .clone()
-            .filter(|question| question.id == plugin.id);
-        let has_switch = !plugin.is_waiting() && plugin.requests.is_some() && !plugin.is_removing;
+        let question = self.question_of(plugin, false);
+        let into_view = self.brought_into_view();
+        let has_switch = (!plugin.is_waiting() || plugin.is_loaded())
+            && plugin.requests.is_some()
+            && !plugin.is_removing;
         let switch = has_switch.then(|| self.switch_of(plugin));
         let mut alerts = Vec::new();
         if let Some(failure) = &plugin.failure {
@@ -587,14 +735,10 @@ impl SettingsPages {
                 format!("It could not be loaded: {}", sentence(failure)),
             ));
         }
-        if let Some((of, problem)) = &self.plugins.problem
-            && *of == plugin.id
-        {
-            alerts.push(("problem", problem.clone()));
-        }
+        let problem = self.problem_of(plugin, false);
         if let Some(why) = &plugin.not_kept {
             let what = if plugin.is_waiting() {
-                "That you withdrew your approval is not saved, so it runs again at the next start."
+                "That you withdrew your approval is not saved, so it counts again at the next start."
             } else {
                 "Your approval lasts until you close Proofread."
             };
@@ -604,7 +748,7 @@ impl SettingsPages {
         if plugin.is_removing {
             notes.push("Removing…".to_owned());
         }
-        if plugin.status == PluginStatus::Loaded && !plugin.is_on {
+        if plugin.is_loaded() && !plugin.is_on {
             notes.push(
                 "It was turned off in a file, and runs on because the review needs it.".to_owned(),
             );
@@ -614,8 +758,17 @@ impl SettingsPages {
         }
         let name = plugin.name.clone();
         let app = self.app.clone();
-        let asks = plugin.is_waiting() && plugin.requests.is_some() && !plugin.is_removing;
-        let is_denied = !plugin.is_on;
+        let terms = plugin
+            .terms
+            .clone()
+            .filter(|_| plugin.is_waiting() && plugin.is_whole());
+        let can_deny = plugin.is_on && !plugin.is_loaded();
+        let state = match (plugin.is_loaded(), plugin.is_on) {
+            (true, _) => format!("{} is not approved any more.", plugin.name),
+            (false, true) => format!("{} is waiting for your approval.", plugin.name),
+            (false, false) => "Not approved.".to_owned(),
+        };
+        let state = format!("{state} {}", plugin.unapproved_words());
         let moved = match &plugin.approval {
             PluginApproval::Waiting {
                 approved_at: Some(path),
@@ -629,7 +782,7 @@ impl SettingsPages {
         let failed = plugin.failure.is_some();
         let grew = (!plugin.new_requests().is_empty()).then(|| {
             let new: Vec<String> = plugin.new_requests().iter().map(Request::words).collect();
-            let runs = if plugin.status == PluginStatus::Loaded && !plugin.is_changed {
+            let runs = if plugin.is_loaded() && !plugin.is_changed {
                 " It is running with these."
             } else {
                 ""
@@ -650,7 +803,22 @@ impl SettingsPages {
                 )
             }
         });
-        let is_missing = plugin.is_missing;
+        let is_not_loaded_yet = plugin.is_not_loaded_yet();
+        let lost = if plugin.is_missing {
+            Some((
+                "missing",
+                "It is no longer in its folder",
+                RUNS_ON.to_owned(),
+            ))
+        } else {
+            plugin.broken.as_ref().map(|why| {
+                let why = sentence(why);
+                let about = format!("It cannot be loaded again: {why} {RUNS_ON}");
+                ("broken", "What is in its folder cannot be loaded", about)
+            })
+        };
+        // The narrow list marks this page too faintly to be its only title.
+        let title = self.is_stacked.then(|| plugin.name.clone());
         let field = self.field(
             setting.clone(),
             plugin.name.clone().into(),
@@ -679,14 +847,14 @@ impl SettingsPages {
                         .child(identity.clone()),
                 )
                 .children(switch.as_ref().map(|switch| switch("page")));
-            let approve = asks.then(|| {
-                let words = if is_denied {
-                    format!("Not approved. {NO_CODE_HAS_RUN}")
-                } else {
-                    format!("{name} is waiting for your approval. {NO_CODE_HAS_RUN}")
-                };
+            let approve = terms.clone().map(|terms| {
+                let app = app.clone();
+                let approve = command(&app, &id, move |app, id, window, cx| {
+                    let ask = PluginAsk::Approve(terms.clone());
+                    app.ask_about_plugin(id, ask, window, cx);
+                });
                 column()
-                    .child(status(element("state", &id), words, cx))
+                    .child(status(element("state", &id), state.clone(), cx))
                     .children(
                         moved
                             .clone()
@@ -700,11 +868,9 @@ impl SettingsPages {
                                     .primary()
                                     .label("Approve and load")
                                     .accessibility_label(format!("Approve and load {name}"))
-                                    .on_click(act(|app, id, window, cx| {
-                                        app.approve_plugin(id, window, cx);
-                                    })),
+                                    .on_click(approve),
                             )
-                            .when(!is_denied, |line| {
+                            .when(can_deny, |line| {
                                 line.child(
                                     Button::new(element("deny", &id))
                                         .small()
@@ -718,8 +884,18 @@ impl SettingsPages {
             });
             field(
                 column()
+                    .children(title.clone().map(|title| heading(title, cx)))
                     .child(top)
-                    .children(question.as_ref().map(|question| ask(question, &app, cx)))
+                    .children(
+                        question
+                            .as_ref()
+                            .map(|question| into_view(ask(question, &app, cx))),
+                    )
+                    .children(
+                        problem
+                            .clone()
+                            .map(|words| into_view(alert(element("problem", &id), words, cx))),
+                    )
                     .children(
                         alerts
                             .iter()
@@ -738,6 +914,24 @@ impl SettingsPages {
                                     })),
                             ),
                         )
+                    })
+                    .when(is_not_loaded_yet, |body| {
+                        body.child(strip(
+                            &element("not-loaded", &id),
+                            "Not loaded yet",
+                            "It is on, and does nothing until it is loaded.",
+                            Some(
+                                Button::new(element("load", &id))
+                                    .small()
+                                    .outline()
+                                    .label("Load")
+                                    .accessibility_label(format!("Load {name}"))
+                                    .on_click(act(|app, id, window, cx| {
+                                        app.load_plugin_again(id, window, cx);
+                                    })),
+                            ),
+                            cx,
+                        ))
                     })
                     .children(approve)
                     .children(grew.as_ref().map(|(title, about)| {
@@ -778,15 +972,9 @@ impl SettingsPages {
                             cx,
                         )
                     }))
-                    .when(is_missing, |body| {
-                        body.child(strip(
-                            &element("missing", &id),
-                            "Its folder is gone",
-                            "It runs until you turn it off or close Proofread.",
-                            None,
-                            cx,
-                        ))
-                    })
+                    .children(lost.as_ref().map(|(kind, title, about)| {
+                        strip(&element(kind, &id), title, about, None, cx)
+                    }))
                     .children(notes.iter().enumerate().map(|(at, words)| {
                         status(element(&format!("note-{at}"), &id), words.clone(), cx)
                     })),
@@ -799,6 +987,16 @@ impl SettingsPages {
             plugin.id.clone(),
             "on, off, approve, deny, reload".to_owned(),
         ])
+    }
+
+    fn question_of(&self, plugin: &Shown, at_the_end: bool) -> Option<PluginQuestion> {
+        let asked = self.plugins.question.as_ref()?;
+        (asked.id == plugin.id && asked.ask.is_at_the_end() == at_the_end).then(|| asked.clone())
+    }
+
+    fn problem_of(&self, plugin: &Shown, at_the_end: bool) -> Option<String> {
+        let problem = self.plugins.problem.as_ref()?;
+        (problem.of == plugin.id && problem.at_the_end == at_the_end).then(|| problem.words.clone())
     }
 
     fn plugin_account(&self, plugin: &Shown, cx: &App) -> Vec<SettingItem> {
@@ -859,9 +1057,17 @@ impl SettingsPages {
         let is_approved = matches!(plugin.approval, PluginApproval::Given { .. });
         let is_removable = !plugin.is_removing && !plugin.is_missing;
         let path = plugin.path.clone();
+        let question = self.question_of(plugin, true);
+        let problem = self.problem_of(plugin, true);
+        let is_looking = self.plugins.looking.as_ref() == Some(&plugin.id);
+        let into_view = self.brought_into_view();
+        let field = self.field(end_setting(&plugin.id), "Where it is".into(), String::new());
         let row = SettingItem::render(move |_, _, cx| {
-            column()
-                .child(status(element("path", &id), path.clone(), cx))
+            let body = column().child(status(element("path", &id), path.clone(), cx));
+            if let Some(question) = &question {
+                return field(body.child(into_view(ask(question, &app, cx))));
+            }
+            let body = body
                 .child(
                     line()
                         .when(is_approved, |line| {
@@ -889,10 +1095,90 @@ impl SettingsPages {
                             )
                         }),
                 )
-                .into_any_element()
+                .when(is_looking, |body| {
+                    let words = "Looking at its folder…".to_owned();
+                    body.child(status(element("looking", &id), words, cx))
+                })
+                .children(
+                    problem
+                        .clone()
+                        .map(|words| into_view(alert(element("problem", &id), words, cx))),
+                );
+            field(body)
         })
         .keywords(["folder, remove, delete, uninstall, withdraw approval"]);
         section("Where it is", vec![row])
+    }
+}
+
+/// The row with the buttons that ask this.
+fn row_of(question: &PluginQuestion) -> SharedString {
+    if question.ask.is_at_the_end() {
+        end_setting(&question.id)
+    } else {
+        plugin_setting(&question.id)
+    }
+}
+
+/// What the list of plugins holds, to tell what looking again brought.
+#[derive(PartialEq)]
+struct Listed {
+    /// The name of each plugin, and whether it can be loaded anew.
+    plugins: Vec<(String, String, bool)>,
+    problems: Vec<String>,
+}
+
+impl Listed {
+    fn of(host: &ExtensionHost) -> Self {
+        let plugins = host.entries().iter().map(|entry| {
+            let id = entry.id();
+            let is_other = host.is_changed(id) || entry.is_missing() || entry.broken().is_some();
+            (id.to_owned(), entry.name().to_owned(), is_other)
+        });
+        let problems = host.problems().iter();
+        Self {
+            plugins: plugins.collect(),
+            problems: problems
+                .map(|it| format!("{:?}{}", it.path(), it.message()))
+                .collect(),
+        }
+    }
+
+    fn since(&self, before: &Self) -> String {
+        let names = |of: &Self, other: &Self| {
+            let mut names = Vec::new();
+            for (id, name, _) in &of.plugins {
+                if !other.plugins.iter().any(|(known, _, _)| known == id) {
+                    names.push(name.clone());
+                }
+            }
+            names.join(", ")
+        };
+        let mut changed = Vec::new();
+        for (id, name, is_other) in &self.plugins {
+            let was_other = |(known, _, was): &(String, String, bool)| known == id && *was;
+            if *is_other && !before.plugins.iter().any(was_other) {
+                changed.push(name.clone());
+            }
+        }
+        let mut said = Vec::new();
+        for (words, names) in [
+            ("Found", names(self, before)),
+            ("Changed", changed.join(", ")),
+            ("Gone", names(before, self)),
+        ] {
+            if !names.is_empty() {
+                said.push(format!("{words}: {names}."));
+            }
+        }
+        if said.is_empty() {
+            return if self.problems == before.problems {
+                "Nothing new was found.".to_owned()
+            } else {
+                "What cannot be loaded has changed.".to_owned()
+            };
+        }
+        said.join(" ")
     }
 }
 
@@ -912,7 +1198,7 @@ fn whole_page(items: Vec<SettingItem>) -> SettingGroup {
 }
 
 fn section(title: &'static str, rows: Vec<SettingItem>) -> Vec<SettingItem> {
-    under_heading(title, rows)
+    under_heading(title, true, rows)
 }
 
 /// Narrower than this, what stands beside the words goes below them.
@@ -1040,7 +1326,6 @@ fn ask(question: &PluginQuestion, app: &WeakEntity<Proofread>, cx: &App) -> AnyE
         }));
     let confirm = Button::new("proofread-plugin-question-confirm")
         .small()
-        .danger()
         .label(question.yes)
         .accessibility_label(question.title.trim_end_matches('?').to_owned())
         .disabled(question.blocked.is_some())
@@ -1053,6 +1338,11 @@ fn ask(question: &PluginQuestion, app: &WeakEntity<Proofread>, cx: &App) -> AnyE
                 .ok();
             }
         });
+    let confirm = if question.ask.takes_away() {
+        confirm.danger()
+    } else {
+        confirm.primary()
+    };
     column()
         .id("proofread-plugin-question")
         .role(Role::Group)
@@ -1084,7 +1374,7 @@ fn ask(question: &PluginQuestion, app: &WeakEntity<Proofread>, cx: &App) -> AnyE
                 .blocked
                 .map(|why| alert("proofread-plugin-question-blocked", why.to_owned(), cx)),
         )
-        .child(answers(cancel, confirm))
+        .child(line().child(answers(cancel, confirm)))
         .into_any_element()
 }
 

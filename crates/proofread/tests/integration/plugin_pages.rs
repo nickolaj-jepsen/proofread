@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, Window};
 use proofread_extensions::{PluginApproval, PluginStatus};
 use proofread_github_standin::GitHub;
 
 use crate::support;
+use crate::support::Asked;
 use crate::support::plugins::*;
+
+mod in_use;
 
 const VIEWER: &str = "dev.proofread.example.text-viewer";
 const VIEWER_FOLDER: &str = "text-viewer-plugin";
@@ -244,6 +247,153 @@ fn an_approved_id_in_another_folder_asks_again(cx: &mut TestAppContext) {
         moved.contains(&computer.folder(VIEWER_FOLDER).display().to_string()),
         "{moved}"
     );
+    assert_eq!(
+        second.says("state", VIEWER).as_deref(),
+        Some("Example text viewer is waiting for your approval. This copy has not run.")
+    );
+}
+
+/// What an earlier approval let run is not said to have never run.
+fn runs_without_an_approval(session: &mut Session) {
+    session.plugins();
+    session.click("proofread-plugins-look-again");
+    let strip = session.says("waiting", VIEWER).expect("that it asks again");
+    assert_eq!(
+        strip,
+        "Example text viewer is waiting for your approval. It runs until you turn it off or \
+         close Proofread."
+    );
+    session.press_on("review", VIEWER);
+    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+    assert_eq!(
+        session.says("state", VIEWER).as_deref(),
+        Some(
+            "Example text viewer is not approved any more. It runs until you turn it off or \
+             close Proofread."
+        )
+    );
+    assert_eq!(session.says("deny", VIEWER), None);
+    session.press_on("switch-page", VIEWER);
+    assert_eq!(session.status(VIEWER), PluginStatus::NotLoaded);
+    assert_eq!(
+        session.says("state", VIEWER).as_deref(),
+        Some("Not approved. It does not run.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_plugin_whose_approval_is_withdrawn_elsewhere_runs_on_and_can_be_turned_off(
+    cx: &mut TestAppContext,
+) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(VIEWER);
+    session.saved();
+    let none = "{\"version\": 1, \"plugins\": {}}";
+    std::fs::write(computer.approvals(), none).expect("withdraw it elsewhere");
+    runs_without_an_approval(&mut session);
+}
+
+#[gpui_kit::test]
+fn a_plugin_that_runs_when_the_approvals_are_damaged_can_be_turned_off(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(VIEWER);
+    session.saved();
+    std::fs::write(computer.approvals(), "{").expect("damage the file");
+    runs_without_an_approval(&mut session);
+}
+
+#[gpui_kit::test]
+fn approving_grants_only_what_the_page_lists(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.page(VIEWER);
+    computer.change_manifest(VIEWER_FOLDER, |manifest| {
+        manifest["capabilities"]["network"] = serde_json::json!({"hosts": ["uploads.example.com"]});
+    });
+    session.press_on("approve", VIEWER);
+    computer.assert_never_ran(&mut session, VIEWER);
+    assert!(
+        session
+            .says("problem", VIEWER)
+            .is_some_and(|why| why.starts_with("It has changed since this page showed it."))
+    );
+    assert!(
+        session
+            .says("requests", VIEWER)
+            .is_some_and(|asks| asks.contains("uploads.example.com")),
+        "what it asks for now is listed"
+    );
+    session.saved();
+    assert!(!computer.approvals().exists());
+
+    session.press_on("approve", VIEWER);
+    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+    session.saved();
+    let approvals = std::fs::read_to_string(computer.approvals()).expect("the approvals");
+    assert!(approvals.contains("uploads.example.com"), "{approvals}");
+}
+
+#[gpui_kit::test]
+fn an_approved_plugin_that_is_repaired_waits_to_be_loaded(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut first = computer.start(cx);
+    first.approve(VIEWER);
+    first.saved();
+    let manifest = computer.folder(VIEWER_FOLDER).join("gpui-shell.json");
+    let whole = std::fs::read(&manifest).expect("the manifest");
+    std::fs::write(&manifest, "{").expect("break it");
+
+    let mut session = computer.start(cx);
+    session.plugins();
+    assert_eq!(session.says("row", VIEWER), None);
+    std::fs::write(&manifest, whole).expect("repair it");
+    session.click("proofread-plugins-look-again");
+    assert_eq!(
+        session.says("row", VIEWER).as_deref(),
+        Some("Example text viewer. Not loaded yet")
+    );
+    session.press_on("switch-list", MARKDOWN_ID);
+    session.press_on("switch-list", MARKDOWN_ID);
+    assert_eq!(session.status(MARKDOWN_ID), PluginStatus::Loaded);
+    assert_eq!(
+        session.status(VIEWER),
+        PluginStatus::NotLoaded,
+        "another setting does not load it"
+    );
+    session.press_on("open", VIEWER);
+    assert!(session.says("not-loaded", VIEWER).is_some());
+    session.press_on("load", VIEWER);
+    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+    assert_eq!(session.says("not-loaded", VIEWER), None);
+}
+
+#[gpui_kit::test]
+fn a_loaded_plugin_whose_manifest_breaks_says_why_and_can_be_removed(cx: &mut TestAppContext) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(VIEWER);
+    let folder = computer.folder(VIEWER_FOLDER);
+    std::fs::write(folder.join("gpui-shell.json"), "{").expect("break it");
+    session.page(VIEWER);
+    session.close();
+    session.plugins();
+    session.click("proofread-plugins-look-again");
+    session.press_on("open", VIEWER);
+    let said = session.says("broken", VIEWER).expect("why");
+    assert!(
+        said.contains("not valid JSON") && said.ends_with("close Proofread."),
+        "{said}"
+    );
+    assert_eq!(session.says("missing", VIEWER), None);
+    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+
+    session.press_on("remove", VIEWER);
+    session.until(|window| window.try_find(CONFIRM).is_some());
+    session.click(CONFIRM);
+    session.until(|window| window.try_find("proofread-plugins-said").is_some());
+    assert!(!folder.exists());
 }
 
 #[gpui_kit::test]
@@ -344,7 +494,7 @@ fn a_plugin_that_is_off_stays_off_after_a_restart_and_stays_approved(cx: &mut Te
     let mut first = computer.start(cx);
     first.approve(VIEWER);
     for id in [VIEWER, MARKDOWN_ID] {
-        turn_off_plugin(&mut first.cx, first.handle, id);
+        turn_off_plugin(&mut first.cx, first.handle, id, Asked::No);
     }
     first.saved();
     let saved = computer.preferences();
@@ -418,16 +568,22 @@ fn waiting_and_denied_plugins_never_run(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_plugin_whose_approval_is_withdrawn_stops_and_asks_again(cx: &mut TestAppContext) {
+fn a_plugin_whose_approval_is_withdrawn_stops_and_does_not_nag(cx: &mut TestAppContext) {
     let computer = Computer::with(&[VIEWER_FOLDER]);
     let mut first = computer.start(cx);
     first.approve(VIEWER);
     first.page(VIEWER);
     first.press_on("withdraw", VIEWER);
     assert_eq!(first.status(VIEWER), PluginStatus::NotLoaded);
+    let words = Some("Not approved. It does not run.".to_owned());
+    assert_eq!(first.says("state", VIEWER), words);
     first.saved();
     let mut second = computer.start(cx);
     assert_eq!(second.status(VIEWER), PluginStatus::NotLoaded);
+    second.plugins();
+    assert_eq!(second.says("waiting", VIEWER), None, "it does not nag");
+    second.press_on("open", VIEWER);
+    assert_eq!(second.says("state", VIEWER), words);
     assert_eq!(
         second.approval(VIEWER),
         PluginApproval::Waiting { approved_at: None }
@@ -445,15 +601,30 @@ fn looking_again_finds_new_lost_and_changed_plugins_and_runs_none(cx: &mut TestA
     session.close();
 
     session.plugins();
-    assert_eq!(session.says("row", NETWORK), None);
+    assert_eq!(session.says("waiting", NETWORK), None);
+    let found = "proofread-plugins-said";
     session.click("proofread-plugins-look-again");
-    assert!(session.says("row", NETWORK).is_some());
+    assert!(session.says("waiting", NETWORK).is_some());
+    assert_eq!(session.says("row", NETWORK), None, "it is told of once");
+    assert_eq!(
+        session.label(found).as_deref(),
+        Some("Found: Network fixture.")
+    );
+    session.click("proofread-plugins-look-again");
+    assert_eq!(
+        session.label(found).as_deref(),
+        Some("Nothing new was found.")
+    );
     computer.assert_never_ran(&mut session, NETWORK);
 
     computer.change_manifest(VIEWER_FOLDER, |manifest| {
         manifest["version"] = "0.2.0".into()
     });
     session.click("proofread-plugins-look-again");
+    assert_eq!(
+        session.label(found).as_deref(),
+        Some("Changed: Example text viewer.")
+    );
     session.press_on("open", VIEWER);
     assert_eq!(
         session.says("changed", VIEWER).as_deref(),
@@ -484,8 +655,8 @@ fn looking_again_finds_new_lost_and_changed_plugins_and_runs_none(cx: &mut TestA
     let row = session
         .says("row", VIEWER)
         .expect("a loaded one is still told of");
-    assert!(row.contains("Its folder is gone"), "{row}");
-    assert_eq!(session.says("row", NETWORK), None);
+    assert!(row.contains("It is no longer in its folder."), "{row}");
+    assert_eq!(session.says("waiting", NETWORK), None);
 }
 
 #[gpui_kit::test]
@@ -509,7 +680,7 @@ fn removing_a_plugin_deletes_what_the_question_lists_and_nothing_else(cx: &mut T
     std::fs::write(data.join("kept.json"), vec![b' '; 1200]).expect("some data");
     let others = computer.data_of(NETWORK);
     std::fs::create_dir_all(&others).expect("another's data");
-    turn_off_plugin(&mut session.cx, session.handle, VIEWER);
+    turn_off_plugin(&mut session.cx, session.handle, VIEWER, Asked::No);
     session.approve(VIEWER);
     assert!(computer.preferences().contains(VIEWER));
 
@@ -521,7 +692,7 @@ fn removing_a_plugin_deletes_what_the_question_lists_and_nothing_else(cx: &mut T
     for part in [
         "Remove Example text viewer?".to_owned(),
         format!("Its folder, {}", folder.display()),
-        "What it saved, 2 KB".to_owned(),
+        "What it saved, 1.2 KB".to_owned(),
         "Your approval, and whether it is on".to_owned(),
     ] {
         assert!(asked.contains(&part), "{part} in {asked}");
@@ -545,6 +716,46 @@ fn removing_a_plugin_deletes_what_the_question_lists_and_nothing_else(cx: &mut T
     let approvals = std::fs::read_to_string(computer.approvals()).expect("the approvals");
     assert!(!approvals.contains(VIEWER), "{approvals}");
     assert!(!computer.preferences().contains(VIEWER));
+    session.close();
+    session.plugins();
+    assert_eq!(session.label("proofread-plugins-said"), None, "said once");
+}
+
+#[gpui_kit::test]
+fn removal_asks_nobody_who_has_gone_elsewhere_while_the_folder_was_looked_at(
+    cx: &mut TestAppContext,
+) {
+    let computer = Computer::with(&[VIEWER_FOLDER]);
+    let mut session = computer.start(cx);
+    session.approve(VIEWER);
+    session.page(VIEWER);
+    let remove = format!("proofread-plugin-remove/{VIEWER}");
+    session.act(|window, cx| {
+        window.click(remove.clone(), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            support::plugin_page_says(window, "looking", VIEWER).as_deref(),
+            Some("Looking at its folder…")
+        );
+        support::close_settings(window, cx);
+    });
+    session.until(|_| true);
+    assert!(session.act(|window, _| window.try_find("proofread-settings-pages").is_none()));
+
+    session.page(VIEWER);
+    session.act(|window, cx| {
+        window.click(remove.clone(), cx);
+        window.render_frame(cx);
+        let github = support::find_all_by_name(window, "GitHub");
+        let listed = github.iter().find(|it| it.visible()).expect("its page");
+        let center = listed.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.render_frame(cx);
+    });
+    session.until(|_| true);
+    assert!(session.says("identity", GITHUB_ID).is_some());
+    assert_eq!(session.label(QUESTION), None);
 }
 
 #[cfg(unix)]
@@ -601,6 +812,92 @@ mod links_and_permissions {
         assert_eq!(session.label(QUESTION), None);
         assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
         set_mode(&folder, 0o755);
+    }
+
+    /// At the end of a page that does not fit the window.
+    #[gpui_kit::test]
+    fn what_is_said_of_a_removal_is_in_view_in_the_smallest_window(cx: &mut TestAppContext) {
+        let computer = Computer::with(&[VIEWER_FOLDER]);
+        let folder = computer.folder(VIEWER_FOLDER);
+        set_mode(&folder, 0o555);
+        let mut session = computer.start(cx);
+        session.approve(VIEWER);
+        let size = session.cx.update(|cx| proofread::min_window_size(cx));
+        session.cx.simulate_window_resize(session.handle, size);
+        session.page(VIEWER);
+        let remove = format!("proofread-plugin-remove/{VIEWER}");
+        session.act(|window, cx| {
+            for _ in 0..40 {
+                window.render_frame(cx);
+                if window.find(remove.clone()).focused() == Some(true) {
+                    return;
+                }
+                window.press("tab", cx);
+            }
+            panic!("the button is not reachable");
+        });
+        let is_seen = |session: &mut Session, id: &str| {
+            session.until(|window| window.try_find(id.to_owned()).is_some());
+            session.act(|window, _| {
+                let pages = window.find("proofread-settings-pages").bounds();
+                let said = window.find(id.to_owned()).bounds();
+                assert!(
+                    said.top() >= pages.top() && said.bottom() <= pages.bottom(),
+                    "{id} at {said:?} in {pages:?}"
+                );
+            });
+        };
+        press(&mut session.cx, session.handle, "enter");
+        is_seen(&mut session, &format!("proofread-plugin-problem/{VIEWER}"));
+
+        set_mode(&folder, 0o755);
+        press(&mut session.cx, session.handle, "enter");
+        is_seen(&mut session, QUESTION);
+        is_seen(&mut session, CONFIRM);
+        assert_eq!(
+            session.act(|window, _| window.find(CANCEL).focused()),
+            Some(true)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn what_could_not_be_removed_is_not_approved_though_that_could_not_be_saved(
+        cx: &mut TestAppContext,
+    ) {
+        let computer = Computer::with(&[VIEWER_FOLDER]);
+        let inside = computer.folder(VIEWER_FOLDER).join("locked");
+        std::fs::create_dir_all(&inside).expect("a folder inside");
+        std::fs::write(inside.join("file"), "x").expect("a file inside");
+        set_mode(&inside, 0o555);
+        let mut session = computer.start(cx);
+        session.approve(VIEWER);
+        session.saved();
+        let data = computer.root().join("data");
+        set_mode(&data, 0o555);
+        session.page(VIEWER);
+        session.press_on("remove", VIEWER);
+        session.until(|window| window.try_find(CONFIRM).is_some());
+        session.click(CONFIRM);
+        session.saved();
+        let approvals = std::fs::read_to_string(computer.approvals()).expect("the approvals");
+        assert!(approvals.contains(VIEWER), "the file still approves it");
+        assert!(matches!(
+            session.approval(VIEWER),
+            PluginApproval::Waiting { .. }
+        ));
+        session.close();
+        session.plugins();
+        let left = session
+            .label("proofread-plugins-left")
+            .expect("what is left");
+        assert!(left.contains("Its approval: "), "{left}");
+        session.press_on("switch-list", MARKDOWN_ID);
+        session.click("proofread-plugins-look-again");
+        assert_eq!(session.status(MARKDOWN_ID), PluginStatus::NotLoaded);
+        assert_eq!(session.status(VIEWER), PluginStatus::NotLoaded);
+        for folder in [&data, &inside] {
+            set_mode(folder, 0o755);
+        }
     }
 
     #[gpui_kit::test]
@@ -697,146 +994,4 @@ fn the_words_keep_their_width_at_the_largest_interface(cx: &mut TestAppContext) 
             "the button stands below the words: {button:?} in {strip:?}"
         );
     });
-}
-
-const UNSENT: &str = "Why is there a second reader?";
-const TYPED: &str = "Still being typed";
-
-fn reading(cx: &TestAppContext, github: &GitHub) -> (Computer, Session) {
-    let computer = Computer {
-        environment: Environment::new(github.url()),
-    };
-    let mut session = computer.start(cx);
-    connect_account(&mut session.cx, &session.view, "github");
-    open_pull_request(&mut session.cx, session.handle);
-    press(&mut session.cx, session.handle, "]");
-    write_line(&mut session.cx, session.handle, UNSENT);
-    (computer, session)
-}
-
-#[gpui_kit::test]
-fn turning_a_forge_off_closes_its_review_and_turning_it_on_reopens_it_where_it_was(
-    cx: &mut TestAppContext,
-) {
-    let github = GitHub::serving([pull_request()]);
-    let (computer, mut session) = reading(cx, &github);
-    press(&mut session.cx, session.handle, "c");
-    type_text(&mut session.cx, session.handle, TYPED);
-    let place = session.act(|window, _| support::read_path(window));
-    assert!(place.is_some());
-
-    session.page(GITHUB_ID);
-    session.press_on("switch-page", GITHUB_ID);
-    let asked = session.label(QUESTION).expect("the question");
-    assert!(
-        asked.starts_with("Turn off GitHub and close #12?")
-            && asked.contains("Your findings and drafts are kept")
-            && asked.contains("#12 opens again when you turn it back on."),
-        "{asked}"
-    );
-    session.click(CANCEL);
-    assert_eq!(session.status(GITHUB_ID), PluginStatus::Loaded);
-    assert!(session.act(|window, _| support::plugin_is_on(window, GITHUB_ID)));
-
-    session.press_on("switch-page", GITHUB_ID);
-    session.click(CONFIRM);
-    assert_eq!(session.status(GITHUB_ID), PluginStatus::NotLoaded);
-    assert!(
-        session.act(|window, _| window.try_find("proofread-settings-pages").is_some()),
-        "the settings stay"
-    );
-    let kept = computer.environment.review_files();
-    let text: String = kept
-        .values()
-        .map(|file| String::from_utf8_lossy(file).into_owned())
-        .collect();
-    assert!(text.contains(UNSENT) && text.contains(TYPED), "{text}");
-    session.close();
-    assert!(session.act(|window, _| !visible(window, "proofread-review-title")));
-    session.saved();
-
-    // The same after a restart, where only the plugin could say what it opens.
-    let mut later = computer.start(cx);
-    assert_eq!(later.status(GITHUB_ID), PluginStatus::NotLoaded);
-    later.click("proofread-resume-plugins");
-    later.press_on("switch-list", GITHUB_ID);
-    later.close();
-    later.until(|window| visible(window, "proofread-review-title"));
-    assert_eq!(later.act(|window, _| support::read_path(window)), place);
-
-    session.click("proofread-resume-turn-on");
-    session.until(|window| visible(window, "proofread-review-title"));
-    assert_eq!(session.act(|window, _| support::read_path(window)), place);
-    show_draft(&mut session.cx, session.handle);
-    session.act(|window, _| {
-        row_with(window, UNSENT);
-        assert!(
-            support::writing_rows(window)
-                .iter()
-                .any(|row| row.contains(TYPED)),
-            "{:?}",
-            support::writing_rows(window)
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn a_review_that_is_being_sent_is_not_cut_off(cx: &mut TestAppContext) {
-    let github = GitHub::serving([pull_request()]);
-    let (_computer, mut session) = reading(cx, &github);
-    let held = github.hold_next_review();
-    press(&mut session.cx, session.handle, "s");
-    session.click("proofread-finish-verdict/approve");
-    session
-        .cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(2));
-    session.until(|window| window.try_find("proofread-finish-ready").is_some());
-    press(&mut session.cx, session.handle, "ctrl-shift-enter");
-    session.until(|_| github.review_posts().len() == 1);
-
-    press(&mut session.cx, session.handle, "escape");
-    session.page(GITHUB_ID);
-    session.press_on("switch-page", GITHUB_ID);
-    assert_eq!(
-        session
-            .label("proofread-plugin-question-blocked")
-            .as_deref(),
-        Some("A review is being sent through it. Wait until that is done.")
-    );
-    session.click(CONFIRM);
-    assert_eq!(session.status(GITHUB_ID), PluginStatus::Loaded);
-
-    held.release();
-    session.until(|window| {
-        window
-            .try_find("proofread-plugin-question-blocked")
-            .is_none()
-    });
-    assert!(session.label(QUESTION).is_some(), "it can be answered now");
-    session.click(CONFIRM);
-    assert_eq!(session.status(GITHUB_ID), PluginStatus::NotLoaded);
-    assert_eq!(github.review_posts().len(), 1);
-}
-
-#[gpui_kit::test]
-fn the_tool_in_use_is_named_before_its_plugin_is_turned_off(cx: &mut TestAppContext) {
-    let github = GitHub::serving([pull_request()]);
-    let computer = Computer {
-        environment: Environment::new(github.url()).with_manual(&[VIEWER_FOLDER]),
-    };
-    let mut session = computer.start(cx);
-    session.approve(VIEWER);
-    open_pull_request(&mut session.cx, session.handle);
-    press(&mut session.cx, session.handle, "]");
-    session.click("proofread-comparison-tool/line-stats");
-    session.press_on("turn-off", VIEWER);
-    assert_eq!(
-        session.label(QUESTION).as_deref(),
-        Some("Turn off Example text viewer?\nThe change is shown as text again.")
-    );
-    session.click(CONFIRM);
-    assert_eq!(session.status(VIEWER), PluginStatus::NotLoaded);
-    session.close();
-    assert!(session.act(|window, _| visible(window, "proofread-review-title")));
 }

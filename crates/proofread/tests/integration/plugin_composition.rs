@@ -163,7 +163,7 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     let before = environment.review_files();
     assert!(!before.is_empty());
 
-    turn_off_plugin(cx, handle, VIEWER_ID);
+    turn_off_plugin(cx, handle, VIEWER_ID, support::Asked::Yes);
 
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -216,7 +216,7 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
     } = composed(cx, with_viewer);
     let before = environment.review_files();
 
-    turn_off_plugin(cx, handle, MARKDOWN_ID);
+    turn_off_plugin(cx, handle, MARKDOWN_ID, support::Asked::No);
 
     assert_review_readable(cx, handle);
     assert_viewer_shows(cx, handle);
@@ -259,12 +259,13 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     } = composed(cx, with_viewer);
     let before = environment.review_files();
 
-    turn_off_plugin(cx, handle, GITHUB_ID);
+    turn_off_plugin(cx, handle, GITHUB_ID, support::Asked::Yes);
 
     cx.update_window(handle, |_, window, _| {
         let notice = label_of(window, "proofread-resume-off").expect("what became of the review");
         assert!(
-            notice.starts_with("GitHub is turned off, so ") && notice.contains("pull/12"),
+            notice.starts_with("#12 is closed because GitHub is turned off. ")
+                && notice.contains("pull/12"),
             "{notice}"
         );
         assert!(!visible(window, "proofread-review-title"));

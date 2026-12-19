@@ -143,6 +143,8 @@ impl Proofread {
         self.end_account_attempt(cx);
         self.preferences
             .update(cx, |preferences, cx| preferences.forget_save_problem(cx));
+        self.extensions
+            .update(cx, |host, _| host.forget_whole_removal());
         cx.notify();
     }
 

@@ -616,8 +616,8 @@ fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     settle_frames(cx, handle);
 }
 
-fn disable(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    support::plugins::turn_off_plugin(cx, handle, id);
+fn disable(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, asked: support::Asked) {
+    support::plugins::turn_off_plugin(cx, handle, id, asked);
     settle_frames(cx, handle);
 }
 
@@ -976,7 +976,7 @@ fn disabling_the_plugin_with_its_filter_active_restores_every_file_and_keeps_the
     })
     .unwrap();
 
-    disable(cx, handle, TOOLS_PLUGIN);
+    disable(cx, handle, TOOLS_PLUGIN, support::Asked::Yes);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(listed_paths(window), [DOCS, LIB, UTIL, API, EXTRA]);
         assert_eq!(
@@ -1261,7 +1261,7 @@ fn two_plugins_each_offer_a_filter_in_one_review_and_each_names_its_own(cx: &mut
     })
     .unwrap();
 
-    disable(cx, handle, TOOLS_PLUGIN);
+    disable(cx, handle, TOOLS_PLUGIN, support::Asked::No);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             listed_paths(window),
@@ -1270,7 +1270,7 @@ fn two_plugins_each_offer_a_filter_in_one_review_and_each_names_its_own(cx: &mut
         );
     })
     .unwrap();
-    disable(cx, handle, second.plugin);
+    disable(cx, handle, second.plugin, support::Asked::Yes);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(listed_paths(window).len(), 5);
         assert!(
@@ -2173,7 +2173,7 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
     run_card_action(cx, handle, &id, "Mark as nit");
     settle_frames(cx, handle);
 
-    disable(cx, handle, TOOLS_PLUGIN);
+    disable(cx, handle, TOOLS_PLUGIN, support::Asked::Yes);
     cx.update_window(handle, |_, window, _| {
         let notice = notice_of(window).unwrap_or_default();
         assert!(

@@ -847,7 +847,12 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     .unwrap();
 
     cx.update_window(handle, |_, window, cx| {
-        support::turn_off_from_band(window, cx, "dev.proofread.fixture.comparison");
+        support::turn_off_from_band(
+            window,
+            cx,
+            "dev.proofread.fixture.comparison",
+            support::Asked::Yes,
+        );
         window.render_frame(cx);
         open_pull_request(window, cx, PR_URL);
     })
@@ -5339,6 +5344,7 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
 }
 
 mod thread_states;
+mod turned_off;
 
 mod threads_in_place {
     use super::*;
@@ -6443,7 +6449,12 @@ mod commit_menu {
         })
         .unwrap();
 
-        crate::support::plugins::turn_off_plugin(cx, handle, "dev.proofread.github");
+        crate::support::plugins::turn_off_plugin(
+            cx,
+            handle,
+            "dev.proofread.github",
+            support::Asked::Yes,
+        );
         cx.update_window(handle, |_, window, _| {
             assert!(
                 window.try_find("proofread-resume-off").is_some(),

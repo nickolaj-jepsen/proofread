@@ -256,7 +256,8 @@ fn an_incompatible_manifest_is_reported_without_taking_the_host_down(cx: &mut Te
         assert!(problem.visible());
         let label = problem.label().unwrap_or_default().to_string();
         assert!(
-            label.contains("incompatible-plugin") && label.contains("requires gpui-shell 99.0.0"),
+            label.contains("incompatible-plugin")
+                && label.contains("It cannot be loaded: it needs a newer Proofread."),
             "unexpected discovery diagnostic: {label}"
         );
 
@@ -280,7 +281,7 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
         support::approve_plugin(window, cx, FIXTURE_ID);
         assert!(window.find("proofread-plugin-slot").visible());
 
-        support::turn_off_on_page(window, cx, FIXTURE_ID);
+        support::turn_off_on_page(window, cx, FIXTURE_ID, support::Asked::No);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert!(window.find("proofread-detail-empty").visible());
 
@@ -457,7 +458,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             Some("Plugins…")
         );
 
-        support::turn_off_from_band(window, cx, FIXTURE_ID);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::No);
         window.render_frame(cx);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert_eq!(

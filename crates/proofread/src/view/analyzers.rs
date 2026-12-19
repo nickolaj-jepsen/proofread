@@ -43,10 +43,10 @@ impl AnalyzerUi {
         self.unseen = 0;
     }
 
-    /// The analyzers of this plugin that run now.
-    pub(super) fn running_of(&self, plugin: &str) -> Vec<String> {
+    /// The analyzers that run now, of this plugin or of every one.
+    pub(super) fn running_of(&self, plugin: Option<&str>) -> Vec<String> {
         let runs = self.runs.iter().map(|run| &run.analyzer);
-        runs.filter(|analyzer| analyzer.plugin() == plugin)
+        runs.filter(|analyzer| plugin.is_none_or(|plugin| analyzer.plugin() == plugin))
             .map(|analyzer| analyzer.title().to_owned())
             .collect()
     }

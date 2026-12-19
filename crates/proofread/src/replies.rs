@@ -109,7 +109,8 @@ impl Replies {
         self.clear(thread)
     }
 
-    fn keep(&self) -> bool {
+    /// Whether all of it is on this device.
+    pub(crate) fn keep(&self) -> bool {
         match (&self.store, &self.scope) {
             (Some(store), Some(scope)) => store
                 .save_replies(

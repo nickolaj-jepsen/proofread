@@ -709,7 +709,7 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             window.try_find("proofread-plugin-comparison").is_none(),
             "the previous comparison's result does not answer the new one"
         );
-        support::turn_off_from_band(window, cx, FIXTURE_ID);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::Yes);
         render(window, cx);
 
         assert!(window.try_find("proofread-plugin-slot").is_none());
@@ -839,7 +839,7 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     });
 
     cx.update_window(handle, |_, window, cx| {
-        support::turn_off_from_band(window, cx, FIXTURE_ID);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::No);
         render(window, cx);
         fixtures.restore();
         approve_fixture(window, cx);

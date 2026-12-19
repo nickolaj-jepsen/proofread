@@ -164,9 +164,9 @@ fn a_viewer_and_a_grouping_package_work_in_the_same_review(cx: &mut TestAppConte
     .unwrap();
 }
 
-fn unload(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+fn unload(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, asked: support::Asked) {
     cx.update_window(handle, |_, window, cx| {
-        support::turn_off_from_band(window, cx, id);
+        support::turn_off_from_band(window, cx, id, asked);
         render(window, cx);
     })
     .unwrap();
@@ -179,7 +179,7 @@ fn disabling_the_viewer_leaves_the_grouping_package_usable(cx: &mut TestAppConte
     let (handle, _view) = open(cx, &fixtures);
     open_record_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
     select_viewer_tool(cx, handle);
-    unload(cx, handle, VIEWER_ID);
+    unload(cx, handle, VIEWER_ID, support::Asked::Yes);
 
     cx.update_window(handle, |_, window, cx| {
         assert!(
@@ -246,7 +246,7 @@ fn disabling_the_grouping_package_leaves_the_viewer_usable(cx: &mut TestAppConte
     let (handle, _view) = open(cx, &fixtures);
     open_record_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
     select_viewer_tool(cx, handle);
-    unload(cx, handle, GROUPING_ID);
+    unload(cx, handle, GROUPING_ID, support::Asked::No);
 
     cx.update_window(handle, |_, window, _| {
         assert!(

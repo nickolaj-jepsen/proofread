@@ -271,6 +271,9 @@ impl Proofread {
             return;
         }
         self.review.committed_review = current;
+        // The review that kept a plugin running can be the one that was left.
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |this, cx| this.stop_unused_plugins(cx)));
         self.persist_workspace(cx);
         self.keep_review_record(cx);
     }
@@ -614,7 +617,7 @@ impl Proofread {
         let theme = cx.theme();
         let (reason, account) = match &resume.phase {
             Phase::Waiting if self.lacks_resumed_provider(cx) => {
-                return Some(self.render_missing_provider(&subject, cx));
+                return Some(self.render_missing_provider(subject, cx));
             }
             Phase::Waiting | Phase::Reading => {
                 let text = format!("Reopening {subject} where you left off…");
@@ -706,7 +709,8 @@ impl Proofread {
         !providers.iter().any(|entry| entry.id() == pull.provider)
     }
 
-    fn render_missing_provider(&self, subject: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// `subject` names the pull request in full, under the words about it.
+    fn render_missing_provider(&self, subject: String, cx: &mut Context<Self>) -> AnyElement {
         // Known while Proofread runs. After a restart only the plugin's code
         // could say what it provides.
         let off = self.review.resume.as_ref().and_then(|resume| {
@@ -717,11 +721,24 @@ impl Proofread {
             let id = host.plugin_of_provider(&pull.provider)?.to_owned();
             (!self.plugin_is_on(&id, cx) && host.may_run(&id)).then(|| (host.plugin_name(&id), id))
         });
-        let needs = match &off {
-            Some((name, _)) => format!("{name} is turned off, so {subject} is closed."),
-            None => format!("{subject} is closed: no plugin that is on can open it."),
+        let number = self.review.resume.as_ref().and_then(|resume| {
+            let SavedSubject::PullRequest(pull) = resume.review.subject() else {
+                return None;
+            };
+            crate::review_index::pull_number(&pull.address).map(|number| format!("#{number}"))
+        });
+        let it = number.as_deref().unwrap_or("it");
+        let closed = number.as_deref().unwrap_or("The pull request");
+        let text = match &off {
+            Some((name, _)) => format!(
+                "{closed} is closed because {name} is turned off. Turn it on to open {it} again \
+                 where you left off. Your findings are kept."
+            ),
+            None => format!(
+                "{closed} is closed because no plugin that is on can open it. Turn its plugin on \
+                 to open {it} again where you left off. Your findings are kept."
+            ),
         };
-        let text = format!("{needs} It opens again where you left off. Your findings are kept.");
         let open = match off {
             Some((name, id)) => Button::new("proofread-resume-turn-on")
                 .label(format!("Turn on {name}"))
@@ -739,7 +756,7 @@ impl Proofread {
             .id("proofread-resume-off")
             .role(Role::Status)
             .test_support()
-            .aria_label(text.clone())
+            .aria_label(format!("{text}\n{subject}"))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -749,8 +766,13 @@ impl Proofread {
             .border_b_1()
             .border_color(theme.border)
             .text_size(proofread_theme::SMALL)
-            .text_color(theme.muted_foreground)
-            .child(div().min_w_0().whitespace_normal().child(text))
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(text)
+                    .child(div().text_color(theme.muted_foreground).child(subject)),
+            )
             .child(
                 gpui_kit::base::h_flex()
                     .flex_wrap()

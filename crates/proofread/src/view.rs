@@ -404,6 +404,8 @@ pub struct Proofread {
     errand: Option<accounts::AccountErrand>,
     /// What finished behind the settings and waits for them to close.
     held: std::collections::VecDeque<settings::Held>,
+    /// Which plugins were on when what runs was last made to agree with it.
+    followed_switches: std::collections::BTreeMap<String, bool>,
     history_scroll: VirtualListScrollHandle,
     history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     files_scroll: VirtualListScrollHandle,
@@ -616,6 +618,7 @@ impl Proofread {
             this.sync_waiting(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
+            this.stop_unused_plugins(cx);
             this.refresh_plugin_question(cx);
             if !this.extensions.read(cx).is_saving_approvals() {
                 this.complete_deferred_close(cx);
@@ -727,6 +730,7 @@ impl Proofread {
             settings: None,
             errand: None,
             held: std::collections::VecDeque::new(),
+            followed_switches: std::collections::BTreeMap::new(),
             sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
@@ -787,6 +791,7 @@ impl Proofread {
             _preferences_observer: preferences_observer,
         };
         this.apply_preferences(window, cx);
+        this.begin_to_follow_plugin_switches(cx);
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
         this.resume(state, start.is_none(), cx);

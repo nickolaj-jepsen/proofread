@@ -473,7 +473,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     });
 
     act(cx, handle, |window, cx| {
-        support::turn_off_from_band(window, cx, FIXTURE_ID);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::Yes);
     });
     frames(cx, handle, 2);
 

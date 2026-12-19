@@ -407,9 +407,15 @@ pub fn approve_plugin(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str
     });
 }
 
-pub fn turn_off_plugin(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+#[track_caller]
+pub fn turn_off_plugin(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    id: &str,
+    asked: super::Asked,
+) {
     in_window(cx, handle, |window, cx| {
-        super::turn_off_on_page(window, cx, id)
+        super::turn_off_on_page(window, cx, id, asked)
     });
 }
 
