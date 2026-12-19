@@ -451,13 +451,4 @@ impl ReviewDetail {
     pub fn expect_keyboard_in_reply(&mut self) {
         self.reply_drawn.held = true;
     }
-
-    pub fn make_room_for_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
-        let path = match placement {
-            Placement::Line { path, .. } | Placement::File { path } => path,
-            Placement::Outdated => return false,
-        };
-        self.scroll.collapse(path, false, cx);
-        self.reveal_thread(placement, cx)
-    }
 }

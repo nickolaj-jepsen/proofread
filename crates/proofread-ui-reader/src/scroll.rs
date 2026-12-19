@@ -418,13 +418,6 @@ impl ReadingScroll {
         self.apply_collapsed(cx);
     }
 
-    pub(crate) fn open_current<T: 'static>(&mut self, cx: &mut Context<T>) {
-        if let Some(file) = self.files.get(self.file) {
-            let path = file.path.clone();
-            self.collapse(&path, false, cx);
-        }
-    }
-
     pub(crate) fn note_toggled(&mut self, path: &str, collapsed: bool) {
         if collapsed {
             self.collapsed.insert(path.to_owned());

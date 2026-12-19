@@ -210,11 +210,11 @@ impl ReviewDetail {
     pub fn make_room_for(&mut self, site: &Site, cx: &mut Context<Self>) {
         match site {
             Site::Line(pick) => {
-                self.scroll.collapse(&pick.path, false, cx);
+                self.open_file(&pick.path, cx);
                 self.reveal_selection(pick, cx);
             }
             Site::File(path) => {
-                self.scroll.collapse(path, false, cx);
+                self.open_file(path, cx);
                 self.scroll.bring_file_to_top(path, cx);
             }
             Site::Change => {}

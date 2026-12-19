@@ -6917,6 +6917,7 @@ dependencies = [
  "proofread-clock",
  "proofread-comparison",
  "proofread-coverage",
+ "proofread-generated",
  "proofread-keys",
  "proofread-review",
  "proofread-review-discussion",

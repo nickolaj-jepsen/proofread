@@ -461,7 +461,7 @@ impl Proofread {
         self.review.discussion.local += 1;
         let revealed = self
             .detail
-            .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx));
+            .update(cx, |detail, cx| detail.reveal_thread(&placement, cx));
         self.detail
             .update(cx, |detail, cx| detail.fold_thread(&target_id, false, cx));
         let mut note = format!(
@@ -781,7 +781,7 @@ impl Proofread {
             });
         let placed = self
             .detail
-            .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx));
+            .update(cx, |detail, cx| detail.reveal_thread(&placement, cx));
         if !placed {
             self.show_list(ColumnTab::Threads, window, cx);
         }
@@ -1218,7 +1218,7 @@ impl Proofread {
             .unwrap_or(Placement::Outdated);
         if self
             .detail
-            .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx))
+            .update(cx, |detail, cx| detail.reveal_thread(&placement, cx))
         {
             self.close_narrow_list(window, cx);
             self.detail_focus.focus(window, cx);

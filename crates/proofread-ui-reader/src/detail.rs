@@ -26,6 +26,7 @@ use proofread_review_discussion::{Placement, ThreadCount, ThreadId};
 mod bar;
 mod cards;
 mod drawn;
+mod generated;
 mod layout;
 mod moved;
 mod narrow;
@@ -390,7 +391,7 @@ pub struct ReviewDetail {
     coverage: Option<CoverageView>,
     seen_under: Option<CoverageMode>,
     visit: Option<Visit>,
-    collapsed_by_mark: std::collections::HashSet<FileId>,
+    put_away: generated::PutAway,
     restoring: bool,
     scrolled_out: std::collections::HashSet<FileId>,
     not_remarked: std::collections::HashSet<FileId>,
@@ -475,11 +476,11 @@ impl ReviewDetail {
                 this.let_go_at = Some(this.scroll.top_lines(cx));
             }
             DiffEvent::FileCollapsed(path) => {
-                this.scroll.note_toggled(path, true);
+                this.note_toggled(path, true);
                 cx.notify();
             }
             DiffEvent::FileExpanded(path) => {
-                this.scroll.note_toggled(path, false);
+                this.note_toggled(path, false);
                 cx.notify();
             }
             _ => {}
@@ -536,7 +537,7 @@ impl ReviewDetail {
             coverage: None,
             seen_under: None,
             visit: None,
-            collapsed_by_mark: Default::default(),
+            put_away: Default::default(),
             restoring: false,
             scrolled_out: Default::default(),
             not_remarked: Default::default(),
@@ -654,7 +655,7 @@ impl ReviewDetail {
         )
     }
 
-    pub(crate) fn reveal_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
+    pub fn reveal_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
         let (path, line) = match placement {
             Placement::Line {
                 path, side, line, ..
@@ -668,6 +669,7 @@ impl ReviewDetail {
         if !self.select_file(&file, cx) {
             return false;
         }
+        self.open_file(path, cx);
         if let Some((side, line)) = line {
             let position = DiffLinePosition::new(path.clone(), diff_side(side), line);
             self.scroll.bring_line_to_top(position, cx);
@@ -703,53 +705,6 @@ impl ReviewDetail {
             }
             cx.notify();
         }
-    }
-
-    fn toggle_collapsed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let collapsed = !self.scroll.is_collapsed(path);
-        self.diff.update(cx, |diff, cx| {
-            diff.set_file_collapsed(path, collapsed, cx);
-        });
-        self.scroll.note_toggled(path, collapsed);
-        cx.notify();
-    }
-
-    /// A file the reviewer opened by hand stays open until its mark changes.
-    fn reconcile_collapses(&mut self, placed_next: bool, cx: &mut Context<Self>) -> bool {
-        let Some(shown) = self.shown.as_ref() else {
-            return false;
-        };
-        let reviewed: std::collections::HashSet<FileId> = self
-            .coverage
-            .as_ref()
-            .filter(|view| view.mode.is_shown())
-            .map(|view| {
-                view.marks
-                    .iter()
-                    .filter(|(_, mark)| mark.is_reviewed())
-                    .map(|(file, _)| file.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let changes: Vec<(usize, bool)> = shown
-            .files
-            .iter()
-            .enumerate()
-            .filter_map(|(index, file)| {
-                let collapsed = reviewed.contains(&file.file);
-                (collapsed != self.collapsed_by_mark.contains(&file.file))
-                    .then_some((index, collapsed))
-            })
-            .collect();
-        self.collapsed_by_mark = shown
-            .files
-            .iter()
-            .map(|file| &file.file)
-            .filter(|file| reviewed.contains(*file))
-            .cloned()
-            .collect();
-        self.scroll.collapse_many(&changes, placed_next, cx);
-        !changes.is_empty()
     }
 
     fn collecting_automatically(&self) -> bool {
@@ -1172,6 +1127,7 @@ impl ReviewDetail {
         if !self.select_file(file.file(), cx) {
             return false;
         }
+        self.open_file(&path, cx);
         match finding.shown() {
             Shown::Line(file, line) => {
                 let position = DiffLinePosition::new(
@@ -1181,10 +1137,7 @@ impl ReviewDetail {
                 );
                 self.scroll.bring_line_to_top(position, cx);
             }
-            _ => {
-                self.scroll.collapse(&path, false, cx);
-                self.scroll.bring_file_to_top(&path, cx);
-            }
+            _ => self.scroll.bring_file_to_top(&path, cx),
         }
         cx.notify();
         true
@@ -1348,7 +1301,7 @@ impl ReviewDetail {
         self.error = None;
         self.scroll.clear(cx);
         self.near_view.clear();
-        self.collapsed_by_mark.clear();
+        self.put_away.forget_comparison();
         self.scrolled_out.clear();
         self.not_remarked.clear();
         self.ends_seen.clear();
@@ -1409,7 +1362,7 @@ impl ReviewDetail {
         self.highlighter
             .hide_whitespace(self.choices.hide_whitespace);
         self.scroll.load(shown.iter().map(read_file).collect());
-        self.collapsed_by_mark.clear();
+        self.put_away.begin(&shown);
         for (file, change) in std::mem::take(&mut self.ends_carried) {
             if let Some(shown) = shown.iter().find(|shown| shown.file == file) {
                 self.scroll.mark_ended(&shown.path);
@@ -1421,7 +1374,7 @@ impl ReviewDetail {
             files: shown,
             entries,
         });
-        // The Reviewed files are collapsed before the diff is first handed its
+        // What is put away is collapsed before the diff is first handed its
         // files, so the place the reviewer lands on is where they read.
         self.reconcile_collapses(false, cx);
         let landing = self
@@ -1474,6 +1427,7 @@ impl ReviewDetail {
         self.pending = None;
         self.landing = None;
         self.reset(Leaving::Cleared, cx);
+        self.put_away.forget_review();
         self.positions.forget_all();
         (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
@@ -1507,6 +1461,7 @@ impl ReviewDetail {
         self.pending = None;
         self.landing = None;
         self.reset(Leaving::Cleared, cx);
+        self.put_away.forget_review();
         (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
     }
@@ -1712,7 +1667,15 @@ impl ReviewDetail {
         let before = self.listed_neighbour(selected_file, false);
         let after = self.listed_neighbour(selected_file, true);
         let count = self.scroll.changes_in(selected_file);
-        let target = self.scroll.change() as isize + delta;
+        let waits = self.scroll.at_header()
+            && self
+                .selected()
+                .is_some_and(|file| self.waits_as_generated(&file.file, &file.path));
+        let target = if waits && delta > 0 {
+            0
+        } else {
+            self.scroll.change() as isize + delta
+        };
         let mut crossed = None;
         if (0..count as isize).contains(&target) {
             self.scroll.select(selected_file, target as usize, false);
@@ -1736,7 +1699,9 @@ impl ReviewDetail {
         }
         self.crossed = crossed;
         self.clear_line_selection(cx);
-        self.scroll.open_current(cx);
+        if let Some(path) = self.selected_file_path() {
+            self.open_file(&path, cx);
+        }
         self.reveal_change(cx);
     }
 
@@ -2081,6 +2046,7 @@ fn read_file(file: &ShownFile) -> ReadFile {
 struct HeaderInfo {
     old_path: Option<String>,
     kind: Option<String>,
+    is_generated: bool,
     reason: Option<String>,
     note: Option<String>,
     brief: String,
@@ -2181,6 +2147,16 @@ fn file_header(
                         .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(info.brief.clone())
+                }))
+                .children(info.filter(|info| info.is_generated).map(|_| {
+                    div()
+                        .id(format!("proofread-file-generated/{path}"))
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label("Generated file")
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child("Generated")
                 }))
                 .children(info.filter(|info| info.draft_waiting).map(|_| {
                     div()
@@ -2993,6 +2969,7 @@ impl ReviewDetail {
         Some(HeaderInfo {
             old_path: entry.old_path().map(str::to_owned),
             kind: (!plain).then(|| entry.label()),
+            is_generated: self.put_away.is_generated(&file.file),
             reason: entry.change().reason().map(str::to_owned),
             note,
             brief: entry.change().brief().to_owned(),

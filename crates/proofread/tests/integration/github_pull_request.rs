@@ -5501,6 +5501,48 @@ mod threads_in_place {
     }
 
     #[gpui_kit::test]
+    fn a_thread_in_a_generated_file_is_counted_on_its_header_and_t_opens_the_file(
+        cx: &mut TestAppContext,
+    ) {
+        let mut pull = pull_request();
+        pull.files[0].path = "Cargo.lock";
+        let mut threads = long_thread();
+        for comment in &mut threads.review_comments {
+            comment.path = "Cargo.lock";
+        }
+        let github = GitHub::serving([pull]).with_discussion("octo", "proofread", 12, threads);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-file-threads/Cargo.lock")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-file-generated/Cargo.lock").as_deref(),
+                Some("Generated file")
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-threads/Cargo.lock").as_deref(),
+                Some("1 thread in this file, folded away with it")
+            );
+            assert!(window.try_find("proofread-thread/github/1001").is_none());
+        })
+        .unwrap();
+        press(cx, handle, "t");
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-thread/github/1001")
+                .is_some_and(|card| card.visible())
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_thread_with_no_place_in_the_diff_is_read_and_replied_to_in_the_threads_tab(
         cx: &mut TestAppContext,
     ) {
