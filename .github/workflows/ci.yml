@@ -74,6 +74,19 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The runners' own temporary folder is a symbolic link on macOS and has a
+      # short (8.3) name on Windows, so a path into it has two spellings.
+      - name: Use a temporary folder whose path has one spelling
+        shell: bash
+        run: |
+          {
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "TMP=$RUNNER_TEMP"
+            echo "TEMP=$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      # Git for Windows turns line endings into CRLF on checkout unless told not to.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
       - run: cargo nextest run --locked --workspace --no-fail-fast
 
   nix:
