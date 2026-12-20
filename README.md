@@ -1,6 +1,6 @@
 # Proofread
 
-Proofread is a native Linux desktop app for reviewing local Git changes and GitHub pull requests. Findings stay private on this device until you send them to GitHub or hand them to an agent.
+Proofread is a native desktop app for reviewing local Git changes and GitHub pull requests. Findings stay private on this device until you send them to GitHub or hand them to an agent.
 
 ## Run it
 
@@ -14,7 +14,20 @@ nix run . -- ~/dev/project     # open a repository
 
 Inside `nix develop`, `just dev [repository]` launches the checkout the same way.
 
-`proofread <repository>` opens a folder, `proofread .` the current one. A repository on another machine is `ssh://<host>/<absolute path>` or `<host>:/<absolute path>`; the second form is remote only when no local path has that name.
+The Nix shell and the `just` recipes are for Linux. On macOS and Windows, with Rust 1.100 and a C compiler (Xcode's tools, or the Visual Studio build tools), from the checkout:
+
+```sh
+PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
+```
+
+In PowerShell, set it first: `$env:PROOFREAD_BUNDLED_PLUGINS = "$PWD\plugins"`.
+
+A release has an archive for Linux (x86-64 and AArch64), `Proofread.app` for macOS on Apple silicon, and a folder for 64-bit Windows whose `bin\proofread.exe` is the program. **Proofread has not been run on macOS or Windows yet:** it is built, linted and tested there by CI only.
+
+- The macOS and Windows releases are not signed. macOS refuses to open `Proofread.app` until you run `xattr -dr com.apple.quarantine Proofread.app`; Windows asks under **More info** whether to run it anyway.
+- On Windows a release build opens no console, so what it says of a wrong command line is not shown in a terminal.
+
+`proofread <repository>` opens a folder, `proofread .` the current one. A repository on another machine is `ssh://<host>/<absolute path>` or `<host>:/<absolute path>`; the second form is remote only when no local path has that name. On Windows one letter before the colon is a drive: write such a host as `ssh://`.
 
 While Proofread runs, the command opens the repository in its window and ends. `--new-window` starts another Proofread instead.
 
@@ -90,6 +103,7 @@ Things to know:
 - **Back up `workspace.json` before running an older build.** A build that does not recognize a saved field starts with an empty workspace and can overwrite it. Findings and marks are in other files and survive.
 - **An unreadable draft is an empty draft. An unreadable publication file is not an empty history:** it is left untouched, and sending from that review is unavailable until you move or repair it. A full history refuses a new attempt; it never drops an old record.
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
+- **Windows has no file modes.** The files given a mode above have the access of your profile folder there, which other accounts cannot read unless you changed that.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
 - **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up on this computer, in a sandbox or not at all, and the project's direnv environment is not used for them.
@@ -289,7 +303,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `s` | Finish review |
 | `1` / `2` / `3` | In Finish review: Comment / Approve / Request changes |
 | Ctrl-Shift-Enter | Send the review, or post the reply being confirmed |
-| Ctrl-Q | Quit. Text being typed is saved with the draft first |
+| Ctrl-Q (Cmd-Q on macOS) | Quit. Text being typed is saved with the draft first |
 
 A search of the commits is at most 4096 bytes long, and a word, phrase, pattern or value in it at most 256 characters. A commit is found by what it adds or removes against its first parent; a merge only by its message.
 
