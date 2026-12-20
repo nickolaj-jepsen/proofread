@@ -47,7 +47,9 @@ fn without_sign(value: &OsString) -> Option<OsString> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const WRAPPER: &str = include_str!("../../../nix/session-environment.sh");
+    #[cfg(unix)]
     const FLAKE: &str = include_str!("../../../flake.nix");
 
     fn environment(pairs: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
@@ -88,6 +90,7 @@ mod tests {
     }
 
     /// Every variable that the package's wrapper sets or adds to.
+    #[cfg(unix)]
     fn changed_by_the_wrapper() -> Vec<&'static str> {
         let words: Vec<&str> = FLAKE.split_whitespace().collect();
         let options = ["--prefix", "--suffix", "--set", "--set-default"];

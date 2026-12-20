@@ -1,4 +1,5 @@
 //! The settings page of what is kept on this device.
+#![cfg(unix)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;

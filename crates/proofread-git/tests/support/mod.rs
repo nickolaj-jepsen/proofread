@@ -231,10 +231,7 @@ impl Fixture {
     }
 
     fn write_raw(&self, path: &[u8], bytes: &[u8]) {
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let relative = std::path::PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
-        let full = self.path().join(relative);
+        let full = self.path().join(raw_path(path));
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent).expect("a fixture directory");
         }
@@ -242,12 +239,11 @@ impl Fixture {
     }
 
     fn remove_raw(&self, path: &[u8]) {
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let relative = std::path::PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
-        std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
+        std::fs::remove_file(self.path().join(raw_path(path)))
+            .expect("delete a raw-path fixture file");
     }
 
+    #[cfg(unix)]
     fn make_executable(&self, path: &str) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -255,6 +251,11 @@ impl Fixture {
         let permissions = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(full, permissions).expect("make a fixture file executable");
     }
+
+    /// Windows keeps no such bit on a file: a test that reads the mode back is
+    /// for Unix only.
+    #[cfg(not(unix))]
+    fn make_executable(&self, _path: &str) {}
 
     fn write(&self, path: &str, bytes: &[u8]) {
         let full = self.path().join(path);
@@ -297,4 +298,20 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
             ));
         }
     }
+}
+
+#[cfg(unix)]
+fn raw_path(path: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    std::ffi::OsString::from_vec(path.to_vec()).into()
+}
+
+/// Windows names files in Unicode: a fixture path that is not UTF-8 is for
+/// Unix only.
+#[cfg(not(unix))]
+fn raw_path(path: &[u8]) -> std::path::PathBuf {
+    std::str::from_utf8(path)
+        .expect("a fixture path Windows can name")
+        .into()
 }

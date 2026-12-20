@@ -1363,6 +1363,7 @@ mod tests {
         assert_eq!(tally.effects.len(), MAX_RUN_REVISIONS);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_undo_that_cannot_be_saved_leaves_the_draft_exactly_as_it_was() {
         use std::os::unix::fs::PermissionsExt as _;

@@ -2130,6 +2130,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_checkout_key_names_the_actual_checkout_not_the_typed_path() {
         let (checkout, before, _after) = real_summaries();

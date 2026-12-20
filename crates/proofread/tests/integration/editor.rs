@@ -1,6 +1,7 @@
 //! Opening the file being read in an editor, which here is a stand-in that
 //! notes what it was given. The `PATH` holds nothing else, so no editor of the
 //! person who runs the tests is started.
+#![cfg(unix)]
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

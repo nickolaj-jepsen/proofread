@@ -164,26 +164,22 @@ impl Fixture {
     }
 
     fn write_raw(&self, path: &[u8], bytes: &[u8]) {
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let relative = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
-        let full = self.path().join(relative);
+        let full = self.path().join(raw_path(path));
         std::fs::create_dir_all(full.parent().expect("a fixture directory"))
             .expect("a fixture directory");
         std::fs::write(full, bytes).expect("write a raw-path fixture file");
     }
 
     fn remove_raw(&self, path: &[u8]) {
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let relative = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
-        std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
+        std::fs::remove_file(self.path().join(raw_path(path)))
+            .expect("delete a raw-path fixture file");
     }
 
     fn remove(&self, path: &str) {
         std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
     }
 
+    #[cfg(unix)]
     fn make_executable(&self, path: &str) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -191,6 +187,10 @@ impl Fixture {
         std::fs::set_permissions(self.path().join(path), permissions)
             .expect("make a fixture file executable");
     }
+
+    /// Windows keeps no such bit on a file.
+    #[cfg(not(unix))]
+    fn make_executable(&self, _path: &str) {}
 
     fn write_text(&self, path: &str, content: &str) {
         let full = self.path().join(path);
@@ -6117,4 +6117,20 @@ fn a_highlighted_menu_item_tints_the_rows_it_would_review_until_the_menu_closes(
     settle_until(cx, handle, |window, _| {
         !menu_open(window) && filled_among(window, &[main, one, three]).is_empty()
     });
+}
+
+#[cfg(unix)]
+fn raw_path(path: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    std::ffi::OsString::from_vec(path.to_vec()).into()
+}
+
+/// Windows names files in Unicode: a fixture path that is not UTF-8 is for
+/// Unix only.
+#[cfg(not(unix))]
+fn raw_path(path: &[u8]) -> PathBuf {
+    std::str::from_utf8(path)
+        .expect("a fixture path Windows can name")
+        .into()
 }

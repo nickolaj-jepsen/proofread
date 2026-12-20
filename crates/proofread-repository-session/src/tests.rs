@@ -156,6 +156,7 @@ fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
     assert!(clear, "a newer read spends the record too");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
     let (checkout, before, _after) = real_summaries();

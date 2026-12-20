@@ -655,6 +655,7 @@ fn a_setting_tells_where_a_change_goes_and_what_a_reset_brings_back() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_written_is_known_before_a_change() {
     let place = Place::new();

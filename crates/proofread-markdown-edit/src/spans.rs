@@ -439,10 +439,19 @@ mod tests {
     }
 
     /// The time this thread has run, without its waits for a processor.
+    #[cfg(unix)]
     fn thread_time() -> Duration {
         rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime)
             .try_into()
             .expect("a thread's time is not negative")
+    }
+
+    /// Elapsed time, where the thread's own is not read: a busy machine can
+    /// fail the bound there.
+    #[cfg(not(unix))]
+    fn thread_time() -> Duration {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
     }
 
     /// The fastest of three runs, in processor time: on a busy machine every run longer than one
