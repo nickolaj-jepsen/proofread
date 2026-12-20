@@ -152,7 +152,7 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
         };
         match repository.find_worktree(name) {
             Ok(worktree) => {
-                let path = worktree.path().to_path_buf();
+                let path = native(worktree.path());
                 let key = canonical(&path);
                 if seen.contains(&key) {
                     continue;
@@ -379,6 +379,16 @@ fn describe_checkout(path: PathBuf, is_main: bool, expected: &RepositoryId) -> W
         Err(error) => {
             WorktreeEntry::new(path, name, None, Some(error.message().to_owned()), is_main)
         }
+    }
+}
+
+/// A path as this system writes it: Git writes a linked checkout's as
+/// `C:/work/review` on Windows as well, beside a main one's `C:\work`.
+fn native(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        path.components().collect()
+    } else {
+        path.to_path_buf()
     }
 }
 
