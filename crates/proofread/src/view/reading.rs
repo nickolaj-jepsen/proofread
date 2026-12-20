@@ -53,9 +53,12 @@ impl Proofread {
         } else {
             Self::main_area_floor(files_navigator)
         };
-        let column = self
-            .effective_history_width(window, floor)
-            .to_pixels(window.rem_size());
+        let column = if finish_open && !self.list_column_fits_with_finish(window) {
+            gpui_kit::Pixels::ZERO
+        } else {
+            self.effective_history_width(window, floor)
+                .to_pixels(window.rem_size())
+        };
         let finish = if finish_open {
             crate::FINISH_INITIAL_WIDTH.to_pixels(window.rem_size())
         } else {

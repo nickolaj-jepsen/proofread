@@ -184,7 +184,7 @@ const WORKSPACE_SINGLE_KEYS: &str = "ProofreadWorkspace && !Input";
 pub const FINISH_MIN_WIDTH: Rems = at_base(288.);
 
 /// Comfortable initial width of the Finish review panel.
-pub const FINISH_INITIAL_WIDTH: Rems = at_base(540.);
+pub const FINISH_INITIAL_WIDTH: Rems = at_base(520.);
 
 const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 

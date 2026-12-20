@@ -75,6 +75,10 @@ impl ReviewDetail {
             self.editor_note()
                 .map(|note| said("proofread-editor-note", note)),
         );
+        lines.extend(
+            self.split_notice
+                .map(|note| said("proofread-split-notice", note.to_owned())),
+        );
         let crossed = self.crossing_note().filter(|_| !in_header).map(|note| {
             div()
                 .px(proofread_theme::INSET)

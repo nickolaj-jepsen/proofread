@@ -713,6 +713,21 @@ impl Proofread {
                 + crate::FINISH_MIN_WIDTH.to_pixels(rem)
     }
 
+    /// Whether the list column still leaves a useful diff beside the open
+    /// Finish review panel.
+    pub(super) fn list_column_fits_with_finish(&self, window: &Window) -> bool {
+        let rem = window.rem_size();
+        let taken = if self.sidebar_shown() {
+            self.effective_sidebar_width(window)
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
+        window.viewport_size().width - taken
+            >= HISTORY_MIN_WIDTH.to_pixels(rem)
+                + crate::DIFF_USEFUL_WIDTH.to_pixels(rem)
+                + crate::FINISH_INITIAL_WIDTH.to_pixels(rem)
+    }
+
     pub(super) fn finish_is_open(&self, cx: &App) -> bool {
         self.review.finish.read(cx).is_open()
     }

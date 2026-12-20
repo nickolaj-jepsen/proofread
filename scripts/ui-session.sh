@@ -53,6 +53,7 @@ prepare_branch() {
   cat >"$session/state/proofread/workspace.json" <<JSON
 {"version":2,"recent_repositories":[{"repository":"$git_dir","name":"proofread","worktree":"$repo"}],
  "active":{"repository":"$git_dir","worktree":"$repo"},
+ "layout":{"sidebar_collapsed":true},
  "review":{"branch":{"repository":"$git_dir","target":{"name":"main","id":"$main"},"feature":{"name":"review-keyed-store","id":"$feature"},"mode":"merge-base"},"tab":"files"}}
 JSON
 }

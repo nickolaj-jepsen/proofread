@@ -332,6 +332,8 @@ pub struct ReviewDetail {
     scroll: ReadingScroll,
     choices: ReadingChoices,
     room_for_split: bool,
+    sidebar_shown: bool,
+    split_notice: Option<&'static str>,
     one_sided: bool,
     narrow: Option<NarrowBar>,
     follow: Option<FollowControl>,
@@ -491,6 +493,8 @@ impl ReviewDetail {
             diff,
             choices: ReadingChoices::default(),
             room_for_split: true,
+            sidebar_shown: false,
+            split_notice: None,
             one_sided: false,
             narrow: None,
             follow: None,
@@ -928,8 +932,15 @@ impl ReviewDetail {
         }
     }
 
+    pub fn set_sidebar_shown(&mut self, shown: bool) {
+        self.sidebar_shown = shown;
+    }
+
     pub fn set_room_for_split(&mut self, room: bool) {
         self.room_for_split = room;
+        if room {
+            self.split_notice = None;
+        }
     }
 
     pub fn set_narrow(&mut self, narrow: Option<NarrowBar>) {
@@ -987,6 +998,12 @@ impl ReviewDetail {
 
     pub fn switch_diff_layout(&mut self, cx: &mut Context<Self>) {
         self.choices.split = !self.choices.split;
+        self.split_notice = (self.choices.split && !self.room_for_split && !self.one_sided)
+            .then_some(if self.sidebar_shown {
+                "Unified for now: Split needs more room (Ctrl+B hides the sidebar)"
+            } else {
+                "Unified for now: Split needs a wider window"
+            });
         cx.emit(DetailAsk {
             review: self.owner.clone(),
             event: DetailEvent::ReadingChoicesChanged,
@@ -1460,6 +1477,7 @@ impl ReviewDetail {
         self.composer_drawn = Drawn::default();
         self.waiting.clear();
         self.notice = None;
+        self.split_notice = None;
         self.coverage = None;
         self.listed = None;
         self.updated_paths.clear();

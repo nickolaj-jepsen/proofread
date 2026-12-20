@@ -139,7 +139,7 @@ impl Proofread {
             )
         } else {
             header
-                .gap_1()
+                .gap_0p5()
                 .child(
                     row("proofread-review-header-title")
                         .h(TITLE_ROW_HEIGHT)
@@ -154,7 +154,7 @@ impl Proofread {
                     header.child(
                         row("proofread-review-header-state")
                             .flex_wrap()
-                            .gap_y_1()
+                            .gap_y_0p5()
                             .overflow_hidden()
                             .children(facts)
                             .child(div().flex_1())

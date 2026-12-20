@@ -5212,18 +5212,45 @@ impl Proofread {
         } else {
             gpui_kit::Pixels::ZERO
         };
+        let list_shown = !finish_open || self.list_column_fits_with_finish(window);
         let floor = if finish_open {
             DETAIL_MIN_WIDTH
         } else {
             Self::main_area_floor(self.files_navigator(cx))
         };
-        let history_max =
+        let history_max = if finish_open && list_shown {
+            (window.viewport_size().width
+                - taken
+                - crate::FINISH_INITIAL_WIDTH.to_pixels(rem)
+                - crate::DIFF_USEFUL_WIDTH.to_pixels(rem))
+            .max(HISTORY_MIN_WIDTH.to_pixels(rem))
+        } else {
             (window.viewport_size().width - taken - finish_taken - floor.to_pixels(rem))
-                .max(HISTORY_MIN_WIDTH.to_pixels(rem));
+                .max(HISTORY_MIN_WIDTH.to_pixels(rem))
+        };
         let history_size = self
             .effective_history_width(window, floor)
             .to_pixels(rem)
             .min(history_max);
+        let history_taken = if list_shown {
+            history_size
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
+        let finish_max = (window.viewport_size().width
+            - taken
+            - history_taken
+            - floor.to_pixels(rem))
+        .max(crate::FINISH_MIN_WIDTH.to_pixels(rem));
+        let finish_size = if !list_shown {
+            ((window.viewport_size().width - taken) * 0.4).clamp(
+                crate::FINISH_MIN_WIDTH.to_pixels(rem),
+                crate::FINISH_INITIAL_WIDTH.to_pixels(rem),
+            )
+        } else {
+            crate::FINISH_INITIAL_WIDTH.to_pixels(rem)
+        }
+        .min(finish_max);
         if self.files_navigator(cx) && !self.list_column_fits(window) {
             return div()
                 .id("proofread-workspace")
@@ -5268,7 +5295,8 @@ impl Proofread {
                             {
                                 this.commit_sidebar_width(width, window, cx);
                             }
-                            if let Some(width) = sizes.get(1).copied()
+                            if list_shown
+                                && let Some(width) = sizes.get(1).copied()
                                 && !near(
                                     width,
                                     this.effective_history_width(window, floor)
@@ -5295,6 +5323,7 @@ impl Proofread {
                     )
                     .child(
                         resizable_panel()
+                            .visible(list_shown)
                             .size(history_size)
                             // Keep the reviewer's width when the compositor
                             // configures the window after its first frame. Kit
@@ -5311,16 +5340,9 @@ impl Proofread {
                     .child(
                         resizable_panel()
                             .visible(finish_open)
-                            .size(crate::FINISH_INITIAL_WIDTH.to_pixels(rem))
+                            .size(finish_size)
                             .fixed()
-                            .size_range(
-                                crate::FINISH_MIN_WIDTH.to_pixels(rem)
-                                    ..(window.viewport_size().width
-                                        - taken
-                                        - history_size
-                                        - floor.to_pixels(rem))
-                                    .max(crate::FINISH_MIN_WIDTH.to_pixels(rem)),
-                            )
+                            .size_range(crate::FINISH_MIN_WIDTH.to_pixels(rem)..finish_max)
                             .child(
                                 self.render_finish_panel(window, cx)
                                     .unwrap_or_else(|| div().into_any_element()),
@@ -5375,11 +5397,13 @@ impl Render for Proofread {
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.narrow_bar(window, cx);
         let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
+        let sidebar_shown = self.sidebar_shown();
         self.detail.update(cx, |detail, _| {
             detail.set_covered(is_covered);
             detail.set_narrow(narrow);
             detail.set_files_listed(listed);
             detail.set_history(history);
+            detail.set_sidebar_shown(sidebar_shown);
             detail.set_room_for_split(room);
         });
         // The host may have changed since its observers last ran: a frame drawn
