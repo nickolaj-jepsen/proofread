@@ -435,6 +435,79 @@ fn another_repository_starts_with_its_history_and_an_empty_field(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_sidebar_row_narrows_the_search_to_its_branch_and_back(cx: &mut TestAppContext) {
+    let fixture = Fixture::with_commits(6);
+    let third = git2::Oid::from_str(&fixture.third).expect("the third commit's id");
+    fixture
+        .repository
+        .reference(
+            "refs/heads/early",
+            third,
+            false,
+            "a branch at the third commit",
+        )
+        .expect("a branch");
+    let handle = opened(cx, &fixture, "Change number 6");
+    let button = "proofread-sidebar-on/refs/heads/early";
+
+    search(cx, handle, "/", "number");
+    settle_until(cx, handle, "every commit, by the word", |window| {
+        summary(window).as_deref() == Some("6 commits match")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find(button).label(),
+            Some("Search only commits on early")
+        );
+        // The button is drawn while its row is under the pointer.
+        window.hover("proofread-sidebar-ref/refs/heads/early", cx);
+        window.render_frame(cx);
+        window.click(button, cx);
+    })
+    .expect("narrow the search");
+    settle_until(cx, handle, "the commits on the branch", |window| {
+        summary(window).as_deref() == Some("3 commits match")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-history-search").value(),
+            Some("number on:early")
+        );
+        assert_eq!(
+            window.find(button).label(),
+            Some("Stop searching only commits on early")
+        );
+        window.click(button, cx);
+    })
+    .expect("widen the search again");
+    settle_until(cx, handle, "every commit again", |window| {
+        summary(window).as_deref() == Some("6 commits match")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-history-search").value(),
+            Some("number")
+        );
+        // The key of the sidebar's row does the same, from an empty field too.
+        window.press("ctrl-f", cx);
+        window.press("escape", cx);
+        window.click("proofread-sidebar-ref/refs/heads/early", cx);
+        window.press("/", cx);
+    })
+    .expect("the row's key");
+    settle_until(cx, handle, "the branch's commits, by the key", |window| {
+        summary(window).as_deref() == Some("3 commits match")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-history-search").value(),
+            Some("on:early")
+        );
+    })
+    .expect("the field");
+}
+
+#[gpui_kit::test]
 fn the_search_is_offered_only_where_a_history_is(cx: &mut TestAppContext) {
     cx.update(proofread::init);
     let (handle, _view) = support::open_app(cx, support::Entry::Default);

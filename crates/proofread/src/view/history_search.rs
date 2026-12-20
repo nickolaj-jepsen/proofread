@@ -40,7 +40,7 @@ impl SearchField {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(search::PLACEHOLDER));
         let typed = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
-            InputEvent::Change => this.search_history_for_the_field(cx),
+            InputEvent::Change => this.search_history_for_the_field(true, cx),
             InputEvent::PressEnter { shift, .. } => this.step_history_search(*shift, cx),
             _ => {}
         });
@@ -91,7 +91,8 @@ impl Proofread {
         });
     }
 
-    fn search_history_for_the_field(&mut self, cx: &mut Context<Self>) {
+    /// `pause` waits for typing to rest before the search is read.
+    fn search_history_for_the_field(&mut self, pause: bool, cx: &mut Context<Self>) {
         let typed = self.history_search.input.read(cx).value();
         let query = typed.trim();
         if self.search.as_ref().map(SearchScope::query) == Some(query) {
@@ -102,7 +103,32 @@ impl Proofread {
             cx.notify();
             return;
         }
-        self.begin_history_search(query.to_owned(), true, cx);
+        self.begin_history_search(query.to_owned(), pause, cx);
+    }
+
+    /// Whether the search is narrowed to the commits on this branch or tag.
+    pub(super) fn searches_only_on(&self, tip: &proofread_git::RefTip) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|scope| scope.is_only_on(&tip.display(), tip.name()))
+    }
+
+    /// Puts an `on:` for the branch or tag in the field, or takes it out.
+    pub(super) fn toggle_search_on(
+        &mut self,
+        tip: &proofread_git::RefTip,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history_is_searchable(cx) {
+            return;
+        }
+        let typed = self.history_search.input.read(cx).value();
+        let query = search::toggled_on(typed.trim(), &tip.display(), tip.name());
+        self.history_search
+            .input
+            .update(cx, |field, cx| field.set_value(query, window, cx));
+        self.search_history_for_the_field(false, cx);
     }
 
     fn begin_history_search(&mut self, query: String, pause: bool, cx: &mut Context<Self>) {

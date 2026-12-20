@@ -17,6 +17,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/file-diff.svg"),
     ),
     (
+        "icons/funnel.svg",
+        include_bytes!("../assets/icons/funnel.svg"),
+    ),
+    (
         "icons/git-branch.svg",
         include_bytes!("../assets/icons/git-branch.svg"),
     ),

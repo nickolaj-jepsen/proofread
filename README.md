@@ -223,6 +223,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-B | Show or hide the sidebar |
 | Ctrl-+ or Ctrl-= / Ctrl-- / Ctrl-0 | Zoom in / out / back to the normal size |
 | H | Hide or show the sidebar row's ref in the graph |
+| `/` | On a sidebar row: search only the commits on its branch or tag, or stop |
 | Ctrl-L | Load more history |
 | `/` or Ctrl-F, Enter / Shift-Enter, Down, Esc | Search the commits of the history, go to the next or previous one found, leave the field for the list, and empty the field |
 | Ctrl-Up / Ctrl-Down | Previous or next branch tip in the commit list |

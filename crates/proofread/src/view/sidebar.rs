@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, ShowContextMenu};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement,
     ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Role,
@@ -964,6 +964,11 @@ impl Proofread {
             .on_action(
                 cx.listener(|this, _: &crate::SidebarToggleEye, _, cx| this.toggle_cursor_eye(cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::SidebarToggleSearch, window, cx| {
+                    this.toggle_cursor_search(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::OpenReviewMenu, window, cx| {
                 this.open_sidebar_menu(window, cx)
             }))
@@ -1017,8 +1022,77 @@ impl Proofread {
             .into_any_element()
     }
 
+    /// The button that narrows the history's search to the commits on a branch
+    /// or tag: it writes the `on:` term into the field and takes it out again.
+    fn render_search_on(&self, tip: &RefTip, pointed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let pressed = self.searches_only_on(tip);
+        let drawn = pressed || pointed;
+        let label = format!(
+            "{} {}",
+            if pressed {
+                "Stop searching only commits on"
+            } else {
+                "Search only commits on"
+            },
+            tip.display()
+        );
+        let target = tip.clone();
+        div()
+            .id(format!("proofread-sidebar-on/{}", tip.name()))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_toggled(match pressed {
+                true => gpui_kit::Toggled::True,
+                false => gpui_kit::Toggled::False,
+            })
+            .flex_shrink_0()
+            .when(!drawn, |this| this.invisible())
+            .child(
+                Button::new(format!("proofread-sidebar-on-button/{}", tip.name()))
+                    .icon(Icon::new(IconName::Funnel))
+                    .xsmall()
+                    .ghost()
+                    .selected(pressed)
+                    .tab_stop(false)
+                    .when(!drawn, |this| this.invisible())
+                    .tooltip(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_search_on(&target, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn toggle_cursor_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.sidebar_entries(cx);
+        let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
+            return;
+        };
+        let tip = entries.into_iter().find_map(|entry| match entry {
+            Entry::Row(Row {
+                id: row,
+                action: RowAction::Branch(tip),
+                ..
+            }) if row == id => Some(tip),
+            _ => None,
+        });
+        if let Some(tip) = tip {
+            self.toggle_search_on(&tip, window, cx);
+        }
+    }
+
     fn render_sidebar_row(&self, row: Row, is_cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let shown = row.eye.as_ref().is_none_or(|eye| eye.open);
+        // A hidden ref has no commits in the history to search among.
+        let search_on = match &row.action {
+            RowAction::Branch(tip) if shown && !row.heading && self.history_is_searchable(cx) => {
+                let pointed = is_cursor || self.sidebar.hovered.as_deref() == Some(row.id.as_str());
+                Some(self.render_search_on(tip, pointed, cx))
+            }
+            _ => None,
+        };
         let drawn = row.eye.as_ref().is_some_and(|eye| {
             eye.always_drawn()
                 || is_cursor
@@ -1172,6 +1246,7 @@ impl Proofread {
                         .child(new),
                 ),
             })
+            .children(search_on)
             .children(eye)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.sidebar.cursor = Some(id.clone());

@@ -88,6 +88,8 @@ pub(crate) struct SearchScope {
     /// What the search before this one found, shown until this one has its
     /// first part: the list does not empty and fill at every letter typed.
     earlier: Option<Found>,
+    /// The branches and tags its `on:` terms name, as they were typed.
+    only_on: Vec<String>,
     total: usize,
     next: Option<String>,
     unknown_refs: Vec<String>,
@@ -118,6 +120,7 @@ impl SearchScope {
             is_asked,
             found: Found::default(),
             earlier: None,
+            only_on: only_on(&read).map(|term| term.value().to_owned()).collect(),
             total: 0,
             next: None,
             unknown_refs: Vec::new(),
@@ -137,6 +140,14 @@ impl SearchScope {
     /// Whether anything of the query can be asked of a commit.
     pub(crate) fn is_asked(&self) -> bool {
         self.is_asked
+    }
+
+    /// Whether an `on:` of the search names this branch or tag, by its short
+    /// name or its whole one.
+    pub(crate) fn is_only_on(&self, short: &str, whole: &str) -> bool {
+        self.only_on
+            .iter()
+            .any(|name| name == short || name == whole)
     }
 
     /// Keeps on show what `earlier` found, for as long as this search has no
@@ -275,6 +286,40 @@ impl SearchScope {
         }
         notes
     }
+}
+
+/// The `on:` terms of a query that narrow it, not those that leave commits out.
+fn only_on(query: &Query) -> impl Iterator<Item = &proofread_search::Term> {
+    query
+        .terms()
+        .iter()
+        .filter(|term| term.label() == "on" && !term.is_negated() && term.problem().is_none())
+}
+
+/// What is typed, with its `on:` terms for this branch or tag taken out; or,
+/// when it has none, with one for the short name added.
+pub(crate) fn toggled_on(typed: &str, short: &str, whole: &str) -> String {
+    let read = Query::parse(typed);
+    let named: Vec<_> = only_on(&read)
+        .filter(|term| term.value() == short || term.value() == whole)
+        .map(proofread_search::Term::span)
+        .collect();
+    if named.is_empty() {
+        let typed = typed.trim_end();
+        return match typed.is_empty() {
+            true => format!("on:{short}"),
+            false => format!("{typed} on:{short}"),
+        };
+    }
+    let mut kept = String::with_capacity(typed.len());
+    let mut from = 0;
+    for span in named {
+        kept.push_str(&typed[from..span.start]);
+        // The space after the term goes with it.
+        from = span.end + typed[span.end..].len() - typed[span.end..].trim_start().len();
+    }
+    kept.push_str(&typed[from..]);
+    kept.trim_end().to_owned()
 }
 
 /// The field, and below it what a search has to say for itself.
@@ -688,6 +733,25 @@ mod tests {
             scope.summary(false),
             "Nothing was searched: the search needs a correction."
         );
+    }
+
+    #[test]
+    fn a_branch_is_added_to_a_search_and_taken_out_again() {
+        let on = |typed: &str| super::toggled_on(typed, "main", "refs/heads/main");
+        assert_eq!(on(""), "on:main");
+        assert_eq!(on("reader  "), "reader on:main");
+        assert_eq!(on("on:main"), "");
+        assert_eq!(on("reader on:main author:ada"), "reader author:ada");
+        assert_eq!(on("on:refs/heads/main \"two  words\""), "\"two  words\"");
+        assert_eq!(on("on:topic"), "on:topic on:main", "one of several");
+        assert_eq!(
+            on("-on:main"),
+            "-on:main on:main",
+            "a term that leaves the branch out is not the button's"
+        );
+        let scope = SearchScope::new("fix on:main -on:topic".to_owned());
+        assert!(scope.is_only_on("main", "refs/heads/main"));
+        assert!(!scope.is_only_on("topic", "refs/heads/topic"));
     }
 
     #[test]

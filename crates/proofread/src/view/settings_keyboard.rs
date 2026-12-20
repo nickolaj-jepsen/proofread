@@ -142,6 +142,10 @@ const PLACES: [(&str, &[Entry]); 6] = [
             }),
             Command("load-more-history"),
             Command("search-history"),
+            Act(
+                "Search only the commits on the sidebar's selected branch",
+                || Box::new(crate::SidebarToggleSearch),
+            ),
             Command("next-parent"),
             Command("previous-parent"),
             Command("follow-file"),
