@@ -18,17 +18,51 @@ fmt:
     cargo fmt --all
 
 # Check Rust formatting, lint all workspace targets, hold the crate boundaries and evaluate the Home Manager module.
-check: boundaries house-lints spelling unused-dependencies home-manager-module
-    cargo fmt --all -- --check
-    cargo clippy --locked --workspace --all-targets -- -D warnings
+[script]
+check:
+    set -uo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    names=()
+    pids=()
+    run_job() {
+        local name="$1"
+        shift
+        names+=("$name")
+        "$@" >"$tmp/$name.log" 2>&1 &
+        pids+=("$!")
+    }
+
+    run_job boundaries bash -c 'python3 scripts/check-crate-boundaries.py --self-test && python3 scripts/check-crate-boundaries.py'
+    run_job house-lints bash -c 'python3 scripts/check-house-lints.py --self-test && python3 scripts/check-house-lints.py'
+    run_job spelling typos
+    run_job unused-dependencies cargo machete
+    run_job home-manager-module nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-home-manager.nix
+    run_job fmt cargo fmt --all -- --check
+    run_job clippy cargo clippy --locked --workspace --all-targets -- -D warnings
+
+    status=0
+    for i in "${!pids[@]}"; do
+        if ! wait "${pids[$i]}"; then
+            status=1
+            echo "=== FAIL: ${names[$i]} ===" >&2
+            cat "$tmp/${names[$i]}.log" >&2
+        fi
+    done
+    exit "$status"
 
 # Reject forbidden transitive normal crate edges, and check the guard itself.
+[script]
 boundaries:
+    set -e
     python3 scripts/check-crate-boundaries.py --self-test
     python3 scripts/check-crate-boundaries.py
 
 # Reject interface code that breaks a house rule (scripts/house-lints.toml), and check the script itself.
+[script]
 house-lints:
+    set -e
     python3 scripts/check-house-lints.py --self-test
     python3 scripts/check-house-lints.py
 
@@ -48,7 +82,7 @@ home-manager-module:
 [positional-arguments]
 [script]
 test *filters:
-    trap 'scripts/dev-recipes.py warn' EXIT
+    trap 'scripts/dev-recipes.py warn --force' EXIT
     set -e
     cargo nextest run --locked --workspace --no-fail-fast "$@"
     cargo test --locked --workspace --doc

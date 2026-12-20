@@ -35,68 +35,90 @@ class LintError(Exception):
     pass
 
 
+_TOKEN_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*"
+    r"|(?<!\w)(?:b|c)?r(?P<hashes>#*)\""
+    r"|(?<!\w)(?:b|c)?\""
+    r"|'(?:\\(?:u\{[0-9a-fA-F_]+\}|x..|.)|[^\\'\n])'"
+)
+
+
+def _blank(chunk: str) -> str:
+    if "\n" not in chunk:
+        return " " * len(chunk)
+    return "\n".join(" " * len(part) for part in chunk.split("\n"))
+
+
 def lex(text: str) -> tuple[str, str, str]:
     """Split Rust source into (code, strings, comments), each as long as the
     source with every other part blanked to spaces (newlines kept), so a
     position and a line number mean the same in all three."""
-    code, strings, comments = [], [], []
+    code: list[str] = []
+    strings: list[str] = []
+    comments: list[str] = []
+    n = len(text)
+    pos = 0
 
-    def put(kind: str, chunk: str) -> None:
-        for target, name in ((code, "c"), (strings, "s"), (comments, "m")):
-            target.append(
-                chunk if name == kind else re.sub(r"[^\n]", " ", chunk)
-            )
+    def emit(kind: str, chunk: str) -> None:
+        if not chunk:
+            return
+        blank = _blank(chunk)
+        code.append(chunk if kind == "c" else blank)
+        strings.append(chunk if kind == "s" else blank)
+        comments.append(chunk if kind == "m" else blank)
 
-    i, n = 0, len(text)
-    while i < n:
-        two = text[i : i + 2]
-        if two == "//":
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            put("m", text[i:j])
-            i = j
-        elif two == "/*":
-            depth, j = 1, i + 2
+    while pos < n:
+        match = _TOKEN_RE.search(text, pos)
+        if match is None:
+            emit("c", text[pos:])
+            break
+        start, end = match.span()
+        if start > pos:
+            emit("c", text[pos:start])
+        tok = match.group(0)
+        if tok.startswith("//"):
+            emit("m", tok)
+            pos = end
+        elif tok == "/*":
+            depth, j = 1, end
             while j < n and depth:
-                if text[j : j + 2] == "/*":
-                    depth, j = depth + 1, j + 2
-                elif text[j : j + 2] == "*/":
-                    depth, j = depth - 1, j + 2
+                close_pos = text.find("*/", j)
+                open_pos = text.find("/*", j)
+                if close_pos < 0:
+                    j = n
+                    break
+                if 0 <= open_pos < close_pos:
+                    depth += 1
+                    j = open_pos + 2
+                else:
+                    depth -= 1
+                    j = close_pos + 2
+            emit("m", text[start:j])
+            pos = j
+        elif (hashes := match.group("hashes")) is not None:
+            closing = '"' + hashes
+            close_pos = text.find(closing, end)
+            j = n if close_pos < 0 else close_pos + len(closing)
+            emit("s", text[start:j])
+            pos = j
+        elif tok.endswith('"'):
+            j = end
+            while j < n:
+                ch = text[j]
+                if ch == "\\":
+                    j += 2
+                elif ch == '"':
+                    j += 1
+                    break
                 else:
                     j += 1
-            put("m", text[i:j])
-            i = j
+            j = min(j, n)
+            emit("s", text[start:j])
+            pos = j
         else:
-            raw = re.compile(r'(?:b|c)?r(#*)"').match(text, i)
-            if raw and (i == 0 or not re.match(r"\w", text[i - 1])):
-                end = text.find('"' + raw.group(1), raw.end())
-                j = n if end < 0 else end + 1 + len(raw.group(1))
-                put("s", text[i:j])
-                i = j
-            elif text[i] == '"' or (
-                text[i] in "bc"
-                and text[i + 1 : i + 2] == '"'
-                and (i == 0 or not re.match(r"\w", text[i - 1]))
-            ):
-                j = i + (1 if text[i] == '"' else 2)
-                while j < n and text[j] != '"':
-                    j += 2 if text[j] == "\\" else 1
-                j = min(j + 1, n)
-                put("s", text[i:j])
-                i = j
-            elif text[i] == "'":
-                char = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x..|.)|[^\\'\n])'").match(
-                    text, i
-                )
-                if char:
-                    put("c", text[i : char.end()])
-                    i = char.end()
-                else:
-                    put("c", "'")
-                    i += 1
-            else:
-                put("c", text[i])
-                i += 1
+            emit("c", tok)
+            pos = end
     return "".join(code), "".join(strings), "".join(comments)
 
 

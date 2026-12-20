@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Helpers for the justfile recipes: workspace facts and the build directory size warning."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 # The small crates that link GPUI. Selected alone with `-p` they resolve other GPUI
 # features than the workspace does and rebuild the GPUI stack, so recipes select the
@@ -39,13 +42,36 @@ def members(meta):
     return sorted(p["name"] for p in meta["packages"] if p["id"] in ids)
 
 
-def warn():
+def _warn_stamp():
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache"
+    )
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    key = hashlib.sha256(root.encode()).hexdigest()[:12]
+    return Path(cache) / "proofread" / f"warn-stamp-{key}"
+
+
+def warn(force=False):
     try:
+        always = os.environ.get("PROOFREAD_CACHE_WARN_ALWAYS") == "1"
+        interval = float(os.environ.get("PROOFREAD_CACHE_WARN_INTERVAL", "1800"))
+        stamp = _warn_stamp()
+        if not force and not always:
+            try:
+                if time.time() - stamp.stat().st_mtime < interval:
+                    return
+            except OSError:
+                pass
         limit = float(os.environ.get("PROOFREAD_CACHE_WARN_GIB", "12"))
         directory = metadata()["build_directory"]
         used = subprocess.run(
             ["du", "-sk", directory], capture_output=True, text=True
         ).stdout.split()[0]
+        try:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.touch()
+        except OSError:
+            pass
         gib = int(used) / 1024 / 1024
         if gib > limit:
             print(
@@ -68,7 +94,7 @@ def main():
 def run():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "warn":
-        warn()
+        warn(force="--force" in sys.argv[2:])
     elif command == "prune":
         names = members(metadata())
         args = [a for n in names for a in ("-p", n)]
