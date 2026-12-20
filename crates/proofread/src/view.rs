@@ -83,6 +83,7 @@ mod finish_handoff;
 mod finish_handoff_window;
 mod finish_history;
 mod finish_panel;
+mod history_search;
 mod loading;
 mod main_button;
 mod narrow;
@@ -463,6 +464,14 @@ pub struct Proofread {
     follow_scroll: VirtualListScrollHandle,
     pending_follow: Option<FollowTarget>,
     follow_landing: Option<FollowTarget>,
+    history_search: history_search::SearchField,
+    search: Option<crate::search::SearchScope>,
+    search_request: u64,
+    search_task: Option<Task<()>>,
+    search_scroll: VirtualListScrollHandle,
+    pending_search: Option<ComparisonId>,
+    /// The commits the search was asked of.
+    search_place: Option<history_search::SearchPlace>,
     local_outcome: Option<LocalOutcome>,
     remote_sides: remote_sides::RemoteSides,
     observed_repository: Option<String>,
@@ -677,6 +686,7 @@ impl Proofread {
         let analyzer_observer = cx.observe(&extensions, |this, _, cx| {
             this.advance_analyses(cx);
         });
+        let history_search = history_search::SearchField::new(&local, window, cx);
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
             this.note_review(cx);
@@ -807,6 +817,13 @@ impl Proofread {
             follow_task: None,
             follow_scroll: VirtualListScrollHandle::new(),
             pending_follow: None,
+            history_search,
+            search: None,
+            search_request: 0,
+            search_task: None,
+            search_scroll: VirtualListScrollHandle::new(),
+            pending_search: None,
+            search_place: None,
             follow_landing: None,
             _local_subscription: local_subscription,
             zoom: proofread_theme::zoom(cx),
@@ -2390,13 +2407,19 @@ impl Proofread {
     }
 
     fn navigation_order(&self, cx: &App) -> Vec<ComparisonId> {
-        self.follow_order().unwrap_or_else(|| {
-            if self.active == Some(ActiveSource::Local) {
-                self.local.read(cx).row_order()
-            } else {
-                self.comparison_order(cx)
-            }
-        })
+        if let Some(order) = self.follow_order() {
+            return order;
+        }
+        if self.history_is_searchable(cx)
+            && let Some(found) = self.search_order()
+        {
+            return found;
+        }
+        if self.active == Some(ActiveSource::Local) {
+            self.local.read(cx).row_order()
+        } else {
+            self.comparison_order(cx)
+        }
     }
 
     fn select_listed(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
@@ -2406,6 +2429,10 @@ impl Proofread {
             .is_some_and(|scope| scope.entry(&id).is_some())
         {
             self.select_follow_row(id, cx);
+            return;
+        }
+        if self.search.as_ref().is_some_and(|scope| scope.holds(&id)) && self.follow.is_none() {
+            self.select_search_row(id, cx);
             return;
         }
         self.select_comparison(id, cx);
@@ -2841,6 +2868,13 @@ impl Proofread {
                 .position(|entry| &entry.comparison_id() == selected);
             if let Some(index) = index {
                 self.follow_scroll
+                    .scroll_to_item(index, ScrollStrategy::Center);
+            }
+            return;
+        }
+        if let Some(found) = self.search_order() {
+            if let Some(index) = found.iter().position(|row| row == selected) {
+                self.search_scroll
                     .scroll_to_item(index, ScrollStrategy::Center);
             }
             return;
@@ -4104,7 +4138,30 @@ impl Proofread {
                     let entity = cx.entity();
                     follow::body(scope, &self.follow_scroll, entity, window, cx)
                 }
-                None => self.local_history_body(window, cx),
+                None if !self.local.read(cx).summary().is_some() => {
+                    self.local_history_body(window, cx)
+                }
+                None => {
+                    let band =
+                        crate::search::band(&self.history_search.input, self.search.as_ref(), cx);
+                    let list = match self.search.as_ref().filter(|scope| scope.is_asked()) {
+                        Some(scope) => {
+                            let entity = cx.entity();
+                            crate::search::results(scope, &self.search_scroll, entity, window, cx)
+                        }
+                        None => self.local_history_body(window, cx),
+                    };
+                    div()
+                        .id("proofread-history-searchable")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(band)
+                        .child(list)
+                        .into_any_element()
+                }
             },
             Some(ActiveSource::Forge { provider }) => {
                 let provider = provider.clone();
@@ -6190,7 +6247,8 @@ fn command_group(choice: &commands::CommandChoice) -> Option<&'static str> {
             | "review-selected-commits"
             | "continue-review"
             | "review-whats-new"
-            | "load-more-history" => Some("Repositories & reviews"),
+            | "load-more-history"
+            | "search-history" => Some("Repositories & reviews"),
             "plugins" | "settings" | "keyboard-shortcuts" => Some("Settings & accounts"),
             _ => Some("View & window"),
         },

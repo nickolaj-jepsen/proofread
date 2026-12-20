@@ -267,6 +267,11 @@ fn history_to_leave(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "No file's history is open.".to_owned())
 }
 
+fn history_to_search(this: &Proofread, cx: &App) -> Option<String> {
+    (!this.history_is_searchable(cx))
+        .then(|| "Show the history of an open repository first.".to_owned())
+}
+
 fn more_history(this: &Proofread, _: &App) -> Option<String> {
     (this.active != Some(ActiveSource::Local)).then(|| "Open a repository first.".to_owned())
 }
@@ -465,6 +470,8 @@ commands! {
                 this.local.update(cx, |local, cx| local.load_more(cx));
             }
         };
+    "search-history", "Search commits", [SearchHistory], history_to_search,
+        |this, window, cx| this.focus_history_search(window, cx);
     "follow-file", "Follow the file through history", [FollowFile], follow_file,
         |this, window, cx| this.follow_file(None, window, cx);
     "open-in-editor", "Open the file in your editor", [OpenInEditor], open_in_editor,

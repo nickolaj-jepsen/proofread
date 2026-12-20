@@ -25,6 +25,7 @@ mod review_state;
 mod revisions;
 mod runs;
 mod scope;
+mod search;
 mod standing;
 pub mod state;
 mod tools;
@@ -120,6 +121,7 @@ gpui_kit::actions!(
         ToggleBranchMode,
         ToggleReviewContext,
         LoadMoreHistory,
+        SearchHistory,
         FollowFile,
         OpenInEditor,
         ReturnToReview,
@@ -175,6 +177,12 @@ pub const DETAIL_COMPARISON_SHARE: f32 = 0.5;
 const SIDEBAR_KEY_CONTEXT: &str = "ProofreadSidebar";
 
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
+
+/// The single keys of the history's list: none of them while a field of its
+/// column is typed in.
+const HISTORY_SINGLE_KEYS: &str = "ProofreadHistory && !Input";
+
+const HISTORY_SEARCH_KEY_CONTEXT: &str = "ProofreadHistorySearch";
 
 const FINISH_KEY_CONTEXT: &str = "ProofreadFinish";
 
@@ -345,6 +353,15 @@ pub fn init(cx: &mut App) {
             Some(WORKSPACE_KEY_CONTEXT),
         ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-f", SearchHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("/", SearchHistory, Some(HISTORY_SINGLE_KEYS)),
+        // The search's buttons sit in the history's pane, where Enter opens the
+        // selected commit's menu; inside them Enter presses the focused button.
+        KeyBinding::new(
+            "enter",
+            gpui_kit::NoAction,
+            Some(HISTORY_SEARCH_KEY_CONTEXT),
+        ),
         KeyBinding::new("c", WriteLineFinding, detail_single_keys),
         KeyBinding::new("shift-c", WriteFileFinding, detail_single_keys),
         KeyBinding::new("c", WriteLineFinding, Some(FILES_SINGLE_KEYS)),

@@ -2666,7 +2666,12 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     .expect("the checked-out branch's tip");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column", cx);
+        // The selected row, not the middle of the column: whichever row is
+        // there would be selected instead.
+        window.click(
+            history_identity::commit_row(&proofread_git_comparison(&merge)),
+            cx,
+        );
         window.press("ctrl-down", cx);
     })
     .expect("inspect the next ref tip");

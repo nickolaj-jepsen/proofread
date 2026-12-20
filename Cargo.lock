@@ -6613,6 +6613,7 @@ dependencies = [
  "proofread-review-index",
  "proofread-review-store",
  "proofread-sample",
+ "proofread-search",
  "proofread-text-diff",
  "proofread-theme",
  "proofread-ui-discussion",

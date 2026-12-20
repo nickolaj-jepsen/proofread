@@ -4,6 +4,8 @@ mod branch_review;
 mod checkout;
 #[path = "integration/follow_file.rs"]
 mod follow_file;
+#[path = "integration/history_search.rs"]
+mod history_search;
 #[path = "integration/local_git.rs"]
 mod local_git;
 #[path = "integration/remote_repository.rs"]

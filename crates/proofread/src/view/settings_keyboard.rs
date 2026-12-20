@@ -141,6 +141,7 @@ const PLACES: [(&str, &[Entry]); 6] = [
                 Box::new(crate::SidebarToggleEye)
             }),
             Command("load-more-history"),
+            Command("search-history"),
             Command("next-parent"),
             Command("previous-parent"),
             Command("follow-file"),

@@ -224,6 +224,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-+ or Ctrl-= / Ctrl-- / Ctrl-0 | Zoom in / out / back to the normal size |
 | H | Hide or show the sidebar row's ref in the graph |
 | Ctrl-L | Load more history |
+| `/` or Ctrl-F, Enter / Shift-Enter, Esc | Search the commits of the history, go to the next or previous one found, and empty the field |
 | Ctrl-Up / Ctrl-Down | Previous or next branch tip in the commit list |
 | Shift-Up / Shift-Down, Esc | Extend a range of commits, and leave it |
 | Enter, Shift-F10, Menu | The selected commit's Review menu. With a range selected, Enter reviews it |
@@ -252,6 +253,8 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `1` / `2` / `3` | In Finish review: Comment / Approve / Request changes |
 | Ctrl-Shift-Enter | Send the review, or post the reply being confirmed |
 | Ctrl-Q | Quit. Text being typed is saved with the draft first |
+
+A search of the commits is at most 4096 bytes long, and a word, phrase, pattern or value in it at most 256 characters. A commit is found by what it adds or removes against its first parent; a merge only by its message.
 
 ## Plugins
 

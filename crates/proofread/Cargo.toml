@@ -48,6 +48,7 @@ proofread-review-id = { path = "../proofread-review-id" }
 proofread-review-index = { path = "../proofread-review-index" }
 proofread-review-store = { path = "../proofread-review-store" }
 proofread-sample = { path = "../proofread-sample" }
+proofread-search = { path = "../proofread-search" }
 proofread-text-diff = { path = "../proofread-text-diff" }
 proofread-theme = { path = "../proofread-theme" }
 proofread-ui-discussion = { path = "../proofread-ui-discussion" }

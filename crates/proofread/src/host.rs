@@ -7,8 +7,8 @@ use std::task::{Poll, Waker};
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HistoryPage, HistoryScope, NavigationCatalog, Nearby,
-    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
+    FileHistoryPage, FileHistoryPath, HistoryPage, HistoryScope, HistorySearch, HistorySearchPage,
+    NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_client::{
     Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
@@ -165,6 +165,22 @@ impl RepositoryHost {
             Self::Local => proofread_git::read_history_at(path, scope, after, limit),
             Self::Remote { hosts, alias } => {
                 hosts.read_history_scoped(alias, path, scope, after, limit)
+            }
+        }
+    }
+
+    pub(crate) fn search_history(
+        &self,
+        path: &Path,
+        scope: HistoryScope<'_>,
+        search: &HistorySearch,
+        after: Option<&str>,
+    ) -> Result<HistorySearchPage, Problem> {
+        let limit = proofread_git::HISTORY_SEARCH_LIMIT;
+        match self {
+            Self::Local => proofread_git::search_history(path, scope, search, after, limit),
+            Self::Remote { hosts, alias } => {
+                hosts.search_history(alias, path, scope, search, after, limit)
             }
         }
     }
