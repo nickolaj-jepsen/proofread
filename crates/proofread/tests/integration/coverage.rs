@@ -2247,9 +2247,12 @@ fn ways_off_a_file() -> Vec<Way> {
             name: "switching to tip to tip",
             go: |cx, handle| {
                 open_comparison(cx, handle);
-                click_id(cx, handle, "proofread-branch-mode/tip-to-tip");
+                cx.update_window(handle, |_, window, cx| {
+                    support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip")
+                })
+                .expect("choose what it is compared with");
                 settle_until(cx, handle, |window, _| {
-                    window.find("proofread-branch-mode/tip-to-tip").checked() == Some(true)
+                    support::is_chosen(window, "proofread-branch-mode/tip-to-tip")
                 });
                 settle_frames(cx, handle);
             },
@@ -3210,12 +3213,14 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
     let fixture = fixture();
     let (_data, handle) = open_data(cx, &fixture);
     open_comparison(cx, handle);
-    click_id(cx, handle, "proofread-branch-mode/tip-to-tip");
+    cx.update_window(handle, |_, window, cx| {
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip")
+    })
+    .expect("choose what it is compared with");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
     });
-    // The popover lies over the files until it is closed.
-    press(cx, handle, "escape");
+    support::show_files(cx, handle);
     mark_all(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));

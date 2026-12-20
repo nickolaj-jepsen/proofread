@@ -404,7 +404,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
             "the original side sits left of the modified side"
         );
 
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
@@ -553,7 +553,7 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
         let row = history_identity::commit_row(&third);
         let row_bounds = window.find(row.clone()).bounds();
         let metadata_bounds = window.find("proofread-commit-metadata").bounds();
-        let caption_bounds = window.find("proofread-detail-caption").bounds();
+        let caption_bounds = window.find("proofread-commit-header").bounds();
         let subject = window
             .find("proofread-commit-subject")
             .label()
@@ -587,7 +587,7 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
             "the commit metadata stays put"
         );
         assert_eq!(
-            window.find("proofread-detail-caption").bounds(),
+            window.find("proofread-commit-header").bounds(),
             caption_bounds,
             "the comparison caption stays put"
         );

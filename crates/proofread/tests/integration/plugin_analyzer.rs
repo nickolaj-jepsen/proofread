@@ -1198,7 +1198,10 @@ fn a_result_that_arrives_after_the_comparison_mode_changed_writes_nothing(cx: &m
 
     cx.update_window(handle, |_, window, cx| support::open_comparison(window, cx))
         .expect("open Comparison…");
-    click(cx, handle, "proofread-branch-mode/tip-to-tip");
+    cx.update_window(handle, |_, window, cx| {
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip")
+    })
+    .expect("choose what it is compared with");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-file-indicator").is_some()
     });

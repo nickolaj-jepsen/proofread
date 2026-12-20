@@ -428,6 +428,8 @@ pub struct Proofread {
     file_counts: file_counts::FileCounts,
     files_revealed: std::cell::Cell<Option<usize>>,
     closed_folders: std::collections::HashSet<String>,
+    /// The list column shows the commit's files in place of the commits.
+    commit_files_open: bool,
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
     /// and `main` name one commit would otherwise look like an inspected remote
     /// ref the moment the repository opened.
@@ -771,6 +773,7 @@ impl Proofread {
             file_counts: file_counts::FileCounts::default(),
             files_revealed: std::cell::Cell::new(None),
             closed_folders: std::collections::HashSet::new(),
+            commit_files_open: false,
             inspected_ref: None,
             revealed_ref: None,
             holding: Vec::new(),
@@ -1381,6 +1384,7 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
+        self.commit_files_open = false;
         self.review.leave_source();
         self.inspected_ref = None;
         self.revealed_ref = None;
@@ -1432,6 +1436,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.leave_follow_scope();
         let target = tip.as_ref().map(|tip| tip.name().to_owned());
+        self.commit_files_open = false;
         self.revealed_ref = tip.clone();
         self.inspected_ref = tip;
         match self
@@ -2205,6 +2210,7 @@ impl Proofread {
             position,
         };
         self.history_notice = None;
+        self.commit_files_open = false;
         self.follow = Some(FollowScope::reading(file.clone(), origin));
         self.follow_scroll = VirtualListScrollHandle::new();
         self.pending_follow = None;
@@ -2926,6 +2932,7 @@ impl Proofread {
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
             // The selection above is an ordinary one and clears the intent, so
             // the requested ref is recorded after it.
+            self.commit_files_open = false;
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
@@ -2971,6 +2978,7 @@ impl Proofread {
             self.pending_ref_tip = None;
             self.history_notice = None;
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            self.commit_files_open = false;
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
@@ -4015,6 +4023,9 @@ impl Proofread {
         if self.files_navigator(cx) {
             return self.column_body(window, cx);
         }
+        if self.lists_commit_files(cx) {
+            return self.commit_files_body(window, cx);
+        }
         if let Some(alias) = self.host_setting_up(cx) {
             return history_message(
                 "proofread-repository-opening",
@@ -4657,14 +4668,17 @@ impl Proofread {
     }
 
     fn render_history_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let files = self.files_navigator(cx);
+        let review = self.files_navigator(cx);
+        let files = review || self.lists_commit_files(cx);
         let body = self.history_body(window, cx);
-        let title = if files {
-            "Review".to_owned()
+        let title = if review {
+            "Review"
+        } else if files {
+            ColumnTab::Files.name()
         } else if self.follow.is_some() {
-            follow::PANE_TITLE.to_owned()
+            follow::PANE_TITLE
         } else {
-            HISTORY_PANE_TITLE.to_owned()
+            HISTORY_PANE_TITLE
         };
         render_pane(
             PaneSpec {
@@ -4677,9 +4691,7 @@ impl Proofread {
                 } else {
                     HISTORY_KEY_CONTEXT
                 },
-                heading_band: true,
-                heading: files.then(|| self.render_column_heading(cx)),
-                trailing: None,
+                heading_band: !self.has_row(),
                 surface: Some(proofread_theme::look(cx).column),
             },
             body,
@@ -4841,9 +4853,7 @@ impl Proofread {
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
                 key_context: DETAIL_KEY_CONTEXT,
-                heading: None,
-                heading_band: self.follow.is_none() && !self.detail.read(cx).has_comparison(),
-                trailing: None,
+                heading_band: !self.has_row(),
                 surface: None,
             },
             body,
@@ -5093,37 +5103,16 @@ impl Proofread {
             .into_any_element()
     }
 
-    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// How the width under the title bar is shared. The row over the regions
+    /// and the regions themselves are drawn from the same numbers.
+    fn regions(&self, window: &Window, cx: &App) -> Regions {
         let rem = window.rem_size();
-        let sidebar_shown = self.sidebar_shown();
-        let sidebar_width = self.effective_sidebar_width(window);
-        let taken = if sidebar_shown {
-            sidebar_width
+        let taken = if self.sidebar_shown() {
+            self.effective_sidebar_width(window)
         } else {
             gpui_kit::Pixels::ZERO
         };
         let finish_open = self.finish_is_open(cx);
-        if finish_open && !self.finish_fits(window) {
-            return div()
-                .id("proofread-workspace")
-                .test_support()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                // The diff is not drawn, but it stays in the tree: what a
-                // plugin's surface in it asks of the host is still answered.
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(gpui_kit::Pixels::ZERO)
-                        .overflow_hidden()
-                        .child(self.render_detail_pane(window, cx)),
-                )
-                .children(self.render_finish_panel(window, cx))
-                .into_any_element();
-        }
         let finish_taken = if finish_open {
             crate::FINISH_MIN_WIDTH.to_pixels(rem)
         } else {
@@ -5166,6 +5155,58 @@ impl Proofread {
             crate::FINISH_INITIAL_WIDTH.to_pixels(rem)
         }
         .min(finish_max);
+        let covered = finish_open && !self.finish_fits(window);
+        let narrow = self.files_navigator(cx) && !self.list_column_fits(window);
+        Regions {
+            sidebar: if covered {
+                gpui_kit::Pixels::ZERO
+            } else {
+                taken
+            },
+            list_shown: list_shown && !covered && !narrow,
+            list: history_size,
+            list_max: history_max,
+            finish: finish_size,
+            finish_max,
+            floor,
+        }
+    }
+
+    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let rem = window.rem_size();
+        let sidebar_shown = self.sidebar_shown();
+        let sidebar_width = self.effective_sidebar_width(window);
+        let finish_open = self.finish_is_open(cx);
+        if finish_open && !self.finish_fits(window) {
+            return div()
+                .id("proofread-workspace")
+                .test_support()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                // The diff is not drawn, but it stays in the tree: what a
+                // plugin's surface in it asks of the host is still answered.
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(gpui_kit::Pixels::ZERO)
+                        .overflow_hidden()
+                        .child(self.render_detail_pane(window, cx)),
+                )
+                .children(self.render_finish_panel(window, cx))
+                .into_any_element();
+        }
+        let Regions {
+            list_shown,
+            list: history_size,
+            list_max: history_max,
+            finish: finish_size,
+            finish_max,
+            floor,
+            ..
+        } = self.regions(window, cx);
         if self.files_navigator(cx) && !self.list_column_fits(window) {
             return div()
                 .id("proofread-workspace")
@@ -5309,6 +5350,12 @@ impl Render for Proofread {
         }
         let listed = self.files_navigator(cx);
         let history = self.reading_a_commit();
+        let compare = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|branch| !branch.of_uncommitted() && !branch.pinned_by_id())
+            .map(|branch| branch.request().mode());
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.narrow_bar(window, cx);
         let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
@@ -5317,6 +5364,7 @@ impl Render for Proofread {
             detail.set_covered(is_covered);
             detail.set_narrow(narrow);
             detail.set_files_listed(listed);
+            detail.set_compare(compare);
             detail.set_history(history);
             detail.set_sidebar_shown(sidebar_shown);
             detail.set_room_for_split(room);
@@ -5353,7 +5401,7 @@ impl Render for Proofread {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_chrome(window, cx))
-            .children(self.render_review_header(window, cx))
+            .children(self.render_row(window, cx))
             .children(self.render_editor_note(cx))
             .child(self.render_workspace(window, cx))
     }
@@ -5669,14 +5717,23 @@ fn history_message_with(
         .into_any_element()
 }
 
+struct Regions {
+    /// Nothing when the sidebar is not on screen.
+    sidebar: Pixels,
+    list_shown: bool,
+    list: Pixels,
+    list_max: Pixels,
+    finish: Pixels,
+    finish_max: Pixels,
+    floor: Rems,
+}
+
 struct PaneSpec<'a> {
     pane_id: &'static str,
     header_id: &'static str,
     title: gpui_kit::SharedString,
     focus: &'a FocusHandle,
     key_context: &'static str,
-    heading: Option<gpui_kit::AnyElement>,
-    trailing: Option<gpui_kit::AnyElement>,
     heading_band: bool,
     surface: Option<gpui_kit::Hsla>,
 }
@@ -5720,13 +5777,7 @@ fn render_pane(
                     .text_size(proofread_theme::BODY)
                     .font_semibold()
                     .text_color(theme.muted_foreground)
-                    .map(|this| match spec.heading {
-                        Some(heading) => this.child(heading),
-                        None => this
-                            .child(div().min_w_0().truncate().child(spec.title))
-                            .child(div().flex_1()),
-                    })
-                    .when_some(spec.trailing, |this, trailing| this.child(trailing)),
+                    .child(div().min_w_0().truncate().child(spec.title)),
             )
         })
         .child(body)

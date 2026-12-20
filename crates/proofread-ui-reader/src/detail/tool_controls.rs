@@ -188,6 +188,12 @@ impl ReviewDetail {
         )
     }
 
+    /// How many comparison tools the row offers beside the View menu.
+    pub fn tools_offered(&self) -> usize {
+        let ToolChoices { tools, .. } = &self.tool_choices;
+        if tools.is_empty() { 0 } else { tools.len() + 1 }
+    }
+
     pub(super) fn render_comparison_tools(
         &self,
         cx: &mut Context<Self>,

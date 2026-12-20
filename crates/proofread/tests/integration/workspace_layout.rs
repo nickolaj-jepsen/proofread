@@ -565,21 +565,15 @@ fn the_reading_controls_keep_to_one_row_in_a_commit_and_in_a_review(cx: &mut Tes
     let fixture = topic_repository();
     let handle = open_topic_repository(cx, &fixture, size(px(1000.), px(700.)));
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-detail-caption").is_some()
+        window.try_find("proofread-file-indicator").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
         assert_controls_on_one_row(
             window,
-            "proofread-detail-caption",
-            &[
-                "proofread-files-open",
-                "proofread-previous-file",
-                "proofread-next-file",
-                "proofread-file-indicator",
-                "proofread-diff-view-menu",
-            ],
+            "proofread-commit-header",
+            &["proofread-file-indicator", "proofread-diff-view-menu"],
             "a commit in the repository view",
         );
     })

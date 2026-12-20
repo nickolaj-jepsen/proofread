@@ -229,7 +229,7 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-list-column-header",
+                "proofread-row-lists",
                 "proofread-follow-band",
                 "proofread-follow-path",
                 "proofread-follow-summary",
@@ -340,7 +340,7 @@ fn following_the_second_file_from_its_header_keeps_the_reading_position(cx: &mut
         );
         assert!(!window.find_all_by_label("Collapse src/view.rs").is_empty());
         assert_eq!(
-            window.find("proofread-list-column-header").label(),
+            window.find("proofread-list-column").label(),
             Some("File history"),
             "the history pane names its narrowed scope"
         );
@@ -506,7 +506,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             "the change the reviewer left is at the top of the scroll: {line:?} in {body:?}"
         );
         assert_eq!(
-            window.find("proofread-list-column-header").label(),
+            window.find("proofread-list-column").label(),
             Some("Commits"),
             "the pane is the repository's history again"
         );

@@ -316,6 +316,8 @@ fn choice_words(choice_id: &str) -> &'static str {
         "proofread-files-view-single" => "Single file",
         "proofread-diff-layout-unified" => "Unified",
         "proofread-diff-layout-split" => "Split",
+        "proofread-branch-mode/merge-base" => "Merge base",
+        "proofread-branch-mode/tip-to-tip" => "Tip to tip",
         other => panic!("not a choice of the View menu: {other}"),
     }
 }
@@ -588,13 +590,28 @@ pub fn findings_tab_label(window: &Window) -> Option<String> {
 
 #[allow(dead_code)]
 pub fn focus_main_area(window: &mut Window, cx: &mut App) {
-    let region = match window.try_find("proofread-detail-caption") {
-        Some(_) => "proofread-detail-caption",
-        None => "proofread-main-area",
-    };
+    let region = [
+        "proofread-detail-caption",
+        "proofread-commit-metadata",
+        "proofread-main-area",
+    ]
+    .into_iter()
+    .find(|region| window.try_find(*region).is_some())
+    .expect("the main area");
     window.click_at(
         region,
-        gpui_kit::point(gpui_kit::px(2.), gpui_kit::px(2.)),
+        gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(2.)),
+        cx,
+    );
+}
+
+/// The list column has the keyboard, on no row of it in particular.
+#[allow(dead_code)]
+pub fn focus_list_column(window: &mut Window, cx: &mut App) {
+    let bounds = window.find("proofread-list-column").bounds();
+    window.click_at(
+        "proofread-list-column",
+        gpui_kit::point(gpui_kit::px(8.), bounds.size.height - gpui_kit::px(4.)),
         cx,
     );
 }
@@ -650,11 +667,17 @@ pub fn type_into(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static 
 
 pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
     if window.try_find("proofread-branch-merge-base").is_none() {
-        window.render_frame(cx);
-        window.click("proofread-branch-comparison", cx);
-        window.render_frame(cx);
+        show_commits(window, cx);
         window.render_frame(cx);
     }
+}
+
+/// From the diff, where `]` is the next file.
+#[allow(dead_code)]
+pub fn next_file(window: &mut Window, cx: &mut App) {
+    focus_main_area(window, cx);
+    window.press("]", cx);
+    window.render_frame(cx);
 }
 
 /// A fixture that commits trees directly, or moves `HEAD` itself, leaves the
@@ -671,9 +694,9 @@ pub fn match_files_to_head(repository: &git2::Repository) {
 }
 
 /// The revision a branch review is pinned to on `side` ("Feature" or
-/// "Target"), in the words of the header's Comparison button.
+/// "Target"), in the words that name the review's row.
 pub fn pinned_side(window: &gpui_kit::Window, side: &str) -> Option<String> {
-    let button = window.try_find("proofread-branch-comparison")?;
+    let button = window.try_find("proofread-review-header")?;
     let words = button.label()?.strip_prefix("Comparison: ")?.to_owned();
     let (feature, target) = words.split_once(", Target ")?;
     match side {

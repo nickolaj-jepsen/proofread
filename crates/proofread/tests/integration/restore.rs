@@ -2557,15 +2557,14 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
     compare(cx, handle, "main", "topic");
     cx.update_window(handle, |_, window, cx| {
         support::open_comparison(window, cx);
-        window.click("proofread-branch-mode/tip-to-tip", cx)
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip")
     })
     .expect("read tip to tip");
     settle_until(cx, handle, |window| {
-        window.find("proofread-branch-mode/tip-to-tip").checked() == Some(true)
+        support::is_chosen(window, "proofread-branch-mode/tip-to-tip")
             && label_of(window, "proofread-file-indicator").is_some()
     });
-    // The popover lies over the files until it is closed.
-    press(cx, handle, "escape");
+    support::show_files(cx, handle);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
     press(cx, handle, "n");
@@ -2589,7 +2588,10 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
         .update_window(handle, |_, window, cx| {
             support::open_comparison(window, cx);
             assert_eq!(
-                window.find("proofread-branch-mode/tip-to-tip").checked(),
+                Some(support::is_chosen(
+                    window,
+                    "proofread-branch-mode/tip-to-tip"
+                )),
                 Some(true),
                 "the mode the reviewer chose"
             );
@@ -2597,6 +2599,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
                 support::pinned_side(window, "Target").as_deref(),
                 Some(format!("Target main · {}", short(&reading.main_tip)).as_str())
             );
+            support::show_files_tab(window, cx);
             assert!(
                 sees(window, "Modified: src/lib.rs, 1 finding"),
                 "the file the reviewer was reading is selected with its finding"

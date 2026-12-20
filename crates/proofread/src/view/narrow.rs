@@ -152,6 +152,16 @@ impl Proofread {
                     this.open_command_palette(window, cx);
                 }),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(proofread_theme::BAND)
+                    .px(proofread_theme::INSET)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(self.render_list_tabs(cx)),
+            )
             .child(pane)
             .into_any_element()
     }

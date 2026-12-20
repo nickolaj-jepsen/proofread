@@ -140,7 +140,7 @@ fn open_commit(
     window.render_frame(cx);
     window.render_frame(cx);
     if to_record {
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         window.render_frame(cx);
     }
@@ -360,7 +360,7 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             window.try_find("proofread-unsupported-artifacts").is_none(),
             "no band above the diff repeats what the file's header says"
         );
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         window.render_frame(cx);
         let summary = window
@@ -432,7 +432,7 @@ fn the_selected_file_is_the_one_compared_and_a_mismatch_is_named(cx: &mut TestAp
         );
         assert!(window.try_find("proofread-plugin-comparison").is_none());
 
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -482,7 +482,7 @@ fn changing_the_selected_artifact_recomputes_and_never_shows_the_old_result(
     cx.update_window(handle, |_, window, cx| {
         let mixed = sample_commit(MIXED_COMMIT).comparison().id().clone();
         window.click(format!("proofread-commit-row/{mixed}"), cx);
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         assert!(
             window.try_find("proofread-plugin-comparison").is_none(),
@@ -1531,7 +1531,7 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             "the selected file and its media are named: {message}"
         );
 
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
     })
     .unwrap();
     cx.run_until_parked();

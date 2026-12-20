@@ -4506,7 +4506,7 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             title.bottom() <= header.top(),
             "the path names the review, above the header"
         );
-        let row = window.find("proofread-review-header-title").bounds();
+        let row = window.find("proofread-review-header").bounds();
         for id in [
             "proofread-review-detail",
             "proofread-file-indicator",

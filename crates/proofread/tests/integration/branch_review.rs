@@ -409,12 +409,18 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
             "the comparison states both of its sides"
         );
         assert_eq!(
-            window.find("proofread-branch-mode/merge-base").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/merge-base"
+            )),
             Some(true),
             "merge base is the default mode"
         );
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/tip-to-tip"
+            )),
             Some(false)
         );
         support::read_single_file(window, cx);
@@ -455,7 +461,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
 
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
-        window.click("proofread-branch-mode/tip-to-tip", cx);
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip");
     })
     .expect("choose tip to tip");
     settle_until(cx, handle, |window, _| {
@@ -466,11 +472,17 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/tip-to-tip"
+            )),
             Some(true)
         );
         assert_eq!(
-            window.find("proofread-branch-mode/merge-base").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/merge-base"
+            )),
             Some(false)
         );
         assert_eq!(
@@ -495,6 +507,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
             Some(format!("Merge base {}", short(&fixture.root)).as_str()),
             "the merge base is still shown for context"
         );
+        support::show_files_tab(window, cx);
         assert!(visible_label(window, "Collapse feature.txt"));
         assert!(
             list_names(window, "target-only.txt"),
@@ -511,7 +524,7 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
         assert!(!visible_label(window, "Collapse feature.txt"));
 
         ensure_comparison(window, cx);
-        window.click("proofread-branch-mode/merge-base", cx);
+        support::choose_reading(window, cx, "proofread-branch-mode/merge-base");
     })
     .expect("the tip-to-tip comparison");
     settle_until(cx, handle, |window, _| {
@@ -520,7 +533,10 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
         assert_eq!(
-            window.find("proofread-branch-mode/merge-base").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/merge-base"
+            )),
             Some(true),
             "the reviewer can return to the default"
         );
@@ -597,7 +613,10 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/tip-to-tip"
+            )),
             Some(true)
         );
         window.press("ctrl-shift-t", cx);
@@ -846,7 +865,10 @@ fn unrelated_histories_explain_why_there_is_no_merge_base_and_tip_to_tip_still_w
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
         assert_eq!(
-            window.find("proofread-branch-mode/merge-base").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/merge-base"
+            )),
             Some(true),
             "the requested mode stays marked while it is unavailable"
         );
@@ -854,7 +876,7 @@ fn unrelated_histories_explain_why_there_is_no_merge_base_and_tip_to_tip_still_w
             window.try_find("proofread-file-indicator").is_none(),
             "no comparison is presented for a mode that could not be read"
         );
-        window.click("proofread-branch-mode/tip-to-tip", cx);
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip");
     })
     .expect("the unavailable merge base");
     settle_until(cx, handle, |window, _| {
@@ -1258,7 +1280,7 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-revision-update", cx);
         ensure_comparison(window, cx);
-        window.click("proofread-branch-mode/tip-to-tip", cx);
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip");
     })
     .expect("both commands");
     settle_until(cx, handle, |window, _| {
@@ -1277,7 +1299,10 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
         );
         assert!(window.try_find("proofread-update-summary").is_none());
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/tip-to-tip"
+            )),
             Some(true)
         );
     })
@@ -1379,7 +1404,7 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
     let handle = reviewing_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
-        window.click("proofread-branch-mode/tip-to-tip", cx)
+        support::choose_reading(window, cx, "proofread-branch-mode/tip-to-tip")
     })
     .expect("tip to tip");
     settle_until(cx, handle, |window, _| {
@@ -1423,7 +1448,10 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
             "both sides are the newer tips"
         );
         assert_eq!(
-            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(support::is_chosen(
+                window,
+                "proofread-branch-mode/tip-to-tip"
+            )),
             Some(true),
             "the mode is kept"
         );
@@ -1501,35 +1529,23 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
 }
 
 fn ensure_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    if window.try_find("proofread-branch-merge-base").is_none() {
-        window.render_frame(cx);
-        window.click("proofread-branch-comparison", cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-    }
+    support::open_comparison(window, cx);
 }
 
 fn close_comparison(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    if window.try_find("proofread-branch-merge-base").is_some() {
-        window.press("escape", cx);
-        window.render_frame(cx);
-    }
+    support::show_files_tab(window, cx);
+    support::focus_main_area(window, cx);
 }
 
 fn open_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         ensure_comparison(window, cx);
-        if window.try_find("proofread-branch-merge-base").is_none() {
-            window.click("proofread-branch-comparison", cx);
-            window.render_frame(cx);
-            window.render_frame(cx);
-        }
         assert!(
             window.try_find("proofread-branch-merge-base").is_some(),
-            "Comparison… opens"
+            "the Commits tab says what is compared"
         );
     })
-    .expect("open Comparison…");
+    .expect("open the Commits tab");
 }
 
 #[gpui_kit::test]
@@ -1557,7 +1573,7 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             label_of(window, "proofread-finish-review").as_deref(),
             Some("Finish review…")
         );
-        for id in ["proofread-branch-comparison", "proofread-finish-review"] {
+        for id in ["proofread-diff-view-menu", "proofread-finish-review"] {
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
@@ -1568,9 +1584,9 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             window.find("proofread-branch-title").bounds().bottom() <= header.top(),
             "the path names the review, above the header"
         );
-        let row = window.find("proofread-review-header-title").bounds();
+        let row = window.find("proofread-review-header").bounds();
         for id in [
-            "proofread-branch-comparison",
+            "proofread-row-lists",
             "proofread-file-indicator",
             "proofread-finish-review",
         ] {
@@ -3779,9 +3795,8 @@ fn a_commit_reviews_header_has_no_chips_whole_ids_or_update_and_comparison_holds
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-branch-copy-ids").is_some());
         assert!(
-            window
-                .try_find("proofread-branch-mode/tip-to-tip")
-                .is_none(),
+            !support::is_chosen(window, "proofread-branch-mode/merge-base")
+                && !support::is_chosen(window, "proofread-branch-mode/tip-to-tip"),
             "a commit has no base to switch"
         );
     })
@@ -3802,16 +3817,10 @@ fn a_branch_reviews_comparison_holds_the_merge_base_the_ids_and_the_base_switch(
             Some(format!("Merge base {}", short(&fixture.root)).as_str())
         );
         assert!(window.try_find("proofread-branch-copy-ids").is_some());
-        assert!(
-            window
-                .try_find("proofread-branch-mode/merge-base")
-                .is_some()
-        );
-        assert!(
-            window
-                .try_find("proofread-branch-mode/tip-to-tip")
-                .is_some()
-        );
+        assert!(support::is_chosen(
+            window,
+            "proofread-branch-mode/merge-base"
+        ));
         assert!(window.try_find("proofread-revision-check").is_some());
     })
     .expect("the branch's comparison");

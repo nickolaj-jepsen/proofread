@@ -578,8 +578,8 @@ fn assert_minimum_coexistence(
         assert!(window.find("proofread-main-area").visible());
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
-            window.find("proofread-next-file").visible(),
-            "file navigation stays usable"
+            window.find("proofread-row-lists").visible(),
+            "the way to the files stays usable"
         );
         assert!(
             visible_label(window, first_file_line),

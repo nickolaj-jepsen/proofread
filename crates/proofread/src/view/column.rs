@@ -174,48 +174,26 @@ impl Proofread {
         cx.notify();
     }
 
-    pub(super) fn render_column_heading(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The tabs of the list column, which stand over it in the window's row.
+    pub(super) fn render_list_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.files_navigator(cx) {
+            return self.render_history_tabs(cx);
+        }
         let entries = self.tab_entries(cx);
         let open = self.review.column.tab;
-        let selected = entries
-            .iter()
-            .position(|entry| entry.tab == open)
-            .unwrap_or(usize::MAX);
-        let tabs: Vec<ColumnTab> = entries.iter().map(|entry| entry.tab).collect();
-        let strip = TabBar::new("proofread-list-tabs")
-            .underline()
-            .small()
-            .selected_index(selected)
-            .children(entries.iter().map(|entry| {
-                let name = entry.tab.name();
-                let count = entry.count;
-                Tab::new()
-                    .label(name)
-                    .aria_label(match count {
-                        Some(count) => format!("{name} · {count}"),
-                        None => name.to_owned(),
-                    })
-                    .when_some(count.filter(|count| *count > 0), |tab, count| {
-                        tab.suffix(
-                            div()
-                                .id(format!("proofread-tab-count/{name}"))
-                                .role(Role::Label)
-                                .test_support()
-                                .aria_label(count.to_string())
-                                .px(proofread_theme::at_base(6.))
-                                .rounded_full()
-                                .bg(cx.theme().secondary)
-                                .text_size(proofread_theme::SMALL)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(count.to_string()),
-                        )
-                    })
-            }))
-            .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                if let Some(tab) = tabs.get(*index) {
-                    this.show_list(*tab, window, cx);
+        let strip = tab_strip(
+            entries
+                .iter()
+                .map(|entry| (entry.tab.name(), entry.count))
+                .collect(),
+            entries.iter().position(|entry| entry.tab == open),
+            cx.listener(move |this, index: &usize, window, cx| {
+                if let Some(entry) = entries.get(*index) {
+                    this.show_list(entry.tab, window, cx);
                 }
-            }));
+            }),
+            cx,
+        );
         let view = cx.entity();
         let runs_count = self.plugin_runs_count();
         let more = self.more_entries();
@@ -253,34 +231,113 @@ impl Proofread {
                     ))
                 })
             });
-        div()
-            .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
-            .flex()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .self_end()
-                    // The chosen tab's line lies on the heading's own hairline.
-                    .mb(px(-1.)) // house-lint: allow raw-px the width of the hairline it covers
-                    .child(strip),
-            )
-            .child(
-                div()
-                    .relative()
-                    // On the tabs' line, which is below the band's middle.
-                    .self_end()
-                    .mb_1()
-                    .child(menu)
-                    .children(self.plugin_runs_mark(cx)),
-            )
-            .into_any_element()
+        let more = div()
+            .relative()
+            // On the tabs' line, which is below the row's middle.
+            .self_end()
+            .mb_1()
+            .child(menu)
+            .children(self.plugin_runs_mark(cx))
+            .into_any_element();
+        tabs_over_the_list(strip, Some(more))
     }
+
+    fn render_history_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let detail = self.detail.read(cx);
+        let files = detail.has_comparison().then(|| detail.file_entries().len());
+        let history = if self.follow.is_some() {
+            follow::PANE_TITLE
+        } else {
+            HISTORY_PANE_TITLE
+        };
+        let strip = tab_strip(
+            vec![(history, None), (ColumnTab::Files.name(), files)],
+            Some(usize::from(self.lists_commit_files(cx))),
+            cx.listener(|this, index: &usize, window, cx| {
+                this.commit_files_open = *index == 1;
+                this.history_focus.focus(window, cx);
+                cx.notify();
+            }),
+            cx,
+        );
+        tabs_over_the_list(strip, None)
+    }
+
+    /// Whether the column lists the files of the commit that is shown, in place
+    /// of the commits.
+    pub(super) fn lists_commit_files(&self, cx: &App) -> bool {
+        self.commit_files_open && self.active.is_some() && !self.files_navigator(cx)
+    }
+
+    pub(super) fn commit_files_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let detail = self.detail.read(cx);
+        if detail.has_comparison() || detail.is_pending() || detail.has_failed() {
+            return self.files_body(window, cx);
+        }
+        Self::column_note(
+            "proofread-commit-files-none",
+            "Choose a commit to list the files it changes.".to_owned(),
+            cx,
+        )
+    }
+}
+
+fn tab_strip(
+    tabs: Vec<(&'static str, Option<usize>)>,
+    selected: Option<usize>,
+    on_click: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> TabBar {
+    TabBar::new("proofread-list-tabs")
+        .underline()
+        .small()
+        .selected_index(selected.unwrap_or(usize::MAX))
+        .children(tabs.into_iter().map(|(name, count)| {
+            Tab::new()
+                .label(name)
+                .aria_label(match count {
+                    Some(count) => format!("{name} · {count}"),
+                    None => name.to_owned(),
+                })
+                .when_some(count.filter(|count| *count > 0), |tab, count| {
+                    tab.suffix(
+                        div()
+                            .id(format!("proofread-tab-count/{name}"))
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(count.to_string())
+                            .px(proofread_theme::at_base(6.))
+                            .rounded_full()
+                            .bg(cx.theme().secondary)
+                            .text_size(proofread_theme::SMALL)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(count.to_string()),
+                    )
+                })
+        }))
+        .on_click(on_click)
+}
+
+fn tabs_over_the_list(strip: TabBar, more: Option<AnyElement>) -> AnyElement {
+    div()
+        .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
+        .flex()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .self_end()
+                // The chosen tab's line lies on the row's own hairline.
+                .mb(px(-1.)) // house-lint: allow raw-px the width of the hairline it covers
+                .child(strip),
+        )
+        .children(more)
+        .into_any_element()
 }
 
 impl Proofread {
@@ -343,6 +400,10 @@ impl Proofread {
             .overflow_y_scrollbar();
         match self.selected_entry(cx) {
             Some(SelectedEntry::Branch) => {
+                if let Some(branch) = self.review.branch.as_ref() {
+                    let unsupported = self.revision_check_unsupported_by(cx);
+                    body = body.child(branch::comparison_facts(branch, unsupported, cx));
+                }
                 body = match self
                     .review
                     .branch

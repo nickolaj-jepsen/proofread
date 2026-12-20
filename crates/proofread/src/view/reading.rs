@@ -352,6 +352,10 @@ impl Proofread {
     }
 
     pub(super) fn focus_file_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lists_commit_files(cx) {
+            self.history_focus.focus(window, cx);
+            return;
+        }
         if !self.files_navigator(cx) {
             return;
         }

@@ -1,14 +1,35 @@
+use gpui_kit::component::menu::PopupMenu;
+
 use super::*;
 
+/// What the window's row has room for beside its tabs and its main button.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderRoom {
+    pub labels: bool,
+    pub position: bool,
+    pub totals: bool,
+}
+
 impl ReviewDetail {
-    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if !self.controls_in_header() || self.pending.is_some() || self.error.is_some() {
+    pub fn header_controls(
+        &self,
+        room: HeaderRoom,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if self.narrow.is_some() || self.pending.is_some() {
             return None;
         }
-        let nav = self.nav_state().filter(|nav| nav.file_count > 0)?;
+        let nav = self
+            .nav_state()
+            .filter(|nav| nav.file_count > 0 && self.error.is_none());
+        let Some(nav) = nav else {
+            // A mode that could not be read still needs the way to the other one.
+            return self.compare.map(|_| self.render_view_menu(cx));
+        };
         let note = self.crossing_note().map(|note| Self::change_note(note, cx));
         let totals = self
             .change_totals()
+            .filter(|_| room.totals)
             .map(|totals| Self::render_totals(totals, cx));
         Some(
             div()
@@ -17,27 +38,21 @@ impl ReviewDetail {
                 .test_support()
                 .aria_label("Reading")
                 .flex()
-                .flex_wrap()
+                .flex_shrink_0()
                 .items_center()
-                .justify_end()
-                .gap_x_2()
-                .gap_y_1()
+                .gap_2()
                 .text_size(proofread_theme::SMALL)
                 .text_color(cx.theme().muted_foreground)
                 .children(note)
-                .child(Self::file_indicator(&nav, true))
+                .children(room.position.then(|| Self::file_indicator(&nav)))
                 .children(totals)
                 .children(self.render_return_to_review(cx))
                 .children(self.render_editor_control(cx))
                 .children(self.render_comparison_tools(cx))
                 .child(self.render_view_menu(cx))
-                .children(self.finding_menu(cx))
+                .children(self.finding_menu(room.labels, cx))
                 .into_any_element(),
         )
-    }
-
-    fn controls_in_header(&self) -> bool {
-        self.files_listed && self.narrow.is_none()
     }
 
     pub(super) fn render_bar(
@@ -45,8 +60,10 @@ impl ReviewDetail {
         nav: NavState,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let in_header = self.controls_in_header();
-        let row = (!in_header).then(|| self.render_bar_row(&nav, cx));
+        let row = self
+            .narrow
+            .as_ref()
+            .map(|bar| self.render_bar_row(bar, &nav, cx));
         let muted = cx.theme().muted_foreground;
         let said = |id: &'static str, words: String| {
             div()
@@ -79,7 +96,7 @@ impl ReviewDetail {
             self.split_notice
                 .map(|note| said("proofread-split-notice", note.to_owned())),
         );
-        let crossed = self.crossing_note().filter(|_| !in_header).map(|note| {
+        let crossed = self.crossing_note().filter(|_| row.is_some()).map(|note| {
             div()
                 .px(proofread_theme::INSET)
                 .py_0p5()
@@ -105,8 +122,13 @@ impl ReviewDetail {
         )
     }
 
-    fn render_bar_row(&self, nav: &NavState, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let row = div()
+    fn render_bar_row(
+        &self,
+        bar: &NarrowBar,
+        nav: &NavState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
             .id("proofread-detail-caption-row")
             .flex_shrink_0()
             .min_h_9()
@@ -118,63 +140,17 @@ impl ReviewDetail {
             .gap_x_2()
             .gap_y_1()
             .text_size(proofread_theme::SMALL)
-            .text_color(cx.theme().muted_foreground);
-        if let Some(bar) = &self.narrow {
-            return row
-                .children(self.render_narrow_controls(bar, nav, cx))
-                .child(div().flex_1())
-                .children(self.finding_menu(cx));
-        }
-        row.child(
-            Button::new("proofread-files-open")
-                .small()
-                .ghost()
-                .flex_shrink_0()
-                .label("Files…")
-                .accessibility_label("Go to file…")
-                .tooltip_with_action(
-                    "Go to a changed file by name",
-                    &GoToFile,
-                    Some(WORKSPACE_KEY_CONTEXT),
-                )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(GoToFile.boxed_clone(), cx);
-                }),
-        )
-        .child(nav_button(
-            "proofread-previous-file",
-            IconName::ChevronLeft,
-            "Previous file",
-            &ShowPreviousFile,
-            nav.file > 1,
-            cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
-        ))
-        .child(nav_button(
-            "proofread-next-file",
-            IconName::ChevronRight,
-            "Next file",
-            &ShowNextFile,
-            nav.file < nav.file_count,
-            cx.listener(|this, _, _, cx| this.show_next_file(cx)),
-        ))
-        .child(Self::file_indicator(nav, false))
-        .child(div().flex_1())
-        .children(self.render_return_to_review(cx))
-        .children(self.render_editor_control(cx))
-        .children(self.render_comparison_tools(cx))
-        .child(self.render_view_menu(cx))
-        .children(self.finding_menu(cx))
+            .text_color(cx.theme().muted_foreground)
+            .children(self.render_narrow_controls(bar, nav, cx))
+            .child(div().flex_1())
+            .children(self.finding_menu(true, cx))
     }
 
-    /// With `totals` beside it the two read as one fact: `2 of 6 files +82 −21`.
-    fn file_indicator(nav: &NavState, totals: bool) -> impl IntoElement {
+    /// The totals beside it complete the fact: `2 of 6 files +82 −21`.
+    fn file_indicator(nav: &NavState) -> impl IntoElement + use<> {
         let label = format!("File {} of {}", nav.file, nav.file_count);
-        let shown = if totals {
-            let s = if nav.file_count == 1 { "" } else { "s" };
-            format!("{} of {} file{s}", nav.file, nav.file_count)
-        } else {
-            label.clone()
-        };
+        let s = if nav.file_count == 1 { "" } else { "s" };
+        let shown = format!("{} of {} file{s}", nav.file, nav.file_count);
         div()
             .id("proofread-file-indicator")
             .role(Role::Status)
@@ -228,10 +204,10 @@ impl ReviewDetail {
             .child(note)
     }
 
-    fn finding_menu(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        self.findings
-            .is_some()
-            .then(|| Self::render_finding_menu(cx.entity(), self.owner.clone()).into_any_element())
+    fn finding_menu(&self, labelled: bool, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        self.findings.is_some().then(|| {
+            Self::render_finding_menu(cx.entity(), self.owner.clone(), labelled).into_any_element()
+        })
     }
 
     fn render_view_menu(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -253,6 +229,12 @@ impl ReviewDetail {
         if hide_whitespace {
             name.push_str(" · Whitespace hidden");
         }
+        if let Some(mode) = self.compare {
+            name.push_str(" · ");
+            name.push_str(mode.label());
+        }
+        let compare = self.compare;
+        let owner = self.owner.clone();
         let unified_for_now = self.split_note();
         if let Some(note) = unified_for_now {
             name.push_str(" · ");
@@ -260,6 +242,9 @@ impl ReviewDetail {
         }
         let tooltip = match unified_for_now {
             Some(note) => note,
+            None if compare.is_some() => {
+                "How files are shown, the diff layout, whitespace and what it is compared with"
+            }
             None if continuous_scroll => "How files are shown, the diff layout and whitespace",
             None => "The diff layout and whitespace",
         };
@@ -312,7 +297,8 @@ impl ReviewDetail {
                         )
                         .separator();
                 }
-                menu.label(heading("Diff layout", &SwitchDiffLayout))
+                let menu = menu
+                    .label(heading("Diff layout", &SwitchDiffLayout))
                     .item(
                         PopupMenuItem::new("Unified")
                             .checked(!split)
@@ -329,26 +315,48 @@ impl ReviewDetail {
                         PopupMenuItem::new("Hide whitespace changes")
                             .checked(hide_whitespace)
                             .on_click(choose_whitespace),
-                    )
+                    );
+                match compare {
+                    Some(mode) => compare_items(
+                        menu.separator().label("Compare with"),
+                        mode,
+                        &detail,
+                        &owner,
+                    ),
+                    None => menu,
+                }
             })
             .into_any_element()
     }
 }
 
-fn nav_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    action: &'static dyn gpui_kit::Action,
-    enabled: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
-    Button::new(id)
-        .icon(Icon::new(icon))
-        .small()
-        .ghost()
-        .accessibility_label(label)
-        .tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT))
-        .disabled(!enabled)
-        .on_click(on_click)
+/// The two ways to read a branch against its target.
+pub(super) fn compare_items(
+    menu: PopupMenu,
+    chosen: BranchComparisonMode,
+    detail: &Entity<ReviewDetail>,
+    owner: &Option<ReviewKey>,
+) -> PopupMenu {
+    [
+        BranchComparisonMode::MergeBase,
+        BranchComparisonMode::TipToTip,
+    ]
+    .into_iter()
+    .fold(menu, |menu, mode| {
+        let detail = detail.clone();
+        let owner = owner.clone();
+        menu.item(
+            PopupMenuItem::new(mode.label())
+                .checked(mode == chosen)
+                .on_click(move |_, _, cx| {
+                    let owner = owner.clone();
+                    detail.update(cx, |_, cx| {
+                        cx.emit(DetailAsk {
+                            review: owner,
+                            event: DetailEvent::Compare(mode),
+                        })
+                    });
+                }),
+        )
+    })
 }

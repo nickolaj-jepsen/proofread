@@ -1270,7 +1270,7 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column-header", cx);
+        support::focus_list_column(window, cx);
         assert_eq!(window.find("proofread-list-column").focused(), Some(true));
     })
     .expect("focus the list");
@@ -1882,7 +1882,7 @@ fn w_hides_whitespace_changes_says_so_on_the_file_and_stays_at_the_change(cx: &m
         );
         assert_eq!(
             label_of(window, "proofread-diff-view-menu").as_deref(),
-            Some("View · Continuous · Unified · Whitespace hidden")
+            Some("View · Continuous · Unified · Whitespace hidden · Merge base")
         );
     })
     .expect("read with whitespace hidden");
@@ -2485,7 +2485,7 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
     cx.simulate_window_resize(handle, size(px(1260.), px(900.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("proofread-list-column-header", cx);
+        support::focus_list_column(window, cx);
         support::show_findings(window, cx);
         let mut buttons = std::collections::BTreeSet::new();
         for step in 0..60 {
@@ -2532,7 +2532,7 @@ fn after_tab_no_region_has_even_a_one_pixel_focus_frame(cx: &mut TestAppContext)
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column-header", cx);
+        support::focus_list_column(window, cx);
         window.press("ctrl-b", cx);
         window.render_frame(cx);
         assert!(window.find("proofread-sidebar").visible());
@@ -2788,7 +2788,7 @@ fn a_file_without_a_text_diff_says_so_once_in_its_own_header_and_wraps(cx: &mut 
     let reason_id = format!("proofread-no-text-diff/{DRAWING}");
     let handle = open_repository_until(cx, &fixture, |window| {
         window.try_find(reason_id.clone()).is_some()
-            && window.try_find("proofread-detail-caption").is_some()
+            && window.try_find("proofread-file-indicator").is_some()
     });
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     cx.simulate_window_resize(handle, minimum);
@@ -2807,12 +2807,12 @@ fn a_file_without_a_text_diff_says_so_once_in_its_own_header_and_wraps(cx: &mut 
         assert_eq!(said.len(), 1, "said once: {:?}", {
             said.iter().map(|row| row.label()).collect::<Vec<_>>()
         });
-        let caption = window.find("proofread-detail-caption").bounds();
+        let caption = window.find("proofread-commit-header").bounds();
         let reason = window.find(reason_id.clone());
         let viewport = window.viewport_size();
         assert!(
             reason.bounds().top() >= caption.bottom(),
-            "the sentence is in the scroll, under the diff bar"
+            "the sentence is in the scroll, under the row"
         );
         let line = window.find("proofread-file-indicator").bounds().size.height;
         assert!(
@@ -4194,36 +4194,30 @@ mod narrow_window {
     }
 
     #[gpui_kit::test]
-    fn the_narrow_review_header_has_two_rows_and_nothing_is_clipped_or_drawn_over_another(
+    fn the_row_is_one_row_at_every_width_and_nothing_in_it_is_clipped_or_drawn_over_another(
         cx: &mut TestAppContext,
     ) {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
-        cx.simulate_window_resize(handle, gpui_kit::size(px(1000.), px(700.)));
-        settle_frames(cx, handle);
-        cx.update_window(handle, |_, window, _| {
-            let title = window.find("proofread-review-header-title").bounds();
-            let state = window.find("proofread-review-header-state").bounds();
-            assert!(
-                state.top() >= title.bottom() - px(1.),
-                "when the facts do not fit beside the title the header is two lines"
-            );
-        })
-        .expect("the wide header");
+        let one_row = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                window.find("proofread-review-header").bounds().size.height
+            })
+            .expect("the row")
+        };
+        let height = one_row(cx);
+        for width in [1440., 1000., 800.] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(width), px(700.)));
+            settle_frames(cx, handle);
+            assert_eq!(one_row(cx), height, "at {width} px the row is one row");
+        }
         let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
         for base_font in [16., 20.] {
             zoom(cx, base_font);
             at_minimum(cx, handle);
             cx.update_window(handle, |_, window, _| {
                 let header = window.find("proofread-review-header").bounds();
-                let title = window.find("proofread-review-header-title").bounds();
-                assert!(
-                    window.try_find("proofread-review-header-state").is_none()
-                        && title.bottom() <= header.bottom(),
-                    "the reading controls are over the diff here, so nothing is left for a \
-                     second row: {title:?} in {header:?}"
-                );
-                let controls = ["proofread-finish-review", "proofread-branch-comparison"];
+                let controls = ["proofread-finish-review"];
                 for id in controls {
                     let bounds = window.find(id).bounds();
                     assert!(
@@ -4254,9 +4248,7 @@ mod narrow_window {
     }
 
     #[gpui_kit::test]
-    fn the_header_just_past_the_one_row_width_clips_nothing_with_the_sidebar_and_finish_panel(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_row_clips_nothing_with_the_sidebar_and_the_finish_panel_open(cx: &mut TestAppContext) {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
         cx.update_window(handle, |_, window, cx| {
@@ -4269,7 +4261,6 @@ mod narrow_window {
         let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
         for base_font in [16., 20.] {
             zoom(cx, base_font);
-            // Just above the review header's `ONE_ROW_WIDTH`.
             cx.simulate_window_resize(handle, gpui_kit::size(px(90. * base_font + 20.), px(700.)));
             settle_frames(cx, handle);
             cx.update_window(handle, |_, window, _| {
@@ -4283,12 +4274,12 @@ mod narrow_window {
                         .is_some_and(|bar| bar.visible()),
                     "the sidebar is shown"
                 );
-                assert!(
-                    window.try_find("proofread-review-header-state").is_none(),
-                    "the header is on one row here"
-                );
                 let header = window.find("proofread-review-header").bounds();
-                let controls = ["proofread-finish-review", "proofread-branch-comparison"];
+                let controls = [
+                    "proofread-diff-view-menu",
+                    "proofread-finding-menu",
+                    "proofread-finish-review",
+                ];
                 for id in controls {
                     let bounds = window.find(id).bounds();
                     assert!(

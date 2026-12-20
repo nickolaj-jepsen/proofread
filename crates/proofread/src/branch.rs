@@ -3,12 +3,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     clipboard::Clipboard,
-    popover::Popover,
 };
 use gpui_kit::{AnyElement, base::Selectable as _};
 use gpui_kit::{
-    ClickEvent, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    ClickEvent, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
     prelude::FluentBuilder as _,
 };
 use proofread_comparison::BranchComparison;
@@ -375,206 +374,120 @@ fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
     )
 }
 
-pub(crate) fn comparison_menu(
+/// The pinned sides in words, the way the review's row names them.
+pub(crate) fn pinned_sides(review: &BranchReview) -> String {
+    revisions(review.request()).join(", ")
+}
+
+/// What the branch is compared with, in full, above its commits.
+pub(crate) fn comparison_facts(
     review: &BranchReview,
     unsupported_by: Option<String>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
-    let request = review.request().clone();
-    let this = cx.entity();
-    let merge_base = review.own_comparison().map(|own| match own.merge_base() {
-        Some(id) => id.to_owned(),
-        None => String::new(),
-    });
+    let request = review.request();
+    let merge_base = review
+        .own_comparison()
+        .map(|own| own.merge_base().map(str::to_owned));
+    let (merge_base_line, merge_base_full) = match &merge_base {
+        Some(Some(id)) => (
+            format!("Merge base {}", id.chars().take(7).collect::<String>()),
+            Some(format!("Merge base {id}")),
+        ),
+        Some(None) => (
+            "No merge base: the histories share no commit".to_owned(),
+            None,
+        ),
+        None => ("Merge base: still being read".to_owned(), None),
+    };
     let (sides, sides_in_full) = shown_sides(review);
     let pinned = review.pinned_by_id();
-    let mode = request.mode();
-    let [feature, target] = revisions(&request);
+    let ids = format!(
+        "Target {}: {}\nFeature {}: {}\nMerge base: {}",
+        request.base().name(),
+        request.base().id(),
+        request.head().name(),
+        request.head().id(),
+        merge_base.flatten().as_deref().unwrap_or("none"),
+    );
     let theme = cx.theme();
-    let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-    Popover::new("proofread-branch-comparison-popover")
-        .anchor(gpui_kit::Anchor::TopLeft)
-        .trigger(
-            Button::new("proofread-branch-comparison")
-                .ghost()
-                .dropdown_caret(true)
-                .label(mode.label())
-                .accessibility_label(format!("Comparison: {feature}, {target}"))
-                .tooltip("The merge base, the whole ids, and what the review is compared from"),
-        )
-        .content(move |_, _, _| {
-            let (merge_base_line, merge_base_full) = match merge_base.as_deref() {
-                Some("") => (
-                    "No merge base: the histories share no commit".to_owned(),
-                    None,
-                ),
-                Some(id) => (
-                    format!("Merge base {}", id.chars().take(7).collect::<String>()),
-                    Some(format!("Merge base {id}")),
-                ),
-                None => ("Merge base: still being read".to_owned(), None),
-            };
-            let ids = format!(
-                "Target {}: {}\nFeature {}: {}\nMerge base: {}",
-                request.base().name(),
-                request.base().id(),
-                request.head().name(),
-                request.head().id(),
-                merge_base
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or("none"),
-            );
-            let on_mode = |mode: BranchComparisonMode, this: &Entity<Proofread>| {
-                let this = this.clone();
-                move |_: &ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                    this.update(cx, |this, cx| this.set_branch_mode(mode, cx));
-                }
-            };
-            let check = {
-                let this = this.clone();
-                let button = Button::new("proofread-revision-check")
-                    .small()
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .label("Refresh");
-                match &unsupported_by {
-                    Some(title) => button
-                        .disabled(true)
-                        .accessibility_label(format!(
-                            "Check for new revisions, not supported by {title}"
-                        ))
-                        .tooltip(format!(
-                            "{title} cannot say whether this pull request moved, so Proofread \
-                             cannot check for a newer revision."
-                        )),
-                    None => button
-                        .accessibility_label("Check for new revisions")
-                        .tooltip(
-                            "Look for a newer revision of this review. Nothing on screen changes.",
-                        )
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| this.check_for_revisions(true, cx));
-                        }),
-                }
-            };
-            let copy = Clipboard::new("proofread-branch-copy-ids")
-                .small()
-                .label("Copy ids")
-                .accessibility_label("Copy the full revision ids")
-                .tooltip("Copy the full target, feature and merge base ids")
-                .value(ids.clone());
-            div()
-                .id("proofread-branch-comparison-details")
-                .role(Role::Group)
-                .test_support()
-                .aria_label("Comparison")
-                .flex()
-                .flex_col()
-                .gap_2()
-                .min_w(gpui_kit::rems(16.))
-                .when(!pinned, |this| {
-                    this.children(
-                        [
-                            ("proofread-branch-feature", &feature),
-                            ("proofread-branch-target", &target),
-                        ]
-                        .map(|(id, words)| {
-                            div()
-                                .id(id)
-                                .role(Role::Label)
-                                .test_support()
-                                .aria_label(words.clone())
-                                .text_color(foreground)
-                                .child(words.clone())
-                        }),
-                    )
+    let (muted, border) = (theme.muted_foreground, theme.border);
+    let line = |id: &'static str, words: String, full: Option<String>| {
+        div()
+            .id(id)
+            .role(Role::Label)
+            .test_support()
+            .aria_label(words.clone())
+            .min_w_0()
+            .whitespace_normal()
+            .when_some(full, |this, full| {
+                this.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
-                .child(
-                    div()
-                        .id("proofread-comparison-target")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(sides.clone())
-                        .when_some(sides_in_full.clone(), |this, ids| {
-                            this.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(ids.clone())
-                                    .build(window, cx)
-                            })
-                        })
-                        .text_color(foreground)
-                        .child(sides.clone()),
-                )
-                .child(
-                    div()
-                        .id("proofread-branch-merge-base")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(merge_base_line.clone())
-                        .when_some(merge_base_full, |this, full| {
-                            this.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(full.clone())
-                                    .build(window, cx)
-                            })
-                        })
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(foreground)
-                        .child(merge_base_line),
-                )
-                .when(!pinned, |this_| {
-                    this_.child(
-                        div()
-                            .id("proofread-branch-modes")
-                            .role(Role::Group)
-                            .test_support()
-                            .aria_label("Branch comparison mode")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(muted)
-                            .child("Changes from")
-                            .child(
-                                ButtonGroup::new("proofread-branch-mode-choices")
-                                    .compact()
-                                    .outline()
-                                    .child(
-                                        Button::new("proofread-branch-mode/merge-base")
-                                            .small()
-                                            .label(BranchComparisonMode::MergeBase.label())
-                                            .selected(mode == BranchComparisonMode::MergeBase)
-                                            .accessibility_label("Compare from the merge base")
-                                            .tooltip(
-                                                "What the feature proposes since it left the target",
-                                            )
-                                            .on_click(on_mode(
-                                                BranchComparisonMode::MergeBase,
-                                                &this,
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("proofread-branch-mode/tip-to-tip")
-                                            .small()
-                                            .label(BranchComparisonMode::TipToTip.label())
-                                            .selected(mode == BranchComparisonMode::TipToTip)
-                                            .accessibility_label("Compare tip to tip")
-                                            .tooltip("The two tips exactly as they stand")
-                                            .on_click(on_mode(
-                                                BranchComparisonMode::TipToTip,
-                                                &this,
-                                            )),
-                                    ),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(copy)
-                        .when(!pinned, |row| row.child(check)),
-                )
+            })
+            .child(words)
+    };
+    let check = (!pinned).then(|| {
+        let button = Button::new("proofread-revision-check")
+            .small()
+            .ghost()
+            .icon(IconName::RefreshCw)
+            .label("Refresh");
+        match &unsupported_by {
+            Some(title) => button
+                .disabled(true)
+                .accessibility_label(format!("Check for new revisions, not supported by {title}"))
+                .tooltip(format!(
+                    "{title} cannot say whether this pull request moved, so Proofread cannot \
+                     check for a newer revision."
+                )),
+            None => button
+                .accessibility_label("Check for new revisions")
+                .tooltip("Look for a newer revision of this review. Nothing on screen changes.")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.check_for_revisions(true, cx);
+                })),
+        }
+    });
+    let [feature, target] = revisions(request);
+    div()
+        .id("proofread-branch-comparison-details")
+        .role(Role::Group)
+        .test_support()
+        .aria_label("Comparison")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px(proofread_theme::INSET)
+        .py_2()
+        .border_b_1()
+        .border_color(border)
+        .text_size(proofread_theme::SMALL)
+        .text_color(muted)
+        .when(!pinned, |this| {
+            this.child(line("proofread-branch-feature", feature, None))
+                .child(line("proofread-branch-target", target, None))
         })
+        .child(line("proofread-comparison-target", sides, sides_in_full))
+        .child(line(
+            "proofread-branch-merge-base",
+            merge_base_line,
+            merge_base_full,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Clipboard::new("proofread-branch-copy-ids")
+                        .small()
+                        .label("Copy ids")
+                        .accessibility_label("Copy the full revision ids")
+                        .tooltip("Copy the full target, feature and merge base ids")
+                        .value(ids),
+                )
+                .children(check),
+        )
         .into_any_element()
 }

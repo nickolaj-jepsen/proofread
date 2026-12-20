@@ -376,7 +376,6 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
             "the history selection follows the clicked comparison"
         );
 
-        assert!(window.find("proofread-previous-file").visible());
         assert!(
             window.try_find("proofread-unsupported-artifacts").is_none(),
             "no band above the diff: the artifact says so once, at its own file"
@@ -385,7 +384,7 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
     .unwrap();
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
@@ -467,8 +466,17 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
 
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
-        window.press("shift-tab", cx);
-        assert_eq!(window.find("proofread-settings").focused(), Some(true));
+        // The row's own controls lie between the regions and the title bar.
+        let mut presses = 0;
+        while window.find("proofread-settings").focused() != Some(true) {
+            presses += 1;
+            assert!(
+                presses < 8,
+                "the title bar is a few steps up from the regions"
+            );
+            window.press("shift-tab", cx);
+        }
+        assert!(presses > 1, "the row is reachable by keyboard");
         window.press("shift-tab", cx);
         assert_eq!(
             window.find("proofread-commands").focused(),
@@ -762,7 +770,7 @@ fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result
     cx.update_window(handle, |_, window, cx| {
         window.click(row(COMPARISON_V1), cx);
         window.render_frame(cx);
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         window.render_frame(cx);
         window.render_frame(cx);
     })

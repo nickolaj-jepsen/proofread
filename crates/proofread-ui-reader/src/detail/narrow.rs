@@ -137,6 +137,7 @@ impl ReviewDetail {
         let hide_whitespace = self.choices.hide_whitespace;
         let split_name = self.split_name();
         let continuous_scroll = self.follows_scroll();
+        let compare = self.compare;
         let filter = bar.filter.clone();
         let plugin_runs = bar.plugin_runs.clone();
         let has_commits = bar.has_commits;
@@ -233,6 +234,9 @@ impl ReviewDetail {
                             .on_click(choose_whitespace),
                     )
                     .separator();
+                if let Some(mode) = compare {
+                    menu = super::bar::compare_items(menu, mode, &detail, &owner).separator();
+                }
                 if has_commits {
                     menu =
                         menu.item(PopupMenuItem::new("Commits").on_click(ask(NarrowAsk::Commits)));

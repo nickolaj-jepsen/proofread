@@ -380,7 +380,6 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
             Some("File 1 of 2"),
             "the supplied comparison is presented with both of its files"
         );
-        assert!(window.find("proofread-next-file").visible());
     })
     .unwrap();
 
@@ -447,9 +446,9 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
             cx,
         );
         render(window, cx);
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         render(window, cx);
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         render(window, cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
@@ -626,7 +625,7 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
             cx,
         );
         render(window, cx);
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
         render(window, cx);
     })
     .unwrap();

@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, rems,
 };
-use proofread_comparison::{Reach, Side};
+use proofread_comparison::{BranchComparisonMode, Reach, Side};
 use proofread_coverage::{ChangeIdentity, CoverageMode};
 use proofread_review::{
     ChangedLines, Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding,
@@ -24,6 +24,7 @@ use proofread_review::{
 use proofread_review_discussion::{Placement, ThreadCount, ThreadId};
 
 mod bar;
+pub use bar::HeaderRoom;
 mod cards;
 mod drawn;
 mod generated;
@@ -52,6 +53,7 @@ use crate::{
 };
 use gpui_kit::Action as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use proofread_keys::key_text;
 use proofread_ui_discussion::discussion::{self, ShownThread, ThreadHandler};
 use proofread_ui_discussion::thread_card::{ReplyView, StageKind};
@@ -100,6 +102,7 @@ pub enum DetailEvent {
     AllowAnalyzers(FileId),
     RetryRead(FileId),
     ReadingChoicesChanged,
+    Compare(BranchComparisonMode),
     Narrow(NarrowAsk),
     FollowFile(Option<String>),
     ReturnToReview,
@@ -146,6 +149,7 @@ impl DetailEvent {
             | DetailEvent::ReplyClose
             | DetailEvent::ReplyConnect(_) => true,
             DetailEvent::ReadingChoicesChanged
+            | DetailEvent::Compare(_)
             | DetailEvent::Narrow(_)
             | DetailEvent::FollowFile(_)
             | DetailEvent::ReturnToReview
@@ -401,6 +405,7 @@ pub struct ReviewDetail {
     ends_seen: std::collections::HashMap<FileId, ChangeIdentity>,
     ends_carried: std::collections::HashMap<FileId, ChangeIdentity>,
     files_listed: bool,
+    compare: Option<BranchComparisonMode>,
     history: bool,
     end_words: Option<&'static str>,
     updated_paths: std::collections::BTreeSet<String>,
@@ -549,6 +554,7 @@ impl ReviewDetail {
             ends_seen: Default::default(),
             ends_carried: Default::default(),
             files_listed: false,
+            compare: None,
             history: false,
             end_words: None,
             updated_paths: Default::default(),
@@ -908,6 +914,11 @@ impl ReviewDetail {
     /// so it does not ask for one.
     pub fn set_files_listed(&mut self, listed: bool) {
         self.files_listed = listed;
+    }
+
+    /// What the review's changes are counted from, when that is a choice.
+    pub fn set_compare(&mut self, compare: Option<BranchComparisonMode>) {
+        self.compare = compare;
     }
 
     pub fn set_history(&mut self, history: bool) {
@@ -3418,13 +3429,18 @@ impl ReviewDetail {
         }
     }
 
-    fn render_finding_menu(detail: Entity<Self>, owner: Option<ReviewKey>) -> impl IntoElement {
+    fn render_finding_menu(
+        detail: Entity<Self>,
+        owner: Option<ReviewKey>,
+        labelled: bool,
+    ) -> impl IntoElement {
         Button::new("proofread-finding-menu")
             .outline()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Plus))
-            .dropdown_caret(true)
-            .label("Finding")
+            .when(labelled, |button| {
+                button.dropdown_caret(true).label("Finding")
+            })
             .accessibility_label("Finding")
             .tooltip(
                 "Write a finding on the selected line (c), the file (Shift+C) or the whole change",

@@ -1329,13 +1329,16 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     .expect("the fifth parent's choice");
 }
 
+/// Up past the top of the file that is read, which the heading lies above.
 fn reveal_commit_header(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.scroll(
-        "proofread-detail-caption",
-        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), window.viewport_size().height)),
-        cx,
-    );
-    window.render_frame(cx);
+    for _ in 0..3 {
+        window.scroll(
+            "diff-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), window.viewport_size().height)),
+            cx,
+        );
+        window.render_frame(cx);
+    }
 }
 
 #[gpui_kit::test]
@@ -1365,6 +1368,7 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
     });
 
     cx.update_window(handle, |_, window, cx| {
+        support::read_single_file(window, cx);
         window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(
@@ -3243,7 +3247,7 @@ fn an_added_and_a_deleted_file_keep_their_missing_side_explicit(cx: &mut TestApp
             Some("Change 1 of 1")
         );
 
-        window.click("proofread-next-file", cx);
+        support::next_file(window, cx);
     })
     .expect("render the Proofread window");
     render_settled(cx, handle);
@@ -3675,6 +3679,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
     });
 
     cx.update_window(handle, |_, window, cx| {
+        support::read_single_file(window, cx);
         window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
@@ -4302,6 +4307,76 @@ mod stacked {
         }
     }
 
+    fn file_rows(window: &gpui_kit::Window) -> Vec<String> {
+        window
+            .find_all_by_role(Role::ListItem)
+            .iter()
+            .filter(|row| row.visible())
+            .filter_map(|row| row.label().map(str::to_owned))
+            .filter(|label| label.starts_with("Modified: ") || label.starts_with("Added: "))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_commits_files_are_listed_in_place_of_the_commits_until_a_branch_is_revealed(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, _) = positioned_fixture();
+        let handle = open_and_settle(cx, &fixture, 3);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(file_rows(window), Vec::<String>::new());
+            support::open_list_tab(window, cx, 1);
+            assert_eq!(
+                window.find("proofread-list-column").label(),
+                Some("Files"),
+                "the region is named after the list in it"
+            );
+            let rows = file_rows(window);
+            assert_eq!(rows.len(), 3, "{rows:?}");
+            let library = window
+                .find_all_by_role(Role::ListItem)
+                .into_iter()
+                .find(|row| {
+                    row.label()
+                        .is_some_and(|label| label.contains("src/lib.rs"))
+                })
+                .expect("the library's row");
+            use gpui_kit::test::*;
+            let center = library.bounds().center();
+            window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        })
+        .expect("list the commit's files");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
+            window.press("down", cx);
+        })
+        .expect("choose a file");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 3 of 3"),
+                "the arrows walk the files, as they do in a review"
+            );
+            support::show_sidebar(window, cx);
+            window.render_frame(cx);
+            window.click("proofread-sidebar-ref/refs/heads/main", cx);
+        })
+        .expect("reveal a branch");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-list-column").label(),
+                Some("Commits"),
+                "a branch is revealed in the history"
+            );
+            assert_eq!(file_rows(window), Vec::<String>::new());
+        })
+        .expect("the commits again");
+    }
+
     #[gpui_kit::test]
     fn a_commit_is_read_in_one_scroll_or_one_file_at_a_time(cx: &mut TestAppContext) {
         let (fixture, _) = positioned_fixture();
@@ -4336,7 +4411,7 @@ mod stacked {
         .expect("one file");
 
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-next-file", cx);
+            support::next_file(window, cx);
         })
         .expect("the next file");
         settle_frames(cx, handle);
@@ -4391,7 +4466,7 @@ mod stacked {
                         row.bounds()
                     );
                 }
-                for id in ["proofread-detail-caption", "diff-body"] {
+                for id in ["proofread-commit-metadata", "diff-body"] {
                     let bounds = window.find(id).bounds();
                     assert!(
                         bounds.left() >= main.left() - px(1.)
