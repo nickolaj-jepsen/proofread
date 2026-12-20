@@ -57,9 +57,9 @@ prepare_branch() {
 JSON
 }
 open_branch() {
-  for _ in $(seq 60); do
+  for _ in $(seq 300); do
     send 'find label:"review-keyed-store into main"' 2>/dev/null | grep -q '"count":[1-9]' && return 0
-    sleep 0.5
+    sleep 0.1
   done
   die "the app did not restore into the branch review"
 }
@@ -67,7 +67,6 @@ open_branch() {
 prepare_remote() {
   local repo=$session/repo target helper
   "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
-  (cd "$worktree" && cargo build --locked -p proofread-remote) || die "the helper did not build"
   target=$(target_directory)
   helper=$target/debug/proofread-remote
   [ -x "$helper" ] || die "no helper at $helper after the build"
@@ -75,10 +74,10 @@ prepare_remote() {
   app_args=("ssh://localhost$repo")
 }
 open_remote() {
-  for _ in $(seq 60); do
+  for _ in $(seq 300); do
     send 'find "label:Keep one review-keyed file store for drafts, coverage and publications"' 2>/dev/null |
       grep -q '"count":[1-9]' && return 0
-    sleep 0.5
+    sleep 0.1
   done
   die "the remote repository's history did not show ($session/app.log)"
 }
@@ -101,7 +100,6 @@ open_remote-install() {
 
 prepare_pr() {
   local target standin repo git_dir token url="" accounts=$session/data/proofread/accounts
-  (cd "$worktree" && cargo build --locked -p proofread-github-standin) || die "the stand-in GitHub did not build"
   target=$(target_directory)
   standin=$target/debug/proofread-github-standin
   [ -x "$standin" ] || die "no stand-in GitHub at $standin after the build"
@@ -140,13 +138,13 @@ open_pr() {
   send 'key ctrl-shift-p' >/dev/null || die "the pull request dialog did not open"
   send 'type "https://github.com/octo/proofread/pull/12"' >/dev/null || die "the pull request's address could not be typed"
   send 'key enter' >/dev/null || die "the pull request dialog did not take the address"
-  for _ in $(seq 60); do
+  for _ in $(seq 300); do
     if send 'find "label:Follow a renamed file in the reader"' 2>/dev/null | grep -q '"count":[1-9]'; then
       ! grep -q 'credential: another credential' "$session/github.log" ||
         die "the stand-in received a credential that is not its made-up token ($session/github.log)"
       return 0
     fi
-    sleep 0.5
+    sleep 0.1
   done
   die "the pull request did not open (stand-in's requests: $session/github.log)"
 }
@@ -251,7 +249,12 @@ start() {
   local icd=${PROOFREAD_SOFTWARE_VULKAN_ICD:-}
   [ -f "$icd" ] || die "no software Vulkan driver (PROOFREAD_SOFTWARE_VULKAN_ICD); run inside the dev shell"
 
-  (cd "$worktree" && cargo build --locked -p proofread-app --features driver)
+  local build_pkgs=(-p proofread-app --features driver)
+  case "$scenario" in
+    pr) build_pkgs+=(-p proofread-github-standin) ;;
+    remote) build_pkgs+=(-p proofread-remote) ;;
+  esac
+  (cd "$worktree" && cargo build --locked "${build_pkgs[@]}")
   local target bin
   target=$(target_directory)
   bin=$target/debug/proofread
@@ -317,13 +320,13 @@ CONF
   fi
 
   local ready=""
-  for _ in $(seq 240); do
+  for _ in $(seq 1200); do
     recorded app >/dev/null || break
     if [ -S "$socket" ] && send windows >/dev/null 2>&1; then
       ready=1
       break
     fi
-    sleep 0.5
+    sleep 0.1
   done
   [ -n "$ready" ] || die "the app's driver did not answer"
   "open_$scenario"

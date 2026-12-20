@@ -78,20 +78,24 @@ unused-dependencies:
 home-manager-module:
     nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-home-manager.nix
 
-# Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
+# Run the workspace tests through nextest, then the doctests (skipped when no crate has any). Filters select nextest tests only, for example `just test navigation:: coverage::`; doctests always run when present.
 [positional-arguments]
 [script]
 test *filters:
     trap 'scripts/dev-recipes.py warn --force' EXIT
     set -e
     cargo nextest run --locked --workspace --no-fail-fast "$@"
-    cargo test --locked --workspace --doc
+    doc_scope="$(scripts/dev-recipes.py doc-scope --workspace)"
+    if [ -n "$doc_scope" ]; then
+        # shellcheck disable=SC2086
+        cargo test --locked $doc_scope --doc
+    fi
 
 # Check, then test, one gate at a time on this machine: a second gate waits and names the first, and `kill <pid>` from that line stops it and everything it started.
 gate:
     scripts/gate.sh 'just check' 'just test'
 
-# Test one crate: `just t proofread-theme [filter...]`. The seven small crates that link GPUI select the whole workspace and filter to the crate, so the GPUI stack is not rebuilt with other features (their doctest step covers the whole workspace); every other crate uses `-p`. A crate with no tests passes (a filter that matches nothing does not), and one with no library target has no doctest step.
+# Test one crate: `just t proofread-theme [filter...]`. The small crates that link GPUI pair with `-p proofread-extensions -p proofread-git` to match the workspace feature set without rebuilding `gpui` or compiling `proofread`; every other crate uses `-p`. A crate with no tests passes (a filter that matches nothing does not), and doctests are skipped when the crate has none.
 [positional-arguments]
 [script]
 t crate *filters:
@@ -107,11 +111,11 @@ t crate *filters:
         no_tests=(--no-tests pass)
     fi
     if [ "$scope" = small ]; then
-        cargo nextest run --locked --workspace --no-fail-fast "${no_tests[@]}" -E "package(=$crate)" "$@"
+        cargo nextest run --locked -p "$crate" -p proofread-extensions -p proofread-git --no-fail-fast "${no_tests[@]}" -E "package(=$crate)" "$@"
     else
         cargo nextest run --locked -p "$crate" --no-fail-fast "${no_tests[@]}" "$@"
     fi
-    # A crate with no library target has no doctests: the scope is empty.
+    # Empty when the crate has no library target or no Rust doctests.
     if [ -n "$doc_scope" ]; then
         # shellcheck disable=SC2086
         cargo test --locked $doc_scope --doc

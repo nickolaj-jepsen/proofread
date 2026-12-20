@@ -4,14 +4,17 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 # The small crates that link GPUI. Selected alone with `-p` they resolve other GPUI
-# features than the workspace does and rebuild the GPUI stack, so recipes select the
-# whole workspace and filter to them.
+# features than the workspace does (missing `inspector`/`profiler` from `gpui-shell`/
+# `gpui-fps`, and `cc/parallel` from `libgit2-sys`) and rebuild the GPUI stack. Pairing
+# them with `-p proofread-extensions -p proofread-git` unifies all features without
+# compiling `proofread` or the integration test binaries.
 SMALL_GPUI = {
     "proofread-theme",
     "proofread-clock",
@@ -22,6 +25,47 @@ SMALL_GPUI = {
     "proofread-ui-repositories",
     "proofread-ui-text",
 }
+
+_DOC_LINE_RE = re.compile(r"^\s*(?:///|//!)(.*)$")
+_RUST_FENCE_TOKENS = frozenset(
+    {"rust", "rs", "no_run", "compile_fail", "should_panic", "standalone_crate", "test_harness", "allow_fail"}
+)
+
+
+def _is_rust_fence_info(info: str) -> bool:
+    tokens = [t for t in re.split(r"[\s,]+", info.strip().lower()) if t]
+    if "ignore" in tokens:
+        return False
+    if not tokens:
+        return True
+    return any(t in _RUST_FENCE_TOKENS or re.fullmatch(r"edition\d{4}", t) for t in tokens)
+
+
+def has_rust_doctests(src_dir: Path) -> bool:
+    if not src_dir.is_dir():
+        return False
+    for path in src_dir.rglob("*.rs"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "```" not in text:
+            continue
+        in_fence = False
+        for line in text.splitlines():
+            m = _DOC_LINE_RE.match(line)
+            if not m:
+                in_fence = False
+                continue
+            body = m.group(1).lstrip()
+            if body.startswith("```"):
+                if not in_fence:
+                    if _is_rust_fence_info(body[3:]):
+                        return True
+                    in_fence = True
+                else:
+                    in_fence = False
+    return False
 
 
 def metadata():
@@ -100,28 +144,42 @@ def run():
         args = [a for n in names for a in ("-p", n)]
         subprocess.run(["cargo", "clean", *args], check=True)
     elif command == "doc-scope" and len(sys.argv) == 3:
-        # Arguments for `cargo test --doc` that select one crate's doctests: nothing when
-        # the crate has no library target. A small GPUI crate selects the whole workspace
-        # (the other crates have no doctests worth the wait), as `scope` does for nextest.
-        crate = sys.argv[2]
+        # Arguments for `cargo test --doc` that select doctests only when Rust
+        # doctests actually exist in the target crate(s). A small GPUI crate
+        # pairs with `-p proofread-extensions -p proofread-git` to match the
+        # workspace feature set without rebuilding `gpui`.
+        target = sys.argv[2]
         meta = metadata()
-        if crate not in members(meta):
-            sys.exit(f"no workspace crate named {crate}")
-        package = next(p for p in meta["packages"] if p["name"] == crate)
-        kinds = {k for t in package["targets"] for k in t["kind"]}
-        if not kinds & {"lib", "rlib", "dylib", "proc-macro"}:
-            pass
-        elif crate in SMALL_GPUI:
-            print("--workspace")
+        ws_ids = set(meta["workspace_members"])
+        if target == "--workspace":
+            has_any = any(
+                has_rust_doctests(Path(p["manifest_path"]).parent / "src")
+                for p in meta["packages"]
+                if p["id"] in ws_ids
+                and {k for t in p["targets"] for k in t["kind"]}
+                & {"lib", "rlib", "dylib", "proc-macro"}
+            )
+            if has_any:
+                print("--workspace")
         else:
-            print("-p", crate)
+            if target not in members(meta):
+                sys.exit(f"no workspace crate named {target}")
+            package = next(p for p in meta["packages"] if p["name"] == target)
+            kinds = {k for t in package["targets"] for k in t["kind"]}
+            src_dir = Path(package["manifest_path"]).parent / "src"
+            if not (kinds & {"lib", "rlib", "dylib", "proc-macro"}) or not has_rust_doctests(src_dir):
+                pass
+            elif target in SMALL_GPUI:
+                print("-p", target, "-p", "proofread-extensions", "-p", "proofread-git")
+            else:
+                print("-p", target)
     elif command == "scope" and len(sys.argv) == 3:
         crate = sys.argv[2]
         if crate not in members(metadata()):
             sys.exit(f"no workspace crate named {crate}")
         print("small" if crate in SMALL_GPUI else "own")
     else:
-        sys.exit("usage: dev-recipes.py warn | prune | scope <crate> | doc-scope <crate>")
+        sys.exit("usage: dev-recipes.py warn [--force] | prune | scope <crate> | doc-scope <crate|--workspace>")
 
 
 if __name__ == "__main__":
