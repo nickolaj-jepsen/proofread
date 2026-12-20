@@ -1149,6 +1149,16 @@ mod tests {
         let mut forge = forge(line!(), ALL.to_vec());
         forge.state.connect_account("github", "ghp_old").unwrap();
         let read = forge.ask_waiting();
+        // Off Unix a token file is told from the one before it by its time
+        // alone, which moves in steps of some milliseconds.
+        let later = || {
+            std::thread::sleep(std::time::Duration::from_millis(if cfg!(unix) {
+                0
+            } else {
+                50
+            }))
+        };
+        later();
         AccountStore::in_data_home(Some(&forge.directory))
             .connect("github", BASE, "ghp_other")
             .unwrap();
@@ -1157,6 +1167,7 @@ mod tests {
 
         forge.state.check_account("github", None).unwrap();
         let (check, _) = forge.fetch();
+        later();
         AccountStore::in_data_home(Some(&forge.directory))
             .connect("github", BASE, "ghp_another")
             .unwrap();

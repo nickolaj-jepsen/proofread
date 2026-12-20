@@ -258,9 +258,17 @@ fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     (fixture, [root, second, head])
 }
 
+/// Whether the saved text names the path. Windows writes a path with either
+/// separator, Git with `/`, and JSON doubles each `\`.
+fn names(text: &str, path: impl AsRef<Path>) -> bool {
+    let plain = |text: &str| text.replace("\\\\", "/").replace('\\', "/");
+    plain(text).contains(&plain(&path.as_ref().to_string_lossy()))
+}
+
 /// The path is computed from the two absolute paths, so the working directory
 /// itself is never changed: a test that moved it would be mutating process
 /// state every other test shares.
+#[cfg(unix)]
 fn relative_from_cwd(target: &Path) -> PathBuf {
     let cwd = std::env::current_dir().expect("a working directory");
     let target = target
@@ -422,7 +430,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     let state = root.state_file();
     let text = std::fs::read_to_string(&state).expect("the workspace state was written");
     assert!(
-        text.contains(&linked.to_string_lossy().to_string()),
+        names(&text, &linked),
         "the state names the checkout the reviewer was in: {text}"
     );
     assert!(
@@ -539,7 +547,7 @@ fn a_workspace_file_saved_before_the_store_moved_is_restored_and_updated_in_plac
     let text = std::fs::read_to_string(&file).expect("the same file is still there");
     assert_ne!(text, seeded, "the later save replaced the seeded bytes");
     assert!(
-        text.contains(&linked.to_string_lossy().to_string()),
+        names(&text, &linked),
         "the later save went to the same file: {text}"
     );
     assert!(
@@ -957,7 +965,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
             "{kind} state was replaced by a readable document: {replaced}"
         );
         assert!(
-            replaced.contains(&fixture.path().to_string_lossy().to_string()),
+            names(&replaced, fixture.path()),
             "{kind} state now records the repository the reviewer opened"
         );
     }
@@ -991,7 +999,7 @@ fn an_unreadable_state_file_still_starts_and_still_saves(cx: &mut TestAppContext
         .expect("restore the state file's permissions");
     let text = std::fs::read_to_string(root.state_file()).expect("a readable state file");
     assert!(
-        text.contains(&fixture.path().to_string_lossy().to_string()),
+        names(&text, fixture.path()),
         "the unreadable file was replaced: {text}"
     );
 }
@@ -1051,7 +1059,7 @@ fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut
     restarted.run_until_parked();
     let text = std::fs::read_to_string(root.state_file()).expect("the state was rewritten");
     assert!(
-        text.contains(&other.path().to_string_lossy().to_string()),
+        names(&text, other.path()),
         "the replacement is what the next restart restores: {text}"
     );
 }
@@ -1101,7 +1109,7 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
     restarted.run_until_parked();
     let text = std::fs::read_to_string(root.state_file()).expect("the state was rewritten");
     assert!(
-        text.contains(&chosen.path().to_string_lossy().to_string()),
+        names(&text, chosen.path()),
         "the reviewer's later choice is what a future restart restores: {text}"
     );
 }
@@ -1239,6 +1247,7 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut TestAppContext) {
     let (fixture, _) = history_fixture();
@@ -1268,11 +1277,11 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
         .canonicalize()
         .expect("the checkout's canonical path");
     assert!(
-        text.contains(&checkout.to_string_lossy().to_string()),
+        names(&text, &checkout),
         "the actual checkout the relative path named is stored: {text}"
     );
     assert!(
-        !text.contains(&format!("\"worktree\": \"{}\"", relative.display())),
+        !names(&text, format!("\"worktree\": \"{}\"", relative.display())),
         "the relative text is not itself stored as a location: {text}"
     );
     let stored: Vec<&str> = text
@@ -1724,11 +1733,14 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
 
     let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
     assert!(
-        text.contains(&projects.input.to_string_lossy().to_string()),
+        names(&text, &projects.input),
         "the opened location is what is stored: {text}"
     );
     assert!(
-        !text.contains(&format!("\"worktree\": \"{}\"", projects.lexical.display())),
+        !names(
+            &text,
+            format!("\"worktree\": \"{}\"", projects.lexical.display())
+        ),
         "the lexical reading of that path is not what is stored: {text}"
     );
 
@@ -2005,8 +2017,7 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
 
     let state_a = std::fs::read_to_string(root.state_file()).expect("the first context was saved");
     assert!(
-        state_a.contains(&fixture.path().to_string_lossy().to_string())
-            && !state_a.contains(&linked.to_string_lossy().to_string()),
+        names(&state_a, fixture.path()) && !names(&state_a, &linked),
         "the earlier state names the main checkout only: {state_a}"
     );
 
@@ -2021,7 +2032,7 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
     visual.cx.run_until_parked();
     let state_b = std::fs::read_to_string(root.state_file()).expect("the newer context was saved");
     assert!(
-        state_b.contains(&linked.to_string_lossy().to_string()),
+        names(&state_b, &linked),
         "the completed checkout's actual context — the linked worktree — reached the state \
          before any close: {state_b}"
     );
@@ -2064,8 +2075,7 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
     warm_checkout_picker(cx, handle, "review");
     let state_a = std::fs::read_to_string(root.state_file()).expect("the main context was saved");
     assert!(
-        state_a.contains(&fixture.path().to_string_lossy().to_string())
-            && !state_a.contains(&linked.to_string_lossy().to_string()),
+        names(&state_a, fixture.path()) && !names(&state_a, &linked),
         "the state on file names the main checkout only: {state_a}"
     );
 
@@ -2088,7 +2098,7 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
     let state_b =
         std::fs::read_to_string(root.state_file()).expect("the settled context was saved");
     assert!(
-        state_b.contains(&linked.to_string_lossy().to_string()),
+        names(&state_b, &linked),
         "the settled actual context — the linked worktree — is on file: {state_b}"
     );
 
@@ -5848,7 +5858,7 @@ fn a_saved_local_checkout_that_cannot_be_opened_is_not_saved_again(cx: &mut Test
     });
     let before = std::fs::read_to_string(root.state_file()).expect("the saved workspace");
     assert!(
-        before.contains(&format!("\"worktree\": \"{}\"", missing.display()))
+        names(&before, format!("\"worktree\": \"{}\"", missing.display()))
             && !before.contains("\"active\": null"),
         "the checkout was saved: {before}"
     );

@@ -111,7 +111,8 @@ fn discovery_presents_identity_and_requests_before_anything_runs(cx: &mut TestAp
             says(window, "path", FIXTURE_ID),
             fixtures
                 .base
-                .join("plugins/comparison-plugin")
+                .join("plugins")
+                .join("comparison-plugin")
                 .display()
                 .to_string()
         );

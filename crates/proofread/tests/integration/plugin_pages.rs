@@ -423,7 +423,9 @@ fn the_approval_is_of_the_folder_that_is_loaded_and_not_of_one_that_is_refused(
     first.approve(VIEWER);
     first.saved();
     let approvals = std::fs::read_to_string(computer.approvals()).expect("the approvals");
+    // JSON doubles the separators of a Windows path.
     let used = computer.folder(VIEWER_FOLDER).display().to_string();
+    let used = used.replace('\\', "\\\\");
     assert!(
         approvals.contains(&used) && !approvals.contains("a-newer-copy"),
         "{approvals}"

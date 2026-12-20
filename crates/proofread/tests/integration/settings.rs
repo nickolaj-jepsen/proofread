@@ -1114,6 +1114,10 @@ fn a_folder_that_is_made_or_removed_meanwhile_is_looked_for_again(cx: &mut TestA
 
 #[gpui_kit::test]
 fn a_folder_still_being_typed_is_kept_when_the_window_closes(cx: &mut TestAppContext) {
+    // The folder typed here is absolute on Unix alone.
+    if cfg!(windows) {
+        return;
+    }
     for way in ["close", "quit"] {
         let mut cx = cx.new_app();
         let reviewer = Reviewer::new(&mut cx);
