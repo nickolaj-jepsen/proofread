@@ -89,6 +89,7 @@ mod notices;
 mod open_remote;
 mod open_repository;
 mod open_review;
+mod path;
 mod plugin_runs;
 mod plugin_switch;
 mod preferences;
@@ -208,9 +209,14 @@ enum PickerKind {
 }
 
 impl PickerKind {
+    /// Both are the one list the path opens, each with its own rows first.
+    fn lists_places(self) -> bool {
+        matches!(self, Self::Repository | Self::Reviews)
+    }
+
     fn title(self) -> &'static str {
         match self {
-            Self::Repository => "Switch repository",
+            Self::Repository | Self::Reviews => "Switch review or repository",
             Self::Worktree => "Worktree",
             Self::Ref => "Inspect ref",
             Self::Checkout => "Check out branch",
@@ -221,7 +227,6 @@ impl PickerKind {
             Self::Commands => "Commands",
             Self::FindingAction => "Finding actions",
             Self::PullRequest => "Review pull request",
-            Self::Reviews => "Reviews",
         }
     }
 
@@ -240,7 +245,9 @@ impl PickerKind {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::Repository => "Search visited repositories, or type a path",
+            Self::Repository | Self::Reviews => {
+                "Search reviews, branches and repositories, or type a path"
+            }
             Self::Worktree => "Search existing worktrees",
             Self::Ref => "Search local branches and cached remote refs",
             Self::Checkout => "Search the local branches of this checkout",
@@ -251,7 +258,6 @@ impl PickerKind {
             Self::Commands => "Type a command",
             Self::FindingAction => "Search the finding actions by name, plugin or finding",
             Self::PullRequest => "Paste the link to a pull request",
-            Self::Reviews => "Search reviews, pull requests and branches",
         }
     }
 }
@@ -3035,61 +3041,6 @@ impl Proofread {
         }
     }
 
-    fn render_local_context(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let repository = {
-            let local = self.local.read(cx);
-            let Some(summary) = local.summary() else {
-                let (name, switchable) = match local.state() {
-                    LocalRepositoryState::Opening { path } => {
-                        (format!("Opening {}…", display_name(path)), false)
-                    }
-                    LocalRepositoryState::Failed { path, .. } => (display_name(path), true),
-                    _ => (NO_REPOSITORY.to_owned(), true),
-                };
-                let switchable = switchable && !local.repositories().is_empty();
-                let status = div()
-                    .id("proofread-context")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(name.clone())
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(theme.muted_foreground)
-                    .child(name);
-                let chevron = switchable.then(|| self.repository_switch_button(cx));
-                return gpui_kit::base::h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(status)
-                    .children(chevron)
-                    .into_any_element();
-            };
-            summary.repository_name()
-        };
-        let reviewing = self.reviewing(cx);
-        let name = Button::new("proofread-titlebar-repository")
-            .ghost()
-            .icon(IconName::Folder)
-            .min_w(rems(2.))
-            .max_w(rems(12.))
-            .label(repository.clone())
-            .accessibility_label(repository)
-            .selected(!reviewing)
-            .when(reviewing, |this| this.tooltip("Back to the repository"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.back_to_repository(window, cx);
-            }));
-        let chevron = self.repository_switch_button(cx);
-        place_control(
-            "proofread-repository-place",
-            "Repository",
-            name,
-            chevron,
-            3.,
-            cx,
-        )
-    }
-
     fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picker_because(kind, None, window, cx);
     }
@@ -3140,8 +3091,19 @@ impl Proofread {
             PickerKind::Commands => self.command_rows(cx),
             PickerKind::FindingAction => self.finding_action_rows(cx),
             PickerKind::PullRequest => self.waiting_rows(cx),
-            PickerKind::Reviews => self.review_rows(cx),
-            PickerKind::Repository => self.repository_rows(cx),
+            PickerKind::Reviews | PickerKind::Repository => {
+                let mut rows = self.nearby_rows();
+                let reviews = self.review_rows(cx);
+                let repositories = self.repository_rows(cx);
+                if kind == PickerKind::Reviews {
+                    rows.extend(reviews);
+                    rows.extend(repositories);
+                } else {
+                    rows.extend(repositories);
+                    rows.extend(reviews);
+                }
+                rows
+            }
             PickerKind::Worktree => {
                 let Some(catalog) = local.catalog() else {
                     return Vec::new();
@@ -3580,9 +3542,8 @@ impl Proofread {
             PickerKind::Filter => "No file filter matches.".to_owned(),
             PickerKind::Commands => "No command matches.".to_owned(),
             PickerKind::FindingAction => "No finding action matches.".to_owned(),
-            PickerKind::Reviews => "No review, pull request or branch matches.".to_owned(),
-            PickerKind::Repository => {
-                "No visited repository matches. Enter opens the path as typed.".to_owned()
+            PickerKind::Reviews | PickerKind::Repository => {
+                "Nothing here matches. Enter opens what you typed.".to_owned()
             }
             PickerKind::Checkout => self.local.read(cx).catalog_problem().map_or_else(
                 || {
@@ -3698,7 +3659,7 @@ impl Proofread {
                             // The rows mark the typed text, so they are built
                             // again for each change to it.
                             window.refresh();
-                            if kind != PickerKind::PullRequest && kind != PickerKind::Repository {
+                            if kind != PickerKind::PullRequest && !kind.lists_places() {
                                 return;
                             }
                             view.update(cx, |view, cx| {
@@ -3733,7 +3694,7 @@ impl Proofread {
         };
         let muted = cx.theme().muted_foreground;
         let mut notes: Vec<AnyElement> = Vec::new();
-        if kind == PickerKind::Repository {
+        if kind.lists_places() {
             if let Some(reason) = self.picker.as_ref().and_then(|picker| picker.reason) {
                 notes.push(note(
                     "proofread-compare-needs-repository",
@@ -3795,7 +3756,11 @@ impl Proofread {
                     }
                     opener.update(cx, |view, cx| view.submit_pull_request(address, window, cx));
                 });
-        } else if let Some(problem) = self.local.read(cx).catalog_problem() {
+        }
+        if kind != PickerKind::PullRequest
+            && kind != PickerKind::Repository
+            && let Some(problem) = self.local.read(cx).catalog_problem()
+        {
             notes.push(note(
                 "proofread-picker-catalog-problem",
                 Role::Status,
@@ -3814,7 +3779,7 @@ impl Proofread {
             ));
         }
         let mut actions = gpui_kit::base::h_flex().flex_shrink_0().gap_2();
-        if kind == PickerKind::Repository {
+        if kind.lists_places() {
             let this = this.clone();
             let command = command.clone();
             actions = actions.child(
@@ -3973,33 +3938,12 @@ impl Proofread {
     }
 
     fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_local = self.active == Some(ActiveSource::Local);
-        let opening = self.opening_repository_label();
-        let local_context = match &opening {
-            Some(label) => Some(
-                div()
-                    .id("proofread-context")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(label.clone())
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label.clone())
-                    .into_any_element(),
-            ),
-            None => is_local.then(|| self.render_local_context(cx)),
-        };
-        let show_title = !is_local;
         let sidebar_toggle = self.render_sidebar_toggle(cx);
         let commands = self.render_commands_control(window, cx);
         let settings = self.render_settings_control(cx);
-        let switcher = self.render_review_switcher(cx);
-        let visited_switch = (self.active.is_none()
-            && opening.is_none()
-            && !self.local.read(cx).repositories().is_empty())
-        .then(|| self.repository_switch_button(cx));
+        let path = self.render_path(window, cx);
         let theme = cx.theme();
-        let (context, provenance) = self.source_identity(cx);
+        let (_, provenance) = self.source_identity(cx);
         let in_forge_review =
             matches!(self.active, Some(ActiveSource::Forge { .. })) && self.files_navigator(cx);
         let notice = match provenance {
@@ -4027,39 +3971,7 @@ impl Proofread {
             .font_family(theme.font_family.clone())
             .child(sidebar_toggle)
             .child(titlebar_divider(cx))
-            .when(show_title, |this| {
-                this.child(
-                    div()
-                        .id("proofread-title")
-                        .role(Role::Heading)
-                        .test_support()
-                        .aria_label(APP_NAME)
-                        .text_size(proofread_theme::BODY)
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .child(APP_NAME),
-                )
-            })
-            .children(local_context)
-            .child(switcher)
-            .when(!is_local && !in_forge_review && opening.is_none(), |this| {
-                this.child(
-                    gpui_kit::base::h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            div()
-                                .id("proofread-context")
-                                .role(Role::Status)
-                                .test_support()
-                                .aria_label(context.to_owned())
-                                .text_size(proofread_theme::SMALL)
-                                .text_color(theme.muted_foreground)
-                                .child(context.to_owned()),
-                        )
-                        .children(visited_switch),
-                )
-            })
+            .child(path)
             .when(self.state_unavailable, |this| {
                 this.child(
                     div()
@@ -5037,8 +4949,12 @@ impl Proofread {
                         .forge_file_problem(comparison.id(), &file)
                 });
                 let commits = self.review.description_open.then(|| self.commits_view(cx));
-                let identity = (!self.files_navigator(cx))
-                    .then(|| review_header::forge_header_identity(review, cx));
+                let identity = (!self.files_navigator(cx)).then(|| {
+                    (
+                        review.title().to_owned(),
+                        review_header::forge_header_facts(review, cx),
+                    )
+                });
                 render_forge_metadata(
                     review,
                     comparison,
@@ -6185,34 +6101,6 @@ fn display_name(path: &std::path::Path) -> String {
 
 fn titlebar_divider(cx: &App) -> impl IntoElement {
     div().w_px().h_4().flex_shrink_0().bg(cx.theme().border)
-}
-
-fn place_control(
-    id: &'static str,
-    name: &'static str,
-    go: Button,
-    choose: Button,
-    shrink: f32,
-    cx: &App,
-) -> AnyElement {
-    // Keep the text metrics fixed when switching places so neither picker moves.
-    let selected = go.is_selected();
-    let go = go.font_semibold().when(!selected, |button| {
-        button.text_color(cx.theme().muted_foreground)
-    });
-    div()
-        .id(id)
-        .role(Role::Group)
-        .test_support()
-        .aria_label(name)
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap_0p5()
-        .child(go.min_w_0().flex_shrink(1.))
-        .child(choose.flex_shrink_0())
-        .flex_shrink(shrink)
-        .into_any_element()
 }
 
 fn command_group(choice: &commands::CommandChoice) -> Option<&'static str> {

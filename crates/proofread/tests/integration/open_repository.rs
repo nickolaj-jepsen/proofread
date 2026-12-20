@@ -239,13 +239,13 @@ fn the_repository_picker_lists_visited_repositories_then_the_folder_dialog(
         titlebar_repository(window).as_deref() == Some("alpha")
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-repository-switch", cx);
+        window.click("proofread-review-switch", cx);
         window.render_frame(cx);
         assert_eq!(
             support::picker_input(window)
                 .and_then(|field| field.label().map(str::to_owned))
                 .as_deref(),
-            Some("Switch repository"),
+            Some("Switch review or repository"),
             "the picker is named for what it does"
         );
         let rows: Vec<String> = window
@@ -397,7 +397,7 @@ fn with_nothing_open_the_window_lists_the_repositories_visited(cx: &mut TestAppC
             .collect();
         assert_eq!(listed, expected);
         assert_eq!(titlebar_context(window).as_deref(), Some("No repository"));
-        assert!(window.try_find("proofread-repository-switch").is_some());
+        assert!(window.try_find("proofread-review-switch").is_some());
         window.click(
             format!("proofread-empty-visited/{}", visited[1].display()),
             cx,

@@ -1532,10 +1532,6 @@ fn open_comparison(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .expect("open Comparison…");
 }
 
-fn header_center_y(window: &gpui_kit::Window, id: &'static str) -> f32 {
-    window.find(id).bounds().center().y.as_f32()
-}
-
 #[gpui_kit::test]
 fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &mut TestAppContext) {
     let fixture = diverged();
@@ -1561,7 +1557,6 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             label_of(window, "proofread-finish-review").as_deref(),
             Some("Finish review…")
         );
-        let line = header_center_y(window, "proofread-branch-title");
         for id in ["proofread-branch-comparison", "proofread-finish-review"] {
             let bounds = window.find(id).bounds();
             assert!(
@@ -1570,15 +1565,19 @@ fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &m
             );
         }
         assert!(
-            (header_center_y(window, "proofread-finish-review") - line).abs() < 2.,
-            "Finish review… is on the title's line"
+            window.find("proofread-branch-title").bounds().bottom() <= header.top(),
+            "the path names the review, above the header"
         );
         let row = window.find("proofread-review-header-title").bounds();
-        for id in ["proofread-branch-comparison", "proofread-file-indicator"] {
+        for id in [
+            "proofread-branch-comparison",
+            "proofread-file-indicator",
+            "proofread-finish-review",
+        ] {
             let centre = window.find(id).bounds().center();
             assert!(
                 centre.y >= row.top() && centre.y <= row.bottom(),
-                "at 1400 px {id} (centre {centre:?}) is in the title row {row:?}: one header row"
+                "at 1400 px {id} (centre {centre:?}) is in {row:?}: one header row"
             );
         }
         assert!(
@@ -1834,8 +1833,10 @@ fn a_commit_review_with_a_very_long_subject_keeps_the_title_bar_in_one_row(
                 "the name stays inside the window: {bounds:?} in {band:?}"
             );
             assert!(
-                bounds.size.width <= gpui_kit::px(320.),
-                "the name is bounded, leaving room for the other places: {bounds:?}"
+                bounds.right() <= window.find("proofread-review-switch").bounds().left()
+                    && window.find("proofread-review-switch").bounds().right()
+                        <= window.find("proofread-commands").bounds().left(),
+                "the name gives way to the picker and the commands: {bounds:?}"
             );
             assert!(
                 bounds.size.height < band.size.height,

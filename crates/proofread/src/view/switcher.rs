@@ -1,4 +1,3 @@
-use gpui_kit::component::Icon;
 use proofread_review::ReviewKey;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -78,10 +77,6 @@ impl ReviewsState {
         review_index::order(&mut self.items);
         self.generation += 1;
     }
-}
-
-fn needs_you(count: usize) -> String {
-    format!("{count} {} you", if count == 1 { "needs" } else { "need" })
 }
 
 pub(super) struct ReviewEntry {
@@ -742,77 +737,6 @@ impl Proofread {
         self.select_first_local(cx);
         Ok(())
     }
-
-    pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
-        let named = self.named_review().map(review_index::short_name);
-        let entries = self.review_entries(cx);
-        let waiting = self.waiting_reviews(&entries, cx).len();
-        let asking = entries
-            .iter()
-            .filter(|entry| entry.state.is_some_and(ReviewState::asks_for_you))
-            .count();
-        let updated = self.updated_total(cx);
-        let status = if waiting == 0 && updated > 0 {
-            Some(format!("{updated} updated"))
-        } else if asking + waiting > 0 {
-            Some(needs_you(asking + waiting))
-        } else {
-            None
-        };
-        let picker_is_reviews = self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.kind == PickerKind::Reviews);
-        let choose = Button::new("proofread-review-switch")
-            .ghost()
-            .selected(picker_is_reviews)
-            .tooltip_with_action(
-                "Switch review",
-                &crate::SwitchReview,
-                Some(WORKSPACE_KEY_CONTEXT),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.run_command("switch-review", window, cx);
-            }));
-        let Some(name) = named else {
-            return choose
-                .label(status.map_or_else(|| "Reviews".to_owned(), |s| format!("Reviews · {s}")))
-                .dropdown_caret(true)
-                .flex_shrink_0()
-                .into_any_element();
-        };
-        let choose = match status {
-            Some(status) => choose
-                .accessibility_label(format!("Switch review · {status}"))
-                .label(status)
-                .dropdown_caret(true),
-            None => choose
-                .icon(Icon::new(IconName::ChevronDown))
-                .accessibility_label("Switch review"),
-        };
-        let reviewing = self.reviewing(cx);
-        let go = Button::new("proofread-titlebar-review")
-            .ghost()
-            .icon(IconName::FileText)
-            .min_w(rems(2.))
-            .max_w(rems(20.))
-            .label(name.clone())
-            .accessibility_label(format!("Review {name}"))
-            .selected(reviewing)
-            .tooltip(if reviewing {
-                format!("{name}\nSwitch review")
-            } else {
-                format!("{name}\nReturn to this review, at the revisions it was pinned to")
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if reviewing {
-                    this.run_command("switch-review", window, cx);
-                } else {
-                    this.return_to_named_review(window, cx);
-                }
-            }));
-        place_control("proofread-review-switcher", "Review", go, choose, 2., cx)
-    }
 }
 
 /// The first of `refs` shown as `name`. What a ref is shown as ends its full
@@ -914,15 +838,9 @@ mod location_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_you, reaches, review_choice_id};
+    use super::{reaches, review_choice_id};
     use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId, branch_draft_key};
     use std::collections::{BTreeSet, HashMap};
-
-    #[test]
-    fn the_count_of_reviews_that_need_you_agrees_in_number() {
-        assert_eq!(needs_you(1), "1 needs you");
-        assert_eq!(needs_you(2), "2 need you");
-    }
 
     #[test]
     fn a_commit_is_reached_when_it_is_among_all_the_commits_reachable() {

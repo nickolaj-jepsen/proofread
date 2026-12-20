@@ -57,16 +57,13 @@ impl Proofread {
         .detach();
     }
 
-    pub(super) fn repository_rows(&self, cx: &App) -> Vec<PickerRow> {
-        let local = self.local.read(cx);
-        let current = local
-            .summary()
-            .map(|summary| (summary.path().to_path_buf(), local.host().alias().cloned()));
+    /// What was found at a typed path that is not itself a repository.
+    pub(super) fn nearby_rows(&self) -> Vec<PickerRow> {
         let nearby = self
             .picker
             .as_ref()
             .and_then(|picker| picker.nearby.as_ref());
-        let mut rows: Vec<PickerRow> = match nearby {
+        match nearby {
             Some((proofread_git::Nearby::Inside(repository), typed)) => {
                 vec![nearby_row(repository, typed, NEARBY_INSIDE, true)]
             }
@@ -75,22 +72,32 @@ impl Proofread {
                 .map(|repository| nearby_row(repository, typed, NEARBY_HELD, false))
                 .collect(),
             _ => Vec::new(),
-        };
-        let visited = (!rows.is_empty()).then_some("Visited");
-        rows.extend(local.repositories().iter().filter_map(|entry| {
-            let location = known_location(entry)?;
-            Some(PickerRow {
-                id: format!("proofread-repository/{}", location.display()),
-                label: entry.name().to_owned(),
-                selected: current.as_ref().is_some_and(|(path, alias)| {
-                    path == entry.path() && alias.as_ref().map(|a| a.as_str()) == entry.host()
-                }),
-                hint: entry.host().map(|_| location.display()),
-                group: visited,
-                badge: None,
-                choice: PickerChoice::Repository(location),
+        }
+    }
+
+    pub(super) fn repository_rows(&self, cx: &App) -> Vec<PickerRow> {
+        let local = self.local.read(cx);
+        let current = local
+            .summary()
+            .map(|summary| (summary.path().to_path_buf(), local.host().alias().cloned()));
+        let mut rows: Vec<PickerRow> = local
+            .repositories()
+            .iter()
+            .filter_map(|entry| {
+                let location = known_location(entry)?;
+                Some(PickerRow {
+                    id: format!("proofread-repository/{}", location.display()),
+                    label: entry.name().to_owned(),
+                    selected: current.as_ref().is_some_and(|(path, alias)| {
+                        path == entry.path() && alias.as_ref().map(|a| a.as_str()) == entry.host()
+                    }),
+                    hint: entry.host().map(|_| location.display()),
+                    group: Some(REPOSITORIES),
+                    badge: None,
+                    choice: PickerChoice::Repository(location),
+                })
             })
-        }));
+            .collect();
         let chooser_failed = self
             .picker
             .as_ref()
@@ -100,7 +107,7 @@ impl Proofread {
             label: REMOTE_ACTION.to_owned(),
             selected: false,
             hint: None,
-            group: None,
+            group: Some(REPOSITORIES),
             badge: None,
             choice: PickerChoice::Remote,
         });
@@ -110,7 +117,7 @@ impl Proofread {
                 label: BROWSE_ACTION.to_owned(),
                 selected: false,
                 hint: None,
-                group: None,
+                group: Some(REPOSITORIES),
                 badge: None,
                 choice: PickerChoice::Browse,
             });
@@ -171,17 +178,6 @@ impl Proofread {
         )
     }
 
-    pub(super) fn repository_switch_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("proofread-repository-switch")
-            .ghost()
-            .icon(gpui_kit::component::Icon::new(IconName::ChevronDown))
-            .accessibility_label("Switch repository")
-            .tooltip("Switch repository")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_picker(PickerKind::Repository, window, cx);
-            }))
-    }
-
     pub(super) fn host_setting_up(&self, cx: &App) -> Option<String> {
         if let Some(opening) = &self.opening_repository
             && opening.setting_up
@@ -208,6 +204,10 @@ impl Proofread {
     ) {
         let typed = typed.trim().to_owned();
         if typed.is_empty() {
+            return;
+        }
+        if typed.starts_with("https://") || typed.starts_with("http://") {
+            self.submit_pull_request(typed, window, cx);
             return;
         }
         let remote = typed_remote(&typed);
@@ -326,7 +326,7 @@ impl Proofread {
         let typed_picker = self
             .picker
             .as_ref()
-            .filter(|picker| picker.kind == PickerKind::Repository)
+            .filter(|picker| picker.kind.lists_places())
             .map(|picker| picker.command.clone());
         if let Some(command) = &typed_picker {
             command.update(cx, |state, cx| state.set_loading(false, window, cx));
@@ -413,6 +413,8 @@ impl Proofread {
         cx.notify();
     }
 }
+
+const REPOSITORIES: &str = "Repositories";
 
 const NEARBY_INSIDE: &str = "Enclosing repository";
 

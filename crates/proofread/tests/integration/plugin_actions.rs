@@ -1389,6 +1389,14 @@ fn titlebar_parts(window: &mut Window) -> Vec<(String, gpui_kit::Bounds<gpui_kit
                 .find_all_by_role(role)
                 .into_iter()
                 .filter(|element| element.visible())
+                // The review's title is the heading around its own button.
+                .filter(|element| {
+                    !matches!(
+                        element.path().last(),
+                        Some(gpui_kit::ElementId::Name(id))
+                            if id == "proofread-branch-title" || id == "proofread-review-title"
+                    )
+                })
                 .map(|element| (element.label().unwrap_or("").to_owned(), element.bounds())),
         );
     }

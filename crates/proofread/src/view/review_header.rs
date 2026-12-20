@@ -15,20 +15,17 @@ impl Proofread {
         }
         let mut comparison = None;
         let mut moves = true;
-        let (title_id, title, facts) = match self.selected_entry(cx)? {
+        let facts = match self.selected_entry(cx)? {
             SelectedEntry::Branch => {
                 let branch = self.review.branch.as_ref()?;
-                let (title, facts) = branch::header_identity(branch, cx);
+                let facts = branch::header_facts(branch, cx);
                 moves = !branch.pinned_by_id();
                 comparison = (!branch.of_uncommitted()).then(|| {
                     branch::comparison_menu(branch, self.revision_check_unsupported_by(cx), cx)
                 });
-                ("proofread-branch-title", title, facts)
+                facts
             }
-            SelectedEntry::Forge { review, .. } => {
-                let (title, facts) = forge_header_identity(&review, cx);
-                ("proofread-review-title", title, facts)
-            }
+            SelectedEntry::Forge { review, .. } => forge_header_facts(&review, cx),
             _ => return None,
         };
         let status = self.render_revision_status(cx);
@@ -62,18 +59,6 @@ impl Proofread {
             "Finish review…".to_owned()
         };
         let theme = cx.theme();
-        let title = div()
-            .id(title_id)
-            .role(Role::Heading)
-            .test_support()
-            .aria_label(title.clone())
-            .min_w_0()
-            .flex_shrink_1()
-            .truncate()
-            .text_size(proofread_theme::TITLE)
-            .font_semibold()
-            .text_color(theme.foreground)
-            .child(title);
         let finish = div()
             .flex_shrink_0()
             .rounded(theme.radius)
@@ -126,7 +111,6 @@ impl Proofread {
             header.child(
                 row("proofread-review-header-title")
                     .h(TITLE_ROW_HEIGHT)
-                    .child(title)
                     .children(status)
                     .children(update)
                     .children(facts)
@@ -141,7 +125,6 @@ impl Proofread {
                 .child(
                     row("proofread-review-header-title")
                         .h(TITLE_ROW_HEIGHT)
-                        .child(title)
                         .children(status)
                         .children(update)
                         .children(comparison)
@@ -171,7 +154,7 @@ pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
         .to_owned()
 }
 
-fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
+pub(super) fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
     let id = review.id().as_str();
     id.rsplit_once('#')
         .filter(|(_, number)| !number.is_empty())
@@ -189,10 +172,10 @@ fn pinned<'a>(
         .map(|revision| revision.revision())
 }
 
-pub(super) fn forge_header_identity(
+pub(super) fn forge_header_facts(
     review: &ReviewMetadata,
     cx: &mut Context<Proofread>,
-) -> (String, Vec<AnyElement>) {
+) -> Vec<AnyElement> {
     let muted = cx.theme().muted_foreground;
     let mut parts = Vec::new();
     if let Some(number) = forge_review_number(review) {
@@ -232,7 +215,7 @@ pub(super) fn forge_header_identity(
                 .into_any_element(),
         );
     }
-    (review.title().to_owned(), facts)
+    facts
 }
 
 pub(super) fn forge_review_details(

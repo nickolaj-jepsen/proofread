@@ -466,7 +466,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
 
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-switch", cx);
+            window.click("proofread-review-switch", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -1534,7 +1534,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     });
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-switch", cx);
+            window.click("proofread-review-switch", cx);
             window.render_frame(cx);
             for fixture in &newest_first {
                 assert!(
@@ -1584,7 +1584,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         .collect();
     third
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-switch", cx);
+            window.click("proofread-review-switch", cx);
             window.render_frame(cx);
             for fixture in &expected {
                 assert!(
@@ -1735,7 +1735,7 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
     restarted
         .update_window(handle, |_, window, cx| {
             assert_the_physical_project(window);
-            window.click("proofread-repository-switch", cx);
+            window.click("proofread-review-switch", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -4240,6 +4240,96 @@ fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut 
     .expect("back in the review");
 }
 
+const PATH_MIDDLE: &str = "proofread-titlebar-middle";
+
+fn picker_groups(window: &gpui_kit::Window, rows: [&str; 2]) -> [gpui_kit::Pixels; 2] {
+    rows.map(|id| window.find(id.to_owned()).bounds().origin.y)
+}
+
+#[gpui_kit::test]
+fn the_path_has_one_picker_that_both_keys_open_with_their_own_rows_first(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    let repository = format!("proofread-repository/{}", reading.path().display());
+    let rows = [repository.as_str(), "proofread-review-start/branches"];
+    for (key, repositories_first) in [("ctrl-j", false), ("ctrl-shift-o", true)] {
+        press(cx, handle, key);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let [repository, review] = picker_groups(window, rows);
+            assert_eq!(repository < review, repositories_first, "{key}");
+        })
+        .expect("the one picker");
+        press(cx, handle, "escape");
+    }
+}
+
+#[gpui_kit::test]
+fn the_path_says_where_in_the_repository_until_there_is_no_room_for_it(cx: &mut TestAppContext) {
+    let reading = reading();
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    open_reading_repository(cx, handle, reading.path());
+    let path = |cx: &mut TestAppContext, width: f32| {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)),
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("proofread-titlebar-repository").visible());
+            label_of(window, PATH_MIDDLE)
+        })
+        .expect("the path")
+    };
+    assert_eq!(path(cx, 1200.).as_deref(), Some("Checked out: main"));
+    open_pull_request(cx, handle);
+    assert_eq!(
+        path(cx, 1200.).as_deref(),
+        Some("octo/proofread pull requests"),
+        "the pull request is not of the folder that is open"
+    );
+    assert_eq!(path(cx, 800.), None, "the middle gives way first");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, TITLE_BAR_REVIEW).as_deref(),
+            Some("Review #12 Add the pull request reader")
+        );
+        window.click("proofread-titlebar-repository", cx);
+    })
+    .expect("leave by the repository's name");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-header").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn a_pull_request_link_typed_in_the_one_picker_opens_the_pull_request(cx: &mut TestAppContext) {
+    let reading = reading();
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    open_reading_repository(cx, handle, reading.path());
+    press(cx, handle, "ctrl-j");
+    cx.update_window(handle, |_, window, cx| {
+        window.input(PR_URL, cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("paste the link");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-review-title").as_deref() == Some("Add the pull request reader")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-picker").is_none());
+    })
+    .expect("the picker is done");
+}
+
 #[gpui_kit::test]
 fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replaces_the_review(
     cx: &mut TestAppContext,
@@ -5135,8 +5225,8 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review #12"),
-            "the pull request is named by its number"
+            Some("Review #12 Add the pull request reader"),
+            "the pull request is named by its number and title"
         );
         assert!(window.try_find("proofread-sidebar").is_none());
     })
@@ -5151,7 +5241,7 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review #12"),
+            Some("Review #12 Add the pull request reader"),
             "the title bar still names it"
         );
         window.click(TITLE_BAR_REVIEW, cx);
@@ -5609,7 +5699,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review #12"),
+            Some("Review #12 Add the pull request reader"),
             "the pull request is still the review on screen"
         );
         assert!(

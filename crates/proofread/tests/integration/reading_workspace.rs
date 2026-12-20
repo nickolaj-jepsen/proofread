@@ -4223,11 +4223,7 @@ mod narrow_window {
                     "the reading controls are over the diff here, so nothing is left for a \
                      second row: {title:?} in {header:?}"
                 );
-                let controls = [
-                    "proofread-branch-title",
-                    "proofread-finish-review",
-                    "proofread-branch-comparison",
-                ];
+                let controls = ["proofread-finish-review", "proofread-branch-comparison"];
                 for id in controls {
                     let bounds = window.find(id).bounds();
                     assert!(
@@ -4292,11 +4288,7 @@ mod narrow_window {
                     "the header is on one row here"
                 );
                 let header = window.find("proofread-review-header").bounds();
-                let controls = [
-                    "proofread-branch-title",
-                    "proofread-finish-review",
-                    "proofread-branch-comparison",
-                ];
+                let controls = ["proofread-finish-review", "proofread-branch-comparison"];
                 for id in controls {
                     let bounds = window.find(id).bounds();
                     assert!(

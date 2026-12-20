@@ -262,14 +262,10 @@ fn facts_of(review: &BranchReview) -> ReviewFacts {
         .unwrap_or_default()
 }
 
-pub(crate) fn header_identity(
-    review: &BranchReview,
-    cx: &mut Context<Proofread>,
-) -> (String, Vec<AnyElement>) {
+pub(crate) fn header_facts(review: &BranchReview, cx: &mut Context<Proofread>) -> Vec<AnyElement> {
     let request = review.request();
     let kind = review_kind(request);
     let facts = facts_of(review);
-    let title = review_name::title(&kind, &facts);
     let line = review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx));
     let muted_text = cx.theme().muted_foreground;
     let mut facts = Vec::new();
@@ -307,7 +303,7 @@ pub(crate) fn header_identity(
                 .into_any_element(),
         );
     }
-    (title, facts)
+    facts
 }
 
 /// The review's two sides in words, the feature first.

@@ -4494,12 +4494,6 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             window.find("proofread-finish-review").label(),
             Some("Finish review…")
         );
-        let line = window
-            .find("proofread-review-title")
-            .bounds()
-            .center()
-            .y
-            .as_f32();
         for id in ["proofread-review-detail", "proofread-finish-review"] {
             let bounds = window.find(id).bounds();
             assert!(
@@ -4507,17 +4501,21 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
                 "{id} is in the header"
             );
         }
-        let finish = window.find("proofread-finish-review").bounds();
+        let title = window.find("proofread-review-title").bounds();
         assert!(
-            (finish.center().y.as_f32() - line).abs() < 2.,
-            "Finish review… is on the title's line"
+            title.bottom() <= header.top(),
+            "the path names the review, above the header"
         );
         let row = window.find("proofread-review-header-title").bounds();
-        for id in ["proofread-review-detail", "proofread-file-indicator"] {
+        for id in [
+            "proofread-review-detail",
+            "proofread-file-indicator",
+            "proofread-finish-review",
+        ] {
             let centre = window.find(id).bounds().center();
             assert!(
                 centre.y >= row.top() && centre.y <= row.bottom(),
-                "at 1400 px {id} (centre {centre:?}) is in the title row {row:?}: one header row"
+                "at 1400 px {id} (centre {centre:?}) is in {row:?}: one header row"
             );
         }
         assert!(

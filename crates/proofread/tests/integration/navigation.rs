@@ -1476,7 +1476,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     .expect("the second repository");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-repository-switch", cx);
+        window.click("proofread-review-switch", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(first.display_name().as_str(), cx);
