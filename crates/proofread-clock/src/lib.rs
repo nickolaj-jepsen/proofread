@@ -61,6 +61,13 @@ pub fn describe_date(seconds: u64) -> String {
     format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
 
+/// How far the reviewer's clock is from UTC at that time, in seconds and
+/// positive to the east.
+pub fn local_offset(seconds: i64) -> i32 {
+    jiff::Timestamp::from_second(seconds)
+        .map_or(0, |at| jiff::tz::TimeZone::system().to_offset(at).seconds())
+}
+
 pub fn describe_local_date(seconds: i64) -> String {
     describe_date_in(seconds, jiff::tz::TimeZone::system())
 }
