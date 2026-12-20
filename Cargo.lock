@@ -6870,6 +6870,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofread-search"
+version = "0.1.0"
+dependencies = [
+ "proofread-generated",
+ "regex",
+]
+
+[[package]]
 name = "proofread-text-diff"
 version = "0.1.0"
 dependencies = [

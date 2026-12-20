@@ -1,0 +1,18 @@
+[package]
+name = "proofread-search"
+description = "What a reviewer types to search the history of a repository, read once and asked of each commit. It reads no repository."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# `path:` takes the patterns of `generated_files`.
+proofread-generated = { path = "../proofread-generated" }
+# Words and the reviewer's own patterns, matched in time linear in the text.
+# The version the lock already holds.
+regex = "1.13.2"
+
+[lints]
+workspace = true

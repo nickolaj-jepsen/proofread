@@ -205,6 +205,8 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-editor": leaf_rule(),
     # Names and paths in, yes or no out.
     "proofread-generated": leaf_rule(),
+    # What a reviewer typed in, what it finds in a commit's text out.
+    "proofread-search": leaf_rule("proofread-generated"),
     "proofread-review-discussion": {
         **leaf_rule("proofread-comparison", "proofread-review-id"),
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},

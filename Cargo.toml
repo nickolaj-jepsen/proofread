@@ -27,6 +27,7 @@ members = [
     "crates/proofread-review-index",
     "crates/proofread-review-store",
     "crates/proofread-sample",
+    "crates/proofread-search",
     "crates/proofread-text-diff",
     "crates/proofread-theme",
     "crates/proofread-ui-discussion",
