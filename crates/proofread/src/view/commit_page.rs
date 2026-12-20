@@ -1,4 +1,4 @@
-use gpui_kit::base::{InteractiveElementExt as _, ScrollableMask};
+use gpui_kit::base::{InteractiveElementExt as _, ScrollBounce, ScrollableMask};
 use gpui_kit::{AnyElement, App, Axis, IntoElement, RenderOnce, ScrollHandle, Window, div};
 
 use super::*;
@@ -68,24 +68,33 @@ impl RenderOnce for CommitPage {
                 page.child(ScrollableMask::new(Axis::Vertical, &scroll))
             })
             .child(
-                div()
-                    .id("proofread-commit-page-scroll")
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .track_scroll(&scroll)
-                    .overflow_y_scroll()
-                    .lock_scroll_axis()
-                    .child(self.header)
-                    .child(
-                        div()
-                            .h_full()
-                            .pb(covered)
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.comparison),
-                    ),
+                // The diff inside is a scroll area of the Kit, which on macOS
+                // stretches at its top instead of letting the wheel through,
+                // unless the area around it is one the Kit knows of as well.
+                // This one never stretches: the header is not the page's end.
+                ScrollBounce::new(
+                    "proofread-commit-page-area",
+                    &scroll,
+                    div()
+                        .id("proofread-commit-page-scroll")
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .track_scroll(&scroll)
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .child(self.header)
+                        .child(
+                            div()
+                                .h_full()
+                                .pb(covered)
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.comparison),
+                        ),
+                )
+                .enabled(false),
             )
             .when(in_header, |page| page.vertical_scrollbar(&scroll))
     }
