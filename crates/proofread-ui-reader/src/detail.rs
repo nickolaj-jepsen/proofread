@@ -2227,13 +2227,12 @@ fn file_header(
                         .flex_shrink_0()
                         .gap_1()
                         .text_size(proofread_theme::SMALL)
-                        .child(count_pill('+', file.additions(), theme.success, theme))
-                        .child(count_pill(
-                            '\u{2212}',
-                            file.deletions(),
-                            theme.danger,
-                            theme,
-                        ))
+                        .when(file.additions() > 0, |this| {
+                            this.child(count_pill('+', file.additions(), theme.success, theme))
+                        })
+                        .when(file.deletions() > 0, |this| {
+                            this.child(count_pill('\u{2212}', file.deletions(), theme.danger, theme))
+                        })
                 }))
                 .child(
                     div()
@@ -2663,6 +2662,15 @@ impl ReviewDetail {
                     let anchor = anchoring.then(|| anchors.anchor_sentinel(path));
                     return moved::render_marker(marker, shape, anchor, cx);
                 }
+                let drawn = if marker_is_a_draft(marker.id()) {
+                    Icon::new(IconName::CircleDot).size_3().into_any_element()
+                } else {
+                    div()
+                        .w_0p5()
+                        .h_full()
+                        .bg(cx.theme().primary)
+                        .into_any_element()
+                };
                 div()
                     .id(marker.id().clone())
                     .role(Role::Label)
@@ -2673,14 +2681,7 @@ impl ReviewDetail {
                     .justify_center()
                     .size_full()
                     .text_color(cx.theme().primary)
-                    .child(
-                        Icon::new(if marker_is_a_draft(marker.id()) {
-                            IconName::CircleDot
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size_3(),
-                    )
+                    .child(drawn)
                     .into_any_element()
             });
         let cards_here: Vec<Finding> = self

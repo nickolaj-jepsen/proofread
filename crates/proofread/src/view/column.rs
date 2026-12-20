@@ -403,7 +403,7 @@ impl Proofread {
             .detail
             .read(cx)
             .coverage_progress()
-            .filter(|progress| progress.reviewed > 0 || progress.needs_look > 0)?;
+            .filter(|progress| progress.files > 0)?;
         let text = progress.footer();
         let theme = cx.theme();
         Some(

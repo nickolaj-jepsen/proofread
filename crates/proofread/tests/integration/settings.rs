@@ -840,7 +840,10 @@ fn a_file_is_marked_once_read_with_lines_unwrapped_and_all_of_it_shown(cx: &mut 
             )
         });
         end_seen |= end;
-        if marked.is_some() {
+        if marked
+            .as_deref()
+            .is_some_and(|text| !text.starts_with("0 of "))
+        {
             assert!(end_seen, "not before its end was on screen");
             assert_eq!(
                 marked.as_deref(),

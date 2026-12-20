@@ -5686,7 +5686,8 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
             "the branch's files are read"
         );
         assert!(
-            window.try_find("proofread-files-coverage").is_none(),
+            label_of(window, "proofread-files-coverage")
+                .is_some_and(|footer| footer.starts_with("0 of ")),
             "the pull request's mark did not follow the branch"
         );
         assert!(

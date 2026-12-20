@@ -1879,10 +1879,10 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
             !window.find_all_by_label("Findings · 0").is_empty(),
             "a reply is not a finding"
         );
-        assert_eq!(
-            label_of(window, "proofread-files-coverage"),
-            None,
-            "a reply is not coverage: nothing is marked, so there is no total"
+        assert!(
+            label_of(window, "proofread-files-coverage")
+                .is_some_and(|footer| footer.starts_with("0 of ")),
+            "a reply is not coverage: nothing is marked"
         );
     })
     .unwrap();

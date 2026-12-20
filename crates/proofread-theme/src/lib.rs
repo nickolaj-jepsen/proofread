@@ -662,6 +662,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn file_status_glyphs_read_on_the_column_and_selected_text_reads_on_list_active() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            let column = parse(theme["proofread"]["column"].as_str().unwrap());
+            let selected = colour("list.active.background");
+            let text = colour("foreground");
+            let ratio = contrast(text, selected);
+            assert!(
+                ratio >= MIN_SYNTAX_CONTRAST,
+                "{name}: selected file glyph foreground on list.active has contrast {ratio:.2}"
+            );
+            for key in [
+                "success.background",
+                "danger.background",
+                "warning.background",
+                "info.background",
+            ] {
+                let ratio = contrast(colour(key), column);
+                assert!(
+                    ratio >= MIN_MARKED_CONTRAST,
+                    "{name}: file glyph {key} on column has contrast {ratio:.2}"
+                );
+            }
+        }
+    }
+
     #[gpui_kit::test]
     fn the_selected_row_keeps_the_fill_the_theme_file_names_in_light_and_dark(
         cx: &mut TestAppContext,

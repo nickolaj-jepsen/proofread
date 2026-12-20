@@ -534,8 +534,11 @@ pub type MarkHandler = Rc<dyn Fn(&[FileId], bool, &mut Window, &mut App)>;
 
 pub type FolderHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
-fn glyph_colour(glyph: &str, cx: &App) -> gpui_kit::Hsla {
+fn glyph_colour(glyph: &str, selected: bool, cx: &App) -> gpui_kit::Hsla {
     let theme = cx.theme();
+    if selected {
+        return theme.foreground;
+    }
     match glyph {
         "A" => theme.success,
         "D" => theme.danger,
@@ -562,32 +565,41 @@ fn check_lane(check: Checkbox) -> Checkbox {
         .justify_center()
 }
 
-fn size_blocks(added: usize, removed: usize, cx: &App) -> AnyElement {
-    const BLOCKS: usize = 5;
-    let total = added + removed;
+fn line_counts(added: usize, removed: usize, selected: bool, cx: &App) -> Option<AnyElement> {
+    if added == 0 && removed == 0 {
+        return None;
+    }
     let theme = cx.theme();
-    let filled = if total == 0 {
-        0
+    let add_colour = if selected {
+        theme.foreground
     } else {
-        // 1–3 lines one block, then one more for each fourfold.
-        (((total as f32 + 1.).log2() / 2.).round() as usize).clamp(1, BLOCKS)
+        theme.success
     };
-    let green = if total == 0 {
-        0
+    let remove_colour = if selected {
+        theme.foreground
     } else {
-        ((added as f32 / total as f32) * filled as f32).round() as usize
+        theme.danger
     };
-    let red = filled - green.min(filled);
-    let block =
-        |colour: gpui_kit::Hsla| div().w(rems(0.375)).h(rems(0.625)).rounded_xs().bg(colour);
-    div()
-        .flex_shrink_0()
-        .flex()
-        .gap(rems(0.125))
-        .children((0..green.min(filled)).map(|_| block(theme.success)))
-        .children((0..red).map(|_| block(theme.danger)))
-        .children((filled..BLOCKS).map(|_| block(theme.border)))
-        .into_any_element()
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(proofread_theme::SMALL)
+            .when(added > 0, |this| {
+                this.child(div().text_color(add_colour).child(format!("+{added}")))
+            })
+            .when(removed > 0, |this| {
+                this.child(
+                    div()
+                        .text_color(remove_colour)
+                        .child(format!("\u{2212}{removed}")),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 pub fn file_row(
@@ -729,7 +741,7 @@ pub fn file_row(
                 .text_center()
                 .font_family(theme.mono_font_family.clone())
                 .font_semibold()
-                .text_color(glyph_colour(entry.change.glyph, cx))
+                .text_color(glyph_colour(entry.change.glyph, selected, cx))
                 .child(entry.change.glyph),
         )
         .child(
@@ -852,7 +864,7 @@ pub fn file_row(
             }),
             theme,
         ))
-        .child(size_blocks(entry.added, entry.removed, cx))
+        .children(line_counts(entry.added, entry.removed, selected, cx))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
         })

@@ -1489,7 +1489,11 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
     show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_count(window), "Findings · 1");
-        assert_eq!(total(window), None, "a failed analyzer marks nothing");
+        assert_eq!(
+            total(window).as_deref(),
+            Some("0 of 5 reviewed"),
+            "a failed analyzer marks nothing"
+        );
     })
     .unwrap();
     assert!(world.draft_text().contains("\"outcome\": \"failed\""));
@@ -3226,9 +3230,9 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
     show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            total(window),
-            None,
-            "the undone run left no mark, so there is no total to show"
+            total(window).as_deref(),
+            Some("0 of 5 reviewed"),
+            "the undone run left no mark"
         );
     })
     .unwrap();

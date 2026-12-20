@@ -662,7 +662,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
                 .is_some_and(|name| name.starts_with("Show: all.") && name.contains("Now: All files")),
             "the list's header offers the filter control, reading `Show: all` and named with what it shows now"
         );
-        assert_eq!(total(window).as_deref(), None);
+        assert_eq!(total(window).as_deref(), Some("0 of 5 reviewed"));
     })
     .unwrap();
 
@@ -680,7 +680,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
         assert!(summary.contains("Hidden: 3 not reviewed."), "{summary}");
         assert_eq!(
             total(window).as_deref(),
-            None,
+            Some("0 of 5 reviewed"),
             "the coverage total still counts every file"
         );
         let note = filter_note(window).unwrap();

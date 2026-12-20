@@ -370,7 +370,10 @@ fn a_generated_file_starts_closed_says_so_and_still_counts(
     reading.press("[");
     assert_eq!(reading.path().as_deref(), Some(LOCK));
     reading.press("u");
-    assert_eq!(reading.label("proofread-files-coverage"), None);
+    assert_eq!(
+        reading.label("proofread-files-coverage").as_deref(),
+        Some("0 of 5 reviewed")
+    );
     assert!(reading.is_closed(LOCK), "without its mark as it was before");
     reading.press("]");
     assert_eq!(reading.path().as_deref(), Some(GONE));
