@@ -418,13 +418,24 @@ fn the_files_are_named_and_opened(cx: &mut TestAppContext) {
     );
     assert_eq!(session.frame(cx, disabled(REVIEWS)), Some(true));
     let state = computer.state();
-    let state = state.parent().expect("its folder").display().to_string();
+    let state_dir = state.parent().expect("its folder");
+    let state = state_dir.display().to_string();
+    // When TMPDIR lives inside HOME (as on GitHub Actions runners), the UI
+    // shortens the displayed path with `~`, while xdg-open still receives the
+    // full path.
+    let shown_state = std::env::home_dir()
+        .filter(|home| home.parent().is_some())
+        .and_then(|home| state_dir.strip_prefix(home).ok().map(Path::to_path_buf))
+        .map_or_else(
+            || state.clone(),
+            |rest| Path::new("~").join(rest).display().to_string(),
+        );
     assert_eq!(
         session.frame(cx, |window| about(
             window,
             "proofread-setting-field/review-files"
         )),
-        format!("Nothing yet.\n{state}")
+        format!("Nothing yet.\n{shown_state}")
     );
     let version = format!("Proofread {}", env!("CARGO_PKG_VERSION"));
     session.frame(cx, |window| {

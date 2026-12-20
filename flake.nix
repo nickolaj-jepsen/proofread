@@ -144,7 +144,7 @@
             cargoArtifacts = craneLib.buildDepsOnly common;
             meta = {
               description = "Proofread's helper, run on a remote host over ssh";
-              homepage = workspaceMeta.homepage;
+              homepage = workspaceMeta.repository;
               license = pkgs.lib.licenses.asl20;
               mainProgram = "proofread-remote";
               platforms = [ "x86_64-linux" ];
@@ -235,7 +235,7 @@
 
             meta = {
               description = "Native review application for local Git changes";
-              homepage = workspaceMeta.homepage;
+              homepage = workspaceMeta.repository;
               license = pkgs.lib.licenses.asl20;
               mainProgram = "proofread";
               platforms = pkgs.lib.platforms.linux;
