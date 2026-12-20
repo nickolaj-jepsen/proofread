@@ -247,6 +247,18 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
     )
 }
 
+/// A key held with the system's main modifier: Cmd on macOS, where Ctrl moves
+/// the cursor in a text field, and Ctrl everywhere else.
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 pub fn init(cx: &mut App) {
     // Notifications carry it.
     cx.set_app_identity(APP_ID, "Proofread");
@@ -265,27 +277,19 @@ pub fn init(cx: &mut App) {
     let choosing_a_name = format!("{NAMES_KEY_CONTEXT} > Diff");
     let choosing_a_name = Some(choosing_a_name.as_str());
     cx.bind_keys([
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-q"
-            } else {
-                "ctrl-q"
-            },
-            QuitProofread,
-            None,
-        ),
-        KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-k", OpenCommandPalette, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new(primary!("q"), QuitProofread, None),
+        KeyBinding::new(primary!("b"), ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("k"), OpenCommandPalette, None),
+        KeyBinding::new(primary!(","), OpenSettings, None),
         KeyBinding::new("?", ShowShortcuts, Some(WORKSPACE_SINGLE_KEYS)),
         // A plus is a key of its own on some layouts and a shifted one on
         // others. The last is the one the palette shows.
-        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
-        KeyBinding::new("ctrl-shift-+", ZoomIn, None),
-        KeyBinding::new("ctrl-=", ZoomIn, None),
-        KeyBinding::new("ctrl-+", ZoomIn, None),
-        KeyBinding::new("ctrl--", ZoomOut, None),
-        KeyBinding::new("ctrl-0", ResetZoom, None),
+        KeyBinding::new(primary!("shift-="), ZoomIn, None),
+        KeyBinding::new(primary!("shift-+"), ZoomIn, None),
+        KeyBinding::new(primary!("="), ZoomIn, None),
+        KeyBinding::new(primary!("+"), ZoomIn, None),
+        KeyBinding::new(primary!("-"), ZoomOut, None),
+        KeyBinding::new(primary!("0"), ResetZoom, None),
         KeyBinding::new("up", SidebarPrevious, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("down", SidebarNext, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("home", SidebarFirst, Some(SIDEBAR_KEY_CONTEXT)),
@@ -340,7 +344,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("o", SwitchFilesView, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("v", SwitchDiffLayout, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("w", SwitchWhitespace, Some(FILES_SINGLE_KEYS)),
-        KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("g"), GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         // The Kit's own bindings in its `Diff` context scroll instead; these are
         // bound after them in the same context, so they win.
         KeyBinding::new("up", SelectPreviousLine, Some("Diff")),
@@ -353,35 +357,63 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLastGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("left", ShowPreviousGroupMember, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("right", ShowNextGroupMember, Some(GROUPS_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-up", SelectPreviousRefTip, Some(HISTORY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-down", SelectNextRefTip, Some(HISTORY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-p", SelectPreviousParent, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-n", SelectNextParent, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(
-            "ctrl-shift-o",
+            primary!("up"),
+            SelectPreviousRefTip,
+            Some(HISTORY_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("down"),
+            SelectNextRefTip,
+            Some(HISTORY_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("p"),
+            SelectPreviousParent,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(primary!("n"), SelectNextParent, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("o"), OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            primary!("shift-o"),
             SwitchRepository,
             Some(WORKSPACE_KEY_CONTEXT),
         ),
-        KeyBinding::new("ctrl-j", SwitchReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-p", OpenPullRequest, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-r", FetchRepository, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-d", CompareBranches, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("j"), SwitchReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("r"), FetchRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(
-            "ctrl-shift-t",
+            primary!("shift-p"),
+            OpenPullRequest,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-w"),
+            ChooseWorktree,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(primary!("shift-b"), InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            primary!("shift-c"),
+            CheckoutBranch,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-d"),
+            CompareBranches,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-t"),
             ToggleBranchMode,
             Some(WORKSPACE_KEY_CONTEXT),
         ),
         KeyBinding::new(
-            "ctrl-shift-h",
+            primary!("shift-h"),
             ToggleReviewContext,
             Some(WORKSPACE_KEY_CONTEXT),
         ),
-        KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-f", SearchHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("l"), LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(primary!("f"), SearchHistory, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("/", SearchHistory, Some(HISTORY_SINGLE_KEYS)),
         // The search's buttons sit in the history's pane, where Enter opens the
         // selected commit's menu; inside them Enter presses the focused button.
@@ -406,7 +438,7 @@ pub fn init(cx: &mut App) {
         // Posting a reply is a different chord from reviewing it, so a second
         // press of the one cannot become the other.
         KeyBinding::new(
-            "ctrl-shift-enter",
+            primary!("shift-enter"),
             PostReply,
             Some(REPLY_CONFIRM_KEY_CONTEXT),
         ),
@@ -423,12 +455,32 @@ pub fn init(cx: &mut App) {
             Some(WORKSPACE_SINGLE_KEYS),
         ),
         KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-e", OpenInEditor, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-r", ReturnToReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-n", ReviewWhatsNew, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            primary!("shift-enter"),
+            SendReview,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(primary!("shift-f"), FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            primary!("shift-e"),
+            OpenInEditor,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-r"),
+            ReturnToReview,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-u"),
+            UpdateReview,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            primary!("shift-n"),
+            ReviewWhatsNew,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
         KeyBinding::new("alt-left", GoBack, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("alt-right", GoForward, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("f12", ShowDefinition, Some(WORKSPACE_KEY_CONTEXT)),

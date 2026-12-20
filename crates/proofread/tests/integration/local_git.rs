@@ -163,6 +163,7 @@ impl Fixture {
             .expect("a merge commit")
     }
 
+    #[cfg(unix)]
     fn write_raw(&self, path: &[u8], bytes: &[u8]) {
         let full = self.path().join(raw_path(path));
         std::fs::create_dir_all(full.parent().expect("a fixture directory"))
@@ -170,6 +171,7 @@ impl Fixture {
         std::fs::write(full, bytes).expect("write a raw-path fixture file");
     }
 
+    #[cfg(unix)]
     fn remove_raw(&self, path: &[u8]) {
         std::fs::remove_file(self.path().join(raw_path(path)))
             .expect("delete a raw-path fixture file");
@@ -187,10 +189,6 @@ impl Fixture {
         std::fs::set_permissions(self.path().join(path), permissions)
             .expect("make a fixture file executable");
     }
-
-    /// Windows keeps no such bit on a file.
-    #[cfg(not(unix))]
-    fn make_executable(&self, _path: &str) {}
 
     fn write_text(&self, path: &str, content: &str) {
         let full = self.path().join(path);
@@ -897,7 +895,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
     })
     .expect("choose the next parent");
     settle_until(cx, handle, |window, _| {
@@ -908,7 +906,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
     })
     .expect("choose the last parent");
     settle_until(cx, handle, |window, _| {
@@ -919,12 +917,12 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(parent_label(2).as_str())
         );
-        window.press("ctrl-p", cx);
+        window.press("secondary-p", cx);
     })
     .expect("the last parent");
     settle_until(cx, handle, |window, _| {
@@ -959,7 +957,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
             .is_some_and(|label| label == single_parent_label)
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(single_parent_label.as_str()),
@@ -1133,7 +1131,7 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
             window.try_find("proofread-picker").is_some(),
             "the picker is open with its search field"
         );
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(second_label.as_str()),
@@ -1154,7 +1152,7 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
             "the shortcut did not dismiss the picker"
         );
 
-        window.press("ctrl-p", cx);
+        window.press("secondary-p", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(second_label.as_str()),
@@ -1179,7 +1177,7 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
             window.try_find("proofread-picker").is_none(),
             "Escape closes the picker"
         );
-        window.press("ctrl-n", cx);
+        window.press("secondary-n", cx);
     })
     .expect("the picker dismissed");
     settle_until(cx, handle, |window, _| {
@@ -1287,7 +1285,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     for (offset, line) in own_lines.iter().enumerate() {
         let index = offset + 1;
         cx.update_window(handle, |_, window, cx| {
-            window.press("ctrl-n", cx);
+            window.press("secondary-n", cx);
         })
         .expect("choose the next parent");
         settle_until(cx, handle, |window, _| {
@@ -1969,7 +1967,7 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window)
@@ -2668,7 +2666,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
             history_identity::commit_row(&proofread_git_comparison(&merge)),
             cx,
         );
-        window.press("ctrl-down", cx);
+        window.press("secondary-down", cx);
     })
     .expect("inspect the next ref tip");
     settle_until(cx, handle, |window, _| !support::no_ref_marked(window));
@@ -2688,7 +2686,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     .expect("the inspected local branch");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-down", cx);
+        window.press("secondary-down", cx);
     })
     .expect("inspect the next ref tip");
     settle_until(cx, handle, |window, _| {
@@ -2707,7 +2705,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     .expect("the inspected remote-tracking ref");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-up", cx);
+        window.press("secondary-up", cx);
     })
     .expect("inspect the previous ref tip");
     settle_until(cx, handle, |window, _| {
@@ -2795,7 +2793,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
             history_identity::commit_row(&proofread_git_comparison(&fixture.head())),
             cx,
         );
-        window.press("ctrl-down", cx);
+        window.press("secondary-down", cx);
     })
     .expect("inspect the cached remote tip");
     settle_until(cx, handle, |window, _| {
@@ -2978,7 +2976,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
         );
 
         window.click("proofread-list-column", cx);
-        window.press("ctrl-down", cx);
+        window.press("secondary-down", cx);
         window.render_frame(cx);
         assert!(
             support::no_ref_marked(window),
@@ -3152,7 +3150,7 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
             history_identity::commit_row(&proofread_git_comparison(&newest)),
             cx,
         );
-        window.press("ctrl-down", cx);
+        window.press("secondary-down", cx);
         window.click(
             history_identity::commit_row(&proofread_git_comparison(&chosen)),
             cx,
@@ -3301,6 +3299,7 @@ fn a_pure_rename_is_presented_as_a_rename_instead_of_an_empty_change(cx: &mut Te
     .expect("render the Proofread window");
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_mode_only_change_states_the_old_and_new_mode(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
@@ -3403,8 +3402,8 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
     .expect("select a source line");
     render_settled(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-a", cx);
-        window.press("ctrl-c", cx);
+        window.press("secondary-a", cx);
+        window.press("secondary-c", cx);
     })
     .expect("copy the selected source");
 
@@ -3419,8 +3418,13 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut TestAppContext) {
+    // macOS refuses a file name that is not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let fixture = Fixture::empty();
     fixture.write_raw(b"records/x\xfe.record", b"moved bytes\n");
     fixture.commit_bytes("Open the workspace", &[]);
@@ -3457,6 +3461,7 @@ fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut Tes
     .expect("render the Proofread window");
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
@@ -4864,7 +4869,7 @@ mod stacked {
 
     fn pick_file(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
         cx.update_window(handle, |_, window, cx| {
-            window.press("ctrl-g", cx);
+            window.press("secondary-g", cx);
             window.render_frame(cx);
         })
         .expect("open the picker");
@@ -5062,7 +5067,13 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         );
         assert_eq!(
             range_label(window, "proofread-range-status").as_deref(),
-            Some("3 selected \u{b7} Esc clears")
+            Some(
+                format!(
+                    "3 selected \u{b7} {} clears",
+                    proofread_keys::written("Esc")
+                )
+                .as_str()
+            )
         );
     })
     .expect("the range's summary");
@@ -5683,6 +5694,7 @@ fn a_click_on_a_branch_pill_selects_its_tip_and_opens_no_menu(cx: &mut TestAppCo
 
 /// A branch name made to break the menu and the sidebar: right-to-left marks,
 /// and a name as long as git allows in a component.
+#[cfg(unix)]
 fn hostile_names() -> [String; 2] {
     [
         format!("fix/\u{202e}gnp.exe\u{202c}-{}", "x".repeat(30)),
@@ -5690,6 +5702,7 @@ fn hostile_names() -> [String; 2] {
     ]
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn hostile_branch_names_keep_one_row_and_a_bounded_width(cx: &mut TestAppContext) {
     for name in hostile_names() {
@@ -6124,13 +6137,4 @@ fn raw_path(path: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStringExt as _;
 
     std::ffi::OsString::from_vec(path.to_vec()).into()
-}
-
-/// Windows names files in Unicode: a fixture path that is not UTF-8 is for
-/// Unix only.
-#[cfg(not(unix))]
-fn raw_path(path: &[u8]) -> PathBuf {
-    std::str::from_utf8(path)
-        .expect("a fixture path Windows can name")
-        .into()
 }

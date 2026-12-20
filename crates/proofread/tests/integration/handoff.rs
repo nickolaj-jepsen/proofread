@@ -261,7 +261,7 @@ fn reviewer(cx: &mut TestAppContext, github: GitHub, environment: Option<Environ
 
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -277,7 +277,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
@@ -550,7 +550,7 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-ready").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });
@@ -882,7 +882,7 @@ fn a_finding_already_sent_to_github_can_be_ticked_for_the_handoff(cx: &mut TestA
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-ready").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });
@@ -1164,7 +1164,7 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
         press(cx, handle, key);
     }
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usize, words: &str) {
@@ -1192,7 +1192,7 @@ fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usi
     .unwrap();
     cx.run_until_parked();
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 const COMPARISON_WORDS: &str = "# Not a heading\n```\nan unclosed fence\n---\n## Observations (99)\n日本語 ñ ✓ 🦀 with `ticks`";
@@ -1719,7 +1719,7 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Second note.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     begin_handoff(cx, handle);
     click(cx, handle, "proofread-finish-handoff-tick/finding-1");
     write_outcome(cx, handle, "Keep this outcome\nacross a restart.");
@@ -1826,7 +1826,7 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     .unwrap();
     press(cx, handle, "escape");
 
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()
@@ -1919,7 +1919,7 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
-    press(cx, handle, "ctrl-k");
+    press(cx, handle, "secondary-k");
     type_text(cx, handle, "Agent handoff");
     press(cx, handle, "enter");
     settle_until(cx, handle, |window| {

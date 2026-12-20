@@ -200,7 +200,7 @@ impl Session {
         cx.update_window(self.handle, |_, window, cx| {
             window.render_frame(cx);
             window.input("Why this line?", cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .expect("write a finding");
         self.until(cx, "the finding", |window| shows(window, "Findings · 1"));

@@ -54,7 +54,7 @@ fn a_question_mark_opens_the_keys_at_their_search(cx: &mut TestAppContext) {
         "the command does it too"
     );
     reviewer.press(cx, "escape");
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     assert!(!reviewer.frame(cx, |window| shows(window, SEARCH)));
     reviewer.click_named(cx, "Keyboard");
     assert!(reviewer.frame(cx, |window| shows(window, SEARCH)));
@@ -91,14 +91,30 @@ fn the_keys_are_searched_by_words_and_by_key(cx: &mut TestAppContext) {
     assert_eq!(
         reviewer.frame(cx, rows),
         [
-            "Next file: ], Down in the file list",
-            "Next file of the selected group: Right"
+            format!(
+                "Next file: ], {} in the file list",
+                proofread_keys::written("Down")
+            ),
+            format!(
+                "Next file of the selected group: {}",
+                proofread_keys::written("Right")
+            )
         ]
     );
     reviewer.press(cx, "escape");
     assert!(reviewer.frame(cx, is_open), "Esc clears the search first");
-    reviewer.write(cx, "ctrl+g");
-    assert_eq!(reviewer.frame(cx, rows), ["Go to file: Ctrl+G"]);
+    reviewer.write(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd+g"
+        } else {
+            "ctrl+g"
+        },
+    );
+    assert_eq!(
+        reviewer.frame(cx, rows),
+        [format!("Go to file: {}", proofread_keys::written("Ctrl+G"))]
+    );
     reviewer.press(cx, "escape");
     reviewer.write(cx, "teleport");
     reviewer.frame(cx, |window| {
@@ -116,11 +132,14 @@ fn the_keys_are_searched_by_words_and_by_key(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_search_of_the_settings_finds_a_key_too(cx: &mut TestAppContext) {
     let reviewer = Reviewer::new(cx);
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     reviewer.write(cx, "tip to tip");
     reviewer.until(cx, "the one key", |window| {
         rows(window)
-            == ["Switch the branch comparison between merge base and tip to tip: Ctrl+Shift+T"]
+            == [format!(
+                "Switch the branch comparison between merge base and tip to tip: {}",
+                proofread_keys::written("Ctrl+Shift+T")
+            )]
     });
     reviewer.press(cx, "escape");
     reviewer.write(cx, "key bindings");
@@ -130,9 +149,9 @@ fn the_search_of_the_settings_finds_a_key_too(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_page_asked_for_as_a_whole_points_at_none_of_its_rows(cx: &mut TestAppContext) {
     let reviewer = Reviewer::new(cx);
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     reviewer.write(cx, "theme");
-    reviewer.press(cx, "ctrl-k");
+    reviewer.press(cx, "secondary-k");
     reviewer.write(cx, "Settings: files on this device");
     reviewer.press(cx, "enter");
     let open = "proofread-files-open/preferences-file";

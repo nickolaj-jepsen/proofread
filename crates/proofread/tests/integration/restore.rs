@@ -402,7 +402,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -520,7 +520,7 @@ fn a_workspace_file_saved_before_the_store_moved_is_restored_and_updated_in_plac
     .expect("render the restored window");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -605,7 +605,7 @@ fn a_restart_restores_the_sidebar_width_and_whether_it_was_hidden(cx: &mut TestA
 
     restarted
         .update_window(handle, |_, window, cx| {
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
         })
         .expect("hide the sidebar");
@@ -625,7 +625,7 @@ fn a_restart_restores_the_sidebar_width_and_whether_it_was_hidden(cx: &mut TestA
                 window.find("proofread-sidebar-toggle").label(),
                 Some("Show the repository sidebar")
             );
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
         })
         .expect("show the sidebar again");
@@ -664,7 +664,7 @@ fn zooming_by_key_works_in_a_text_field_and_outlives_a_restart(cx: &mut TestAppC
         .expect("measure the panes")
     };
     let widths = panes(cx, handle);
-    press(cx, handle, "ctrl-=");
+    press(cx, handle, "secondary-=");
     assert_close(rem(cx, handle), normal * 1.1);
     for (pane, width) in panes(cx, handle).into_iter().zip(widths) {
         assert!(
@@ -672,11 +672,11 @@ fn zooming_by_key_works_in_a_text_field_and_outlives_a_restart(cx: &mut TestAppC
             "both panes follow the zoom: {pane:?} from {width:?}"
         );
     }
-    press(cx, handle, "ctrl-k");
-    press(cx, handle, "ctrl-+");
+    press(cx, handle, "secondary-k");
+    press(cx, handle, "secondary-+");
     // The palette's field has the keyboard and leaves the key alone.
     assert_close(rem(cx, handle), normal * 1.25);
-    press(cx, handle, "ctrl--");
+    press(cx, handle, "secondary--");
     press(cx, handle, "escape");
     assert_close(rem(cx, handle), normal * 1.1);
     let file = support::preferences_beside(&root.state_file());
@@ -686,7 +686,7 @@ fn zooming_by_key_works_in_a_text_field_and_outlives_a_restart(cx: &mut TestAppC
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     assert_close(rem(&mut restarted, handle), normal * 1.1);
-    press(&mut restarted, handle, "ctrl-0");
+    press(&mut restarted, handle, "secondary-0");
     assert_close(rem(&mut restarted, handle), normal);
     let saved = std::fs::read_to_string(&file).expect("the settings");
     assert!(
@@ -831,7 +831,7 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
             );
             // The narrow window collapses the sidebar; the reviewer brings it back.
             support::show_sidebar(window, cx);
-            window.press("ctrl-shift-w", cx);
+            window.press("secondary-shift-w", cx);
             window.render_frame(cx);
         })
         .expect("render the minimum-size window");
@@ -1388,7 +1388,7 @@ fn a_normal_close_after_a_worktree_change_keeps_that_worktree(cx: &mut TestAppCo
     .expect("open the repository");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -2491,7 +2491,7 @@ fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, pat
     // pane, and its Open button, out of the window.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(path.to_string_lossy().as_ref(), cx);
@@ -2532,7 +2532,7 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input(words, cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write and save");
     cx.run_until_parked();
@@ -3406,7 +3406,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("the first frame");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -3595,7 +3595,7 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
         .expect("the first frame");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -3680,7 +3680,7 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
     let open_by_address = |cx: &mut TestAppContext, url: &str| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.press("ctrl-shift-p", cx);
+            window.press("secondary-shift-p", cx);
             window.render_frame(cx);
             window.input(url, cx);
             window.press("enter", cx);
@@ -3820,7 +3820,7 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-revision-notice").is_some()
     });
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-revision-notice").is_none()
             && label_of(window, "proofread-update-summary").is_some()
@@ -4263,7 +4263,7 @@ fn the_path_has_one_picker_that_both_keys_open_with_their_own_rows_first(cx: &mu
     open_reading_repository(cx, handle, reading.path());
     let repository = format!("proofread-repository/{}", reading.path().display());
     let rows = [repository.as_str(), "proofread-review-start/branches"];
-    for (key, repositories_first) in [("ctrl-j", false), ("ctrl-shift-o", true)] {
+    for (key, repositories_first) in [("secondary-j", false), ("secondary-shift-o", true)] {
         press(cx, handle, key);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -4322,7 +4322,7 @@ fn a_pull_request_link_typed_in_the_one_picker_opens_the_pull_request(cx: &mut T
     let root = Root::new();
     let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
     open_reading_repository(cx, handle, reading.path());
-    press(cx, handle, "ctrl-j");
+    press(cx, handle, "secondary-j");
     cx.update_window(handle, |_, window, cx| {
         window.input(PR_URL, cx);
         window.render_frame(cx);
@@ -4390,7 +4390,7 @@ fn the_palette_lists_switching_review_and_going_back_to_the_repository(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "switch review", "switch-review").as_deref(),
-            Some("Switch review… · Ctrl+J"),
+            Some(format!("Switch review… · {}", proofread_keys::written("Ctrl+J")).as_str()),
             "with a repository open there are branches to review before any review exists"
         );
         let back = support::command_label(window, cx, "back to", "back-to-repository");
@@ -4404,7 +4404,7 @@ fn the_palette_lists_switching_review_and_going_back_to_the_repository(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "switch review", "switch-review").as_deref(),
-            Some("Switch review… · Ctrl+J")
+            Some(format!("Switch review… · {}", proofread_keys::written("Ctrl+J")).as_str())
         );
         assert_eq!(
             support::command_label(window, cx, "back to the repository", "back-to-repository")
@@ -4902,7 +4902,7 @@ fn leaving_a_review_with_the_sidebar_shown_records_that_nothing_is_open(cx: &mut
         records_a_review(&root),
         "the review being read is what the workspace records"
     );
-    press(cx, handle, "ctrl-b");
+    press(cx, handle, "secondary-b");
 
     support::run_command_via(cx, handle, "Open sample review");
     settle_until(cx, handle, |window| {
@@ -4924,7 +4924,7 @@ fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    press(cx, handle, "ctrl-b");
+    press(cx, handle, "secondary-b");
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
         window.render_frame(cx);
@@ -4956,7 +4956,7 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
     let before = saved_state(&root);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input("https://example.test/pull/1", cx);
@@ -4987,7 +4987,7 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
 
     let path = reading.path().to_string_lossy().into_owned();
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(path.as_str(), cx);
@@ -5012,7 +5012,7 @@ fn a_refused_save_from_a_picker_returns_the_keyboard_to_the_editor(cx: &mut Test
 
     restore_drafts(&root, aside);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(path.as_str(), cx);
@@ -5040,7 +5040,7 @@ fn compare_branches_can_be_chosen_and_read_by_keyboard(cx: &mut TestAppContext) 
     press(cx, handle, "c");
     write_words(cx, handle, "Half a thought");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-d", cx);
+        window.press("secondary-shift-d", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input("main", cx);
@@ -5854,7 +5854,7 @@ fn a_saved_local_checkout_that_cannot_be_opened_is_not_saved_again(cx: &mut Test
     );
     restarted
         .update_window(handle, |_, window, cx| {
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
         })
         .expect("hide the sidebar");

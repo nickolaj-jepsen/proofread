@@ -250,7 +250,7 @@ A review stays at the revisions you opened it at until you press **Update review
 
 ## Keys
 
-Ctrl-K opens the command palette, which lists every command with its key. A command that cannot run says why. The single letters type text while a text field has the keyboard.
+Ctrl-K opens the command palette, which lists every command with its key. A command that cannot run says why. The single letters type text while a text field has the keyboard. On macOS, hold Cmd wherever this table says Ctrl.
 
 | Keys | Action |
 | --- | --- |
@@ -303,7 +303,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `s` | Finish review |
 | `1` / `2` / `3` | In Finish review: Comment / Approve / Request changes |
 | Ctrl-Shift-Enter | Send the review, or post the reply being confirmed |
-| Ctrl-Q (Cmd-Q on macOS) | Quit. Text being typed is saved with the draft first |
+| Ctrl-Q | Quit. Text being typed is saved with the draft first |
 
 A search of the commits is at most 4096 bytes long, and a word, phrase, pattern or value in it at most 256 characters. A commit is found by what it adds or removes against its first parent; a merge only by its message.
 

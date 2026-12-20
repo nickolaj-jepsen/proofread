@@ -435,7 +435,7 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input(words, cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write and save");
     cx.run_until_parked();
@@ -814,7 +814,7 @@ fn a_remote_repository_switches_to_its_linked_worktree(cx: &mut TestAppContext) 
     let state = TempDir::new().expect("a temporary state folder");
     let handle = opened(cx, &state, &root, "Begin the notes");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -875,7 +875,7 @@ fn check_out_is_not_offered_for_a_remote_repository(cx: &mut TestAppContext) {
             ),
             "the palette lists the command and says why it cannot run"
         );
-        window.press("ctrl-shift-c", cx);
+        window.press("secondary-shift-c", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("proofread-picker").is_none(),
@@ -1070,7 +1070,7 @@ fn a_review_saved_while_its_host_was_unreachable_comes_back_once_it_is_reachable
     );
     let file = state.path().join("state/workspace.json");
     let before = std::fs::read_to_string(&file).expect("the saved workspace");
-    press(&mut offline, handle, "ctrl-b");
+    press(&mut offline, handle, "secondary-b");
     wait_for_change(&mut offline, &file, &before);
     offline.run_until_parked();
 
@@ -1459,7 +1459,7 @@ fn composer_has_keyboard(window: &gpui_kit::Window) -> bool {
 fn open_typed(cx: &mut TestAppContext, handle: AnyWindowHandle, typed: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(typed, cx);
@@ -1814,7 +1814,7 @@ fn a_remote_review_reopened_from_the_picker_while_its_host_is_down_comes_back_ne
     );
     let file = state.path().join("state/workspace.json");
     let before = std::fs::read_to_string(&file).expect("the saved workspace");
-    press(cx, handle, "ctrl-b");
+    press(cx, handle, "secondary-b");
     wait_for_change(cx, &file, &before);
     cx.run_until_parked();
     let saved = std::fs::read_to_string(&file).expect("the saved workspace");

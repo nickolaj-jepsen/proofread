@@ -364,7 +364,7 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
     );
     cx.update_window(handle, |_, window, cx| {
         window.input("Why does this return a number?", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write the finding");
 
@@ -394,7 +394,7 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     })
     .expect("type in the editor");
 
-    press(cx, handle, "ctrl-k");
+    press(cx, handle, "secondary-k");
     cx.update_window(handle, |_, window, cx| {
         assert!(
             window.find("proofread-picker").visible(),
@@ -419,7 +419,7 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
             "Esc returns the keyboard to the editor"
         );
         window.input(" and more", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("keep writing");
     settle_until(cx, handle, |window, _| {
@@ -445,7 +445,7 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
     settle_until(cx, handle, |window, _| finding_input(window).is_some());
     cx.update_window(handle, |_, window, cx| {
         window.input(words, cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write and save");
     cx.run_until_parked();
@@ -773,9 +773,9 @@ fn each_kind_of_finding_is_edited_and_removed_from_its_card_with_the_keyboard(
             window.render_frame(cx);
             let input = finding_input(window).expect("Edit opens the editor");
             assert_eq!(input.focused(), Some(true), "the keyboard is in the text");
-            window.press("ctrl-a", cx);
+            window.press("secondary-a", cx);
             window.input(after.rsplit(": ").next().unwrap(), cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .expect("rewrite");
         cx.run_until_parked();
@@ -839,7 +839,7 @@ fn suggestion_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<Str
             finding_input(window).and_then(|input| input.value().map(str::to_owned))
         })
         .expect("read the field");
-    press(cx, handle, "ctrl-a");
+    press(cx, handle, "secondary-a");
     press(cx, handle, "backspace");
     text
 }
@@ -884,7 +884,7 @@ fn type_and_save(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str, 
     cx.update_window(handle, |_, window, cx| {
         assert!(finding_input(window).is_some(), "the editor is open");
         if replace {
-            window.press("ctrl-a", cx);
+            window.press("secondary-a", cx);
         }
         window.input(words, cx);
     })
@@ -1203,7 +1203,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("the first frame");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -1562,7 +1562,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     );
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice_of(window).is_some());
-    press_key(cx, handle, "ctrl-shift-u");
+    press_key(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()
@@ -1747,7 +1747,7 @@ fn with_three_anchors_broken(
     );
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice_of(window).is_some());
-    press_key(cx, handle, "ctrl-shift-u");
+    press_key(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
     });
@@ -1847,7 +1847,7 @@ fn a_file_the_new_comparison_records_as_renamed_keeps_its_findings(cx: &mut Test
     );
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice_of(window).is_some());
-    press_key(cx, handle, "ctrl-shift-u");
+    press_key(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
     });
@@ -1990,7 +1990,7 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
         );
     })
     .expect("before");
-    press_key(cx, handle, "ctrl-shift-u");
+    press_key(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-update-summary").is_some()
     });
@@ -2038,7 +2038,7 @@ fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
 
 fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(words.to_owned()));
-    press(cx, handle, "ctrl-v");
+    press(cx, handle, "secondary-v");
 }
 
 mod composer {
@@ -2196,7 +2196,7 @@ mod composer {
         .expect("the composer is open");
         cx.update_window(handle, |_, window, cx| {
             window.input("Why does this return a number?", cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .expect("write and save");
         settle_until(cx, handle, |window, _| {
@@ -2255,7 +2255,7 @@ mod composer {
         })
         .expect("the composer names the run");
         write(cx, handle, "About the run");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
@@ -2576,7 +2576,7 @@ mod composer {
         let (handle, _fixture) = reading(cx, &data);
         cx.update_window(handle, |_, window, cx| {
             click_code(window, "fn five() {}", 2, cx);
-            window.press("ctrl-c", cx);
+            window.press("secondary-c", cx);
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
                 Some("five".to_owned())
@@ -2612,7 +2612,7 @@ mod composer {
         })
         .expect("the file composer");
         write(cx, handle, "About the file");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(window, "Your finding on file src/lib.rs: About the file")
         });
@@ -2628,7 +2628,7 @@ mod composer {
         })
         .expect("the whole-change composer");
         write(cx, handle, "About everything");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
@@ -2666,7 +2666,7 @@ mod composer {
             })
             .expect("switch the scope");
         }
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
@@ -2724,7 +2724,7 @@ mod composer {
         })
         .expect("offered again");
         write(cx, handle, ", finished");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
@@ -2740,7 +2740,7 @@ mod composer {
         write(cx, handle, first);
         press(cx, handle, "enter");
         write(cx, handle, second);
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
@@ -2876,7 +2876,7 @@ mod composer {
         assert_eq!(
             text_after(
                 "a word",
-                &[WORD_SELECTED.as_slice(), &["ctrl-b"]].concat(),
+                &[WORD_SELECTED.as_slice(), &["secondary-b"]].concat(),
                 "",
                 cx
             ),
@@ -2885,7 +2885,7 @@ mod composer {
         assert_eq!(
             text_after(
                 "a word",
-                &[WORD_SELECTED.as_slice(), &["ctrl-b", "ctrl-b"]].concat(),
+                &[WORD_SELECTED.as_slice(), &["secondary-b", "secondary-b"]].concat(),
                 "",
                 cx
             ),
@@ -2898,7 +2898,7 @@ mod composer {
         assert_eq!(
             text_after(
                 "a word",
-                &[WORD_SELECTED.as_slice(), &["ctrl-i"]].concat(),
+                &[WORD_SELECTED.as_slice(), &["secondary-i"]].concat(),
                 "",
                 cx
             ),
@@ -2907,7 +2907,7 @@ mod composer {
         assert_eq!(
             text_after(
                 "a word",
-                &[WORD_SELECTED.as_slice(), &["ctrl-e"]].concat(),
+                &[WORD_SELECTED.as_slice(), &["secondary-e"]].concat(),
                 "",
                 cx
             ),
@@ -2917,7 +2917,7 @@ mod composer {
 
     #[gpui_kit::test]
     fn ctrl_b_with_no_selection_wraps_the_word_at_the_cursor(cx: &mut TestAppContext) {
-        assert_eq!(text_after("a word", &["ctrl-b"], "", cx), "a **word**");
+        assert_eq!(text_after("a word", &["secondary-b"], "", cx), "a **word**");
     }
 
     #[gpui_kit::test]
@@ -2932,14 +2932,14 @@ mod composer {
         assert_eq!(
             text_after(
                 "a word",
-                &[WORD_SELECTED.as_slice(), &["ctrl-v"]].concat(),
+                &[WORD_SELECTED.as_slice(), &["secondary-v"]].concat(),
                 "",
                 cx
             ),
             "a [word](https://example.com)"
         );
         assert_eq!(
-            text_after("a word", &["ctrl-v"], "", cx),
+            text_after("a word", &["secondary-v"], "", cx),
             "a wordhttps://example.com"
         );
     }
@@ -2951,7 +2951,10 @@ mod composer {
 
     #[gpui_kit::test]
     fn undo_after_a_continuation_restores_the_text_before_enter(cx: &mut TestAppContext) {
-        assert_eq!(text_after("- one", &["enter", "ctrl-z"], "", cx), "- one");
+        assert_eq!(
+            text_after("- one", &["enter", "secondary-z"], "", cx),
+            "- one"
+        );
     }
 
     #[gpui_kit::test]
@@ -2984,7 +2987,7 @@ mod composer {
         let backup = data.dir.path().join("previous-draft");
         std::fs::rename(&main, &backup).unwrap();
         std::fs::create_dir(&main).unwrap();
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(input_of(window).as_deref(), Some("A paused thought"));
             assert!(
@@ -2996,7 +2999,7 @@ mod composer {
         .expect("still writing");
         std::fs::remove_dir(&main).unwrap();
         std::fs::rename(backup, &main).unwrap();
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-composer").is_none()
                 && sees_part(
@@ -3252,7 +3255,7 @@ mod composer {
         tick(cx, handle);
         settle_until(cx, handle, |window, _| notice_of(window).is_some());
 
-        press(cx, handle, "ctrl-shift-u");
+        press(cx, handle, "secondary-shift-u");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 notice_of(window).as_deref(),
@@ -3268,7 +3271,7 @@ mod composer {
         .expect("the update waited");
 
         press(cx, handle, "escape");
-        press(cx, handle, "ctrl-shift-u");
+        press(cx, handle, "secondary-shift-u");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-update-summary").is_some()
         });
@@ -3590,7 +3593,7 @@ mod cards {
         press(cx, handle, key);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, words);
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
     }
 
     fn tall(cx: &mut TestAppContext, data: &Data) -> AnyWindowHandle {
@@ -3719,7 +3722,7 @@ mod cards {
         support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "Overall: a clear change.");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         for single in [false, true] {
             cx.update_window(handle, |_, window, cx| {
                 if single {
@@ -3784,7 +3787,7 @@ mod cards {
         press(cx, handle, "c");
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, &long_words());
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         press(cx, handle, "]");
         press(cx, handle, "[");
         cx.update_window(handle, |_, window, cx| {
@@ -4034,7 +4037,7 @@ mod findings_tab {
         press(cx, handle, key);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, words);
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
     }
 
     fn rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<(String, String)> {
@@ -4092,7 +4095,7 @@ mod findings_tab {
         support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "whole words");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         support::show_files(cx, handle);
         open_file(
             cx,
@@ -4314,7 +4317,7 @@ mod findings_tab {
             support::write_finding_on(cx, handle, 2);
             settle_until(cx, handle, |window, _| finding_input(window).is_some());
             write(cx, handle, &words);
-            press(cx, handle, "ctrl-enter");
+            press(cx, handle, "secondary-enter");
         }
         show_findings(cx, handle);
         cx.update_window(handle, |_, window, _| {
@@ -4348,7 +4351,7 @@ mod findings_tab {
         support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "whole words");
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         show_findings(cx, handle);
         // The reading order: the whole change, then the library's two lines.
         assert_eq!(order(cx, handle), ["finding-3", "finding-1", "finding-2"]);
@@ -4464,7 +4467,7 @@ mod findings_tab {
         settle_until(cx, handle, |window, _| {
             finding_input(window).is_some_and(|input| input.value() == Some("Half a thought"))
         });
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-finding-row/finding-1").is_some()
         });
@@ -4593,7 +4596,7 @@ mod findings_tab {
         );
         tick(cx, handle);
         settle_until(cx, handle, |window, _| notice_of(window).is_some());
-        press_key(cx, handle, "ctrl-shift-u");
+        press_key(cx, handle, "secondary-shift-u");
         settle_until(cx, handle, |window, _| {
             window.try_find("proofread-update-summary").is_some()
                 && window.try_find("proofread-revision-notice").is_none()
@@ -4669,7 +4672,7 @@ mod findings_tab {
         let handle = tall(cx, &data);
         press(cx, handle, "down");
         write_on(cx, handle, "c", "A finding");
-        press(cx, handle, "ctrl-alt-d");
+        press(cx, handle, "secondary-alt-d");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-draft-panel").is_none());
             assert!(window.try_find("proofread-draft-toggle").is_none());

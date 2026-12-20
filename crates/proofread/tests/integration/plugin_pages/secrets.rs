@@ -148,8 +148,8 @@ fn what_is_typed_of_a_secret_goes_when_it_is_left(cx: &mut TestAppContext) {
     session.page(SETTINGS);
     session.type_secret(SETTINGS, SECRET);
     assert!(!session.says_anywhere(SECRET), "it is masked");
-    press(&mut session.cx, session.handle, "ctrl-a");
-    press(&mut session.cx, session.handle, "ctrl-c");
+    press(&mut session.cx, session.handle, "secondary-a");
+    press(&mut session.cx, session.handle, "secondary-c");
     let copied = session
         .cx
         .read_from_clipboard()
@@ -181,7 +181,7 @@ fn a_key_of_several_lines_is_pasted_as_it_is_and_one_too_long_is_refused(cx: &mu
         session.reach_secret("set", SETTINGS);
         let item = gpui_kit::ClipboardItem::new_string(text);
         session.cx.write_to_clipboard(item);
-        press(&mut session.cx, session.handle, "ctrl-v");
+        press(&mut session.cx, session.handle, "secondary-v");
     };
     paste(
         &mut session,

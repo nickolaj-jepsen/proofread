@@ -690,10 +690,10 @@ fn the_page_fits_the_smallest_window_and_the_largest_interface(cx: &mut TestAppC
     session.cx.simulate_window_resize(session.handle, size);
     for zooms in [0, 10] {
         for _ in 0..zooms {
-            press(&mut session.cx, session.handle, "ctrl-=");
+            press(&mut session.cx, session.handle, "secondary-=");
         }
         // The title bar has no room for the palette's button.
-        press(&mut session.cx, session.handle, "ctrl-k");
+        press(&mut session.cx, session.handle, "secondary-k");
         type_text(&mut session.cx, session.handle, "Settings: Home Manager");
         press(&mut session.cx, session.handle, "enter");
         session.until(|window| window.try_find(ABOUT).is_some());

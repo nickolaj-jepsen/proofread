@@ -232,7 +232,7 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
 }
 
 fn open_pull_request(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, url: &str) {
-    window.press("ctrl-shift-p", cx);
+    window.press("secondary-shift-p", cx);
     window.render_frame(cx);
     window.input(url, cx);
     window.press("enter", cx);
@@ -681,7 +681,7 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
     let (handle, _view) = open(cx, &environment);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input("not an address", cx);
         window.press("enter", cx);
@@ -1691,9 +1691,9 @@ fn a_reply_prepared_behind_the_settings_has_the_keyboard_after_them(cx: &mut Tes
     let (_github, _environment, handle, _view) = reviewer_with_account(cx);
     start_reply(cx, handle, REPLY);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
         assert!(window.try_find("proofread-reply-confirmation").is_none());
-        window.press("ctrl-,", cx);
+        window.press("secondary-,", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1731,7 +1731,7 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
     assert!(coverage, "coverage is offered for a pull request");
     start_reply(cx, handle, REPLY);
 
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -1844,13 +1844,13 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         assert_eq!(field.value(), Some(REPLY));
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
 
-    press(cx, handle, "ctrl-shift-enter");
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-editor").is_none()
             && window
@@ -1901,7 +1901,7 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
 
 fn confirmation_for(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     start_reply(cx, handle, text);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -1999,11 +1999,11 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
 }
 
 fn post_and_wait_for_problem(cx: &mut TestAppContext, handle: AnyWindowHandle) -> String {
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-reply-problem")
@@ -2090,11 +2090,11 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
 
     github.on_reply(ReplyBehavior::Accept);
     click_by_id(cx, handle, "proofread-thread-reply/github/1001");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window
             .find("proofread-thread/github/1001")
@@ -2111,12 +2111,12 @@ fn a_reply_to_an_unreachable_service_keeps_the_text_and_does_not_claim_it_was_se
 ) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     start_reply(cx, handle, REPLY);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
     github.stop();
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-reply-problem")
@@ -2190,11 +2190,11 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
     );
     assert!(github.writes().is_empty());
 
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-editor").is_none()
     });
@@ -2215,7 +2215,7 @@ fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut
     press(cx, handle, "]");
     press(cx, handle, "c");
     type_text(cx, handle, "My own note on this line.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-thread/github/1001").is_some());
         let finding = label_of(window, "proofread-finding/finding-1").unwrap();
@@ -2538,13 +2538,13 @@ fn an_update_whose_line_is_gone_keeps_a_finding_as_it_was_rather_than_moving_it(
     press(cx, handle, "escape");
     press(cx, handle, "c");
     type_text(cx, handle, "Why two readers?");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     github.clear_received();
 
     github.advance(rewritten_pull_request(NEWER_HEAD_SHA));
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
     });
@@ -2581,7 +2581,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     press(cx, handle, "escape");
     press(cx, handle, "c");
     type_text(cx, handle, "Why two readers?");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     cx.update_window(handle, |_, window, _| {
         assert!(
             label_of(window, "proofread-thread/github/1001")
@@ -2595,7 +2595,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
 
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
@@ -2722,7 +2722,7 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
         .unwrap();
 
     github.stop();
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         revision_notice(window).is_some_and(|text| {
             text.starts_with("The review could not be updated:")
@@ -2765,7 +2765,7 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
     github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
     });
@@ -2864,7 +2864,7 @@ fn open_and_cover_everything(
 fn update_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()
@@ -3324,7 +3324,7 @@ fn the_commits_follow_the_description_oldest_first_and_are_read_only_when_wanted
     .unwrap();
     github.clear_received();
 
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| row_of(window, 0).is_some());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -3362,8 +3362,8 @@ fn the_commits_follow_the_description_oldest_first_and_are_read_only_when_wanted
         "the pinned comparison, one page for three commits, read when first wanted"
     );
     github.clear_received();
-    press(cx, handle, "ctrl-shift-h");
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
+    press(cx, handle, "secondary-shift-h");
     cx.update_window(handle, |_, window, _| {
         assert!(row_of(window, 0).is_some());
     })
@@ -3383,7 +3383,7 @@ fn a_commits_full_id_message_and_time_are_reachable_by_keyboard_and_the_id_is_co
     );
     let environment = Environment::new(github.url());
     let (handle, _view) = reading(cx, &github, &environment);
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| row_of(window, 1).is_some());
     let toggle = format!("proofread-pr-commit-toggle/{}", commit_id(1));
     cx.update_window(handle, |_, window, cx| {
@@ -3434,7 +3434,7 @@ fn a_list_cut_off_by_the_providers_bound_says_how_much_is_shown(cx: &mut TestApp
     let environment = Environment::new(github.url());
     let (handle, _view) = reading(cx, &github, &environment);
     github.clear_received();
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-pr-commits-truncated").is_some()
     });
@@ -3477,7 +3477,7 @@ fn commits_that_cannot_be_read_say_so_leave_the_rest_working_and_can_be_retried(
     let environment = Environment::new(github.url());
     let (handle, _view) = reading(cx, &github, &environment);
     github.fail_comparisons(Some(503));
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-commits-failed").is_some()
     });
@@ -3530,7 +3530,7 @@ fn a_provider_that_does_not_list_commits_is_never_asked_and_is_named_in_the_word
         .with_github_declaration("[\"open\", \"threads\"]", "Fable Forge");
     let (handle, _view) = reading(cx, &github, &environment);
     github.clear_received();
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-commits-unsupported").is_some()
     });
@@ -3569,7 +3569,7 @@ fn the_list_stays_on_the_pinned_head_when_the_head_moves_and_follows_the_pins_af
     look_again(cx, handle);
     settle_until(cx, handle, |window| revision_notice(window).is_some());
     github.clear_received();
-    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "secondary-shift-h");
     settle_until(cx, handle, |window| row_of(window, 0).is_some());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -3872,7 +3872,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
 
     press(cx, handle, "c");
     type_text(cx, handle, "THIRD: why is this renamed?");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -3916,7 +3916,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
         "the diff was read once, from its first page"
     );
 
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
             || window.try_find("proofread-finish-outcome").is_some()
@@ -4332,7 +4332,7 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
     assert_eq!(github.writes().len(), 1, "the restart sent nothing");
 
     click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
-    press(&mut app, reopened, "ctrl-enter");
+    press(&mut app, reopened, "secondary-enter");
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -4406,7 +4406,7 @@ fn a_not_confirmed_reply_that_is_not_there_becomes_an_ordinary_unsent_reply_agai
     })
     .unwrap();
     click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
-    press(&mut app, reopened, "ctrl-enter");
+    press(&mut app, reopened, "secondary-enter");
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -5408,7 +5408,7 @@ mod threads_in_place {
         support::write_finding_on(cx, handle, 1);
         cx.update_window(handle, |_, window, cx| {
             window.input("A private note.", cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .unwrap();
         settle_until(cx, handle, |window| {
@@ -5630,11 +5630,11 @@ mod threads_in_place {
         .unwrap();
         click_by_id(cx, handle, "proofread-outdated-thread-reply/github/1004");
         type_text(cx, handle, REPLY);
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-confirmation").is_some()
         });
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-editor").is_none()
                 && label_of(window, "proofread-outdated-thread/github/1004")
@@ -5675,7 +5675,7 @@ mod threads_in_place {
             cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                 .unwrap();
         }
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-editor").is_none()
         });
@@ -5796,7 +5796,7 @@ mod threads_in_place {
         .unwrap();
         click_by_id(cx, handle, "proofread-outdated-thread-reply/github/1004");
         type_text(cx, handle, REPLY);
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-confirmation").is_some()
         });
@@ -5861,7 +5861,7 @@ mod threads_in_place {
             github.writes().is_empty(),
             "nothing is sent before the reviewer confirms"
         );
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-editor").is_none()
                 && label_of(window, "proofread-outdated-thread/github/1004")

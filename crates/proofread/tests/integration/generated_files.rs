@@ -307,11 +307,11 @@ impl Reading {
     fn write_finding(&mut self, words: &str) {
         self.press("shift-c");
         self.act(|window, cx| window.input(words, cx));
-        self.press("ctrl-enter");
+        self.press("secondary-enter");
     }
 
     fn open_setting(&mut self) {
-        self.press("ctrl-k");
+        self.press("secondary-k");
         self.act(|window, cx| window.input("Settings: generated files", cx));
         self.press("enter");
         self.until(|window| window.try_find(SETTING).is_some());
@@ -569,7 +569,7 @@ fn patterns_are_typed_a_line_each_and_one_that_cannot_be_used_is_refused_with_it
         window.press("enter", cx);
         window.input("a//b", cx);
     });
-    reading.press("ctrl-enter");
+    reading.press("secondary-enter");
     let about = reading.about_setting();
     assert!(
         about.contains("What is typed does not count. Line 2 has two / in a row."),
@@ -587,7 +587,7 @@ fn patterns_are_typed_a_line_each_and_one_that_cannot_be_used_is_refused_with_it
         "typing on clears it"
     );
     reading.act(|window, cx| window.input("api/", cx));
-    reading.press("ctrl-enter");
+    reading.press("secondary-enter");
     assert_eq!(
         reading.saved("preferences.json")["generated_files"],
         serde_json::json!(["# ours", "api/"])
@@ -609,7 +609,7 @@ fn patterns_are_typed_a_line_each_and_one_that_cannot_be_used_is_refused_with_it
     reading.open_setting();
     reading.act(|window, cx| {
         window.click(FIELD, cx);
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.press("backspace", cx);
     });
     reading.press("escape");
@@ -660,7 +660,7 @@ fn a_managed_list_replaces_the_persons_own(cx: &mut TestAppContext) {
 
     reading.set_patterns(&["src/"]);
     reading.press("escape");
-    reading.press("ctrl-k");
+    reading.press("secondary-k");
     reading.act(|window, cx| window.input("Settings: Home Manager", cx));
     reading.press("enter");
     let row = "proofread-managed-row/generated-files";
@@ -683,7 +683,7 @@ fn the_field_fits_the_smallest_window_and_the_largest_interface(cx: &mut TestApp
     reading.cx.simulate_window_resize(handle, size);
     for zooms in [0, 10] {
         for _ in 0..zooms {
-            reading.press("ctrl-=");
+            reading.press("secondary-=");
         }
         reading.open_setting();
         reading.act(|window, _| {

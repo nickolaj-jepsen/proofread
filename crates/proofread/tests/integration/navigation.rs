@@ -297,7 +297,7 @@ fn row_count(window: &gpui_kit::Window) -> usize {
 }
 
 fn open_worktree_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.press("ctrl-shift-w", cx);
+    window.press("secondary-shift-w", cx);
     window.render_frame(cx);
 }
 
@@ -652,7 +652,7 @@ fn ctrl_k_opens_the_command_palette_and_escape_gives_the_keyboard_back(cx: &mut 
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         assert!(window.try_find("proofread-picker").is_none());
 
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         assert!(
             window.find("proofread-picker").visible(),
@@ -684,20 +684,28 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
 
-        for (id, name) in [
-            ("review-pull-request", "Review pull request… · Ctrl+Shift+P"),
-            ("compare-branches", "Compare branches… · Ctrl+Shift+D"),
-            ("check-out-branch", "Check out branch… · Ctrl+Shift+C"),
-            ("inspect-ref", "Inspect ref… · Ctrl+Shift+B"),
-            ("choose-worktree", "Choose worktree… · Ctrl+Shift+W"),
-            ("open-repository", "Open repository… · Ctrl+O"),
-            ("open-sample", "Open sample review"),
+        for (id, name, key) in [
+            (
+                "review-pull-request",
+                "Review pull request…",
+                "Ctrl+Shift+P",
+            ),
+            ("compare-branches", "Compare branches…", "Ctrl+Shift+D"),
+            ("check-out-branch", "Check out branch…", "Ctrl+Shift+C"),
+            ("inspect-ref", "Inspect ref…", "Ctrl+Shift+B"),
+            ("choose-worktree", "Choose worktree…", "Ctrl+Shift+W"),
+            ("open-repository", "Open repository…", "Ctrl+O"),
+            ("open-sample", "Open sample review", ""),
         ] {
+            let name = match key {
+                "" => name.to_owned(),
+                key => format!("{name} · {}", proofread_keys::written(key)),
+            };
             let row = window.find(format!("proofread-command/{id}"));
-            assert_eq!(row.label(), Some(name), "{id}");
+            assert_eq!(row.label(), Some(name.as_str()), "{id}");
         }
         window.press("escape", cx);
         window.render_frame(cx);
@@ -705,17 +713,20 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
             (
                 "sidebar",
                 "toggle-sidebar",
-                "Show or hide the repository sidebar · Ctrl+B",
+                format!(
+                    "Show or hide the repository sidebar · {}",
+                    proofread_keys::written("Ctrl+B")
+                ),
             ),
-            ("plugins", "plugins", "Plugins…"),
+            ("plugins", "plugins", "Plugins…".to_owned()),
         ] {
             assert_eq!(
-                support::command_label(window, cx, query, id).as_deref(),
+                support::command_label(window, cx, query, id),
                 Some(name),
                 "{id}"
             );
         }
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
 
         window.input("worktree", cx);
@@ -753,13 +764,17 @@ fn the_palette_lists_toggle_inspector_with_the_kits_key_and_choosing_it_toggles_
             !window.is_inspector_picking(cx),
             "the inspector starts closed"
         );
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("inspector", cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-command/toggle-inspector").label(),
-            Some("Toggle inspector · Ctrl+Shift+I"),
+            Some(if cfg!(target_os = "macos") {
+                "Toggle inspector · ⌥⌘I"
+            } else {
+                "Toggle inspector · Ctrl+Shift+I"
+            }),
             "listed with the key the Kit binds"
         );
         window.press("enter", cx);
@@ -769,7 +784,7 @@ fn the_palette_lists_toggle_inspector_with_the_kits_key_and_choosing_it_toggles_
             "choosing it opens the inspector"
         );
 
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("inspector", cx);
         window.press("enter", cx);
@@ -1023,7 +1038,7 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
     settle_until(cx, handle, |window| row_count(window) == 3);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -1243,7 +1258,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
         assert_eq!(window.find("proofread-list-column").focused(), Some(true));
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window)
@@ -1292,7 +1307,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     .expect("the restored workspace");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window).is_some(),
@@ -1335,7 +1350,7 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -1354,7 +1369,7 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
     settle_until(cx, handle, |window| row_count(window) == 1);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker from the keyboard");
@@ -1421,7 +1436,7 @@ fn a_detached_head_is_stated_beside_the_ref_being_inspected(cx: &mut TestAppCont
     .expect("the detached checkout");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -1459,7 +1474,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     settle_until(cx, handle, |window| row_count(window) == 3);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(second.path().to_string_lossy().as_ref(), cx);
@@ -1535,7 +1550,7 @@ fn an_explicitly_chosen_ref_is_stated_even_at_the_checked_out_commit(cx: &mut Te
     .expect("no phantom inspection");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -1582,7 +1597,7 @@ fn keyboard_search_confirms_the_matching_worktree(cx: &mut TestAppContext) {
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1641,7 +1656,7 @@ fn keyboard_search_inspects_the_matching_cached_ref_not_head(cx: &mut TestAppCon
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
         assert!(support::no_ref_marked(window));
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1710,7 +1725,7 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     cx.update_window(handle, |_, window, cx| {
         assert!(support::no_ref_marked(window));
         window.click("proofread-list-column", cx);
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1746,7 +1761,7 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(window.find("proofread-list-column").focused(), Some(true));
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| support::picker_input(window).is_some());
@@ -1792,7 +1807,7 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
 
     cx.update_window(handle, |_, window, cx| {
         // The keyboard command is not affected by the closing overlay.
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -1969,7 +1984,7 @@ fn a_separate_git_dir_repository_never_offers_a_neighbouring_repository_as_main(
     settle_until(cx, handle, |window| row_count(window) > 0);
     cx.update_window(handle, |_, window, cx| {
         // The keyboard command is not affected by the closing overlay.
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -2023,7 +2038,7 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
 
     settle_until(cx, handle, |window| row_count(window) > 0);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window).is_some(),
@@ -2041,7 +2056,7 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input("origin/tiny", cx);
@@ -2070,7 +2085,7 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
 
     cx.update_window(handle, |_, window, cx| {
         // The keyboard command is not affected by the closing overlay.
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -2311,7 +2326,7 @@ fn every_command_with_a_key_in_the_table_is_in_the_palette_by_its_task_name(
     ] {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.press("ctrl-k", cx);
+            window.press("secondary-k", cx);
             window.render_frame(cx);
             window.input(name, cx);
             window.render_frame(cx);
@@ -3509,7 +3524,10 @@ fn the_palette_shows_enter_for_reviewing_the_selected_commit(cx: &mut TestAppCon
         let label =
             support::command_label(window, cx, "review the selected", "review-selected-commit")
                 .expect("the palette lists the command");
-        assert!(label.ends_with("· Enter"), "{label}");
+        assert!(
+            label.ends_with(&format!("· {}", proofread_keys::written("Enter"))),
+            "{label}"
+        );
     })
     .expect("the palette row's key");
 }
@@ -3544,7 +3562,7 @@ fn the_palette_ranks_the_commands_that_can_run_above_those_that_cannot(cx: &mut 
     })
     .expect("open the sample");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("review", cx);
         window.render_frame(cx);

@@ -435,7 +435,7 @@ mod review {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.input(words, cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .expect("write a finding");
         settle_until(cx, handle, "the finding", |window| {
@@ -693,7 +693,7 @@ mod review {
         settle_until(cx, handle, "the row", |window| rows(window).len() == 3);
         cx.update_window(handle, |_, window, cx| {
             support::run_command(window, cx, "Review uncommitted changes");
-            window.press("ctrl-,", cx);
+            window.press("secondary-,", cx);
         })
         .expect("open the settings at once");
         let focused = |window: &Window| {

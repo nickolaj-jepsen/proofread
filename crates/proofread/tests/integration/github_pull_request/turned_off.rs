@@ -25,13 +25,15 @@ fn is_loaded(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>) -> bo
 fn a_reply_that_is_being_sent_is_not_cut_off(cx: &mut TestAppContext) {
     let (github, _environment, handle, view) = reviewer_with_account(cx);
     start_reply(cx, handle, REPLY);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
     // Nothing is sent before the test lets its executor run.
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-enter", cx))
-        .expect("send it");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("secondary-shift-enter", cx)
+    })
+    .expect("send it");
     cx.update_window(handle, |_, window, cx| {
         turn_off(window, cx);
         assert_eq!(

@@ -87,7 +87,7 @@ fn the_sample_review_opens_from_the_palette_and_has_no_control_in_the_title_bar(
             "the title bar holds no button for the sample review"
         );
 
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
         window.render_frame(cx);
@@ -111,7 +111,7 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
 
         window.input("check out", cx);
@@ -131,12 +131,12 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.press("escape", cx);
         window.render_frame(cx);
 
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
         window.render_frame(cx);
@@ -314,7 +314,7 @@ fn the_sample_command_is_reachable_from_the_keyboard_and_moves_focus_into_the_re
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("sample", cx);
         window.render_frame(cx);

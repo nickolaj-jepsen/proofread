@@ -122,7 +122,7 @@ fn dragging_the_sidebars_divider_trades_width_with_the_list_column(cx: &mut Test
 
 fn show_sidebar(window: &mut Window, cx: &mut gpui_kit::App) {
     if !region_shown(window, "proofread-sidebar") {
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
     }
 }
@@ -353,7 +353,7 @@ fn ctrl_b_and_a_control_hide_and_show_the_sidebar(cx: &mut TestAppContext) {
             Some("Hide the repository sidebar")
         );
 
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
         assert!(
             !region_shown(window, "proofread-sidebar"),
@@ -383,7 +383,7 @@ fn ctrl_b_and_a_control_hide_and_show_the_sidebar(cx: &mut TestAppContext) {
             !region_shown(window, "proofread-sidebar"),
             "the control hides it too"
         );
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
         assert!(
             region_shown(window, "proofread-sidebar"),
@@ -402,7 +402,7 @@ fn hiding_the_sidebar_does_not_strand_the_keyboard(cx: &mut TestAppContext) {
         window.click("proofread-sidebar", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
 
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
         assert!(!region_shown(window, "proofread-sidebar"));
         assert_eq!(
@@ -658,7 +658,7 @@ fn below_1100_px_the_repository_view_collapses_its_sidebar(cx: &mut TestAppConte
             Some("Show the repository sidebar"),
             "the control says the sidebar can be shown"
         );
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
         assert!(
             region_shown(window, "proofread-sidebar"),

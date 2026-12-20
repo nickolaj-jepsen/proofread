@@ -190,7 +190,7 @@ fn ctrl_r_fetches_new_commits_and_dismisses_notice(cx: &mut TestAppContext) {
         1_700_000_060,
     );
 
-    press(cx, handle, "ctrl-r");
+    press(cx, handle, "secondary-r");
     assert!(
         settle_until(cx, handle, |window| {
             shows(window, "Upstream update")
@@ -328,7 +328,7 @@ fn fetch_refuses_repository_without_remotes(cx: &mut TestAppContext) {
     .expect("commit");
 
     let handle = open_local(cx, &state, local.path());
-    press(cx, handle, "ctrl-r");
+    press(cx, handle, "secondary-r");
     assert!(
         settle_until(cx, handle, |window| {
             label_of(window, "proofread-fetch-notice")
@@ -396,7 +396,7 @@ fn fetching_a_branch_review_surfaces_update_immediately(cx: &mut TestAppContext)
         "More topic work",
         1_700_000_120,
     );
-    press(cx, handle, "ctrl-r");
+    press(cx, handle, "secondary-r");
     assert!(
         settle_until(cx, handle, |window| {
             window.try_find("proofread-revision-notice").is_some()
@@ -454,7 +454,7 @@ fn remote_repository_fetches_through_the_helper(cx: &mut TestAppContext) {
         1_700_000_060,
     );
 
-    press(cx, handle, "ctrl-r");
+    press(cx, handle, "secondary-r");
     assert!(
         settle_until(cx, handle, |window| {
             shows(window, "Remote upstream commit")

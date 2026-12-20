@@ -495,7 +495,7 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &R
 
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -843,7 +843,7 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "My own note while it runs.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
@@ -1379,7 +1379,7 @@ fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_revie
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(repository.path().to_string_lossy().as_ref(), cx);
@@ -1410,7 +1410,7 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine, written before.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     hold(cx, handle);
     run(cx, handle, ANALYZER);
     settle_frames(cx, handle);
@@ -1455,7 +1455,7 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "failed");
@@ -1840,9 +1840,9 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input("I will write this guide myself.", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2415,9 +2415,9 @@ fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, word
         window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input(words, cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2448,7 +2448,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "My own note, which no analyzer can reach.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 2 findings");
     show_draft(cx, handle);
@@ -2587,7 +2587,7 @@ fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-ready").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });
@@ -2635,7 +2635,7 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 2 findings");
     show_draft(cx, handle);
@@ -3250,7 +3250,7 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-ready").is_some()
     });
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });

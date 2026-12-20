@@ -500,7 +500,7 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &R
 
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -934,7 +934,7 @@ fn write_comparison_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, te
     support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, text);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 fn selected_path(window: &Window) -> Option<&'static str> {
@@ -1327,7 +1327,7 @@ fn the_narrow_width_file_picker_offers_the_same_filters_and_counts(cx: &mut Test
     })
     .unwrap();
 
-    press(cx, handle, "ctrl-g");
+    press(cx, handle, "secondary-g");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1352,7 +1352,7 @@ fn the_narrow_width_file_picker_offers_the_same_filters_and_counts(cx: &mut Test
     );
     settle_frames(cx, handle);
 
-    press(cx, handle, "ctrl-g");
+    press(cx, handle, "secondary-g");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1469,7 +1469,11 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
             assert_eq!(
                 picker_labels(window),
                 [
-                    "Review pull request… · Ctrl+Shift+P",
+                    format!(
+                        "Review pull request… · {}",
+                        proofread_keys::written("Ctrl+Shift+P")
+                    )
+                    .as_str(),
                     "Settings: check an open pull request for new commits…",
                     "Settings: notify me of new commits on a pull request…"
                 ],
@@ -1545,7 +1549,13 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "compare", "compare-branches").as_deref(),
-            Some("Compare branches… · Ctrl+Shift+D")
+            Some(
+                format!(
+                    "Compare branches… · {}",
+                    proofread_keys::written("Ctrl+Shift+D")
+                )
+                .as_str()
+            )
         );
         assert!(
             window.try_find("proofread-inspect-ref").is_none(),
@@ -1553,7 +1563,13 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
         );
         assert_eq!(
             support::command_label(window, cx, "check out", "check-out-branch").as_deref(),
-            Some("Check out branch… · Ctrl+Shift+C")
+            Some(
+                format!(
+                    "Check out branch… · {}",
+                    proofread_keys::written("Ctrl+Shift+C")
+                )
+                .as_str()
+            )
         );
     })
     .unwrap();
@@ -1745,7 +1761,7 @@ fn handoff_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) ->
 fn write_file_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) -> String {
     press(cx, handle, "shift-c");
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| finding_with(window, words))
         .unwrap()
@@ -1922,7 +1938,7 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         draft_rows(window)
             .iter()
@@ -1974,7 +1990,7 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         draft_rows(window)
             .iter()
@@ -2137,9 +2153,9 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
         window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input("Rename it differently.", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2259,7 +2275,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     toggle_handoff_tick(cx, handle, &id);
     assert_eq!(selection_of(cx, handle, &id), (true, false));
     begin_submission(cx, handle);
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -2286,7 +2302,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         "a prepared request sends nothing: {:?}",
         github.writes()
     );
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });
@@ -2303,7 +2319,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         draft_rows(window)
             .iter()
@@ -2366,7 +2382,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         assert!(filter_summary(window).is_some());
     })
     .unwrap();
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()

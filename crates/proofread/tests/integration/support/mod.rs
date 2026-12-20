@@ -338,7 +338,7 @@ pub fn show_sidebar(window: &mut Window, cx: &mut App) {
         .try_find("proofread-sidebar")
         .is_some_and(|sidebar| sidebar.visible() && sidebar.bounds().size.width > gpui_kit::px(1.));
     if !shown {
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
     }
 }

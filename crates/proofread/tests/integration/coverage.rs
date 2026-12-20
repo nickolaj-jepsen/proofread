@@ -857,7 +857,7 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("A line of the library", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save the finding");
     settle_frames(cx, handle);
@@ -1002,7 +1002,7 @@ fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input(words, cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save");
     cx.run_until_parked();
@@ -1326,7 +1326,7 @@ fn the_old_toggle_key_does_nothing_and_no_command_switches_coverage(cx: &mut Tes
     review_topic(cx, handle, &fixture);
     mark_row(cx, handle, LIB);
     for _ in 0..2 {
-        press(cx, handle, "ctrl-alt-m");
+        press(cx, handle, "secondary-alt-m");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
@@ -1588,7 +1588,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         .expect("the first frame");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -2232,7 +2232,7 @@ fn ways_off_a_file() -> Vec<Way> {
             name: "Go to file",
             go: |cx, handle| {
                 cx.update_window(handle, |_, window, cx| {
-                    window.press("ctrl-g", cx);
+                    window.press("secondary-g", cx);
                     window.render_frame(cx);
                     window.input("long", cx);
                     window.render_frame(cx);
@@ -2912,7 +2912,7 @@ fn update_review(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-revision-notice").is_some()
     });
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-revision-notice").is_none()
             && window.try_find("proofread-update-summary").is_some()

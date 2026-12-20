@@ -1010,7 +1010,12 @@ impl ReviewDetail {
         self.choices.split = !self.choices.split;
         self.split_notice = (self.choices.split && !self.room_for_split && !self.one_sided)
             .then_some(if self.sidebar_shown {
-                "Unified for now: Split needs more room (Ctrl+B hides the sidebar)"
+                proofread_keys::with_primary_key!(
+                    "Unified for now: Split needs more room (",
+                    "B",
+                    "B",
+                    " hides the sidebar)"
+                )
             } else {
                 "Unified for now: Split needs a wider window"
             });
