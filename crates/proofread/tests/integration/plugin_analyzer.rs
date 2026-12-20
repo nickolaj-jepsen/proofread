@@ -504,7 +504,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 }
 
@@ -850,8 +850,7 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
 
     show_files(cx, handle);
     press(cx, handle, "]");
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "My own note while it runs.");
     press(cx, handle, "ctrl-enter");
@@ -1418,8 +1417,7 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     let world = World::bundled();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine, written before.");
     press(cx, handle, "ctrl-enter");
@@ -1464,8 +1462,7 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
     let world = World::new(&[Package::example().mode("throw")], &[]);
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine.");
     press(cx, handle, "ctrl-enter");
@@ -2458,8 +2455,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     let world = evolving();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "My own note, which no analyzer can reach.");
     press(cx, handle, "ctrl-enter");
@@ -2646,8 +2642,7 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
     );
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Mine.");
     press(cx, handle, "ctrl-enter");

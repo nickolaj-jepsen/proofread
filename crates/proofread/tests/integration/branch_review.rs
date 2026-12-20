@@ -707,8 +707,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     })
     .expect("the mark");
 
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -743,8 +742,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
         place, "File 2 of 2",
         "the review was being read on a file other than its first before leaving: {place:?}"
     );
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("open the composer again");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1975,8 +1973,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     })
     .expect("the commit's review");
 
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2757,7 +2754,7 @@ fn review_topic_from_menu(
 }
 
 /// [`review_topic_from_menu`], writing the finding from entry `finding` of the
-/// Finding menu: 0 on the selected line, 2 on the whole change.
+/// Finding button: 0 on the selected line, 2 on the whole change.
 fn review_topic_writing(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -2780,10 +2777,7 @@ fn review_topic_writing(
             && label_of(window, "proofread-file-indicator").is_some()
     });
     if let Some(entry) = finding {
-        cx.update_window(handle, |_, window, cx| {
-            support::finding_menu(window, cx, entry)
-        })
-        .expect("choose where to write from the Finding menu");
+        support::write_finding_on(cx, handle, entry);
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -3857,8 +3851,7 @@ fn two_agent_commits(
         label_of(window, "proofread-branch-title").as_deref() == Some("agent/topic into main")
             && label_of(window, "proofread-file-indicator").is_some()
     });
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose where to write from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

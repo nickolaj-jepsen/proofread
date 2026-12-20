@@ -194,10 +194,7 @@ impl Session {
     }
 
     fn write_a_finding(&self, cx: &mut TestAppContext) {
-        cx.update_window(self.handle, |_, window, cx| {
-            support::finding_menu(window, cx, 0);
-        })
-        .expect("choose the line");
+        support::write_finding_on(cx, self.handle, 0);
         self.frame(cx, |_| ());
         cx.update_window(self.handle, |_, window, cx| {
             window.render_frame(cx);

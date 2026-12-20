@@ -132,7 +132,7 @@ impl Reviewer {
         };
         reviewer.open_pull_request(cx);
         reviewer.until(cx, "the review", |window| {
-            shows(window, "proofread-file-indicator") && shows(window, "proofread-finding-menu")
+            shows(window, "proofread-file-indicator") && shows(window, "proofread-write-finding")
         });
         reviewer
     }
@@ -535,12 +535,12 @@ fn a_repository_chosen_before_the_settings_opened_waits_until_they_close(cx: &mu
     }
     reviewer.frame(cx, |window| {
         assert!(is_open(window));
-        assert!(shows(window, "proofread-finding-menu"), "the same review");
+        assert!(shows(window, "proofread-write-finding"), "the same review");
         assert_eq!(focus_of(window), keyboard);
     });
     reviewer.press(cx, "escape");
     reviewer.until(cx, "the repository", |window| {
-        !is_open(window) && !shows(window, "proofread-finding-menu")
+        !is_open(window) && !shows(window, "proofread-write-finding")
     });
 }
 
@@ -803,7 +803,7 @@ fn what_is_written_far_past_the_last_change_stays_among_fewer_lines(cx: &mut Tes
         });
         reviewer.open_pull_request(cx);
         reviewer.until(cx, "the review", |window| {
-            shows(window, "proofread-finding-menu") && !shows(window, "proofread-sample-notice")
+            shows(window, "proofread-write-finding") && !shows(window, "proofread-sample-notice")
         });
         for _ in 0..20 {
             wheel(cx, &reviewer, 0., 400.);

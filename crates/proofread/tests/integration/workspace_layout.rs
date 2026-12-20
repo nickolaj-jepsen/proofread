@@ -557,7 +557,7 @@ fn assert_controls_on_one_row(window: &Window, holder: &'static str, ids: &[&str
 const IN_THE_HEADER: [&str; 3] = [
     "proofread-file-indicator",
     "proofread-diff-view-menu",
-    "proofread-finding-menu",
+    "proofread-write-finding",
 ];
 
 #[gpui_kit::test]

@@ -837,4 +837,4 @@ fn findings_count(count: usize) -> String {
 }
 
 const EMPTY: &str = "No findings yet. Write one on the selected line with c, on the file with \
-                     Shift+C, or use the Finding menu above.";
+                     Shift+C, or use the Finding button above.";

@@ -434,8 +434,8 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
 /// are: a key's effects land once its handler has returned.
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
-        // The whole change has no key: the Finding menu offers it.
-        finding_menu(cx, handle, 2);
+        // The whole change has no key: the editor offers it.
+        support::write_finding_on(cx, handle, 2);
     } else {
         cx.update_window(handle, |_, window, cx| window.press(key, cx))
             .expect("press the command's key");
@@ -901,7 +901,7 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
     open_file(cx, handle, "Modified: src/lib.rs");
 
     click_label(cx, handle, "Select Modified line 3");
-    finding_menu(cx, handle, 0);
+    support::write_finding_on(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-composer-scope-line").as_deref(),
@@ -978,6 +978,37 @@ fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_finding_button_writes_on_a_file_that_has_no_line_to_write_on(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(
+        cx,
+        handle,
+        "Modified, binary file, no text diff: assets/logo.bin",
+    );
+    click(cx, handle, "proofread-write-finding");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .try_find("proofread-composer-scope-file")
+                .and_then(|segment| segment.checked()),
+            Some(true),
+            "the file is what is left to write on"
+        );
+    })
+    .expect("the editor is open");
+    type_and_save(cx, handle, "Is this logo licensed?", false);
+    settle_until(cx, handle, |window, _| {
+        sees(
+            window,
+            "Your finding on file assets/logo.bin: Is this logo licensed?",
+        )
+    });
+}
+
+#[gpui_kit::test]
 fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the_pointer(
     cx: &mut TestAppContext,
 ) {
@@ -987,7 +1018,7 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
 
-    finding_menu(cx, handle, 1);
+    support::write_finding_on(cx, handle, 1);
     type_and_save(cx, handle, "File words", false);
     settle_until(cx, handle, |window, _| {
         sees(window, "Your finding on file src/lib.rs: File words")
@@ -998,7 +1029,7 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
         sees(window, "Your finding on file src/lib.rs: File reworded")
     });
 
-    finding_menu(cx, handle, 2);
+    support::write_finding_on(cx, handle, 2);
     type_and_save(cx, handle, "Comparison words", false);
     show_findings(cx, handle);
     settle_until(cx, handle, |window, _| {
@@ -2010,20 +2041,6 @@ fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "ctrl-v");
 }
 
-fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("proofread-finding-menu", cx);
-        window.render_frame(cx);
-        window.within("popup-menu").click(index, cx);
-        window.render_frame(cx);
-    })
-    .expect("choose from the Finding menu");
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("render");
-}
-
 mod composer {
     use super::*;
 
@@ -2480,22 +2497,7 @@ mod composer {
             sees(window, "Your finding on file src/lib.rs: About the file")
         });
 
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("proofread-finding-menu", cx);
-            window.render_frame(cx);
-            assert_eq!(
-                window
-                    .within("popup-menu")
-                    .find_all_by_role(Role::MenuItem)
-                    .len(),
-                3,
-                "the line, the file and the whole change"
-            );
-            window.press("escape", cx);
-        })
-        .expect("open the menu");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 window
@@ -2894,7 +2896,7 @@ mod composer {
         press(cx, handle, "shift-c");
         write(cx, handle, "About the file, unfinished");
         press(cx, handle, "escape");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         write(cx, handle, "About everything, unfinished");
         press(cx, handle, "escape");
 
@@ -3594,7 +3596,7 @@ mod cards {
     fn a_whole_change_card_is_pinned_above_the_first_file_in_both_scrolls(cx: &mut TestAppContext) {
         let data = Data::new();
         let handle = tall(cx, &data);
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "Overall: a clear change.");
         press(cx, handle, "ctrl-enter");
@@ -3967,7 +3969,7 @@ mod findings_tab {
         open_file(cx, handle, "Added: src/more.rs");
         press(cx, handle, "enter");
         write_on(cx, handle, "shift-c", "more words");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "whole words");
         press(cx, handle, "ctrl-enter");
@@ -4028,29 +4030,21 @@ mod findings_tab {
             assert!(empty.contains("c") && empty.contains("Shift+C"), "{empty}");
             assert!(sees(window, "Findings · 0"));
             assert!(
-                window.try_find("proofread-finding-menu").is_some(),
-                "the Finding menu is in the review header above"
+                window.try_find("proofread-write-finding").is_some(),
+                "the Finding button is in the row above"
             );
         })
         .expect("the empty tab");
     }
 
     #[gpui_kit::test]
-    fn the_tabs_finding_menu_writes_on_the_line_the_file_or_the_whole_change(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_finding_button_writes_on_the_line_the_file_or_the_whole_change(cx: &mut TestAppContext) {
         let data = Data::new();
         let handle = tall(cx, &data);
         press(cx, handle, "down");
         show_findings(cx, handle);
         for (index, place) in [(0usize, "Line 3"), (1, "The file"), (2, "The whole change")] {
-            cx.update_window(handle, |_, window, cx| {
-                window.click("proofread-finding-menu", cx);
-                window.render_frame(cx);
-                window.within("popup-menu").click(index, cx);
-                window.render_frame(cx);
-            })
-            .expect("choose from the Finding menu");
+            support::write_finding_on(cx, handle, index);
             settle_until(cx, handle, |window, _| finding_input(window).is_some());
             cx.update_window(handle, |_, window, _| {
                 let id = ["line", "file", "change"][index];
@@ -4197,7 +4191,7 @@ mod findings_tab {
                 "Finding number {n}. {}",
                 "It says enough that the card wraps over several lines of the strip. ".repeat(4)
             );
-            finding_menu(cx, handle, 2);
+            support::write_finding_on(cx, handle, 2);
             settle_until(cx, handle, |window, _| finding_input(window).is_some());
             write(cx, handle, &words);
             press(cx, handle, "ctrl-enter");
@@ -4205,17 +4199,17 @@ mod findings_tab {
         show_findings(cx, handle);
         cx.update_window(handle, |_, window, _| {
             let strip = window.find("proofread-whole-change").bounds();
-            let card = window.find("proofread-finding/finding-8").bounds();
+            let card = window.find("proofread-finding/finding-1").bounds();
             assert!(
                 card.bottom() > strip.bottom() || card.top() < strip.top(),
-                "the last card is out of the strip's view: {card:?} in {strip:?}"
+                "the first card is out of the strip's view: {card:?} in {strip:?}"
             );
         })
         .expect("before");
-        click_row(cx, handle, "finding-8");
+        click_row(cx, handle, "finding-1");
         settle_until(cx, handle, |window, _| {
             let strip = window.find("proofread-whole-change").bounds();
-            let card = window.find("proofread-finding/finding-8").bounds();
+            let card = window.find("proofread-finding/finding-1").bounds();
             card.top() >= strip.top() - gpui_kit::px(1.)
                 && card.bottom() <= strip.bottom() + gpui_kit::px(1.)
         });
@@ -4231,7 +4225,7 @@ mod findings_tab {
         write_on(cx, handle, "c", "first in the library");
         press(cx, handle, "down");
         write_on(cx, handle, "c", "second in the library");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "whole words");
         press(cx, handle, "ctrl-enter");
@@ -4372,7 +4366,7 @@ mod findings_tab {
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "A file question");
         press(cx, handle, "escape");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "A review question");
         show_findings(cx, handle);
@@ -4405,7 +4399,7 @@ mod findings_tab {
             })
             .expect("the reading place")
             .expect("a file on screen");
-        finding_menu(cx, handle, 2);
+        support::write_finding_on(cx, handle, 2);
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "A review question");
         show_findings(cx, handle);
@@ -4612,7 +4606,7 @@ mod markdown_words {
         review_topic(cx, handle, fixture);
         open_file(cx, handle, "Modified: src/lib.rs");
         click_label(cx, handle, "Select Modified line 3");
-        finding_menu(cx, handle, 0);
+        support::write_finding_on(cx, handle, 0);
         type_and_save(cx, handle, words, false);
         settle_until(cx, handle, |window, _| window.try_find(CARD).is_some());
     }

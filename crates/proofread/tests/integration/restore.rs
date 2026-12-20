@@ -2515,8 +2515,7 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
 
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
-        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-            .expect("choose the whole change from the Finding menu");
+        support::write_finding_on(cx, handle, 2);
     } else {
         cx.update_window(handle, |_, window, cx| window.press(key, cx))
             .expect("press the command's key");
@@ -3270,8 +3269,7 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
     let reading = reading();
     let root = Root::new();
     let handle = read_topic(cx, &root, &reading);
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("open the composer on the whole change");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -5668,8 +5666,7 @@ fn a_branch_chosen_while_reading_a_pull_request_opens_the_branch_review(cx: &mut
     .expect("what the pull request holds");
     assert_eq!(drafts_of(&root).len(), 1, "one draft for the pull request");
 
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("open the composer on the whole change");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

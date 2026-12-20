@@ -364,7 +364,7 @@ pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &st
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 }
 

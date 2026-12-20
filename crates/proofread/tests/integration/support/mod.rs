@@ -287,15 +287,49 @@ pub fn choose_finish_destination(cx: &mut TestAppContext, handle: AnyWindowHandl
         .expect("render");
 }
 
-/// Choose an entry of the Finding menu as a reviewer does: 0 writes
+/// Press Finding and choose its place as a reviewer does: 0 writes
 /// on the selected line, 1 on the file, 2 on the whole change (which has no key).
 #[allow(dead_code)]
-pub fn finding_menu(window: &mut Window, cx: &mut App, index: usize) {
-    window.render_frame(cx);
-    window.click("proofread-finding-menu", cx);
-    window.render_frame(cx);
-    window.within("popup-menu").click(index, cx);
-    window.render_frame(cx);
+pub fn write_finding_on(cx: &mut TestAppContext, handle: AnyWindowHandle, place: usize) {
+    let scope = format!(
+        "proofread-composer-scope-{}",
+        ["line", "file", "change"][place]
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-write-finding", cx);
+    })
+    .expect("press Finding");
+    until_on_screen(cx, handle, &scope);
+    cx.update_window(handle, |_, window, cx| {
+        if window.find(scope.clone()).checked() != Some(true) {
+            window.click(scope.clone(), cx);
+        }
+    })
+    .expect("choose the finding's place");
+    until_on_screen(cx, handle, &scope);
+}
+
+/// The diff scrolls the editor into view over a few frames.
+fn until_on_screen(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    for _ in 0..20 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        let shown = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id.to_owned()).is_some_and(|found| {
+                    let bounds = found.bounds();
+                    found.visible() && bounds.bottom() <= window.viewport_size().height
+                })
+            })
+            .expect("render");
+        if shown {
+            return;
+        }
+    }
+    panic!("{id} did not come on screen");
 }
 
 #[allow(dead_code)]

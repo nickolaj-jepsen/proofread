@@ -270,7 +270,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 }
 
@@ -1158,8 +1158,7 @@ fn scopes_pull_request() -> PullRequest {
 
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
-        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-            .expect("choose the whole change from the Finding menu");
+        support::write_finding_on(cx, handle, 2);
         cx.run_until_parked();
     } else {
         press(cx, handle, key);
@@ -1717,8 +1716,7 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     let state = tempfile::tempdir().unwrap();
     let handle = open_local_review(cx, state.path(), &local);
     write_line(cx, handle, "First note.");
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, "Second note.");
     press(cx, handle, "ctrl-enter");

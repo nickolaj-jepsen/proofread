@@ -513,7 +513,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         // picker button says it.
         (window.try_find("proofread-file-indicator").is_some()
             || window.try_find("proofread-narrow-file-picker").is_some())
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 }
 
@@ -935,8 +935,7 @@ fn next_unreviewed_stays_inside_the_listed_files_and_says_when_unreviewed_files_
 }
 
 fn write_comparison_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("choose the whole change from the Finding menu");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     type_text(cx, handle, text);
     press(cx, handle, "ctrl-enter");

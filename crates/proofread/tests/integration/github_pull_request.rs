@@ -5993,7 +5993,7 @@ mod by_eye {
         })
         .unwrap();
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-finding-menu").is_some()
+            window.try_find("proofread-write-finding").is_some()
         });
         support::run_command_via(cx, handle, "Back to the repository");
         settle_until(cx, handle, |window| {
@@ -6018,7 +6018,7 @@ mod by_eye {
         });
         cx.update_window(handle, |_, window, _| {
             assert!(
-                window.try_find("proofread-finding-menu").is_none(),
+                window.try_find("proofread-write-finding").is_none(),
                 "a commit has no Finding button, whatever was read before it"
             );
         })

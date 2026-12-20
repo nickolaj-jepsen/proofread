@@ -50,7 +50,7 @@ impl ReviewDetail {
                 .children(self.render_editor_control(cx))
                 .children(self.render_comparison_tools(cx))
                 .child(self.render_view_menu(cx))
-                .children(self.finding_menu(room.labels, cx))
+                .children(self.finding_button(room.labels, cx))
                 .into_any_element(),
         )
     }
@@ -143,7 +143,7 @@ impl ReviewDetail {
             .text_color(cx.theme().muted_foreground)
             .children(self.render_narrow_controls(bar, nav, cx))
             .child(div().flex_1())
-            .children(self.finding_menu(true, cx))
+            .children(self.finding_button(true, cx))
     }
 
     /// The totals beside it complete the fact: `2 of 6 files +82 −21`.
@@ -204,9 +204,14 @@ impl ReviewDetail {
             .child(note)
     }
 
-    fn finding_menu(&self, labelled: bool, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn finding_button(
+        &self,
+        labelled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
         self.findings.is_some().then(|| {
-            Self::render_finding_menu(cx.entity(), self.owner.clone(), labelled).into_any_element()
+            Self::render_finding_button(cx.entity(), self.owner.clone(), labelled)
+                .into_any_element()
         })
     }
 

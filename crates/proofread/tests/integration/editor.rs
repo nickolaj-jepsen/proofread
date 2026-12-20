@@ -944,7 +944,7 @@ fn beside_a_pull_request(cx: &mut TestAppContext, remote: Option<&str>) -> (Read
     });
     crate::support::plugins::open_pull_request(cx, handle);
     reader.until(cx, "the pull request", |window| {
-        window.try_find("proofread-finding-menu").is_some()
+        window.try_find("proofread-write-finding").is_some()
             && window.try_find("proofread-file-indicator").is_some()
     });
     (reader, github)

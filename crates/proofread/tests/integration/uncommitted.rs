@@ -234,7 +234,7 @@ fn a_dirty_checkout_is_a_row_above_its_commit_and_opens_both_sides(cx: &mut Test
             "what is not staged is not in the staged side"
         );
         assert!(window.try_find("proofread-commit-subject").is_none());
-        assert!(window.try_find("proofread-finding-menu").is_none());
+        assert!(window.try_find("proofread-write-finding").is_none());
         assert!(shows(window, "End of the uncommitted changes"));
     })
     .expect("the staged side");
@@ -430,8 +430,7 @@ mod review {
     }
 
     fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 0))
-            .expect("choose the line from the Finding menu");
+        support::write_finding_on(cx, handle, 0);
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

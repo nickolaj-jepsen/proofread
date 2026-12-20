@@ -3429,42 +3429,29 @@ impl ReviewDetail {
         }
     }
 
-    fn render_finding_menu(
+    fn render_finding_button(
         detail: Entity<Self>,
         owner: Option<ReviewKey>,
         labelled: bool,
     ) -> impl IntoElement {
-        Button::new("proofread-finding-menu")
+        Button::new("proofread-write-finding")
             .outline()
             .flex_shrink_0()
             .icon(Icon::new(IconName::Plus))
-            .when(labelled, |button| {
-                button.dropdown_caret(true).label("Finding")
-            })
+            .when(labelled, |button| button.label("Finding"))
             .accessibility_label("Finding")
             .tooltip(
-                "Write a finding on the selected line (c), the file (Shift+C) or the whole change",
+                "Write a finding on the selected line (c). The editor can move it to the file or \
+                 the whole change",
             )
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                [
-                    ("On the selected line…", DetailEvent::WriteOnLine(None)),
-                    ("On the file…", DetailEvent::WriteOnFile),
-                    ("On the whole change…", DetailEvent::WriteOnComparison),
-                ]
-                .into_iter()
-                .fold(menu, |menu, (label, event)| {
-                    let detail = detail.clone();
-                    let owner = owner.clone();
-                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        let (owner, event) = (owner.clone(), event.clone());
-                        detail.update(cx, |_, cx| {
-                            cx.emit(DetailAsk {
-                                review: owner,
-                                event,
-                            })
-                        });
-                    }))
-                })
+            .on_click(move |_, _, cx| {
+                let owner = owner.clone();
+                detail.update(cx, |_, cx| {
+                    cx.emit(DetailAsk {
+                        review: owner,
+                        event: DetailEvent::WriteOnLine(None),
+                    })
+                });
             })
     }
 

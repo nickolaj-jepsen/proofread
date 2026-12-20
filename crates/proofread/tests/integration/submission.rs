@@ -327,7 +327,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 }
 
@@ -339,8 +339,7 @@ fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
 
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
     if key == "whole change" {
-        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-            .expect("choose the whole change from the Finding menu");
+        support::write_finding_on(cx, handle, 2);
         cx.run_until_parked();
     } else {
         press(cx, handle, key);
@@ -1421,7 +1420,7 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 
     held.release();
@@ -3601,7 +3600,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     connect_account(&mut app, &view);
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-finding-menu").is_some()
+            && window.try_find("proofread-write-finding").is_some()
     });
 
     app.update_window(reopened, |_, window, _| {
@@ -5164,7 +5163,7 @@ mod decisive_journey {
         click(cx, handle, "proofread-waiting-choice/12");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-file-indicator").is_some()
-                && window.try_find("proofread-finding-menu").is_some()
+                && window.try_find("proofread-write-finding").is_some()
         });
         cx.update_window(handle, |_, window, _| {
             assert_eq!(

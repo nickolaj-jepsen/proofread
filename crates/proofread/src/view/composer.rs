@@ -54,7 +54,7 @@ impl Proofread {
 
     pub(super) fn compose(
         &mut self,
-        scope: Scope,
+        mut scope: Scope,
         pick: Option<LinePick>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -80,12 +80,8 @@ impl Proofread {
                             .detail
                             .update(cx, |detail, cx| detail.select_current_line(window, cx));
                         if first.is_none() {
-                            self.review.findings.say(
-                                "This file has no changed line to select. Click a line number \
-                                 to choose one, or write the finding on the file.",
-                            );
-                            cx.notify();
-                            return;
+                            // A file with no line to write on, such as a binary one.
+                            scope = Scope::File;
                         }
                         first
                     }

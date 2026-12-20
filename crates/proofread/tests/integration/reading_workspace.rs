@@ -619,7 +619,7 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
                     "proofread-narrow-file-picker",
                     "proofread-narrow-findings",
                     "proofread-narrow-overflow",
-                    "proofread-finding-menu",
+                    "proofread-write-finding",
                 ],
             );
             let region = window.find("proofread-comparison-region").bounds();
@@ -2521,7 +2521,7 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
             buttons.len() >= 11,
             "the tour reached the controls: {buttons:?}"
         );
-        assert!(window.try_find("proofread-finding-menu").is_some());
+        assert!(window.try_find("proofread-write-finding").is_some());
         assert!(buttons.contains("Finding"), "{buttons:?}");
     })
     .expect("tab through the window");
@@ -2645,8 +2645,7 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     // A finding, written as a reviewer does: the list, the diff, `c`, the words.
-    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
-        .expect("open the composer on the whole change");
+    support::write_finding_on(cx, handle, 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -4277,7 +4276,7 @@ mod narrow_window {
                 let header = window.find("proofread-review-header").bounds();
                 let controls = [
                     "proofread-diff-view-menu",
-                    "proofread-finding-menu",
+                    "proofread-write-finding",
                     "proofread-finish-done",
                 ];
                 for id in controls {
