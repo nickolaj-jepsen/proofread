@@ -1,4 +1,3 @@
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use proofread_comparison::{
@@ -513,7 +512,7 @@ pub(crate) fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileI
     for side in [original, modified] {
         match side {
             Some(path) => {
-                let bytes = path.as_os_str().as_bytes();
+                let bytes = path.as_os_str().as_encoded_bytes();
                 framed.push(1);
                 framed.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                 framed.extend_from_slice(bytes);
@@ -536,7 +535,7 @@ pub(crate) fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
 /// conversion injective: distinct byte paths always produce distinct display
 /// paths.
 pub(crate) fn display_path(path: &Path) -> String {
-    let bytes = path.as_os_str().as_bytes();
+    let bytes = path.as_os_str().as_encoded_bytes();
     let mut display = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {

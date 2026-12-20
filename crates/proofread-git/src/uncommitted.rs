@@ -1,6 +1,4 @@
 use std::collections::BTreeSet;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use proofread_comparison::{
@@ -79,10 +77,34 @@ impl UncommittedReview {
     }
 }
 
+/// When a file was last written, in whole seconds and the nanoseconds past them.
+#[cfg(unix)]
+fn modified(found: &std::fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt as _;
+    (found.mtime(), found.mtime_nsec())
+}
+
+#[cfg(not(unix))]
+fn modified(found: &std::fs::Metadata) -> (i64, i64) {
+    let Ok(written) = found.modified() else {
+        return (0, 0);
+    };
+    match written.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => (after.as_secs() as i64, i64::from(after.subsec_nanos())),
+        Err(before) => {
+            let before = before.duration();
+            (
+                -(before.as_secs() as i64),
+                -i64::from(before.subsec_nanos()),
+            )
+        }
+    }
+}
+
 pub fn uncommitted_id(path: &Path) -> ComparisonId {
     ComparisonId::new(format!(
         "git/uncommitted/{}",
-        hash(path.as_os_str().as_bytes())
+        hash(path.as_os_str().as_encoded_bytes())
     ))
 }
 
@@ -250,8 +272,9 @@ impl<'repo> Checkout<'repo> {
             };
             if let Ok(found) = std::fs::symlink_metadata(self.workdir.join(path)) {
                 framed.part(&found.len().to_le_bytes());
-                framed.part(&found.mtime().to_le_bytes());
-                framed.part(&found.mtime_nsec().to_le_bytes());
+                let (seconds, nanoseconds) = modified(&found);
+                framed.part(&seconds.to_le_bytes());
+                framed.part(&nanoseconds.to_le_bytes());
             }
             if delta.status() == git2::Delta::Conflicted {
                 conflicted.insert(path.to_path_buf());
@@ -352,7 +375,7 @@ impl<'repo> Checkout<'repo> {
         if found.is_symlink() {
             return std::fs::read_link(&full).map_or_else(
                 |_| unreadable_object(),
-                |target| bytes_content(target.as_os_str().as_bytes(), false),
+                |target| bytes_content(target.as_os_str().as_encoded_bytes(), false),
             );
         }
         if !found.is_file() {

@@ -1,7 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proofread_comparison::{ComparisonId, FileId};
 
@@ -10,6 +8,7 @@ use crate::commit::{diff_against, display_path, file_id};
 use crate::commit_comparison_id;
 use crate::history::{read_ref_tips, subject_of};
 use crate::open::{open_repository, short};
+use crate::raw_path::path_of;
 use crate::time::format_timestamp;
 
 pub const FILE_HISTORY_LIMIT: usize = 100;
@@ -25,7 +24,7 @@ pub struct FileHistoryPath {
 impl FileHistoryPath {
     pub fn from_raw(raw: impl Into<Vec<u8>>) -> Self {
         let raw = raw.into();
-        let display = display_path(Path::new(OsStr::from_bytes(&raw)));
+        let display = display_path(&path_of(&raw));
         Self { raw, display }
     }
 
@@ -35,6 +34,11 @@ impl FileHistoryPath {
 
     pub fn raw(&self) -> &[u8] {
         &self.raw
+    }
+
+    /// The path as this device names it, under the checkout.
+    pub fn to_path(&self) -> PathBuf {
+        path_of(&self.raw).into_owned()
     }
 
     pub fn display(&self) -> &str {
@@ -363,7 +367,7 @@ pub fn read_file_history_after(
                         .into_iter()
                         .flatten()
                     {
-                        let raw = path.as_os_str().as_bytes();
+                        let raw = path.as_os_str().as_encoded_bytes();
                         if watched.contains(raw) {
                             mentioned.insert(raw.to_vec());
                         }
@@ -477,11 +481,11 @@ fn changes_in(diff: &git2::Diff<'_>, watched: &BTreeSet<Vec<u8>>) -> Vec<FileHis
         let touches = delta
             .old_file()
             .path()
-            .is_some_and(|path| watched.contains(path.as_os_str().as_bytes()))
+            .is_some_and(|path| watched.contains(path.as_os_str().as_encoded_bytes()))
             || delta
                 .new_file()
                 .path()
-                .is_some_and(|path| watched.contains(path.as_os_str().as_bytes()));
+                .is_some_and(|path| watched.contains(path.as_os_str().as_encoded_bytes()));
         if touches {
             changes.push(change_of(&delta));
         }
@@ -508,13 +512,13 @@ fn change_of(delta: &git2::DiffDelta<'_>) -> FileHistoryChange {
     let previous = match delta.status() {
         git2::Delta::Renamed => old
             .path()
-            .map(|path| FileHistoryPath::from_raw(path.as_os_str().as_bytes().to_vec())),
+            .map(|path| FileHistoryPath::from_raw(path.as_os_str().as_encoded_bytes().to_vec())),
         _ => None,
     };
     FileHistoryChange {
         kind,
         previous,
-        path: FileHistoryPath::from_raw(path.as_os_str().as_bytes().to_vec()),
+        path: FileHistoryPath::from_raw(path.as_os_str().as_encoded_bytes().to_vec()),
         file: file_id(
             (!added).then(|| old.path()).flatten(),
             (!deleted).then(|| new.path()).flatten(),
@@ -538,7 +542,7 @@ fn inherited_from_diff(
         let old = delta.old_file();
         let new = delta.new_file();
         if let Some(new_path) = new.path() {
-            let raw = new_path.as_os_str().as_bytes();
+            let raw = new_path.as_os_str().as_encoded_bytes();
             if watched.contains(raw) {
                 decided.insert(raw.to_vec());
                 // A copy is a new file too: its source is a different file even
@@ -546,12 +550,12 @@ fn inherited_from_diff(
                 if !matches!(delta.status(), git2::Delta::Added | git2::Delta::Copied)
                     && let Some(old_path) = old.path()
                 {
-                    inherited.insert(old_path.as_os_str().as_bytes().to_vec());
+                    inherited.insert(old_path.as_os_str().as_encoded_bytes().to_vec());
                 }
             }
         }
         if let Some(old_path) = old.path() {
-            let raw = old_path.as_os_str().as_bytes();
+            let raw = old_path.as_os_str().as_encoded_bytes();
             if watched.contains(raw) {
                 decided.insert(raw.to_vec());
                 // The commit deleted this name or renamed it away; the parent
@@ -566,9 +570,8 @@ fn inherited_from_diff(
 }
 
 fn holds_file(tree: &git2::Tree<'_>, raw: &[u8]) -> bool {
-    let path = Path::new(OsStr::from_bytes(raw));
     matches!(
-        tree.get_path(path).map(|entry| entry.kind()),
+        tree.get_path(&path_of(raw)).map(|entry| entry.kind()),
         Ok(Some(git2::ObjectType::Blob)) | Ok(Some(git2::ObjectType::Commit))
     )
 }
