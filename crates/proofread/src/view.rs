@@ -5238,11 +5238,9 @@ impl Proofread {
         } else {
             gpui_kit::Pixels::ZERO
         };
-        let finish_max = (window.viewport_size().width
-            - taken
-            - history_taken
-            - floor.to_pixels(rem))
-        .max(crate::FINISH_MIN_WIDTH.to_pixels(rem));
+        let finish_max =
+            (window.viewport_size().width - taken - history_taken - floor.to_pixels(rem))
+                .max(crate::FINISH_MIN_WIDTH.to_pixels(rem));
         let finish_size = if !list_shown {
             ((window.viewport_size().width - taken) * 0.4).clamp(
                 crate::FINISH_MIN_WIDTH.to_pixels(rem),

@@ -634,6 +634,8 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-commands", cx);
         window.render_frame(cx);
+        window.input("compare branches", cx);
+        window.render_frame(cx);
     })
     .expect("open the commands");
     settle_until(cx, handle, |window, _| {
@@ -1156,6 +1158,8 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
         assert!(window.try_find("proofread-list-column").is_none());
         window.click("proofread-commands", cx);
         window.render_frame(cx);
+        window.input("review pull request", cx);
+        window.render_frame(cx);
     })
     .expect("open the commands");
     settle_until(cx, handle, |window, _| {
@@ -1298,6 +1302,8 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
 
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-commands", cx);
+        window.render_frame(cx);
+        window.input("compare branches", cx);
         window.render_frame(cx);
         window.click("proofread-command/compare-branches", cx);
         window.render_frame(cx);

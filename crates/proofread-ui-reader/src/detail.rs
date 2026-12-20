@@ -2231,7 +2231,12 @@ fn file_header(
                             this.child(count_pill('+', file.additions(), theme.success, theme))
                         })
                         .when(file.deletions() > 0, |this| {
-                            this.child(count_pill('\u{2212}', file.deletions(), theme.danger, theme))
+                            this.child(count_pill(
+                                '\u{2212}',
+                                file.deletions(),
+                                theme.danger,
+                                theme,
+                            ))
                         })
                 }))
                 .child(
