@@ -169,12 +169,12 @@ fn ctrl_o_asks_the_system_for_a_folder_and_opens_the_repository_in_it(cx: &mut T
     let folder = Folder::new();
     let alpha = folder.repository("alpha");
     let handle = open_proofread(cx);
-    answer_folder_dialog(cx, handle, "ctrl-o", Some(&alpha));
+    answer_folder_dialog(cx, handle, "secondary-o", Some(&alpha));
     settle_until(cx, handle, |window| {
         titlebar_repository(window).as_deref() == Some("alpha")
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         assert!(
             window
@@ -190,7 +190,7 @@ fn ctrl_o_asks_the_system_for_a_folder_and_opens_the_repository_in_it(cx: &mut T
 fn cancelling_the_folder_dialog_changes_nothing(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     show_sample(cx, handle);
-    answer_folder_dialog(cx, handle, "ctrl-o", None);
+    answer_folder_dialog(cx, handle, "secondary-o", None);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -209,7 +209,7 @@ fn a_chosen_folder_that_is_not_a_repository_keeps_the_window_and_says_why(cx: &m
     let notes = folder.plain("notes");
     let handle = open_proofread(cx);
     show_sample(cx, handle);
-    answer_folder_dialog(cx, handle, "ctrl-o", Some(&notes));
+    answer_folder_dialog(cx, handle, "secondary-o", Some(&notes));
     settle_until(cx, handle, |window| {
         window.try_find("proofread-repository-problem").is_some()
     });
@@ -234,7 +234,7 @@ fn the_repository_picker_lists_visited_repositories_then_the_folder_dialog(
     let folder = Folder::new();
     let alpha = folder.repository("alpha");
     let handle = open_proofread(cx);
-    answer_folder_dialog(cx, handle, "ctrl-o", Some(&alpha));
+    answer_folder_dialog(cx, handle, "secondary-o", Some(&alpha));
     settle_until(cx, handle, |window| {
         titlebar_repository(window).as_deref() == Some("alpha")
     });
@@ -274,11 +274,17 @@ fn the_palette_names_both_ways_to_a_repository_with_their_keys(cx: &mut TestAppC
         window.render_frame(cx);
         assert_eq!(
             support::command_label(window, cx, "open repository", "open-repository").as_deref(),
-            Some("Open repository… · Ctrl+O")
+            Some(format!("Open repository… · {}", proofread_keys::written("Ctrl+O")).as_str())
         );
         assert_eq!(
             support::command_label(window, cx, "switch repository", "switch-repository").as_deref(),
-            Some("Switch repository… · Ctrl+Shift+O")
+            Some(
+                format!(
+                    "Switch repository… · {}",
+                    proofread_keys::written("Ctrl+Shift+O")
+                )
+                .as_str()
+            )
         );
     })
     .expect("render the Proofread window");
@@ -292,7 +298,7 @@ fn a_folder_inside_a_repository_offers_it_and_enter_opens_it(cx: &mut TestAppCon
     std::fs::create_dir_all(&src).expect("make a folder in the checkout");
     let handle = open_proofread(cx);
     show_sample(cx, handle);
-    answer_folder_dialog(cx, handle, "ctrl-o", Some(&src));
+    answer_folder_dialog(cx, handle, "secondary-o", Some(&src));
     settle_until(cx, handle, |window| {
         window.try_find("proofread-repository-problem").is_some()
     });
@@ -327,7 +333,7 @@ fn a_typed_folder_of_repositories_lists_them_under_the_path(cx: &mut TestAppCont
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(folder.path().to_string_lossy().as_ref(), cx);
@@ -420,7 +426,7 @@ fn a_repository_named_on_the_command_line_opens_in_place_of_the_last_one(cx: &mu
         titlebar_repository(window).as_deref() == Some("beta")
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         for repository in [&alpha, &beta] {
             let row = format!("proofread-repository/{}", repository.display());

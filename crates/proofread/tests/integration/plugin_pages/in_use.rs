@@ -99,7 +99,7 @@ fn a_review_that_is_being_sent_is_not_cut_off(cx: &mut TestAppContext) {
         .executor()
         .advance_clock(std::time::Duration::from_secs(2));
     session.until(|window| window.try_find("proofread-finish-ready").is_some());
-    press(&mut session.cx, session.handle, "ctrl-shift-enter");
+    press(&mut session.cx, session.handle, "secondary-shift-enter");
     session.until(|_| github.review_posts().len() == 1);
 
     press(&mut session.cx, session.handle, "escape");

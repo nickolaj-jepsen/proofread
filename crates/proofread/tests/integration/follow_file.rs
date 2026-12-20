@@ -424,7 +424,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
     );
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow from the keyboard");
     settle_until(cx, handle, |window| {
@@ -535,8 +535,10 @@ fn the_review_menu_keys_leave_a_followed_files_list_with_the_keyboard(cx: &mut T
         window.press("]", cx);
     })
     .expect("go to the second file");
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-f", cx))
-        .expect("follow the displayed file");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("secondary-shift-f", cx)
+    })
+    .expect("follow the displayed file");
     settle_until(cx, handle, |window| {
         band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
     });
@@ -580,7 +582,7 @@ fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow the displayed file");
     settle_until(cx, handle, |window| {
@@ -592,7 +594,7 @@ fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
                 && window.try_find("proofread-comparison-loading").is_none(),
             "following a file does not disturb the comparison being read"
         );
-        window.press("ctrl-shift-r", cx);
+        window.press("secondary-shift-r", cx);
     })
     .expect("return from the keyboard");
     settle_until(cx, handle, |window| {
@@ -639,7 +641,7 @@ fn a_file_with_more_history_than_the_bound_states_the_limit_and_shows_the_newest
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow the displayed file");
     settle_until(cx, handle, |window| band(window).bound.is_some());
@@ -691,7 +693,7 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
             row.contains("Choose a commit of an open repository first."),
             "and the palette says why: {row}"
         );
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
         assert!(
             window.try_find("proofread-follow-band").is_none(),
             "the dismissed command starts nothing"
@@ -720,7 +722,7 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
             Some("File 2 of 3"),
             "file navigation still reaches the followed file at the minimum window"
         );
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow at the minimum window");
     settle_until(cx, handle, |window| {
@@ -771,7 +773,7 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow the displayed file");
     settle_until(cx, handle, |window| {
@@ -788,7 +790,7 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
     })
     .expect("follow the same file again");
     settle_until(cx, handle, |window| {

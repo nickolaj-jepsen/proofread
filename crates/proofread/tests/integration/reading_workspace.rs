@@ -446,13 +446,13 @@ fn the_features_commits_are_a_tab_and_open_in_the_history(cx: &mut TestAppContex
             "no tab of the strip is selected while Commits is open"
         );
 
-        window.press("ctrl-shift-h", cx);
+        window.press("secondary-shift-h", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("proofread-branch-commits").is_none(),
             "the same command from the keyboard shows the files again"
         );
-        window.press("ctrl-shift-h", cx);
+        window.press("secondary-shift-h", cx);
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-branch-commits").is_some());
@@ -703,7 +703,7 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
         window.input("guide", cx);
         window.render_frame(cx);
@@ -848,7 +848,7 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
             "surplus width goes to the diff: {diff:?} against {list:?}"
         );
 
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
         window.input("remarkably", cx);
         window.render_frame(cx);
@@ -894,7 +894,7 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
     let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
     // The cut-off is measured with the sidebar beside the list, as a reviewer
     // who keeps it shown has it; a review collapses it by default.
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
+    cx.update_window(handle, |_, window, cx| window.press("secondary-b", cx))
         .expect("show the sidebar");
     for base_font in [16., 20., 24.] {
         cx.update(|cx| {
@@ -985,7 +985,7 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
 }
 
 fn select_row_first(window: &mut Window, cx: &mut gpui_kit::App) {
-    window.press("ctrl-g", cx);
+    window.press("secondary-g", cx);
     window.render_frame(cx);
     window.input("bulk/file-00", cx);
     window.render_frame(cx);
@@ -1078,7 +1078,7 @@ mod pull_request_reading {
         let (handle, _view) = support::open_app(cx, support::Entry::Sources(sources));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.press("ctrl-shift-p", cx);
+            window.press("secondary-shift-p", cx);
             window.render_frame(cx);
             window.input(URL, cx);
             window.press("enter", cx);
@@ -1177,12 +1177,12 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
     let handle = review_topic(cx, &fixture);
     // The checkout's branch is named in the sidebar, which a review collapses.
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
     })
     .expect("show the sidebar");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
         window.input("notes-final", cx);
         window.render_frame(cx);
@@ -1278,7 +1278,7 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
             Some(true),
             "the keyboard moved to the diff with the list's column"
         );
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window).is_some(),
@@ -1451,7 +1451,7 @@ fn wide_for_split(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 fn select_file_by_name(window: &mut Window, name: &str, cx: &mut gpui_kit::App) {
-    window.press("ctrl-g", cx);
+    window.press("secondary-g", cx);
     window.render_frame(cx);
     window.input(name, cx);
     window.render_frame(cx);
@@ -1475,7 +1475,7 @@ fn on_screen_line(window: &Window, text: &str) -> Option<ElementSnapshot> {
 /// the keys, as a reviewer's pauses do.
 fn pick_file(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
     })
     .expect("open the picker");
@@ -1669,7 +1669,7 @@ fn a_finding_on_an_expanded_line_keeps_its_fold_open_when_the_diff_is_shown_agai
         window.render_frame(cx);
         window.input("Folded away", cx);
         window.render_frame(cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save the finding");
     let card = "Your finding on line 12 of src/client.rs (modified side): Folded away";
@@ -1990,7 +1990,7 @@ fn a_finding_on_a_line_whose_change_is_hidden_is_still_drawn(cx: &mut TestAppCon
         window.render_frame(cx);
         window.input("Why indent this", cx);
         window.render_frame(cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save the finding");
     let card = "Your finding on line 32 of src/shop.rs (modified side): Why indent this";
@@ -2266,7 +2266,7 @@ fn compare_offers_the_default_branch_as_target_and_the_checked_out_branch_as_fea
     let fixture = reader_repo();
     let handle = open_repository(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-d", cx);
+        window.press("secondary-shift-d", cx);
         window.render_frame(cx);
     })
     .expect("open the target step");
@@ -2319,7 +2319,7 @@ fn with_no_repository_compare_says_why_and_leads_to_opening_one(cx: &mut TestApp
             "the repository comes before the sample"
         );
 
-        window.press("ctrl-shift-d", cx);
+        window.press("secondary-shift-d", cx);
         window.render_frame(cx);
         let reason = label_of(window, "proofread-compare-needs-repository")
             .expect("the key says why it cannot compare yet");
@@ -2525,7 +2525,7 @@ fn after_tab_no_region_has_even_a_one_pixel_focus_frame(cx: &mut TestAppContext)
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         support::focus_list_column(window, cx);
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
         assert!(window.find("proofread-sidebar").visible());
         let mut visited = std::collections::BTreeSet::new();
@@ -2642,7 +2642,7 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("Why is this here?", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save the finding");
     cx.run_until_parked();
@@ -2691,7 +2691,7 @@ fn a_dialog_is_edged_by_a_hairline_and_the_keyboard_goes_back_when_it_closes(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-g", cx);
+        window.press("secondary-g", cx);
         window.render_frame(cx);
     })
     .expect("open the picker");
@@ -3098,7 +3098,7 @@ fn the_title_bar_names_the_repository_and_the_sidebar_keeps_the_branch_name_read
     let handle = review_reader_repo(cx, &fixture);
     // Reading a review collapses the sidebar; the branch status is in it.
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
     })
     .expect("show the sidebar");
     cx.update_window(handle, |_, window, cx| {
@@ -4211,7 +4211,7 @@ mod narrow_window {
         let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
         for show_sidebar in [false, true] {
             if show_sidebar {
-                cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
+                cx.update_window(handle, |_, window, cx| window.press("secondary-b", cx))
                     .expect("show the sidebar");
             }
             for base_font in ZOOMS {
@@ -4361,7 +4361,7 @@ mod narrow_window {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
         cx.update_window(handle, |_, window, cx| {
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
             window.press("s", cx);
             window.render_frame(cx);
@@ -4420,7 +4420,7 @@ mod narrow_window {
         at_minimum(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             assert_eq!(file_position(window), "File 1 of 9");
-            window.press("ctrl-g", cx);
+            window.press("secondary-g", cx);
             window.render_frame(cx);
             assert!(
                 support::picker_input(window).is_some(),
@@ -4659,7 +4659,7 @@ mod narrow_window {
             window.render_frame(cx);
             window.input(words, cx);
             window.render_frame(cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
             window.render_frame(cx);
         })
         .expect("write a finding");
@@ -4856,7 +4856,7 @@ mod narrow_window {
                 "c opens the composer"
             );
             window.input("A note on the line.", cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
             window.render_frame(cx);
         })
         .expect("c");
@@ -4933,7 +4933,7 @@ mod narrow_window {
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             assert!(window.try_find("proofread-finish").is_none());
-            window.press("ctrl-k", cx);
+            window.press("secondary-k", cx);
             window.render_frame(cx);
             assert!(
                 window.try_find("proofread-picker").is_some(),
@@ -4941,13 +4941,13 @@ mod narrow_window {
             );
             window.press("escape", cx);
             window.render_frame(cx);
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
             assert!(
                 window.try_find("proofread-sidebar").is_some(),
                 "Ctrl+B shows the sidebar"
             );
-            window.press("ctrl-b", cx);
+            window.press("secondary-b", cx);
             window.render_frame(cx);
         })
         .expect("chords");
@@ -5217,7 +5217,7 @@ fn the_palette_lists_the_review_commands_first_while_a_review_is_open(cx: &mut T
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
     let first_rows = |window: &mut Window, cx: &mut gpui_kit::App| {
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.render_frame(cx);
         let mut rows: Vec<_> = window

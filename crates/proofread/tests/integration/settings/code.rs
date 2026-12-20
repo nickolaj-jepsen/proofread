@@ -33,7 +33,7 @@ fn a_program_is_typed_in_full_and_one_that_cannot_be_run_is_said(cx: &mut TestAp
     let program = reviewer.root.path().join("a gopls");
     let path = program.to_str().expect("a path in words");
     let enter = |cx: &mut TestAppContext, text: &str| {
-        reviewer.press(cx, "ctrl-a");
+        reviewer.press(cx, "secondary-a");
         reviewer.write(cx, text);
         reviewer.press(cx, "enter");
     };
@@ -90,7 +90,7 @@ fn the_page_opens_by_its_command_and_the_search_finds_it(cx: &mut TestAppContext
     assert!(reviewer.keyboard_is_in(cx, "proofread-setting/language-server-rust"));
     reviewer.press(cx, "escape");
     for (typed, found) in [("zuban", "language-server-python"), ("gopls", GO)] {
-        reviewer.press(cx, "ctrl-,");
+        reviewer.press(cx, "secondary-,");
         reviewer.write(cx, typed);
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));

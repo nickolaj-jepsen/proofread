@@ -344,7 +344,7 @@ fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext)
                     .is_some_and(|label| label.starts_with("Threads"))),
             "a local review has no Threads tab"
         );
-        window.press("ctrl-k", cx);
+        window.press("secondary-k", cx);
         window.render_frame(cx);
         window.input("thread", cx);
         window.render_frame(cx);
@@ -558,7 +558,7 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
 
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
-        window.press("ctrl-shift-d", cx);
+        window.press("secondary-shift-d", cx);
         window.render_frame(cx);
         assert_eq!(
             support::picker_input(window)
@@ -604,7 +604,7 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-t", cx);
+        window.press("secondary-shift-t", cx);
     })
     .expect("switch the mode from the keyboard");
     settle_until(cx, handle, |window, _| {
@@ -619,7 +619,7 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
             )),
             Some(true)
         );
-        window.press("ctrl-shift-t", cx);
+        window.press("secondary-shift-t", cx);
     })
     .expect("switch back from the keyboard");
     settle_until(cx, handle, |window, _| {
@@ -658,7 +658,7 @@ fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
             row.contains("A branch review has no commit to follow a file through."),
             "and the palette says why: {row}"
         );
-        window.press("ctrl-shift-f", cx);
+        window.press("secondary-shift-f", cx);
         assert!(
             window.try_find("proofread-follow-band").is_none(),
             "the keyboard command cannot open a file scope on a branch either"
@@ -712,7 +712,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("Why the feature is needed", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write a finding");
     settle_until(cx, handle, |window, _| {
@@ -1045,7 +1045,7 @@ fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
             window.try_find("proofread-revision-update").is_none(),
             "there is nothing to update to"
         );
-        window.press("ctrl-shift-u", cx);
+        window.press("secondary-shift-u", cx);
         window.render_frame(cx);
         assert_eq!(
             notice(window).as_deref(),
@@ -1088,9 +1088,9 @@ fn a_newer_revision_stays_announced_in_the_header_until_the_review_is_updated(
             window.try_find("proofread-revision-behind").is_none(),
             "there is no quiet indication standing in for it"
         );
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
-        window.press("ctrl-b", cx);
+        window.press("secondary-b", cx);
         window.render_frame(cx);
     })
     .expect("announced");
@@ -1502,10 +1502,10 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
     })
     .expect("the review view");
 
-    press_key(cx, handle, "ctrl-b");
+    press_key(cx, handle, "secondary-b");
     cx.update_window(handle, |_, window, _| assert!(sidebar_shown(window)))
         .expect("shown by Ctrl+B");
-    press_key(cx, handle, "ctrl-b");
+    press_key(cx, handle, "secondary-b");
     cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
         .expect("hidden by Ctrl+B");
 
@@ -1516,10 +1516,10 @@ fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-title").is_none() && sidebar_shown(window)
     });
-    press_key(cx, handle, "ctrl-b");
+    press_key(cx, handle, "secondary-b");
     cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
         .expect("hidden in the repository view");
-    press_key(cx, handle, "ctrl-b");
+    press_key(cx, handle, "secondary-b");
     cx.update_window(handle, |_, window, _| assert!(sidebar_shown(window)))
         .expect("shown in the repository view");
 }
@@ -1976,7 +1976,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("Say why the feature is needed", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write a finding");
     settle_until(cx, handle, |window, _| {
@@ -2780,7 +2780,7 @@ fn review_topic_writing(
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.input("Say why the feature is needed", cx);
-            window.press("ctrl-enter", cx);
+            window.press("secondary-enter", cx);
         })
         .expect("write a finding");
         settle_until(cx, handle, |window, _| {
@@ -3252,7 +3252,7 @@ fn a_finding_on_a_line_that_only_its_commit_has_leads_back_to_its_commit(cx: &mu
                 .is_some_and(|note| note.starts_with("Close the finding you are writing")),
             "the line being written on stays on screen"
         );
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("save the finding");
     settle_until(cx, handle, |window, _| {
@@ -4137,7 +4137,7 @@ fn two_agent_commits(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("Say why the feature is needed", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
     })
     .expect("write a finding");
     settle_until(cx, handle, |window, _| {
@@ -4230,7 +4230,7 @@ fn ctrl_shift_n_reviews_whats_new_and_the_palette_lists_it(cx: &mut TestAppConte
         let label = support::command_label(window, cx, "review what", "review-whats-new")
             .expect("the palette lists the command");
         assert!(label.contains("Review what's new"), "{label}");
-        window.press("ctrl-shift-n", cx);
+        window.press("secondary-shift-n", cx);
     })
     .expect("press the key");
     scoped_review_opened(&mut cx, handle);

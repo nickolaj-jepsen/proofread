@@ -93,7 +93,7 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 "Open sample review".to_owned(),
                 "Remote repository…".to_owned(),
                 "Reviews".to_owned(),
-                "Settings (Ctrl+,)".to_owned(),
+                format!("Settings ({})", proofread_keys::written("Ctrl+,")),
             ],
             "the empty workspace offers a repository, the review picker, the sample review in its empty state, the palette and the settings"
         );
@@ -154,7 +154,7 @@ fn ctrl_q_closes_the_window_as_its_close_button_would(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-q", cx);
+        window.press("secondary-q", cx);
     })
     .expect("press the quit key");
     cx.run_until_parked();

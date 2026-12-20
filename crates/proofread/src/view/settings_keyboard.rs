@@ -346,7 +346,7 @@ fn matching(all: Found, query: &str) -> Found {
     if query.is_empty() {
         return all;
     }
-    let as_key = query.replace("ctrl-", "ctrl+").replace("shift-", "shift+");
+    let as_key = typed_as_shown(&query, cfg!(target_os = "macos"));
     let ways: [fn(&Shortcut, &str) -> bool; 3] =
         [Shortcut::is_key, Shortcut::has_phrase, Shortcut::has_words];
     let is_found = |by: &fn(&Shortcut, &str) -> bool| {
@@ -362,6 +362,41 @@ fn matching(all: Found, query: &str) -> Found {
             (!rows.is_empty()).then_some((place, rows))
         })
         .collect()
+}
+
+/// A key typed in words, as the rows show it: `ctrl-b` is `ctrl+b`, and on
+/// macOS, where the rows show the keys' signs, `cmd+shift+d` is `⇧⌘d`.
+fn typed_as_shown(query: &str, is_mac: bool) -> String {
+    if !is_mac {
+        return query.replace("ctrl-", "ctrl+").replace("shift-", "shift+");
+    }
+    const HELD: [(&[&str], char); 4] = [
+        (&["ctrl", "control"], '⌃'),
+        (&["alt", "opt", "option"], '⌥'),
+        (&["shift"], '⇧'),
+        (&["cmd", "command"], '⌘'),
+    ];
+    let mut held: Vec<&str> = query.split(['+', '-']).collect();
+    let key = held.pop().unwrap_or_default();
+    let is_held = |part: &&str| HELD.iter().any(|(names, _)| names.contains(part));
+    if held.is_empty() || key.is_empty() || !held.iter().all(is_held) {
+        return query.to_owned();
+    }
+    let signs = HELD
+        .iter()
+        .filter(|(names, _)| held.iter().any(|part| names.contains(part)));
+    let mut shown: String = signs.map(|(_, sign)| *sign).collect();
+    shown.push_str(match key {
+        "enter" | "return" => "⏎",
+        "esc" | "escape" => "⎋",
+        "backspace" | "delete" => "⌫",
+        "up" => "↑",
+        "down" => "↓",
+        "left" => "←",
+        "right" => "→",
+        key => key,
+    });
+    shown
 }
 
 fn is_the_page(searched: &str) -> bool {
@@ -641,17 +676,19 @@ mod tests {
     #[gpui_kit::test]
     fn one_row_holds_every_key_of_an_action(cx: &mut TestAppContext) {
         cx.update(crate::init);
+        let key = proofread_keys::written;
         assert_eq!(
             found(cx, "next file")[0],
-            "Next file: ], Down in the file list"
+            format!("Next file: ], {} in the file list", key("Down"))
         );
+        let zooms = ["Ctrl++", "Ctrl+=", "Ctrl+Shift++", "Ctrl+Shift+="].map(key);
         assert_eq!(
             found(cx, "zoom in"),
-            ["Zoom in: Ctrl++, Ctrl+=, Ctrl+Shift++, Ctrl+Shift+="]
+            [format!("Zoom in: {}", zooms.join(", "))]
         );
         assert_eq!(
             found(cx, "write a finding on the file"),
-            ["Write a finding on the file: Shift+C"]
+            [format!("Write a finding on the file: {}", key("Shift+C"))]
         );
     }
 
@@ -664,30 +701,57 @@ mod tests {
             ["Finish review: S"],
             "a key alone finds what it does, not every word with that letter"
         );
-        for key in ["ctrl+b", "Ctrl-B"] {
+        let key = proofread_keys::written;
+        let typed = |keys: &str| {
+            if cfg!(target_os = "macos") {
+                keys.replace("ctrl", "cmd").replace("Ctrl", "Cmd")
+            } else {
+                keys.to_owned()
+            }
+        };
+        for keys in ["ctrl+b", "Ctrl-B"] {
             assert_eq!(
-                found(cx, key),
+                found(cx, &typed(keys)),
                 [
-                    "Show or hide the repository sidebar: Ctrl+B",
-                    "Bold: Ctrl+B"
+                    format!("Show or hide the repository sidebar: {}", key("Ctrl+B")),
+                    format!("Bold: {}", key("Ctrl+B"))
                 ],
-                "{key}"
+                "{keys}"
             );
         }
         assert_eq!(
             found(cx, "list item"),
             [
-                "A new line without a list item: Shift+Enter",
-                "Indent the list item: Tab",
-                "Outdent the list item: Shift+Tab"
+                format!("A new line without a list item: {}", key("Shift+Enter")),
+                format!("Indent the list item: {}", key("Tab")),
+                format!("Outdent the list item: {}", key("Shift+Tab"))
             ]
         );
         assert_eq!(
-            found(cx, "ctrl+enter"),
-            ["Save the finding, or review the reply: Ctrl+Enter"]
+            found(cx, &typed("ctrl+enter")),
+            [format!(
+                "Save the finding, or review the reply: {}",
+                key("Ctrl+Enter")
+            )]
         );
         assert!(found(cx, "escape").len() > 4);
         assert_eq!(found(cx, "finishing").len(), 6);
         assert!(found(cx, "teleport").is_empty());
+    }
+
+    #[test]
+    fn a_key_typed_in_words_is_looked_for_as_macos_shows_it() {
+        for (typed, shown) in [
+            ("cmd+b", "⌘b"),
+            ("cmd-shift-d", "⇧⌘d"),
+            ("shift+command+enter", "⇧⌘⏎"),
+            ("ctrl+alt+up", "⌃⌥↑"),
+            ("next file", "next file"),
+            ("tip-to-tip", "tip-to-tip"),
+            ("s", "s"),
+        ] {
+            assert_eq!(typed_as_shown(typed, true), shown, "{typed}");
+        }
+        assert_eq!(typed_as_shown("ctrl-shift-b", false), "ctrl+shift+b");
     }
 }

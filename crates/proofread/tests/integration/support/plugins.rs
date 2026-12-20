@@ -375,7 +375,7 @@ pub fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(url, cx);
         window.press("enter", cx);
@@ -391,7 +391,7 @@ pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &st
 pub fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {

@@ -828,7 +828,7 @@ fn only_local_branches_are_offered_for_checkout(cx: &mut TestAppContext) {
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker from the keyboard");
@@ -1033,7 +1033,7 @@ fn the_checkout_command_is_reachable_from_the_keyboard(cx: &mut TestAppContext) 
 
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column", cx);
-        window.press("ctrl-shift-c", cx);
+        window.press("secondary-shift-c", cx);
         window.render_frame(cx);
         let input = support::picker_input(window).expect("the checkout picker's query field");
         assert!(input.visible(), "the checkout picker opened");
@@ -1077,7 +1077,7 @@ fn inspecting_a_branch_is_still_a_read_and_never_checks_it_out(cx: &mut TestAppC
     settle_until(cx, handle, |window| row_count(window) == 2);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker from the keyboard");
@@ -1158,7 +1158,7 @@ fn navigating_away_while_a_checkout_runs_does_not_abandon_or_misreport_it(cx: &m
 
     choose_checkout(cx, handle, "review");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker during the checkout");
@@ -1226,7 +1226,13 @@ fn the_checkout_command_keeps_the_band_legible_at_the_minimum_window(cx: &mut Te
         assert!(
             window
                 .try_find("proofread-command/check-out-branch")
-                .is_some_and(|row| row.label() == Some("Check out branch… · Ctrl+Shift+C")),
+                .is_some_and(|row| {
+                    let label = format!(
+                        "Check out branch… · {}",
+                        proofread_keys::written("Ctrl+Shift+C")
+                    );
+                    row.label() == Some(label.as_str())
+                }),
             "the checkout command is offered by name and key"
         );
         window.press("escape", cx);
@@ -1364,7 +1370,7 @@ fn a_checkout_in_the_middle_of_a_merge_refuses_and_changes_nothing(cx: &mut Test
     });
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-c", cx);
+        window.press("secondary-shift-c", cx);
         window.render_frame(cx);
     })
     .expect("open the checkout picker from the keyboard");
@@ -1428,6 +1434,10 @@ fn record_worktree(repository: &git2::Repository, name: &std::ffi::OsStr, checko
 fn a_worktree_name_git_cannot_represent_refuses_rather_than_freeing_the_branch(
     cx: &mut TestAppContext,
 ) {
+    // macOS refuses a file name that is not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     use std::os::unix::ffi::OsStringExt as _;
 
     let (fixture, root, _head) = checkout_fixture();
@@ -2041,7 +2051,7 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
 /// letting queued work run first, so it can interleave with a running write.
 fn inspect_ref_now(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-b", cx);
+        window.press("secondary-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -2229,7 +2239,7 @@ fn a_write_that_finishes_first_does_not_cancel_the_worktree_the_reviewer_chose(
 
     choose_checkout(cx, handle, "review");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-w", cx);
+        window.press("secondary-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -2297,7 +2307,7 @@ fn reopening_the_same_checkout_during_a_write_still_lands_the_actual_branch(
             Some("refs/heads/main"),
             "the write is still running when the reopen is submitted"
         );
-        window.press("ctrl-shift-o", cx);
+        window.press("secondary-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);

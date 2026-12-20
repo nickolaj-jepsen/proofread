@@ -312,7 +312,7 @@ impl World {
     }
 
     fn review_pull_request(&mut self) {
-        self.act(|window, cx| window.press("ctrl-shift-p", cx));
+        self.act(|window, cx| window.press("secondary-shift-p", cx));
         self.act(|window, cx| {
             window.input(PR_URL, cx);
             window.press("enter", cx);
@@ -415,7 +415,7 @@ impl World {
     }
 
     fn open_page(&mut self, setting: &str) {
-        self.act(|window, cx| window.press("ctrl-k", cx));
+        self.act(|window, cx| window.press("secondary-k", cx));
         self.act(|window, cx| window.input(&format!("Settings: notify me of {setting}"), cx));
         self.act(|window, cx| window.press("enter", cx));
         self.until("the settings", |it| it.shows("proofread-settings-pages"));
@@ -453,6 +453,20 @@ impl World {
 
 fn owned(title: &str, body: &str) -> (String, String) {
     (title.to_owned(), body.to_owned())
+}
+
+/// A body as the desktop's own service is sent it: only the one of Linux
+/// reads markup, so only there are somebody else's words escaped.
+fn owned_from_others(title: &str, body: &str) -> (String, String) {
+    if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        return owned(title, body);
+    }
+    let escaped = body
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&#39;");
+    owned(title, &escaped)
 }
 
 fn searches(github: &GitHub) -> usize {
@@ -540,9 +554,9 @@ fn new_commits_on_the_pull_request_are_told_once_for_each_head(cx: &mut TestAppC
     let before = world.unseen_answers();
     github.advance(pull(12, HEADS[1]));
     world.pass(60);
-    let told = owned(
+    let told = owned_from_others(
         "New commits on the pull request",
-        "#12 Read &lt;b&gt;pull&lt;/b&gt; requests &amp; more · octo/proofread",
+        "#12 Read <b>pull</b> requests & more · octo/proofread",
     );
     assert_eq!(world.await_sent(1)[0], told);
     assert!(world.unseen_answers() > before, "asked without a frame");
@@ -639,10 +653,9 @@ fn a_review_request_that_comes_later_is_told_once(cx: &mut TestAppContext) {
     world.pass(100);
     assert_eq!(
         world.await_sent(1),
-        [owned(
+        [owned_from_others(
             REQUESTED,
-            "#14 &lt;a href=&#39;https://bad.example&#39;&gt;Free&lt;/a&gt; money, by ada · \
-             octo/proofread"
+            "#14 <a href='https://bad.example'>Free</a> money, by ada · octo/proofread"
         )]
     );
     assert!(world.unseen_answers() > before, "asked without a frame");
@@ -950,7 +963,7 @@ fn a_click_leaves_what_is_open_as_it_is(cx: &mut TestAppContext) {
         ),
         (
             "a dialog",
-            |it| it.act(|window, cx| window.press("ctrl-k", cx)),
+            |it| it.act(|window, cx| window.press("secondary-k", cx)),
             |it| it.act(|window, cx| window.has_active_dialog(cx)),
             escape,
         ),
@@ -1133,7 +1146,7 @@ fn the_search_finds_the_switches(cx: &mut TestAppContext) {
     let github = GitHub::serving([]);
     let mut world = World::new(cx, &github, "");
     for words in ["notif", "notify"] {
-        world.act(|window, cx| window.press("ctrl-,", cx));
+        world.act(|window, cx| window.press("secondary-,", cx));
         world.act(|window, cx| window.input(words, cx));
         world.cx.executor().advance_clock(Duration::from_secs(1));
         for id in [
@@ -1159,7 +1172,7 @@ fn the_switches_are_off_at_first_and_fit_the_smallest_window(cx: &mut TestAppCon
     world.cx.simulate_window_resize(world.handle, size);
     for zooms in [0, 10] {
         for _ in 0..zooms {
-            world.act(|window, cx| window.press("ctrl-=", cx));
+            world.act(|window, cx| window.press("secondary-=", cx));
         }
         for (words, id, name) in [
             (

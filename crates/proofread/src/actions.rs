@@ -72,9 +72,10 @@ pub(crate) fn copied(pending: &Pending) -> String {
 }
 
 pub(crate) fn suggestion_banner(pending: &Pending) -> String {
+    let save = proofread_keys::with_primary_key!("", "Enter", "⏎", "");
     format!(
-        "Suggested by {} (plugin {}). Nothing changes until you save (Ctrl+Enter); Discard keeps \
-         the finding as it is.",
+        "Suggested by {} (plugin {}). Nothing changes until you save ({save}); Discard keeps the \
+         finding as it is.",
         pending.title, pending.provider
     )
 }

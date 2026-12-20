@@ -249,7 +249,7 @@ fn a_search_keeps_the_graph_and_enter_goes_to_the_commit_found(cx: &mut TestAppC
             "leaving the field selects no other commit: {:?}",
             selected_row(window)
         );
-        window.press("ctrl-f", cx);
+        window.press("secondary-f", cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-history-search").focused(),
@@ -392,7 +392,7 @@ fn a_term_that_cannot_be_asked_is_said_and_the_rest_is_searched(cx: &mut TestApp
     .expect("read the notes");
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-f", cx);
+        window.press("secondary-f", cx);
         window.input("after:soon", cx);
         window.render_frame(cx);
     })
@@ -489,7 +489,7 @@ fn a_sidebar_row_narrows_the_search_to_its_branch_and_back(cx: &mut TestAppConte
             Some("number")
         );
         // The key of the sidebar's row does the same, from an empty field too.
-        window.press("ctrl-f", cx);
+        window.press("secondary-f", cx);
         window.press("escape", cx);
         window.click("proofread-sidebar-ref/refs/heads/early", cx);
         window.press("/", cx);

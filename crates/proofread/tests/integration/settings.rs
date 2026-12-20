@@ -215,7 +215,7 @@ impl Reviewer {
     fn open_pull_request(&self, cx: &mut TestAppContext) {
         cx.update_window(self.handle, |_, window, cx| {
             window.render_frame(cx);
-            window.press("ctrl-shift-p", cx);
+            window.press("secondary-shift-p", cx);
             window.render_frame(cx);
             window.input(PR_URL, cx);
             window.press("enter", cx);
@@ -271,7 +271,7 @@ impl Reviewer {
 
     /// Through the palette, at the setting the command is about.
     fn settings_at(&self, cx: &mut TestAppContext, command: &str) {
-        self.press(cx, "ctrl-k");
+        self.press(cx, "secondary-k");
         self.write(cx, &format!("Settings: {command}"));
         self.press(cx, "enter");
         cx.run_until_parked();
@@ -356,7 +356,7 @@ fn the_settings_open_by_key_button_and_command_once_and_give_the_keyboard_back(
 
     for way in ["key", "gear", "command"] {
         match way {
-            "key" => reviewer.press(cx, "ctrl-,"),
+            "key" => reviewer.press(cx, "secondary-,"),
             "gear" => reviewer.click(cx, "proofread-settings"),
             _ => support::run_command_via(cx, reviewer.handle, "Settings…"),
         }
@@ -366,7 +366,7 @@ fn the_settings_open_by_key_button_and_command_once_and_give_the_keyboard_back(
             assert_eq!(dialogs(window), 1, "{way}");
             assert_ne!(focus_of(window), before, "{way}: the keyboard is in them");
         });
-        reviewer.press(cx, "ctrl-,");
+        reviewer.press(cx, "secondary-,");
         assert_eq!(reviewer.frame(cx, dialogs), 1, "a second one never opens");
         reviewer.press(cx, "escape");
         reviewer.until(cx, "the review alone", |window| {
@@ -375,8 +375,8 @@ fn the_settings_open_by_key_button_and_command_once_and_give_the_keyboard_back(
         assert_eq!(reviewer.frame(cx, focus_of), before, "{way}");
     }
 
-    reviewer.press(cx, "ctrl-,");
-    reviewer.press(cx, "ctrl-k");
+    reviewer.press(cx, "secondary-,");
+    reviewer.press(cx, "secondary-k");
     reviewer.frame(cx, |window| {
         assert!(!is_open(window), "the palette takes their place");
         assert!(shows(window, "proofread-picker"));
@@ -387,7 +387,7 @@ fn the_settings_open_by_key_button_and_command_once_and_give_the_keyboard_back(
 #[gpui_kit::test]
 fn a_command_opens_the_settings_at_its_setting_and_the_search_finds_one(cx: &mut TestAppContext) {
     let reviewer = Reviewer::new(cx);
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     reviewer.frame(cx, |window| {
         assert!(row_is_seen(window, "theme"));
         assert!(!row_is_seen(window, "handoff-format"));
@@ -400,7 +400,7 @@ fn a_command_opens_the_settings_at_its_setting_and_the_search_finds_one(cx: &mut
     });
     assert!(reviewer.keyboard_is_in(cx, "proofread-setting/handoff-format"));
 
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     reviewer.write(cx, "wrap");
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
@@ -450,13 +450,13 @@ fn a_command_gives_the_keyboard_to_the_control_of_its_setting(cx: &mut TestAppCo
 fn review_keys_do_nothing_behind_the_settings(cx: &mut TestAppContext) {
     let reviewer = Reviewer::new(cx);
     reviewer.ready_to_send(cx);
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     // In the search field, then on a control that takes no text.
     for place in ["search", "switch"] {
         if place == "switch" {
             reviewer.click(cx, "proofread-setting/wrap-lines");
         }
-        for key in ["ctrl-shift-enter", "ctrl-enter"] {
+        for key in ["secondary-shift-enter", "secondary-enter"] {
             reviewer.press(cx, key);
         }
         cx.executor()
@@ -497,12 +497,12 @@ fn an_answer_that_arrives_behind_the_settings_leaves_them_the_keyboard(cx: &mut 
     let reviewer = Reviewer::new(cx);
     reviewer.ready_to_send(cx);
     let hold = reviewer.github.hold_next_review();
-    reviewer.press(cx, "ctrl-shift-enter");
+    reviewer.press(cx, "secondary-shift-enter");
     let github = &reviewer.github;
     reviewer.until(cx, "the review at GitHub", |_| {
         github.review_posts().len() == 1
     });
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     let keyboard = reviewer.frame(cx, focus_of);
     reviewer.frame(cx, |window| {
         assert!(!shows(window, "proofread-finish-accepted"));
@@ -526,9 +526,9 @@ fn a_repository_chosen_before_the_settings_opened_waits_until_they_close(cx: &mu
     let reviewer = Reviewer::new(cx);
     let repository = reviewer.root.path().join("other");
     git2::Repository::init(&repository).expect("a repository");
-    reviewer.press(cx, "ctrl-o");
+    reviewer.press(cx, "secondary-o");
     assert!(cx.did_prompt_for_paths());
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     let keyboard = reviewer.frame(cx, focus_of);
     cx.simulate_path_prompt_response(|_| Some(vec![repository]));
     for _ in 0..20 {
@@ -551,15 +551,15 @@ fn what_waits_for_the_settings_waits_for_the_palette_that_replaced_them(cx: &mut
     let reviewer = Reviewer::new(cx);
     let empty = reviewer.root.path().join("empty");
     std::fs::create_dir(&empty).expect("a folder that is no repository");
-    reviewer.press(cx, "ctrl-o");
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-o");
+    reviewer.press(cx, "secondary-,");
     cx.simulate_path_prompt_response(|_| Some(vec![empty]));
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let problem = |window: &Window| shows(window, "proofread-repository-problem");
-    reviewer.press(cx, "ctrl-k");
+    reviewer.press(cx, "secondary-k");
     for _ in 0..5 {
         cx.run_until_parked();
         reviewer.frame(cx, |window| {
@@ -586,7 +586,7 @@ fn the_look_changes_at_once_is_saved_and_can_be_reset(cx: &mut TestAppContext) {
         })
     };
     let before = look(cx);
-    reviewer.press(cx, "ctrl-,");
+    reviewer.press(cx, "secondary-,");
     let other = if before.0 { "Light" } else { "Dark" };
     let other_words = other.to_lowercase();
     reviewer.frame(cx, |window| {
@@ -597,7 +597,7 @@ fn the_look_changes_at_once_is_saved_and_can_be_reset(cx: &mut TestAppContext) {
 
     reviewer.click(cx, "proofread-setting/interface-size/Increase");
     assert!((look(cx).1 / before.1 - 1.1).abs() < 0.01);
-    reviewer.press(cx, "ctrl-=");
+    reviewer.press(cx, "secondary-=");
     reviewer.frame(cx, |window| {
         assert_eq!(
             label_of(window, "proofread-setting-value/interface-size").as_deref(),
@@ -605,7 +605,7 @@ fn the_look_changes_at_once_is_saved_and_can_be_reset(cx: &mut TestAppContext) {
             "the keys and the row change one value"
         );
     });
-    reviewer.press(cx, "ctrl-0");
+    reviewer.press(cx, "secondary-0");
     assert_eq!(look(cx).1, before.1);
 
     reviewer.click(cx, "proofread-setting/code-size/Increase");
@@ -718,7 +718,7 @@ fn a_finding_stays_under_its_line_unwrapped_scrolled_sideways_and_among_more_lin
     reviewer.compose_on(cx, CHANGED + 1);
     reviewer.frame(cx, |window| place(window, "proofread-composer"));
     reviewer.write(cx, "Too long a line");
-    reviewer.press(cx, "ctrl-enter");
+    reviewer.press(cx, "secondary-enter");
     let card = "proofread-finding/finding-1";
     let before = reviewer.frame(cx, |window| place(window, card));
 
@@ -766,7 +766,7 @@ fn what_is_written_far_past_the_last_change_stays_among_fewer_lines(cx: &mut Tes
         let reviewer = Reviewer::preferring(cx, &format!(r#""unchanged_lines": {wide}"#));
         reviewer.compose_on(cx, FOUND);
         reviewer.write(cx, "Why is this here?");
-        reviewer.press(cx, "ctrl-enter");
+        reviewer.press(cx, "secondary-enter");
         reviewer.compose_on(cx, WRITING);
         reviewer.write(cx, "Half a thought");
         reviewer.settings_at(cx, "unchanged lines");
@@ -781,7 +781,7 @@ fn what_is_written_far_past_the_last_change_stays_among_fewer_lines(cx: &mut Tes
         });
         assert!(reviewer.keyboard_is_in(cx, composer), "{wide}");
         reviewer.write(cx, ", and the rest");
-        reviewer.press(cx, "ctrl-enter");
+        reviewer.press(cx, "secondary-enter");
         reviewer.until(cx, "the second finding", |window| shows(window, second));
         let both_are_under_their_lines = |cx: &mut TestAppContext| {
             for (card, line) in [(second, WRITING), (first, FOUND)] {
@@ -1019,12 +1019,12 @@ fn the_folder_for_handoffs_is_typed_or_chosen_and_a_missing_one_is_said(cx: &mut
     std::fs::create_dir(&folder).expect("the folder");
     reviewer.press(cx, "c");
     reviewer.write(cx, "Why is this here?");
-    reviewer.press(cx, "ctrl-enter");
+    reviewer.press(cx, "secondary-enter");
     reviewer.settings_at(cx, "folder for saved handoffs");
     let field = "proofread-setting/handoff-folder";
     let type_folder = |cx: &mut TestAppContext, path: &Path| {
         reviewer.click(cx, field);
-        reviewer.press(cx, "ctrl-a");
+        reviewer.press(cx, "secondary-a");
         reviewer.write(cx, path.to_str().expect("a path in words"));
     };
 
@@ -1100,7 +1100,7 @@ fn a_folder_that_is_made_or_removed_meanwhile_is_looked_for_again(cx: &mut TestA
     let is_missing =
         |window: &Window| about(window, "handoff-folder").starts_with("There is no folder");
     reviewer.settings_at(cx, "folder for saved handoffs");
-    reviewer.press(cx, "ctrl-a");
+    reviewer.press(cx, "secondary-a");
     reviewer.write(cx, folder.to_str().expect("a path in words"));
     reviewer.press(cx, "enter");
     reviewer.until(cx, "that it is missing", is_missing);
@@ -1118,14 +1118,16 @@ fn a_folder_still_being_typed_is_kept_when_the_window_closes(cx: &mut TestAppCon
         let mut cx = cx.new_app();
         let reviewer = Reviewer::new(&mut cx);
         reviewer.settings_at(&mut cx, "folder for saved handoffs");
-        reviewer.press(&mut cx, "ctrl-a");
+        reviewer.press(&mut cx, "secondary-a");
         reviewer.write(&mut cx, "/srv/handoffs");
         if way == "close" {
             let mut visual = VisualTestContext::from_window(reviewer.handle, &cx);
             assert!(!visual.simulate_close(), "the folder is on its way to disk");
         } else {
-            cx.update_window(reviewer.handle, |_, window, cx| window.press("ctrl-q", cx))
-                .expect("quit");
+            cx.update_window(reviewer.handle, |_, window, cx| {
+                window.press("secondary-q", cx)
+            })
+            .expect("quit");
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !cx.windows().is_empty() {
@@ -1211,7 +1213,7 @@ fn a_zoom_that_cannot_be_saved_is_said_without_the_settings(cx: &mut TestAppCont
     let reviewer = Reviewer::preferring(cx, r#""wrap_lines": false"#);
     let said = "proofread-setting-not-saved";
     std::fs::write(reviewer.preferences(), "{ not finished").expect("break the file");
-    reviewer.press(cx, "ctrl-=");
+    reviewer.press(cx, "secondary-=");
     reviewer.until(cx, "that it was not saved", |window| {
         label_of(window, said).is_some_and(|words| words.contains("preferences.json"))
     });
@@ -1248,7 +1250,7 @@ fn the_settings_fit_small_windows_and_the_largest_interface(cx: &mut TestAppCont
         );
         if zoomed {
             for _ in 0..10 {
-                reviewer.press(cx, "ctrl-=");
+                reviewer.press(cx, "secondary-=");
             }
         }
         let case = format!("{width} by {height}, zoomed {zoomed}");

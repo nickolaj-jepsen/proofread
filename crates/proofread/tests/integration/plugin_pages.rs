@@ -993,10 +993,10 @@ fn the_words_keep_their_width_at_the_largest_interface(cx: &mut TestAppContext) 
         gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
     );
     for _ in 0..10 {
-        press(&mut session.cx, session.handle, "ctrl-=");
+        press(&mut session.cx, session.handle, "secondary-=");
     }
     // The title bar has no room for the palette's button.
-    press(&mut session.cx, session.handle, "ctrl-k");
+    press(&mut session.cx, session.handle, "secondary-k");
     type_text(&mut session.cx, session.handle, "Plugins…");
     press(&mut session.cx, session.handle, "enter");
     session.act(|window, _| {

@@ -931,6 +931,8 @@ mod tests {
             let keymap = keymap.borrow();
             keymap
                 .bindings()
+                // The Kit's text fields add a cursor with Ctrl+Alt+Up and Down on Windows.
+                .filter(|binding| !binding.action().name().starts_with("input::"))
                 .filter(|binding| {
                     binding
                         .keystrokes()
@@ -1029,13 +1031,14 @@ mod tests {
                         .and_then(|command| command.action)
                         .and_then(|action| bound_key(action().as_ref(), cx))
                         .map(|stroke| Kbd::format(&stroke));
-                    (shown.as_deref() != Some(*key))
+                    let key = proofread_keys::written(key);
+                    (shown.as_deref() != Some(key.as_str()))
                         .then(|| format!("{id}: wanted {key}, bound to {shown:?}"))
                 })
                 .collect()
         });
         assert!(wrong.is_empty(), "{wrong:#?}");
         let palette = cx.update(|cx| bound_key(&OpenCommandPalette, cx).map(|k| Kbd::format(&k)));
-        assert_eq!(palette.as_deref(), Some("Ctrl+K"));
+        assert_eq!(palette, Some(proofread_keys::written("Ctrl+K")));
     }
 }

@@ -318,7 +318,7 @@ fn reviewer(cx: &mut TestAppContext, github: GitHub, environment: Option<Environ
 
 fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -334,7 +334,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "c");
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
@@ -345,7 +345,7 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
         press(cx, handle, key);
     }
     type_text(cx, handle, words);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
 }
 
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -516,7 +516,7 @@ fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 fn confirm(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
             || window.try_find("proofread-finish-outcome").is_some()
@@ -609,7 +609,7 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     assert!(github.writes().is_empty());
 
     choose(cx, handle, "comment");
@@ -801,10 +801,10 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
     })
     .unwrap();
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     assert!(github.writes().is_empty(), "the chord sends nothing either");
 
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -855,7 +855,7 @@ fn the_held_back_foot_leads_back_to_the_open_finding_with_its_words_intact(
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("proofread-finish-goto-open").is_none(),
@@ -957,7 +957,7 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
             );
         })
         .unwrap();
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         assert_eq!(
             github.received().len(),
             asked,
@@ -1100,8 +1100,8 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
 
     prepare(cx, handle, "comment", None);
     preview(cx, handle);
-    press(cx, handle, "ctrl-shift-enter");
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-accepted").is_some()
     });
@@ -1273,7 +1273,7 @@ fn a_sent_review_is_a_finished_state_with_done_and_another_review_on_purpose(
         assert!(why.contains("out of date"), "{why}");
     })
     .unwrap();
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     assert_eq!(
         github.review_posts().len(),
         1,
@@ -1400,7 +1400,7 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
     // Confirm and wait until the review is really at the forge and the attempt
     // is written down as on its way, before anything about another review
     // happens.
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |_| {
         github.review_posts().len() == 1
             && !publication_files(&environment).is_empty()
@@ -1411,7 +1411,7 @@ fn a_review_sent_before_another_opened_settles_in_its_own_history_and_not_the_on
 
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(OTHER_PR_URL, cx);
         window.press("enter", cx);
@@ -1490,7 +1490,7 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
     // Confirm. The attempt is written down before the request is made, and the
     // request is really at the forge, whose answer is still held: both are
     // true before anything about another review happens.
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |_| {
         github.review_posts().len() == 1
             && !publication_files(&environment).is_empty()
@@ -1507,7 +1507,7 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
 
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(OTHER_PR_URL, cx);
         window.press("enter", cx);
@@ -1605,7 +1605,7 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
 
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
-        window.press("ctrl-shift-p", cx);
+        window.press("secondary-shift-p", cx);
         window.render_frame(cx);
         window.input(PR_URL, cx);
         window.press("enter", cx);
@@ -1659,7 +1659,7 @@ fn update_review(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-revision-notice").is_some()
     });
-    press(cx, handle, "ctrl-shift-u");
+    press(cx, handle, "secondary-shift-u");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()
@@ -1698,7 +1698,10 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     );
     assert!(
         outcome.contains("Nothing was sent")
-            && outcome.contains("Update the review (Ctrl+Shift+U)"),
+            && outcome.contains(&format!(
+                "Update the review ({})",
+                proofread_keys::written("Ctrl+Shift+U")
+            )),
         "{outcome}"
     );
     assert!(github.writes().is_empty(), "nothing is posted");
@@ -1830,7 +1833,7 @@ fn a_pull_request_that_moves_while_the_preview_is_open_pauses_at_the_confirmatio
     .unwrap();
 
     github.advance(pushed_pull_request());
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-outcome").is_some()
     });
@@ -2162,7 +2165,7 @@ fn an_unreachable_service_stops_a_submission_before_anything_is_sent(cx: &mut Te
     prepare(cx, handle, "approve", None);
     preview(cx, handle);
     github.stop();
-    press(cx, handle, "ctrl-shift-enter");
+    press(cx, handle, "secondary-shift-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-outcome").is_some()
     });
@@ -2640,8 +2643,8 @@ fn the_verdict_stays_on_screen_with_more_findings_than_fit(cx: &mut TestAppConte
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
         "a long line of review words, ".repeat(60),
     ));
-    press(cx, handle, "ctrl-v");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-v");
+    press(cx, handle, "secondary-enter");
     for (width, height) in [(1260., 675.), (640., 480.)] {
         cx.simulate_window_resize(
             handle,
@@ -2886,10 +2889,10 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     let (mut app, handle) = restart(cx, &environment);
     show_draft(&mut app, handle);
     click(&mut app, handle, "proofread-finding-edit/finding-1");
-    app.update_window(handle, |_, window, cx| window.press("ctrl-a", cx))
+    app.update_window(handle, |_, window, cx| window.press("secondary-a", cx))
         .unwrap();
     type_text(&mut app, handle, "FIRST, reworded after sending.");
-    press(&mut app, handle, "ctrl-enter");
+    press(&mut app, handle, "secondary-enter");
     settle_until(&mut app, handle, |window| {
         window.try_find("proofread-composer").is_none()
     });
@@ -3271,7 +3274,7 @@ fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_co
             copy_directory(&state, &at_that_moment.path().join("state"));
             github.review_posts().len()
         });
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         let seen = watcher.join().expect("the watcher");
         (seen, ())
     });
@@ -3393,7 +3396,7 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
         );
     })
     .unwrap();
-    press(&mut app, handle, "ctrl-shift-enter");
+    press(&mut app, handle, "secondary-shift-enter");
     app.run_until_parked();
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
@@ -3446,7 +3449,7 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
     } = reviewer(cx, github, None);
     let long = "a long line of review words, ".repeat(16);
     write_line(cx, handle, &long);
-    press(cx, handle, "ctrl-b");
+    press(cx, handle, "secondary-b");
     settle_until(cx, handle, |window| {
         window.find("proofread-sidebar-toggle").label() == Some("Hide the repository sidebar")
     });
@@ -3921,7 +3924,7 @@ fn quitting_with_a_finding_still_being_typed_does_not_wait_for_it(cx: &mut TestA
     } = reviewer(cx, GitHub::serving([pull_request()]), None);
     press(cx, handle, "c");
     type_text(cx, handle, "Half a thought");
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-q", cx))
+    cx.update_window(handle, |_, window, cx| window.press("secondary-q", cx))
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !cx.windows().is_empty() && std::time::Instant::now() < deadline {
@@ -4000,7 +4003,7 @@ mod panel {
         })
         .unwrap();
 
-        press(cx, handle, "ctrl-k");
+        press(cx, handle, "secondary-k");
         cx.update_window(handle, |_, window, _| {
             assert!(window.find("proofread-picker").visible(), "the palette");
         })
@@ -4117,7 +4120,7 @@ mod panel {
             assert!(window.try_find("proofread-finish-ready").is_none());
         })
         .unwrap();
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         assert!(
             github.writes().is_empty(),
             "nothing goes while it is out of date"
@@ -4238,7 +4241,7 @@ mod panel {
         assert!(reached, "the wheel scrolled the diff beside the panel");
 
         cx.update_window(handle, |_, window, cx| {
-            window.press("ctrl-g", cx);
+            window.press("secondary-g", cx);
             window.render_frame(cx);
             window.input("notes.md", cx);
             window.render_frame(cx);
@@ -4691,7 +4694,7 @@ mod history {
     #[gpui_kit::test]
     fn the_dialog_and_its_chord_are_gone(cx: &mut TestAppContext) {
         let Reviewer { handle, .. } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
-        press(cx, handle, "ctrl-alt-h");
+        press(cx, handle, "secondary-alt-h");
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-history").is_none());
             assert!(window.try_find("proofread-finish").is_none());
@@ -5326,7 +5329,7 @@ mod decisive_journey {
             assert!(in_the_diff(window, "proofread-thread/github/1001"));
         })
         .unwrap();
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "secondary-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-confirmation").is_some()
         });
@@ -5334,7 +5337,7 @@ mod decisive_journey {
             github.writes().is_empty(),
             "nothing before the confirmation"
         );
-        press(cx, handle, "ctrl-shift-enter");
+        press(cx, handle, "secondary-shift-enter");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-reply-editor").is_none()
                 && window

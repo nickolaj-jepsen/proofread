@@ -237,13 +237,13 @@ impl Reader {
     }
 
     fn opens(&self, cx: &mut TestAppContext) -> Vec<String> {
-        self.press(cx, "ctrl-shift-e");
+        self.press(cx, "secondary-shift-e");
         self.started(cx)
     }
 
     /// Presses the key, and reads why nothing was opened.
     fn refuses(&self, cx: &mut TestAppContext) -> String {
-        self.press(cx, "ctrl-shift-e");
+        self.press(cx, "secondary-shift-e");
         self.until(cx, "the reason", |window| label(window, NOTE).is_some());
         assert!(!self.root.path().join("said/done").exists());
         self.frame(cx, |window| label(window, NOTE)).expect("it")
@@ -569,9 +569,9 @@ fn each_file_is_opened_and_what_is_said_of_it_stays_with_it(cx: &mut TestAppCont
     reader.frame(cx, |_| ());
     // The second follows before anything of the first was done.
     cx.update_window(reader.handle, |_, window, cx| {
-        window.press("ctrl-shift-e", cx);
+        window.press("secondary-shift-e", cx);
         window.press("]", cx);
-        window.press("ctrl-shift-e", cx);
+        window.press("secondary-shift-e", cx);
     })
     .expect("press");
     let all = reader.root.path().join("said/all");
@@ -617,7 +617,7 @@ fn the_reason_is_said_where_the_diff_is_not_on_screen(cx: &mut TestAppContext) {
     reader.until(cx, "the panel alone", |window| {
         window.try_find("proofread-finish").is_some()
     });
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     reader.until(cx, "the reason", |window| {
         in_view(window).is_some_and(|said| said.contains("a.txt is not on disk"))
     });
@@ -633,7 +633,7 @@ fn the_reason_is_said_where_the_diff_is_not_on_screen(cx: &mut TestAppContext) {
         handle,
     };
     reader.frame(cx, |_| ());
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     reader.until(cx, "the reason", |window| {
         in_view(window).as_deref() == Some("Choose a file first.")
     });
@@ -644,7 +644,7 @@ fn with_nothing_chosen_the_settings_open_at_the_editors_that_are_there(cx: &mut 
     let setup = Setup::new().changing(&["a.txt"]);
     let reader = setup.open(cx, "");
     assert!(reader.frame(cx, |window| window.try_find(BUTTON).is_none()));
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     let row = "proofread-setting/editor";
     reader.until(cx, "the settings", |window| {
         label(window, row).is_some_and(|label| label.contains("Choose an editor"))
@@ -683,7 +683,7 @@ fn a_command_counts_once_it_has_a_place_for_the_file(cx: &mut TestAppContext) {
     let small = gpui_kit::size(gpui_kit::px(728.), gpui_kit::px(462.));
     cx.simulate_window_resize(reader.handle, small);
     // With no command yet the key leads to its row.
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     let field = "proofread-setting/editor-command";
     let problem = "proofread-setting-problem/editor-command";
     reader.until(cx, "the row", |window| window.try_find(field).is_some());
@@ -694,7 +694,7 @@ fn a_command_counts_once_it_has_a_place_for_the_file(cx: &mut TestAppContext) {
         ("code '{file}", "not closed"),
     ] {
         support::type_into(cx, reader.handle, field, "");
-        reader.press(cx, "ctrl-a");
+        reader.press(cx, "secondary-a");
         cx.update_window(reader.handle, |_, window, cx| window.input(typed, cx))
             .expect("type");
         reader.press(cx, "enter");
@@ -708,7 +708,7 @@ fn a_command_counts_once_it_has_a_place_for_the_file(cx: &mut TestAppContext) {
             })
         });
     }
-    reader.press(cx, "ctrl-a");
+    reader.press(cx, "secondary-a");
     cx.update_window(reader.handle, |_, window, cx| {
         window.input("code -x 'a b' +{line} {file}", cx)
     })
@@ -741,7 +741,7 @@ fn an_editor_that_is_gone_or_does_not_start_is_named(cx: &mut TestAppContext) {
         r#""editor": "command", "editor_command": "broken {file}""#,
     );
     support::refocus(cx, reader.handle);
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     let name = broken.display().to_string();
     reader.until(cx, "the program's name", |window| {
         label(window, NOTE)
@@ -834,7 +834,7 @@ fn what_is_no_file_of_the_checkout_is_not_opened(cx: &mut TestAppContext) {
         (Path::new("nothing"), "is not on disk"),
     ] {
         symlink(target, &path).expect("a link");
-        reader.press(cx, "ctrl-shift-e");
+        reader.press(cx, "secondary-shift-e");
         reader.until(cx, why, |window| {
             label(window, NOTE).is_some_and(|label| label.contains(why))
         });
@@ -842,7 +842,7 @@ fn what_is_no_file_of_the_checkout_is_not_opened(cx: &mut TestAppContext) {
         std::fs::remove_file(&path).expect("take it away");
     }
     std::fs::create_dir(&path).expect("a folder");
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     reader.until(cx, "that it is no file", |window| {
         label(window, NOTE).is_some_and(|label| label.contains("not an ordinary file"))
     });
@@ -858,7 +858,7 @@ fn the_sample_and_another_machine_have_no_files_here(cx: &mut TestAppContext) {
         label(window, "proofread-file-indicator").is_some_and(|at| !at.ends_with("of 1"))
     });
     let why = "no files on disk";
-    reader.press(cx, "ctrl-shift-e");
+    reader.press(cx, "secondary-shift-e");
     reader.until(cx, why, |window| {
         label(window, NOTE).is_some_and(|label| label.contains(why))
     });

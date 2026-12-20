@@ -215,7 +215,7 @@ fn reply_and_resolve(cx: &mut TestAppContext, refused: bool) {
         github.on_act(ActBehavior::Forbid);
     }
     start_reply(cx, handle, REPLY);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -255,7 +255,7 @@ fn a_reply_that_is_not_posted_resolves_nothing(cx: &mut TestAppContext) {
     let (github, _environment, handle, _view) = reviewer_of(cx, discussion());
     github.on_reply(proofread_github_standin::ReplyBehavior::Reject(422));
     start_reply(cx, handle, REPLY);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });
@@ -501,7 +501,7 @@ fn quoting_a_comment_starts_a_reply_and_keeps_what_was_written(cx: &mut TestAppC
 fn quoting_takes_back_a_reply_that_was_ready_to_post(cx: &mut TestAppContext) {
     let (github, _environment, handle, _view) = reviewer_of(cx, discussion());
     start_reply(cx, handle, "Before.");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "secondary-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
     });

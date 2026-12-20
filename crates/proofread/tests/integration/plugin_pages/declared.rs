@@ -91,7 +91,7 @@ impl Session {
 
     pub(super) fn type_setting(&mut self, id: &str, key: &str, text: &str) {
         self.reach(&format!("proofread-setting/{}", setting(id, key)));
-        press(&mut self.cx, self.handle, "ctrl-a");
+        press(&mut self.cx, self.handle, "secondary-a");
         type_text(&mut self.cx, self.handle, text);
     }
 
@@ -237,11 +237,11 @@ fn what_is_typed_counts_once_it_is_left_and_only_if_it_is_accepted(cx: &mut Test
         "proofread-setting/{}",
         setting(SETTINGS, "greeting")
     ));
-    press(&mut session.cx, session.handle, "ctrl-a");
+    press(&mut session.cx, session.handle, "secondary-a");
     session
         .cx
         .write_to_clipboard(gpui_kit::ClipboardItem::new_string("a".repeat(5000)));
-    press(&mut session.cx, session.handle, "ctrl-v");
+    press(&mut session.cx, session.handle, "secondary-v");
     press(&mut session.cx, session.handle, "enter");
     let refused = session.problem(SETTINGS, "greeting").expect("why");
     assert!(
@@ -302,7 +302,7 @@ fn a_long_choice_stays_in_its_page(cx: &mut TestAppContext) {
         session.cx.simulate_window_resize(session.handle, size);
         if zoomed {
             for _ in 0..10 {
-                press(&mut session.cx, session.handle, "ctrl-=");
+                press(&mut session.cx, session.handle, "secondary-=");
             }
         }
         let tone = session.control("tone");

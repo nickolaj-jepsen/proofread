@@ -253,7 +253,7 @@ impl Person {
     }
 
     fn open_pull_request(&self, cx: &mut TestAppContext, url: &str) {
-        self.press(cx, "ctrl-shift-p");
+        self.press(cx, "secondary-shift-p");
         self.write(cx, url);
         self.press(cx, "enter");
     }
@@ -266,7 +266,7 @@ impl Person {
     }
 
     fn command(&self, cx: &mut TestAppContext, name: &str) {
-        self.press(cx, "ctrl-k");
+        self.press(cx, "secondary-k");
         self.write(cx, name);
         self.press(cx, "enter");
     }
@@ -809,7 +809,10 @@ fn a_refused_token_in_finish_review_leads_to_the_account_and_is_not_held_against
     let again = "proofread-finish-account-again";
     person.until_polled(cx, "the refusal", |window| shows(window, again));
     person.frame(cx, |window| {
-        assert!(!says_anywhere(window, "Ctrl+Shift+P"));
+        assert!(!says_anywhere(
+            window,
+            &proofread_keys::written("Ctrl+Shift+P")
+        ));
         assert!(shows(window, "proofread-finish-prepare"), "still offered");
     });
     person.click(cx, again);
@@ -1084,7 +1087,7 @@ fn every_way_out_ends_a_sign_in_and_drops_its_token(cx: &mut TestAppContext) {
                 })
                 .expect("close");
             }
-            _ => person.press(cx, "ctrl-k"),
+            _ => person.press(cx, "secondary-k"),
         }
         cx.run_until_parked();
         person.until(cx, "what was asked before", |window| {
@@ -1215,7 +1218,7 @@ fn the_search_and_the_palette_find_accounts_by_either_name(cx: &mut TestAppConte
         });
         person.press(cx, "escape");
 
-        person.press(cx, "ctrl-,");
+        person.press(cx, "secondary-,");
         assert!(person.frame(cx, |window| !shows(window, row)));
         person.write(cx, name);
         person.until(cx, name, |window| {
@@ -1237,7 +1240,7 @@ fn the_field_is_in_view_under_the_reason_for_it(cx: &mut TestAppContext) {
         gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
     );
     for _ in 0..10 {
-        person.press(cx, "ctrl-=");
+        person.press(cx, "secondary-=");
     }
     person.frame(cx, |window| {
         let pages = window.find("proofread-settings-pages").bounds();
@@ -1265,7 +1268,7 @@ fn the_account_fits_small_windows_and_the_largest_interface(cx: &mut TestAppCont
         );
         if zoomed {
             for _ in 0..10 {
-                person.press(cx, "ctrl-=");
+                person.press(cx, "secondary-=");
             }
         }
         person.account(cx);

@@ -469,7 +469,7 @@ impl Reader {
     fn type_program(&self, cx: &mut TestAppContext, name: &str) -> &'static str {
         let field = "proofread-setting/language-server-rust";
         self.click(cx, field);
-        self.press(cx, "ctrl-a");
+        self.press(cx, "secondary-a");
         let path = self.root.path().join(name);
         cx.update_window(self.handle, |_, window, cx| {
             window.input(path.to_str().expect("a path in words"), cx);
@@ -707,7 +707,7 @@ fn definitions_and_what_is_asked_in_their_files_have_a_way_back(cx: &mut TestApp
     reader.press(cx, "enter");
     assert!(reader.has(cx, back));
     // The settings take its place for a while.
-    reader.press(cx, "ctrl-,");
+    reader.press(cx, "secondary-,");
     assert!(!reader.has(cx, LOOKUP));
     reader.close_settings(cx);
     reader.until(cx, "the way back", |window| window.try_find(back).is_some());
@@ -766,7 +766,7 @@ fn closing_the_overlay_forgets_what_was_looked_up_in_it(cx: &mut TestAppContext)
         window.try_find("proofread-code-card-go").is_some()
     });
     nest(cx);
-    reader.press(cx, "ctrl-,");
+    reader.press(cx, "secondary-,");
     reader.close_settings(cx);
     reader.until(cx, "the way back", |window| window.try_find(back).is_some());
     reader.press(cx, "escape");
@@ -808,7 +808,7 @@ fn the_file_stays_with_its_list_while_a_group_is_chosen(cx: &mut TestAppContext)
     reader.press(cx, "shift-d");
     assert_eq!(reader.frame(cx, chosen_row), group);
     reader.until_path(cx, "tests/t.rs");
-    reader.press(cx, "ctrl-,");
+    reader.press(cx, "secondary-,");
     reader.close_settings(cx);
     reader.until_path(cx, "tests/t.rs");
     assert_eq!(reader.frame(cx, chosen_row), group);
@@ -1292,7 +1292,7 @@ fn the_keys_of_the_review_do_nothing_under_the_overlay(cx: &mut TestAppContext) 
     assert!(!reader.has(cx, "proofread-composer"));
     assert!(!reader.has(cx, "proofread-finish-heading"));
     // The palette takes its place, and is not over it.
-    reader.press(cx, "ctrl-k");
+    reader.press(cx, "secondary-k");
     assert!(!reader.has(cx, LOOKUP));
 
     // So it does through the settings, and then it does not come back.
@@ -1301,8 +1301,8 @@ fn the_keys_of_the_review_do_nothing_under_the_overlay(cx: &mut TestAppContext) 
     reader.until(cx, "the overlay", |window| {
         window.try_find(LOOKUP).is_some()
     });
-    reader.press(cx, "ctrl-,");
-    reader.press(cx, "ctrl-k");
+    reader.press(cx, "secondary-,");
+    reader.press(cx, "secondary-k");
     reader.press(cx, "escape");
     assert!(!reader.has(cx, LOOKUP));
 }

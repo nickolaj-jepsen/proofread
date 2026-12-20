@@ -184,7 +184,12 @@ const HISTORY_PANE_TITLE: &str = "Commits";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
 const HISTORY_EMPTY_DESCRIPTION: &str =
     "Open the sample review to explore the workspace with sample commits.";
-const HISTORY_NO_SOURCE_DESCRIPTION: &str = "Open a repository (Ctrl+O) to review your own changes, or compare two of its branches. The sample review is a way to look around first.";
+const HISTORY_NO_SOURCE_DESCRIPTION: &str = proofread_keys::with_primary_key!(
+    "Open a repository (",
+    "O",
+    "O",
+    ") to review your own changes, or compare two of its branches. The sample review is a way to look around first."
+);
 
 const DETAIL_PANE_TITLE: &str = "Details";
 const DETAIL_EMPTY_TITLE: &str = "No commit selected";
