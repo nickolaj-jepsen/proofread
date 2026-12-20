@@ -421,13 +421,28 @@ fn the_author_and_the_day_are_asked_of_each_commit() {
 #[test]
 fn a_search_for_content_hands_back_what_it_has_before_every_commit_is_read() {
     let fixture = Fixture::empty();
+    // Every commit changes every file, so each costs a read as much as it can.
+    let files = |text: &str| -> Vec<(String, String)> {
+        (0..24)
+            .map(|file| (format!("file-{file:02}.txt"), format!("{text} {file}\n")))
+            .collect()
+    };
+    let tree = |text: &str| {
+        let files = files(text);
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        fixture.tree(&files)
+    };
+    let (even, odd, needle) = (tree("even"), tree("odd"), tree("the needle"));
     let mut tip = Vec::new();
     for number in 0..450 {
-        let text = match number {
-            3 => "the needle\n".to_owned(),
-            _ => format!("line {number}\n"),
+        let tree = match number {
+            3 => needle,
+            _ if number % 2 == 0 => even,
+            _ => odd,
         };
-        let tree = fixture.tree(&[("notes.txt", &text)]);
         let commit = fixture.commit_tree(
             &format!("Change {number}"),
             tree,
@@ -456,7 +471,15 @@ fn a_search_for_content_hands_back_what_it_has_before_every_commit_is_read() {
 
     let (found, parts) = read(&fixture, everything(), &search);
     assert_eq!(subjects(&found), ["Change 3"]);
+    assert_eq!(found[0].lines(), 24);
     assert!(parts > 1);
+    let (removed, _) = read(
+        &fixture,
+        everything(),
+        &HistorySearch::new("removed:needle path:file-07.txt", NOW, 0),
+    );
+    assert_eq!(subjects(&removed), ["Change 4"]);
+    assert_eq!(removed[0].lines(), 1);
 
     let (by_message, parts) = read(
         &fixture,
@@ -465,6 +488,27 @@ fn a_search_for_content_hands_back_what_it_has_before_every_commit_is_read() {
     );
     assert_eq!(by_message.len(), 111, "3, 30 to 39 and 300 to 399");
     assert_eq!(parts, 1, "a message costs nothing to read");
+}
+
+#[test]
+fn the_matches_of_a_search_shared_among_threads_keep_the_order_of_the_history() {
+    let fixture = Fixture::empty();
+    for number in 0..120 {
+        fixture.commit(
+            &format!("Step {number}"),
+            &[Change::OwnedText("notes.txt", format!("step {number}\n"))],
+        );
+    }
+    let found = matches(&fixture, "added:step");
+    let numbers: Vec<String> = found
+        .iter()
+        .map(|found| found.entry().subject().to_owned())
+        .collect();
+    let newest_first: Vec<String> = (0..120)
+        .rev()
+        .map(|number| format!("Step {number}"))
+        .collect();
+    assert_eq!(numbers, newest_first);
 }
 
 #[test]

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use proofread_search::{Commit, Content, Now, Query, Side};
@@ -24,11 +25,15 @@ pub const HISTORY_SEARCH_LIMIT: usize = 1000;
 
 const MAX_LIMIT: usize = 20_000;
 
-/// What one read spends on the changes of commits before it hands back what it
-/// has: one for each commit whose files are compared with its parent's, and one
-/// more for each file read for its lines. A search for content then answers
-/// several times a second, however large its commits are.
+/// What one thread of a read spends on the changes of commits before the read
+/// hands back what it has: one for each commit whose files are compared with
+/// its parent's, and one more for each file read for its lines. A search for
+/// content then answers several times a second, however large its commits are.
 const CHANGE_BUDGET: usize = 150;
+
+/// Reading the changes of commits is most of a search's time and each is read
+/// apart from the others, so a read that looks into them is shared out.
+const MAX_THREADS: usize = 8;
 
 /// What to look for, and what only the reviewer's side knows: the time there,
 /// and which commits a finished review covered.
@@ -170,27 +175,125 @@ pub fn search_history(
         false => None,
     };
     let looks_into = query.has_content() || query.has_paths();
-    let now = Now::new(search.seconds, search.utc_offset);
-    let tips_at = tips_by_commit(&ref_tips);
-
+    // One is left to whoever is waiting for the answer.
+    let threads = match looks_into {
+        true => std::thread::available_parallelism()
+            .map_or(1, |cores| cores.get() - 1)
+            .clamp(1, MAX_THREADS),
+        false => 1,
+    };
+    let part = Part {
+        order: &order[..end],
+        next: AtomicUsize::new(start),
+        spent: AtomicUsize::new(0),
+        budget: CHANGE_BUDGET * threads,
+        query: &query,
+        now: Now::new(search.seconds, search.utc_offset),
+        within: within.as_deref(),
+        outside: outside.as_deref(),
+        reviewed: reviewed.as_deref(),
+        looks_into,
+        tips_at: tips_by_commit(&ref_tips),
+        held: Mutex::new(HashMap::new()),
+    };
+    let path = path.as_ref();
+    let asked = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads)
+            // A repository is one thread's.
+            .map(|_| scope.spawn(|| part.ask(&open_repository(path)?)))
+            .collect();
+        let mut asked = vec![part.ask(&repository)];
+        for other in others {
+            asked.push(
+                other
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        asked
+    });
     let mut matches = Vec::new();
     let mut unread = 0;
-    let mut looking = Looking {
-        repository: &repository,
-        query: &query,
-        spent: 0,
-        held: HashMap::new(),
-    };
-    let mut at = start;
-    while at < end && looking.spent < CHANGE_BUDGET {
-        let commit = commit_at(&repository, order[at])?;
-        at += 1;
-        let oid = commit.id();
+    for asked in asked {
+        let asked = asked?;
+        matches.extend(asked.matches);
+        unread += asked.unread;
+    }
+    matches.sort_by_key(|(at, _)| *at);
+    let at = part.next.load(Ordering::Relaxed).min(end);
+    Ok(HistorySearchPage {
+        matches: matches.into_iter().map(|(_, found)| found).collect(),
+        searched: at,
+        total: order.len(),
+        next: (at < order.len()).then(|| order[at - 1].to_string()),
+        unknown_refs,
+        unread,
+    })
+}
+
+/// The commits one read asks, taken one after another by each of its threads:
+/// whatever was taken is asked, so what the read answers for has no gaps.
+struct Part<'a> {
+    order: &'a [git2::Oid],
+    /// The place in `order` nobody has taken yet.
+    next: AtomicUsize,
+    /// Of `budget`, by every thread.
+    spent: AtomicUsize,
+    budget: usize,
+    query: &'a Query,
+    now: Now,
+    within: Option<&'a HashSet<git2::Oid>>,
+    outside: Option<&'a HashSet<git2::Oid>>,
+    reviewed: Option<&'a HashSet<git2::Oid>>,
+    looks_into: bool,
+    tips_at: HashMap<&'a str, Vec<&'a RefTip>>,
+    /// Whether a term is anywhere in a file, as one added and as one removed.
+    /// A file a commit leaves is the one its parent came to, so each is asked
+    /// twice and read once.
+    held: Mutex<HashMap<git2::Oid, (bool, bool)>>,
+}
+
+#[derive(Default)]
+struct Asked {
+    /// With the place of each in the order.
+    matches: Vec<(usize, HistoryMatch)>,
+    unread: usize,
+}
+
+impl Part<'_> {
+    fn ask(&self, repository: &git2::Repository) -> Result<Asked, Problem> {
+        let mut asked = Asked::default();
+        while self.spent.load(Ordering::Relaxed) < self.budget {
+            let at = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(&oid) = self.order.get(at) else {
+                break;
+            };
+            match self.ask_commit(repository, oid) {
+                Ok(Some(found)) => asked.matches.push((at, found)),
+                Ok(None) => {}
+                Err(Unasked::Unread) => asked.unread += 1,
+                Err(Unasked::Problem(problem)) => {
+                    // Nobody takes another commit.
+                    self.spent.store(usize::MAX, Ordering::Relaxed);
+                    return Err(problem);
+                }
+            }
+        }
+        Ok(asked)
+    }
+
+    fn ask_commit(
+        &self,
+        repository: &git2::Repository,
+        oid: git2::Oid,
+    ) -> Result<Option<HistoryMatch>, Unasked> {
+        let commit = commit_at(repository, oid).map_err(Unasked::Problem)?;
         let id = oid.to_string();
         let subject = subject_of(&commit);
         let message = message_text(&commit);
         let author = commit.author();
         let is_merge = commit.parent_count() > 1;
+        let holds = |commits: Option<&HashSet<git2::Oid>>| commits.map(|held| held.contains(&oid));
         let facts = Commit::new(
             &id,
             &subject,
@@ -199,50 +302,36 @@ pub fn search_history(
             author.when().seconds(),
         )
         .merge(is_merge)
-        .reviewed(
-            reviewed
-                .as_ref()
-                .is_some_and(|covered| covered.contains(&oid)),
-        );
-        let Some(found) = query.matches(&facts, now) else {
-            continue;
+        .reviewed(holds(self.reviewed) == Some(true));
+        let Some(found) = self.query.matches(&facts, self.now) else {
+            return Ok(None);
         };
-        if within
-            .as_ref()
-            .is_some_and(|reached| !reached.contains(&oid))
-            || outside
-                .as_ref()
-                .is_some_and(|reached| reached.contains(&oid))
-        {
-            continue;
+        if holds(self.within) == Some(false) || holds(self.outside) == Some(true) {
+            return Ok(None);
         }
-        let lines = match looks_into {
+        let lines = match self.looks_into {
             false => 0,
             // What a merge brings in is in the commits it merges.
-            true if is_merge => continue,
-            true => match looking.lines_of(&commit) {
+            true if is_merge => return Ok(None),
+            true => match self.lines_of(repository, &commit) {
                 Ok(Some(lines)) => lines,
-                Ok(None) => continue,
-                Err(_) => {
-                    unread += 1;
-                    continue;
-                }
+                Ok(None) => return Ok(None),
+                Err(_) => return Err(Unasked::Unread),
             },
         };
-        matches.push(HistoryMatch {
-            entry: entry_of(&commit, &tips_at),
+        Ok(Some(HistoryMatch {
+            entry: entry_of(&commit, &self.tips_at),
             subject: found.subject().to_vec(),
             lines,
-        });
+        }))
     }
-    Ok(HistorySearchPage {
-        matches,
-        searched: at,
-        total: order.len(),
-        next: (at < order.len()).then(|| order[at - 1].to_string()),
-        unknown_refs,
-        unread,
-    })
+}
+
+enum Unasked {
+    /// The commit's change could not be read: it is counted and left out.
+    Unread,
+    /// The commit itself could not be read: the search has no answer.
+    Problem(Problem),
 }
 
 /// What follows the subject, as the commit page shows it.
@@ -337,24 +426,16 @@ fn reach(repository: &git2::Repository, walks: Walks) -> Result<Arc<HashSet<git2
     Ok(commits)
 }
 
-/// The changes one read looks into.
-struct Looking<'a> {
-    repository: &'a git2::Repository,
-    query: &'a Query,
-    /// Of [`CHANGE_BUDGET`].
-    spent: usize,
-    /// Whether a term is anywhere in a file, as one added and as one removed.
-    /// A file a commit leaves is the one its parent came to, so each is asked
-    /// twice and read once.
-    held: HashMap<git2::Oid, (bool, bool)>,
-}
-
-impl Looking<'_> {
+impl Part<'_> {
     /// In how many lines of what the commit changes from its first parent the
     /// content terms are; `None` when its files or its lines do not match.
-    fn lines_of(&mut self, commit: &git2::Commit<'_>) -> Result<Option<usize>, git2::Error> {
-        let (repository, query) = (self.repository, self.query);
-        self.spent += 1;
+    fn lines_of(
+        &self,
+        repository: &git2::Repository,
+        commit: &git2::Commit<'_>,
+    ) -> Result<Option<usize>, git2::Error> {
+        let query = self.query;
+        self.spent.fetch_add(1, Ordering::Relaxed);
         let baseline = match commit.parent_count() {
             0 => None,
             _ => Some(commit.parent(0)?.tree()?),
@@ -388,10 +469,10 @@ impl Looking<'_> {
                 continue;
             }
             touches = true;
-            self.spent += 1;
+            self.spent.fetch_add(1, Ordering::Relaxed);
             // Telling which lines changed costs far more than reading a file.
-            if !self.holds(&content, &delta.old_file()).1
-                && !self.holds(&content, &delta.new_file()).0
+            if !self.holds(repository, &content, &delta.old_file()).1
+                && !self.holds(repository, &content, &delta.new_file()).0
             {
                 continue;
             }
@@ -423,25 +504,35 @@ impl Looking<'_> {
     /// Whether a content term is anywhere in one side of a changed file: as a
     /// line added, then as one removed. A side that cannot be read says yes,
     /// and its lines are then looked at.
-    fn holds(&mut self, content: &Content<'_>, file: &git2::DiffFile<'_>) -> (bool, bool) {
-        if file.id().is_zero() {
+    fn holds(
+        &self,
+        repository: &git2::Repository,
+        content: &Content<'_>,
+        file: &git2::DiffFile<'_>,
+    ) -> (bool, bool) {
+        let id = file.id();
+        if id.is_zero() {
             return (false, false);
         }
-        let repository = self.repository;
-        *self.held.entry(file.id()).or_insert_with(|| {
-            let Ok(blob) = repository.find_blob(file.id()) else {
-                return (true, true);
-            };
+        let held = || self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sides) = held().get(&id) {
+            return *sides;
+        }
+        // Read with nothing held: two threads may read one file, never wait.
+        let sides = match repository.find_blob(id) {
+            Err(_) => (true, true),
             // The comparison gives such a file no lines either.
-            if blob.size() > MAX_TEXT_SIDE_BYTES || blob.is_binary() {
-                return (false, false);
+            Ok(blob) if blob.size() > MAX_TEXT_SIDE_BYTES || blob.is_binary() => (false, false),
+            Ok(blob) => {
+                let text = String::from_utf8_lossy(blob.content());
+                (
+                    content.is_in(Side::Added, &text),
+                    content.is_in(Side::Removed, &text),
+                )
             }
-            let text = String::from_utf8_lossy(blob.content());
-            (
-                content.is_in(Side::Added, &text),
-                content.is_in(Side::Removed, &text),
-            )
-        })
+        };
+        held().insert(id, sides);
+        sides
     }
 }
 
