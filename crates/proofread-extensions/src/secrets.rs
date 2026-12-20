@@ -667,6 +667,7 @@ mod tests {
         assert!(state.enter(place("key"), " \n").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failure_is_told_and_what_was_kept_stays() {
         let home = tempfile::TempDir::new().expect("a directory");
@@ -711,6 +712,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_from_a_file_is_used_in_place_of_what_was_entered_which_stays() {
         let home = tempfile::TempDir::new().expect("a directory");

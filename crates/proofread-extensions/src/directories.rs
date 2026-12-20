@@ -209,6 +209,10 @@ mod tests {
             (Windows, Data, &[], None),
         ];
         for (platform, kind, vars, expected) in cases {
+            // Windows does not take `/home/r` for an absolute path.
+            if cfg!(windows) && *platform != Windows {
+                continue;
+            }
             assert_eq!(
                 resolve(*platform, *kind, vars),
                 expected.map(PathBuf::from),

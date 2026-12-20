@@ -12,6 +12,9 @@ mod follow_file;
 mod history_search;
 #[path = "integration/local_git.rs"]
 mod local_git;
+// The helper runs on Linux hosts alone: its stand-in here reads a host's paths
+// as those of this computer, which only works where both are written alike.
+#[cfg(unix)]
 #[path = "integration/remote_repository.rs"]
 mod remote_repository;
 #[path = "integration/uncommitted.rs"]

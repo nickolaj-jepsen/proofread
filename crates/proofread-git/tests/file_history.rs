@@ -466,6 +466,10 @@ fn a_mode_only_change_is_a_match_with_the_reviews_own_kind() {
 #[cfg(unix)]
 #[test]
 fn raw_path_bytes_are_the_identity_and_round_trip_through_display() {
+    // macOS refuses a file name that is not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let weird: &[u8] = b"notes\xff.txt";
     // The literal text of the escape the adapter prints for the byte above.
     let twin: &[u8] = b"notes\\303\\277.txt";

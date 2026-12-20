@@ -155,6 +155,7 @@ mod tests {
         ApprovalsFile::in_data_home(place.path())
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_approval_is_read_back_as_it_was_given_and_taken_back() {
         let place = TempDir::new().expect("a temporary directory");
@@ -183,6 +184,7 @@ mod tests {
         assert_eq!(found.permissions().mode() & 0o777, 0o600);
     }
 
+    #[cfg(unix)]
     #[test]
     fn what_another_window_saved_and_what_is_not_known_stay() {
         let place = TempDir::new().expect("a temporary directory");

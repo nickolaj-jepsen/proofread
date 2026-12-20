@@ -58,13 +58,18 @@ mod tests {
                 store.path()
             );
             assert!(
-                store.path().ends_with("proofread/workspace.json"),
+                store.path().ends_with("workspace.json")
+                    && store
+                        .path()
+                        .components()
+                        .any(|part| part.as_os_str() == "proofread"),
                 "the resolved store keeps its standard file name: {:?}",
                 store.path()
             );
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_state_file_stays_at_its_xdg_path() {
         let lookup = |name: &str| match name {
