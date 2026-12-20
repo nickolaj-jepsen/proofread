@@ -34,7 +34,7 @@ impl Places {
         };
         Self {
             runtime_dir: folder(RUNTIME_DIR),
-            home: folder("HOME"),
+            home: folder("HOME").or_else(|| folder("USERPROFILE").filter(|_| cfg!(windows))),
             store: NIX_STORE.into(),
         }
     }
