@@ -109,9 +109,43 @@ fn bundled_dir_from_environment() -> Option<PathBuf> {
         return Some(PathBuf::from(explicit));
     }
     let executable = std::env::current_exe().ok()?;
-    let packaged = executable
-        .parent()?
-        .parent()?
-        .join("share/proofread/plugins");
-    packaged.is_dir().then_some(packaged)
+    packaged_plugins(&executable)
+        .into_iter()
+        .find(|packaged| packaged.is_dir())
+}
+
+/// Where a package keeps the plugins it ships, seen from its executable:
+/// `bin/proofread` beside `share/`, or `Contents/MacOS/proofread` in a macOS
+/// application, whose files are in `Contents/Resources`.
+fn packaged_plugins(executable: &Path) -> Vec<PathBuf> {
+    let Some(above) = executable.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    vec![
+        above.join("share/proofread/plugins"),
+        above.join("Resources/plugins"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_keeps_its_plugins_beside_the_folder_of_its_executable() {
+        assert_eq!(
+            packaged_plugins(Path::new("/opt/proofread/bin/proofread")),
+            [
+                Path::new("/opt/proofread/share/proofread/plugins"),
+                Path::new("/opt/proofread/Resources/plugins"),
+            ]
+        );
+        assert_eq!(
+            packaged_plugins(Path::new(
+                "/Applications/Proofread.app/Contents/MacOS/proofread"
+            ))[1],
+            Path::new("/Applications/Proofread.app/Contents/Resources/plugins")
+        );
+        assert!(packaged_plugins(Path::new("proofread")).is_empty());
+    }
 }

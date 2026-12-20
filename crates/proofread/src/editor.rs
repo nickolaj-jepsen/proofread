@@ -26,8 +26,44 @@ pub fn set_environment(environment: BTreeMap<OsString, OsString>, cx: &mut App) 
 pub(crate) fn environment(cx: &App) -> Environment {
     match cx.try_global::<Session>() {
         Some(session) => session.0.clone(),
-        None => Arc::new(session_environment(std::env::vars_os())),
+        None => {
+            let folders: &[&str] = if cfg!(target_os = "macos") {
+                &MACOS_PROGRAM_FOLDERS
+            } else {
+                &[]
+            };
+            let session = session_environment(std::env::vars_os());
+            Arc::new(with_program_folders(session, folders))
+        }
     }
+}
+
+/// A program that macOS starts from the Finder or the Dock gets a short `PATH`,
+/// without the folders that editors put their commands in.
+const MACOS_PROGRAM_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// Adds the folders that `PATH` lacks, after those it has.
+fn with_program_folders(
+    mut environment: BTreeMap<OsString, OsString>,
+    folders: &[&str],
+) -> BTreeMap<OsString, OsString> {
+    if folders.is_empty() {
+        return environment;
+    }
+    let current = environment.get(OsStr::new("PATH")).cloned();
+    // An empty entry is the folder Proofread was started in: it is not kept.
+    let mut all: Vec<PathBuf> = std::env::split_paths(&current.unwrap_or_default())
+        .filter(|known| !known.as_os_str().is_empty())
+        .collect();
+    for folder in folders {
+        if !all.iter().any(|known| known == Path::new(folder)) {
+            all.push(PathBuf::from(folder));
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(all) {
+        environment.insert("PATH".into(), joined);
+    }
+    environment
 }
 
 pub(crate) fn path(environment: &Environment) -> Option<&OsStr> {
@@ -114,5 +150,24 @@ mod tests {
         let all: Vec<&str> = proofread_editor::EDITORS.iter().map(|it| it.id).collect();
         assert_eq!(known, all);
         assert_eq!(title(EditorChoice::Command), "Custom command");
+    }
+
+    #[test]
+    fn folders_the_path_lacks_are_added_after_its_own() {
+        let path = |environment: &BTreeMap<OsString, OsString>| {
+            let value = environment.get(OsStr::new("PATH")).cloned();
+            std::env::split_paths(&value.unwrap_or_default()).collect::<Vec<_>>()
+        };
+        let folders = ["/opt/homebrew/bin", "/usr/local/bin"];
+        let started: BTreeMap<OsString, OsString> =
+            [("PATH".into(), "/usr/bin:/usr/local/bin".into())].into();
+        if cfg!(unix) {
+            let added = with_program_folders(started.clone(), &folders);
+            let expected = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+            assert_eq!(path(&added), expected.map(PathBuf::from));
+        }
+        assert_eq!(with_program_folders(started.clone(), &[]), started);
+        let none = with_program_folders(BTreeMap::new(), &folders[..1]);
+        assert_eq!(path(&none), [PathBuf::from("/opt/homebrew/bin")]);
     }
 }
