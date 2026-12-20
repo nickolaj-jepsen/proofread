@@ -1221,6 +1221,10 @@ fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
 #[cfg(unix)]
 #[test]
 fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
+    // macOS refuses a file name that is not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let fixture = Fixture::empty();
     fixture.commit(
         "Open the workspace",
@@ -1279,6 +1283,10 @@ fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
 #[cfg(unix)]
 #[test]
 fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
+    // macOS refuses a file name that is not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let fixture = Fixture::empty();
     let head = fixture.commit(
         "Add two look-alike records",
