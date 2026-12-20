@@ -1153,6 +1153,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_checkout_whose_path_is_not_utf8_is_not_remembered() {
         use std::os::unix::ffi::OsStrExt as _;

@@ -963,6 +963,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
     }
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn an_unreadable_state_file_still_starts_and_still_saves(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1605,6 +1606,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
 /// `root/alias/../project` names `root/physical/project` on a real filesystem —
 /// the link is followed and `..` then steps out of the link's target — while
 /// reading the same text without following links names `root/project`.
+#[cfg(unix)]
 struct LinkedProjects {
     root: TempDir,
     physical: PathBuf,
@@ -1612,6 +1614,7 @@ struct LinkedProjects {
     input: PathBuf,
 }
 
+#[cfg(unix)]
 impl LinkedProjects {
     fn new() -> Self {
         let root = TempDir::new().expect("a temporary root");
@@ -1649,6 +1652,7 @@ impl LinkedProjects {
     }
 }
 
+#[cfg(unix)]
 fn repository_at(path: &Path, branch: &str, commits: &[(&str, &str)]) -> git2::Repository {
     std::fs::create_dir_all(path).expect("a repository directory");
     let mut options = git2::RepositoryInitOptions::new();
@@ -1688,6 +1692,7 @@ fn repository_at(path: &Path, branch: &str, commits: &[(&str, &str)]) -> git2::R
     repository
 }
 
+#[cfg(unix)]
 fn assert_the_physical_project(window: &mut gpui_kit::Window) {
     assert_eq!(
         row_count(window),
@@ -1701,6 +1706,7 @@ fn assert_the_physical_project(window: &mut gpui_kit::Window) {
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut TestAppContext) {
     let projects = LinkedProjects::new();
@@ -1761,6 +1767,7 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_relative_dot_dot_path_through_a_symlink_restores_the_opened_repository(
     cx: &mut TestAppContext,
@@ -2139,6 +2146,7 @@ fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppConte
     });
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_state(
     cx: &mut TestAppContext,

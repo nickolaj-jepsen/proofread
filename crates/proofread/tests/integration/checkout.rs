@@ -1397,6 +1397,7 @@ fn a_checkout_in_the_middle_of_a_merge_refuses_and_changes_nothing(cx: &mut Test
 /// Used where Git's own API cannot express the name: a worktree's name is a
 /// directory name under `.git/worktrees/`, and a legal Linux name can be bytes
 /// that are not UTF-8.
+#[cfg(unix)]
 fn record_worktree(repository: &git2::Repository, name: &std::ffi::OsStr, checkout: &Path) {
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -1422,6 +1423,7 @@ fn record_worktree(repository: &git2::Repository, name: &std::ffi::OsStr, checko
     .expect("a checkout gitdir file");
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_worktree_name_git_cannot_represent_refuses_rather_than_freeing_the_branch(
     cx: &mut TestAppContext,

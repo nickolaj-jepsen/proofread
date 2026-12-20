@@ -1,8 +1,9 @@
 mod support;
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use proofread_git::{
     BranchRequest, Copies, OldCopies, clear_copies, read_branch_comparison, read_copies,
@@ -187,6 +188,7 @@ fn what_is_not_a_copy_stays() {
     assert!(note.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn links_are_not_followed() {
     let fixture = start();
@@ -211,9 +213,10 @@ fn links_are_not_followed() {
     assert!(clear_copies(fixture.path(), &listed, &kept(NONE)).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn what_cannot_be_deleted_is_counted_and_can_be_tried_again() {
-    let protect = |path: &Path, mode| {
+    let protect = |path: &std::path::Path, mode| {
         std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).expect("set the mode");
     };
     let fixture = start();

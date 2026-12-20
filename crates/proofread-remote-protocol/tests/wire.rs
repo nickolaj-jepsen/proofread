@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 
 use proofread_comparison::{
@@ -249,7 +247,7 @@ fn a_comparison_and_every_read_result_cross_unchanged() {
     );
     answer_trips(Answer::FileHistory(Ok(history)));
 
-    let elsewhere = PathBuf::from(OsString::from_vec(b"/srv/\xff".to_vec()));
+    let elsewhere = odd_path(b"/srv/\xff");
     let nearby: Nearby = value(json!({"Holds": [
         {"name": "a", "path": "/srv/a"},
         {"name": "b", "path": serde_json::to_value(b"/srv/\xff").expect("bytes")},
@@ -298,9 +296,7 @@ fn a_comparison_and_every_read_result_cross_unchanged() {
 
 #[test]
 fn every_request_crosses_unchanged() {
-    let path = PathBuf::from(OsString::from_vec(
-        b"/srv/repo; $(touch x) '\"\\\xff".to_vec(),
-    ));
+    let path = odd_path(b"/srv/repo; $(touch x) '\"\\\xff");
     request_trips(Request::Nearby { path: path.clone() });
     request_trips(Request::ReadNavigation { path: path.clone() });
     request_trips(Request::DescribeCommit {
@@ -446,7 +442,7 @@ fn what_is_asked_of_a_name_and_answered_crosses_unchanged() {
         line: 3,
         column: 9,
     };
-    let path = PathBuf::from(OsString::from_vec(b"/srv/not\xffutf8".to_vec()));
+    let path = odd_path(b"/srv/not\xffutf8");
     for question in [
         Question::Definition(place.clone()),
         Question::Uses(place.clone()),
@@ -844,4 +840,18 @@ fn a_malformed_or_truncated_frame_is_an_error() {
         read_frame::<AnswerFrame>(&mut &cut[..]),
         Err(FrameError::Truncated)
     ));
+}
+
+/// A path that is not UTF-8, as a Unix host can send one.
+#[cfg(unix)]
+fn odd_path(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    std::ffi::OsString::from_vec(bytes.to_vec()).into()
+}
+
+/// Windows cannot name such a path, and reads one with its odd bytes replaced.
+#[cfg(not(unix))]
+fn odd_path(bytes: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
 }

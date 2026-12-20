@@ -153,6 +153,7 @@ fn a_last_line_without_a_newline_is_read_as_it_is() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_mode_change_alone_leaves_the_content_unchanged() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -364,8 +365,6 @@ mod snapshots {
             found.sort();
             found
         }
-        use std::os::unix::fs::PermissionsExt as _;
-
         let fixture = dirty();
         let state = || {
             (
@@ -378,11 +377,16 @@ mod snapshots {
         let before = state();
         snapshot_uncommitted(fixture.path()).expect("a snapshot");
         assert_eq!(before, state());
-        let mode = std::fs::metadata(fixture.path().join(".git/proofread"))
-            .expect("the store")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let mode = std::fs::metadata(fixture.path().join(".git/proofread"))
+                .expect("the store")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[test]
