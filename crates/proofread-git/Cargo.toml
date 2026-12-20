@@ -12,6 +12,8 @@ license.workspace = true
 # compiled in, so the adapter cannot fetch even by accident.
 git2 = { workspace = true }
 proofread-comparison = { path = "../proofread-comparison" }
+# What a search of the history asks of each commit.
+proofread-search = { path = "../proofread-search" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

@@ -9,6 +9,7 @@ mod nearby;
 mod open;
 mod problem;
 mod remotes;
+mod search;
 mod snapshot;
 mod time;
 mod uncommitted;
@@ -40,6 +41,9 @@ pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
 pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
+pub use search::{
+    HISTORY_SEARCH_LIMIT, HistoryMatch, HistorySearch, HistorySearchPage, search_history,
+};
 pub use snapshot::{check_uncommitted, is_uncommitted_name, snapshot_uncommitted};
 pub use uncommitted::{
     UncommittedChanges, UncommittedReview, UncommittedSide, read_uncommitted,

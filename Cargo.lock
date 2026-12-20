@@ -6724,6 +6724,7 @@ version = "0.1.0"
 dependencies = [
  "git2",
  "proofread-comparison",
+ "proofread-search",
  "serde",
  "serde_json",
  "tempfile",

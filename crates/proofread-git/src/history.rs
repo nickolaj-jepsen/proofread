@@ -445,13 +445,49 @@ pub fn read_history_at(
 ) -> Result<HistoryPage, Problem> {
     let repository = open_repository(path.as_ref())?;
     let limit = limit.clamp(1, MAX_PAGE);
-    let ref_tips = read_ref_tips(&repository)?;
+    let Walked { order, ref_tips } = walk(&repository, path.as_ref(), scope)?;
+    let Some(order) = order else {
+        return Ok(HistoryPage {
+            entries: Vec::new(),
+            has_more: false,
+            total: 0,
+            ref_tips,
+        });
+    };
+    let start = start_after(&order, after)?;
+    let end = start.saturating_add(limit).min(order.len());
+    let tips_at = tips_by_commit(&ref_tips);
+    let mut entries = Vec::with_capacity(end - start);
+    for &oid in &order[start..end] {
+        entries.push(entry_of(&commit_at(&repository, oid)?, &tips_at));
+    }
+    Ok(HistoryPage {
+        entries,
+        has_more: end < order.len(),
+        total: order.len(),
+        ref_tips,
+    })
+}
+
+/// Every commit of a scope, newest first, and the tips it was read with.
+/// `order` is `None` when no ref is left to walk from.
+pub(crate) struct Walked {
+    pub(crate) order: Option<Arc<[git2::Oid]>>,
+    pub(crate) ref_tips: Vec<RefTip>,
+}
+
+pub(crate) fn walk(
+    repository: &git2::Repository,
+    path: &Path,
+    scope: HistoryScope<'_>,
+) -> Result<Walked, Problem> {
+    let ref_tips = read_ref_tips(repository)?;
     let order = match scope {
         HistoryScope::Ref(name) => {
             let unread =
                 |error: git2::Error| Problem::new(format!("`{name}` could not be read: {error}"));
             let tip = repository.refname_to_id(name).map_err(unread)?;
-            walk_order(&repository, path.as_ref(), vec![tip], unread)?
+            walk_order(repository, path, vec![tip], unread)?
         }
         // The walk is decided by the tips, not by `HEAD`: a checkout whose
         // `HEAD` names a branch that does not exist yet (unborn, or orphaned
@@ -470,76 +506,86 @@ pub fn read_history_at(
                 }
             }
             if pushed.is_empty() {
-                return Ok(HistoryPage {
-                    entries: Vec::new(),
-                    has_more: false,
-                    total: 0,
+                return Ok(Walked {
+                    order: None,
                     ref_tips,
                 });
             }
-            walk_order(&repository, path.as_ref(), pushed, |error| {
+            walk_order(repository, path, pushed, |error| {
                 Problem::new(format!(
                     "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
                 ))
             })?
         }
     };
-    let start = match after {
-        None => 0,
-        Some(after) => git2::Oid::from_str(after)
-            .ok()
-            // A shortened id would be read as another one.
-            .filter(|oid| oid.to_string() == after)
-            .and_then(|after| order.iter().position(|oid| *oid == after))
-            .map(|cursor| cursor + 1)
-            .ok_or_else(|| {
-                Problem::new(
-                    "The history changed since this page was read; reopen the repository to continue.",
-                )
-            })?,
-    };
-    let end = start.saturating_add(limit).min(order.len());
-    let mut tips_at: HashMap<&str, Vec<&RefTip>> = HashMap::new();
-    for tip in &ref_tips {
-        tips_at.entry(tip.oid()).or_default().push(tip);
-    }
-    let mut entries = Vec::with_capacity(end - start);
-    for &oid in &order[start..end] {
-        let id = oid.to_string();
-        let commit = repository
-            .find_commit(oid)
-            .map_err(|error| Problem::new(format!("Commit {id} could not be read: {error}")))?;
-        let author = commit.author();
-        let mut refs: Vec<CommitRef> = tips_at
-            .get(id.as_str())
-            .into_iter()
-            .flatten()
-            .map(|tip| tip.commit_ref())
-            .collect();
-        refs.sort();
-        entries.push(HistoryEntry {
-            short_oid: short(&id),
-            parents: commit
-                .parent_ids()
-                .map(|parent| parent.to_string())
-                .collect(),
-            oid: id,
-            subject: subject_of(&commit),
-            author: author.name().unwrap_or("unknown author").to_owned(),
-            authored_at: {
-                let when = author.when();
-                format_timestamp(when.seconds(), when.offset_minutes())
-            },
-            authored_seconds: author.when().seconds(),
-            refs,
-        });
-    }
-    Ok(HistoryPage {
-        entries,
-        has_more: end < order.len(),
-        total: order.len(),
+    Ok(Walked {
+        order: Some(order),
         ref_tips,
     })
+}
+
+/// Where a read goes on: after the commit the one before ended at.
+pub(crate) fn start_after(order: &[git2::Oid], after: Option<&str>) -> Result<usize, Problem> {
+    let Some(after) = after else {
+        return Ok(0);
+    };
+    git2::Oid::from_str(after)
+        .ok()
+        // A shortened id would be read as another one.
+        .filter(|oid| oid.to_string() == after)
+        .and_then(|after| order.iter().position(|oid| *oid == after))
+        .map(|cursor| cursor + 1)
+        .ok_or_else(|| {
+            Problem::new(
+                "The history changed since this page was read; reopen the repository to continue.",
+            )
+        })
+}
+
+pub(crate) fn tips_by_commit(ref_tips: &[RefTip]) -> HashMap<&str, Vec<&RefTip>> {
+    let mut tips_at: HashMap<&str, Vec<&RefTip>> = HashMap::new();
+    for tip in ref_tips {
+        tips_at.entry(tip.oid()).or_default().push(tip);
+    }
+    tips_at
+}
+
+pub(crate) fn commit_at(
+    repository: &git2::Repository,
+    oid: git2::Oid,
+) -> Result<git2::Commit<'_>, Problem> {
+    repository
+        .find_commit(oid)
+        .map_err(|error| Problem::new(format!("Commit {oid} could not be read: {error}")))
+}
+
+pub(crate) fn entry_of(
+    commit: &git2::Commit<'_>,
+    tips_at: &HashMap<&str, Vec<&RefTip>>,
+) -> HistoryEntry {
+    let id = commit.id().to_string();
+    let author = commit.author();
+    let when = author.when();
+    let mut refs: Vec<CommitRef> = tips_at
+        .get(id.as_str())
+        .into_iter()
+        .flatten()
+        .map(|tip| tip.commit_ref())
+        .collect();
+    refs.sort();
+    HistoryEntry {
+        short_oid: short(&id),
+        parents: commit
+            .parent_ids()
+            .map(|parent| parent.to_string())
+            .collect(),
+        oid: id,
+        subject: subject_of(commit),
+        author: author.name().unwrap_or("unknown author").to_owned(),
+        authored_at: format_timestamp(when.seconds(), when.offset_minutes()),
+        authored_seconds: when.seconds(),
+        refs,
+    }
 }
 
 /// The whole order below some tips, kept because libgit2 sorts every reachable
@@ -610,7 +656,7 @@ fn walk_order(
 
 /// A commit never changes, but a shallow boundary or a graft replaces its
 /// parents, and either can move while the tips stay.
-fn parents_can_change(repository: &git2::Repository) -> bool {
+pub(crate) fn parents_can_change(repository: &git2::Repository) -> bool {
     let common = repository.commondir();
     repository.is_shallow()
         || common.join("shallow").exists()
