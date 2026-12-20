@@ -11,7 +11,7 @@ mod programs;
 
 pub use checkout::{NotInCheckout, file_in, read_text};
 pub use command::{Command, CommandError};
-pub use environment::session_environment;
+pub use environment::{session_environment, variable};
 pub use launch::{LaunchError, launch};
 pub use lookup::find_program;
 pub use programs::{EDITORS, Editor, editor};

@@ -26,6 +26,11 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Returns when the program runs, or could not be started. It is a process
 /// group of its own, so what ends Proofread in a terminal does not end it, and
 /// it holds nothing of Proofread's: no input, no output and no directory.
@@ -41,12 +46,21 @@ pub fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let home = environment.get(std::ffi::OsStr::new("HOME"));
+    let home = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| crate::variable(environment, name));
     if let Some(home) = home.map(PathBuf::from).filter(|home| home.is_dir()) {
         command.current_dir(home);
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // A group of its own here too, and no console window for a program that
+    // is a script, as `code.cmd` is.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+    );
     let failed = |why| LaunchError {
         program: start.program.clone(),
         why,
@@ -104,7 +118,7 @@ mod tests {
             directory,
             "#!/bin/sh\necho noise; echo noise >&2\n\
              { printf '%s\\0' \"$@\"; pwd; echo \"$ONLY$CARGO_MANIFEST_DIR\"; \
-             cut -d' ' -f5 /proc/$$/stat; echo $$; } > \"$HOME/new\"\nmv \"$HOME/new\" \"$HOME/said\"\n",
+             ps -o pgid= -p $$ | tr -d ' '; echo $$; } > \"$HOME/new\"\nmv \"$HOME/new\" \"$HOME/said\"\n",
         );
         let start = Start {
             program: started,

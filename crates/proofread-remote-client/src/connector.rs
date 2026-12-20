@@ -246,6 +246,9 @@ impl SshConnector {
             .args(["-T", "--"])
             .arg(alias.as_str())
             .arg(line);
+        // Proofread has no console on Windows, and ssh would open one of its own.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
         command
     }
 
@@ -394,6 +397,9 @@ impl Connector for SshConnector {
 
 /// ssh's options: never prompt, and give up on a host or a link that does not
 /// answer.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 const SSH_OPTIONS: [&str; 8] = [
     "-o",
     "BatchMode=yes",

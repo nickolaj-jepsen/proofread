@@ -1,3 +1,7 @@
+// A release build opens no console beside its window on Windows. What it says
+// of a wrong command line is then seen only where its output is sent on.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(unix)]
 mod running;
 
@@ -161,12 +165,14 @@ mod tests {
     fn a_remote_address_is_recognised_before_the_local_disk() {
         let nothing = |_: &Path| false;
         assert_eq!(remote("ssh://a/p", nothing).as_deref(), Some("ssh://a/p"));
-        assert_eq!(remote("a:/p", nothing).as_deref(), Some("ssh://a/p"));
+        assert_eq!(remote("ab:/p", nothing).as_deref(), Some("ssh://ab/p"));
         assert_eq!(remote("ssh://a/p", |_| true).as_deref(), Some("ssh://a/p"));
         assert!(location(&OsString::from("ssh://-oProxyCommand=x/p"), nothing).is_err());
-        assert!(location(&OsString::from("a:repo"), nothing).is_err());
+        assert!(location(&OsString::from("ab:repo"), nothing).is_err());
     }
 
+    // Windows has no folder named `a:`.
+    #[cfg(unix)]
     #[test]
     fn a_local_path_holding_a_colon_that_exists_stays_local() {
         let dir = tempfile::tempdir().expect("a temporary folder");
