@@ -217,7 +217,8 @@ impl ReviewDetail {
                 self.open_file(path, cx);
                 self.scroll.bring_file_to_top(path, cx);
             }
-            Site::Change => {}
+            // It is last in the strip, under the findings already there.
+            Site::Change => self.change_scroll.scroll_to_bottom(),
         }
     }
 

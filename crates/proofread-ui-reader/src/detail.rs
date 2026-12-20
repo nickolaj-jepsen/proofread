@@ -2722,9 +2722,6 @@ impl ReviewDetail {
         let last_file = self.scroll.files().last().map(|file| file.path.clone());
         let space = (self.layout() == Layout::Continuous && self.follows_scroll())
             .then(|| scroll::room_for_last_file(window));
-        annotations.extend(ends.iter().map(|(path, position)| {
-            DiffAnnotation::line(scroll::end_marker_id(path), position.clone())
-        }));
         // The last file of a continuous scroll may have no last line to hang the
         // end of the review on (it has no text): it is hung on its header.
         let spaced_on_header = space.is_some()
@@ -2743,8 +2740,11 @@ impl ReviewDetail {
             )),
             _ => {}
         }
-        // Hung last on the header, under the file's cards and its composer: the
-        // room is the end of the review, and nothing of the file comes after it.
+        // Hung last, under the file's cards and its composer: the room is the end
+        // of the review, and nothing of the file comes after it.
+        annotations.extend(ends.iter().map(|(path, position)| {
+            DiffAnnotation::line(scroll::end_marker_id(path), position.clone())
+        }));
         if spaced_on_header && let Some(path) = &last_file {
             annotations.push(DiffAnnotation::file(
                 scroll::end_marker_id(path),
