@@ -42,7 +42,8 @@ pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
 pub use search::{
-    HISTORY_SEARCH_LIMIT, HistoryMatch, HistorySearch, HistorySearchPage, search_history,
+    HISTORY_SEARCH_LIMIT, HistoryMatch, HistorySearch, HistorySearchPage, MAX_QUERY_BYTES,
+    MAX_REVIEWS, search_history,
 };
 pub use snapshot::{check_uncommitted, is_uncommitted_name, snapshot_uncommitted};
 pub use uncommitted::{

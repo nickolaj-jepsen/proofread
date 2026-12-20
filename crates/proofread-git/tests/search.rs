@@ -1,7 +1,8 @@
 mod support;
 
 use proofread_git::{
-    HISTORY_SEARCH_LIMIT, HiddenRefs, HistoryMatch, HistoryScope, HistorySearch, search_history,
+    HISTORY_SEARCH_LIMIT, HiddenRefs, HistoryMatch, HistoryScope, HistorySearch, HistorySearchPage,
+    search_history,
 };
 use support::{AUTHORED_SECONDS, Change, Fixture};
 
@@ -526,4 +527,80 @@ fn a_repository_without_commits_has_nothing_to_search() {
     assert_eq!((page.searched(), page.total()), (0, 0));
     assert_eq!(page.next(), None);
     assert_eq!(page.unknown_refs(), ["main"]);
+}
+
+#[test]
+fn a_search_too_long_to_be_one_is_refused() {
+    let fixture = Fixture::empty();
+    let long = "a".repeat(proofread_git::MAX_QUERY_BYTES + 1);
+    let refused = search_history(
+        fixture.path(),
+        everything(),
+        &HistorySearch::new(long, NOW, 0),
+        None,
+        HISTORY_SEARCH_LIMIT,
+    )
+    .expect_err("a query past the bound");
+    assert!(refused.message().contains("4096 bytes"), "{refused}");
+
+    let mut search = HistorySearch::new("is:reviewed", NOW, 0);
+    for _ in 0..=proofread_git::MAX_REVIEWS {
+        search = search.reviewed("a", "b");
+    }
+    let refused = search_history(
+        fixture.path(),
+        everything(),
+        &search,
+        None,
+        HISTORY_SEARCH_LIMIT,
+    )
+    .expect_err("more reviews than the bound");
+    assert!(refused.message().contains("4096 reviews"), "{refused}");
+}
+
+#[test]
+fn a_page_from_elsewhere_is_refused_when_it_does_not_add_up() {
+    let fixture = Fixture::empty();
+    for subject in ["Read one", "Write", "Read two"] {
+        fixture.commit(subject, &[Change::Text("notes.txt", subject)]);
+    }
+    let page = search_history(
+        fixture.path(),
+        everything(),
+        &HistorySearch::new("read", NOW, 0),
+        None,
+        2,
+    )
+    .expect("a part");
+    let sent = serde_json::to_value(&page).expect("a page to send");
+    let back: HistorySearchPage = serde_json::from_value(sent.clone()).expect("the same page");
+    assert_eq!(back, page);
+    assert_eq!(
+        back.clone().with_total_at_most(1).total(),
+        2,
+        "never below what was asked"
+    );
+
+    let refused = |spoil: &dyn Fn(&mut serde_json::Value)| {
+        let mut sent = sent.clone();
+        spoil(&mut sent);
+        serde_json::from_value::<HistorySearchPage>(sent)
+            .expect_err("a page that does not add up")
+            .to_string()
+    };
+    let nowhere = refused(&|page| page["matches"][0]["subject"][0]["end"] = 400.into());
+    assert!(nowhere.contains("nowhere in a subject"), "{nowhere}");
+    let backwards = refused(&|page| page["matches"][0]["subject"][0]["start"] = 5.into());
+    assert!(backwards.contains("nowhere in a subject"), "{backwards}");
+    let too_many = refused(&|page| page["searched"] = 0.into());
+    assert!(too_many.contains("claims 1 matches"), "{too_many}");
+    let past_the_end = refused(&|page| page["total"] = 1.into());
+    assert!(past_the_end.contains("asked 2 of 1"), "{past_the_end}");
+    let no_way_on = refused(&|page| page["next"] = serde_json::Value::Null);
+    assert!(
+        no_way_on.contains("does not say where to go on"),
+        "{no_way_on}"
+    );
+    let no_end = refused(&|page| page["total"] = 2.into());
+    assert!(no_end.contains("says where to go on"), "{no_end}");
 }

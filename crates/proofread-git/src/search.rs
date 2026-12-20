@@ -25,6 +25,10 @@ pub const HISTORY_SEARCH_LIMIT: usize = 1000;
 
 const MAX_LIMIT: usize = 20_000;
 
+/// The longest query a search takes, and the most reviews it is told of.
+pub const MAX_QUERY_BYTES: usize = 4096;
+pub const MAX_REVIEWS: usize = 4096;
+
 /// What one thread of a read spends on the changes of commits before the read
 /// hands back what it has: one for each commit whose files are compared with
 /// its parent's, and one more for each file read for its lines. A search for
@@ -72,10 +76,47 @@ impl HistorySearch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "HistoryMatchFields")]
 pub struct HistoryMatch {
     entry: HistoryEntry,
     subject: Vec<Range<usize>>,
     lines: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryMatchFields {
+    entry: HistoryEntry,
+    subject: Vec<Range<usize>>,
+    lines: usize,
+}
+
+/// Whoever shows a match cuts the subject at these places, so one that names
+/// places the subject does not have is refused.
+impl TryFrom<HistoryMatchFields> for HistoryMatch {
+    type Error = String;
+
+    fn try_from(fields: HistoryMatchFields) -> Result<Self, Self::Error> {
+        let subject = fields.entry.subject();
+        let mut from = 0;
+        for found in &fields.subject {
+            let is_in_order = from <= found.start && found.start < found.end;
+            if !is_in_order
+                || !subject.is_char_boundary(found.start)
+                || !subject.is_char_boundary(found.end)
+            {
+                return Err(format!(
+                    "a match at {found:?} is nowhere in a subject of {} bytes",
+                    subject.len()
+                ));
+            }
+            from = found.end;
+        }
+        Ok(Self {
+            entry: fields.entry,
+            subject: fields.subject,
+            lines: fields.lines,
+        })
+    }
 }
 
 impl HistoryMatch {
@@ -97,6 +138,7 @@ impl HistoryMatch {
 
 /// The matches among the commits one read asked.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "HistorySearchPageFields")]
 pub struct HistorySearchPage {
     matches: Vec<HistoryMatch>,
     searched: usize,
@@ -104,6 +146,52 @@ pub struct HistorySearchPage {
     next: Option<String>,
     unknown_refs: Vec<String>,
     unread: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct HistorySearchPageFields {
+    matches: Vec<HistoryMatch>,
+    searched: usize,
+    total: usize,
+    next: Option<String>,
+    unknown_refs: Vec<String>,
+    unread: usize,
+}
+
+impl TryFrom<HistorySearchPageFields> for HistorySearchPage {
+    type Error = String;
+
+    fn try_from(fields: HistorySearchPageFields) -> Result<Self, Self::Error> {
+        let asked = fields.matches.len().saturating_add(fields.unread);
+        if fields.searched > fields.total || asked > fields.searched {
+            return Err(format!(
+                "a search that asked {} of {} commits claims {} matches and {} it could not read",
+                fields.searched,
+                fields.total,
+                fields.matches.len(),
+                fields.unread
+            ));
+        }
+        if fields.next.is_some() != (fields.searched < fields.total) {
+            return Err(format!(
+                "a search that asked {} of {} commits {}",
+                fields.searched,
+                fields.total,
+                match fields.next {
+                    Some(_) => "says where to go on",
+                    None => "does not say where to go on",
+                }
+            ));
+        }
+        Ok(Self {
+            matches: fields.matches,
+            searched: fields.searched,
+            total: fields.total,
+            next: fields.next,
+            unknown_refs: fields.unknown_refs,
+            unread: fields.unread,
+        })
+    }
 }
 
 impl HistorySearchPage {
@@ -138,6 +226,13 @@ impl HistorySearchPage {
     pub fn unread(&self) -> usize {
         self.unread
     }
+
+    /// A count from another machine is kept below what a list can hold.
+    #[must_use]
+    pub fn with_total_at_most(mut self, most: usize) -> Self {
+        self.total = self.total.min(most).max(self.searched);
+        self
+    }
 }
 
 /// Asks up to `limit` commits of `scope`, from the newest or from the one
@@ -150,6 +245,16 @@ pub fn search_history(
     after: Option<&str>,
     limit: usize,
 ) -> Result<HistorySearchPage, Problem> {
+    if search.query.len() > MAX_QUERY_BYTES {
+        return Err(Problem::new(format!(
+            "A search is at most {MAX_QUERY_BYTES} bytes long."
+        )));
+    }
+    if search.reviewed.len() > MAX_REVIEWS {
+        return Err(Problem::new(format!(
+            "A search can be told of at most {MAX_REVIEWS} reviews."
+        )));
+    }
     let repository = open_repository(path.as_ref())?;
     let limit = limit.clamp(1, MAX_LIMIT);
     let query = Query::parse(&search.query);
