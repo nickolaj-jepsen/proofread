@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use proofread_comparison::{ComparisonId, FileId};
 
 use crate::Problem;
-use crate::commit::{diff_against, display_path, file_id};
+use crate::commit::{diff_against, display_bytes, file_id};
 use crate::commit_comparison_id;
 use crate::history::{read_ref_tips, subject_of};
 use crate::open::{open_repository, short};
@@ -24,7 +24,7 @@ pub struct FileHistoryPath {
 impl FileHistoryPath {
     pub fn from_raw(raw: impl Into<Vec<u8>>) -> Self {
         let raw = raw.into();
-        let display = display_path(&path_of(&raw));
+        let display = display_bytes(&raw);
         Self { raw, display }
     }
 

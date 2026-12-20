@@ -1030,8 +1030,12 @@ impl ReviewField {
 /// where `alias` is a symbolic link, the kernel follows the link and then steps
 /// out of the link's target, which can be a different directory than
 /// `root/project`.
+///
+/// A path that starts at the root is kept as well. On Unix that is every
+/// absolute path; on Windows it is how a checkout on a remote host is named,
+/// and making it absolute would put a drive before it.
 fn absolute_checkout(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
+    if path.is_absolute() || path.has_root() {
         return path;
     }
     std::path::absolute(&path).unwrap_or(path)
@@ -1046,7 +1050,8 @@ fn bounded(value: &str) -> bool {
 }
 
 fn usable_path(value: &str) -> bool {
-    bounded(value) && !value.contains('\0') && Path::new(value).is_absolute()
+    let path = Path::new(value);
+    bounded(value) && !value.contains('\0') && (path.is_absolute() || path.has_root())
 }
 
 fn valid_width(width: Option<f32>) -> Option<f32> {
@@ -1122,6 +1127,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_checkout_is_remembered_absolute_without_rewriting_its_dot_dot() {
         let cwd = std::env::current_dir().expect("a working directory");

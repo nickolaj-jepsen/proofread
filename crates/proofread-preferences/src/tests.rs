@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use proofread_coverage::CoverageMode::{self, Automatic, Manual, Off};
 use tempfile::TempDir;
 
+#[cfg(unix)]
 use serde_json::Map;
 
 use super::*;
+#[cfg(unix)]
 use crate::keys::KEYS;
 
 struct Place(TempDir);
@@ -886,6 +888,7 @@ fn a_removed_plugin_leaves_no_value_behind() {
     assert!(preferences.next_save().is_none(), "there is nothing left");
 }
 
+#[cfg(unix)]
 #[test]
 fn only_managed_json_says_where_a_plugin_and_its_secrets_come_from() {
     let place = Place::new();
@@ -953,6 +956,7 @@ fn a_secrets_value_in_managed_json_does_not_count() {
 }
 
 /// `nix/check-home-manager.nix` holds the module to writing this document.
+#[cfg(unix)]
 #[test]
 fn everything_the_home_manager_module_writes_is_taken_up() {
     let place = Place::new();

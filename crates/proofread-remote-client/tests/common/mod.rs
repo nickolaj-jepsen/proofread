@@ -36,15 +36,15 @@ pub fn built_helper() -> PathBuf {
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .find_map(|message| {
             let executable = message.get("executable")?.as_str()?;
-            executable
-                .ends_with("/proofread-remote")
-                .then(|| PathBuf::from(executable))
+            // `proofread-remote.exe` on Windows.
+            let named = std::path::Path::new(executable).file_stem();
+            (named == Some("proofread-remote".as_ref())).then(|| PathBuf::from(executable))
         })
         .expect("cargo names the helper it built");
 
     let mine = scratch.join(std::process::id().to_string());
     std::fs::create_dir_all(&mine).expect("a folder for this process's copy");
-    let copy = mine.join("proofread-remote");
+    let copy = mine.join(built.file_name().expect("the helper's file name"));
     std::fs::copy(&built, &copy).expect("a private copy of the helper");
     lock.unlock().expect("release the build lock");
     copy

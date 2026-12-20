@@ -1218,6 +1218,7 @@ fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
     assert_eq!(comparison.file(old.id()), Some(old));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
     let fixture = Fixture::empty();
@@ -1275,6 +1276,7 @@ fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
     assert_eq!(comparison.file(renamed.id()), Some(renamed));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
     let fixture = Fixture::empty();
@@ -1415,6 +1417,7 @@ fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
         .to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_mode_only_change_keeps_the_content_and_reports_both_modes() {
     let fixture = Fixture::empty();
@@ -1927,6 +1930,7 @@ fn a_folder_with_no_repository_near_it_offers_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_repository_on_another_host_is_named_by_the_host_and_never_equals_a_local_one() {
     let fixture = linear();

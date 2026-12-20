@@ -446,6 +446,7 @@ fn a_merge_that_resolves_the_file_itself_is_a_match() {
     assert_eq!(page.entries()[2].change(), FileHistoryChangeKind::Added);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_mode_only_change_is_a_match_with_the_reviews_own_kind() {
     let fixture = Fixture::empty();
@@ -462,6 +463,7 @@ fn a_mode_only_change_is_a_match_with_the_reviews_own_kind() {
     assert_eq!(page.entries()[0].path().display(), "tool.sh");
 }
 
+#[cfg(unix)]
 #[test]
 fn raw_path_bytes_are_the_identity_and_round_trip_through_display() {
     let weird: &[u8] = b"notes\xff.txt";

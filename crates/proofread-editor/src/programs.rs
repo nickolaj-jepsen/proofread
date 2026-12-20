@@ -226,6 +226,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_workspace_is_not_for_an_editor_that_opens_what_it_lists() {
         for (file, is_one) in [
