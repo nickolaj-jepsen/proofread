@@ -509,6 +509,9 @@ mod tests {
         }
     }
 
+    /// Only where the thread's own time is read: elapsed time on a shared
+    /// machine is no measure of this.
+    #[cfg(unix)]
     #[test]
     fn two_thousand_lines_are_styled_well_within_a_keystroke() {
         let block = "# Heading\n\
