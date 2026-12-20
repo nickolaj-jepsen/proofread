@@ -227,7 +227,18 @@ impl SshConnector {
             .map(PathBuf::from)
             .or_else(|| {
                 let executable = std::env::current_exe().ok()?;
-                Some(executable.parent()?.join("proofread-remote"))
+                let beside = executable.parent()?.join("proofread-remote");
+                // A macOS application keeps what is not its own program in
+                // `Contents/Resources`, and the helper is one for Linux.
+                let of_bundle = executable
+                    .parent()?
+                    .parent()?
+                    .join("Resources/proofread-remote");
+                Some(if !beside.exists() && of_bundle.exists() {
+                    of_bundle
+                } else {
+                    beside
+                })
             })
             .unwrap_or_else(|| PathBuf::from("proofread-remote"));
         Self::new(ssh, helper)
