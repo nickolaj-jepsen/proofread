@@ -1168,7 +1168,7 @@ fn font_note(font: &CodeFont) -> String {
 }
 
 pub(super) fn foot(text: String) -> AnyElement {
-    div().text_size(SMALL).child(text).into_any_element()
+    div().pb_3().text_size(SMALL).child(text).into_any_element()
 }
 
 /// One line is too long, to show what becomes of those.

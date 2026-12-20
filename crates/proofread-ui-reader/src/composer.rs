@@ -165,7 +165,7 @@ pub fn render(
             Button::new("proofread-composer-close")
                 .small()
                 .ghost()
-                .label("Close")
+                .label("Keep draft")
                 .accessibility_label("Close and keep this text")
                 .tooltip("Close. Your text is kept")
                 .on_click(move |_: &ClickEvent, window, cx| close(window, cx)),

@@ -441,7 +441,7 @@ commands! {
         |this, window, cx| this.open_settings(Some(KEYBOARD.into()), window, cx);
     "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
         |this, _, cx| this.refresh_waiting(cx);
-    "switch-review", "Switch review…", [], ready,
+    "switch-review", "Switch review…", [SwitchReview], ready,
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
     "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,
         |this, window, cx| this.back_to_repository(window, cx);
@@ -527,9 +527,9 @@ commands! {
         |this, window, cx| this.open_plugin_runs(window, cx);
     "next-thread", "Next thread", [ShowNextThread], there_are_threads,
         |this, window, cx| this.step_thread(window, cx);
-    "reply-to-thread", "Reply on GitHub…", [], there_are_threads,
+    "reply-to-thread", "Reply to thread…", [], there_are_threads,
         |this, window, cx| this.reply_to_thread(None, window, cx);
-    "refresh-discussion", "Read the threads again", [], there_is_a_discussion,
+    "refresh-discussion", "Refresh threads", [], there_is_a_discussion,
         |this, _, cx| this.refresh_discussion(cx);
     "update-review", "Update review…", [UpdateReview], update_review,
         |this, _, cx| this.update_review(cx);
@@ -704,6 +704,7 @@ impl Proofread {
                 _ => IN_A_REVIEW.len(),
             });
         }
+        choices.sort_by_key(|(_, choice)| choice.unavailable.is_some());
         choices
     }
 
@@ -834,6 +835,7 @@ impl Proofread {
                 ));
             }
         }
+        choices.sort_by_key(|(_, choice)| choice.unavailable.is_some());
         choices
     }
 

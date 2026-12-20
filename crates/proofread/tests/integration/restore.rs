@@ -4291,7 +4291,7 @@ fn the_palette_lists_switching_review_and_going_back_to_the_repository(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "switch review", "switch-review").as_deref(),
-            Some("Switch review…"),
+            Some("Switch review… · Ctrl+J"),
             "with a repository open there are branches to review before any review exists"
         );
         let back = support::command_label(window, cx, "back to", "back-to-repository");
@@ -4305,7 +4305,7 @@ fn the_palette_lists_switching_review_and_going_back_to_the_repository(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             support::command_label(window, cx, "switch review", "switch-review").as_deref(),
-            Some("Switch review…")
+            Some("Switch review… · Ctrl+J")
         );
         assert_eq!(
             support::command_label(window, cx, "back to the repository", "back-to-repository")

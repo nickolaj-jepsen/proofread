@@ -669,7 +669,7 @@ fn a_provider_with_threads_but_no_reply_says_so_on_the_thread(cx: &mut TestAppCo
     })
     .unwrap();
     press(cx, handle, "t");
-    support::run_command_via(cx, handle, "Reply on GitHub…");
+    support::run_command_via(cx, handle, "Reply to thread…");
     cx.update_window(handle, |_, window, _| {
         assert!(!visible(window, "proofread-reply-editor"));
         assert_eq!(

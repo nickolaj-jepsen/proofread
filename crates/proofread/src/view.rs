@@ -3390,12 +3390,13 @@ impl Proofread {
                         selection.contribution().unwrap_or("text")
                     ),
                 };
+                let group = command_group(&choice);
                 PickerRow {
                     id,
                     label: name,
                     selected: choice.current,
                     hint: choice.unavailable.clone(),
-                    group: None,
+                    group,
                     badge: None,
                     choice: PickerChoice::Command(choice),
                 }
@@ -3667,7 +3668,7 @@ impl Proofread {
                     .large()
                     .placeholder(kind.placeholder())
                     .aria_label(kind.title())
-                    .max_h(rems(26.))
+                    .max_h(rems(28.))
                     .empty(move |state, _, cx| {
                         let message = if kind == PickerKind::PullRequest {
                             if state.query(cx).trim().is_empty() {
@@ -6209,12 +6210,92 @@ fn place_control(
         .flex()
         .items_center()
         .min_w_0()
-        .gap_1()
+        .gap_0p5()
         .child(go.min_w_0().flex_shrink(1.))
-        .child(titlebar_divider(cx))
         .child(choose.flex_shrink_0())
         .flex_shrink(shrink)
         .into_any_element()
+}
+
+fn command_group(choice: &commands::CommandChoice) -> Option<&'static str> {
+    if choice.unavailable.is_some() {
+        return Some("Unavailable");
+    }
+    match &choice.target {
+        commands::CommandTarget::Registered(id) => match *id {
+            "write-line-finding"
+            | "write-file-finding"
+            | "write-comparison-finding"
+            | "edit-finding"
+            | "suggest-change"
+            | "next-finding"
+            | "finding-action"
+            | "mark-reviewed"
+            | "unreview"
+            | "next-thread"
+            | "reply-to-thread"
+            | "refresh-discussion"
+            | "submit-review"
+            | "verdict-comment"
+            | "verdict-approve"
+            | "verdict-request-changes"
+            | "send-review"
+            | "publication-history"
+            | "handoff"
+            | "update-review"
+            | "check-for-revisions"
+            | "run-analyzer"
+            | "plugin-runs" => Some("Review"),
+            "go-to-file"
+            | "next-file"
+            | "previous-file"
+            | "next-change"
+            | "previous-change"
+            | "select-previous-line"
+            | "select-next-line"
+            | "extend-selection-up"
+            | "extend-selection-down"
+            | "switch-files-view"
+            | "switch-diff-layout"
+            | "switch-whitespace"
+            | "switch-branch-comparison"
+            | "show-review-context"
+            | "filter-files"
+            | "follow-file"
+            | "open-in-editor"
+            | "return-to-review"
+            | "previous-parent"
+            | "next-parent" => Some("Diff & navigation"),
+            "open-repository"
+            | "switch-repository"
+            | "review-pull-request"
+            | "compare-branches"
+            | "check-out-branch"
+            | "choose-worktree"
+            | "inspect-ref"
+            | "open-sample"
+            | "refresh-waiting"
+            | "switch-review"
+            | "back-to-repository"
+            | "review-selected-commit"
+            | "review-uncommitted"
+            | "review-new-since"
+            | "review-whole-branch"
+            | "review-this-commit-only"
+            | "review-selected-commits"
+            | "continue-review"
+            | "review-whats-new"
+            | "load-more-history" => Some("Repositories & reviews"),
+            "plugins" | "settings" | "keyboard-shortcuts" => Some("Settings & accounts"),
+            _ => Some("View & window"),
+        },
+        commands::CommandTarget::Source(_) => Some("Repositories & reviews"),
+        commands::CommandTarget::ComparisonTool(_) => Some("Diff & navigation"),
+        commands::CommandTarget::ConnectAccount(_)
+        | commands::CommandTarget::Setting(_)
+        | commands::CommandTarget::Plugin(_)
+        | commands::CommandTarget::PluginSetting(..) => Some("Settings & accounts"),
+    }
 }
 
 fn highlight_query(text: &str, query: &str, colour: gpui_kit::Hsla) -> gpui_kit::StyledText {

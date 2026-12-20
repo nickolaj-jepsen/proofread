@@ -759,9 +759,18 @@ impl Proofread {
         } else {
             None
         };
+        let picker_is_reviews = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == PickerKind::Reviews);
         let choose = Button::new("proofread-review-switch")
             .ghost()
-            .tooltip("Switch review")
+            .selected(picker_is_reviews)
+            .tooltip_with_action(
+                "Switch review",
+                &crate::SwitchReview,
+                Some(WORKSPACE_KEY_CONTEXT),
+            )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.run_command("switch-review", window, cx);
             }));
@@ -791,12 +800,16 @@ impl Proofread {
             .accessibility_label(format!("Review {name}"))
             .selected(reviewing)
             .tooltip(if reviewing {
-                name.clone()
+                format!("{name}\nSwitch review")
             } else {
                 format!("{name}\nReturn to this review, at the revisions it was pinned to")
             })
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.return_to_named_review(window, cx);
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if reviewing {
+                    this.run_command("switch-review", window, cx);
+                } else {
+                    this.return_to_named_review(window, cx);
+                }
             }));
         place_control("proofread-review-switcher", "Review", go, choose, 2., cx)
     }

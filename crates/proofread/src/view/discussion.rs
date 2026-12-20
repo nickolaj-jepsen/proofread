@@ -1367,8 +1367,9 @@ impl Proofread {
                             theme.foreground,
                         ));
                     }
-                    // One with no place in the diff is read here, so it is a
-                    // whole card; it goes after the others of its group.
+                    // One with no place in the diff stays a compact row until
+                    // chosen, being replied to, or carrying a notice; it goes
+                    // after the others of its group.
                     let (placed, outdated): (Vec<&ShownThread>, Vec<&ShownThread>) = here
                         .into_iter()
                         .partition(|shown| !matches!(shown.placement, Placement::Outdated));
@@ -1379,7 +1380,11 @@ impl Proofread {
                         let replying = reply
                             .as_ref()
                             .filter(|reply| &reply.thread == shown.thread.id());
-                        rows = rows.child(self.outdated_card(shown, replying, &handlers, cx));
+                        if shown.selected || replying.is_some() || shown.needs_eyes() {
+                            rows = rows.child(self.outdated_card(shown, replying, &handlers, cx));
+                        } else {
+                            rows = rows.child(self.thread_row(shown, cx));
+                        }
                     }
                 }
                 if !set.conversation().is_empty() {
@@ -1422,9 +1427,9 @@ impl Proofread {
                         Button::new("proofread-threads-refresh")
                             .small()
                             .ghost()
-                            .label("Read again")
-                            .accessibility_label("Read the threads again")
-                            .tooltip(format!("Read the {provider} threads again"))
+                            .label("Refresh")
+                            .accessibility_label("Refresh threads")
+                            .tooltip(format!("Refresh the {provider} threads"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.refresh_discussion(cx);
                             })),
@@ -1499,7 +1504,9 @@ impl Proofread {
             Placement::Line { path, line, .. } => format!("{path} · line {line}"),
             Placement::File { path } => format!("{path} · the file"),
             Placement::Outdated => match shown.thread.location() {
-                ThreadLocation::Line { path, .. } | ThreadLocation::File { path } => path.clone(),
+                ThreadLocation::Line { path, .. } | ThreadLocation::File { path } => {
+                    format!("{path} · outdated")
+                }
             },
         };
         let said = format!(

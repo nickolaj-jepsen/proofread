@@ -84,7 +84,7 @@ impl ReplyOutcome {
             Self::Sent => format!("Reply sent to {provider}. It is now part of this thread."),
             Self::NotPosted(why) => format!("Reply NOT posted. {why} Your text is kept."),
             Self::Unknown(why) => format!(
-                "Reply NOT confirmed. {why} Read the threads again to check whether it arrived. \
+                "Reply NOT confirmed. {why} Refresh threads to check whether it arrived. \
                  Your text is kept."
             ),
             Self::NotPrepared(why) => {

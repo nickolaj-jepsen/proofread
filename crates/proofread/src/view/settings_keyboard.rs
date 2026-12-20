@@ -43,6 +43,7 @@ const PLACES: [(&str, &[Entry]); 6] = [
             Command("settings"),
             Command("open-repository"),
             Command("switch-repository"),
+            Command("switch-review"),
             Command("review-pull-request"),
             Command("compare-branches"),
             Command("check-out-branch"),

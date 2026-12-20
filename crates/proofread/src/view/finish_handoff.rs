@@ -594,16 +594,28 @@ impl FinishPanel {
         let mut body: Vec<AnyElement> = Vec::new();
         let mut parts: Vec<AnyElement> = Vec::new();
 
-        let format_words = match &format {
-            Some(format) => format!(
-                "Format: {} ({}, from the plugin {})",
-                format.title(),
-                format.media_type(),
-                format.plugin()
+        let (format_aria, format_visible, format_tip) = match &format {
+            Some(format) => (
+                format!(
+                    "Format: {} ({}, from the plugin {})",
+                    format.title(),
+                    format.media_type(),
+                    format.plugin()
+                ),
+                format!("Format: {}", format.title()),
+                Some(format!(
+                    "{} · from plugin {}",
+                    format.media_type(),
+                    format.plugin()
+                )),
             ),
-            None => "No handoff format is available: the plugin that provides one is turned off \
-                     or failed to load. Your draft and selection are untouched."
-                .to_owned(),
+            None => {
+                let missing = "No handoff format is available: the plugin that provides one is \
+                               turned off or failed to load. Your draft and selection are \
+                               untouched."
+                    .to_owned();
+                (missing.clone(), missing, None)
+            }
         };
         parts.push(
             div()
@@ -611,14 +623,27 @@ impl FinishPanel {
                 .items_center()
                 .gap_2()
                 .child(
-                    line("proofread-finish-handoff-format", format_words)
+                    div()
+                        .id("proofread-finish-handoff-format")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(format_aria)
+                        .min_w_0()
                         .flex_1()
+                        .whitespace_normal()
                         .text_size(proofread_theme::SMALL)
                         .text_color(if format.is_some() {
                             theme.muted_foreground
                         } else {
                             theme.danger
-                        }),
+                        })
+                        .when_some(format_tip, |this, tip| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                    .build(window, cx)
+                            })
+                        })
+                        .child(format_visible),
                 )
                 .when(formats > 1, |row| {
                     row.child(
@@ -643,19 +668,38 @@ impl FinishPanel {
                 },
                 HandoffRepository::Local { name, .. } => format!("the local repository {name}"),
             };
+            let revisions_aria = format!(
+                "Describes {what} as read at head {} (base {}). It names these revisions \
+                 exactly, whatever the branch is now.",
+                revisions.head.id(),
+                revisions.base.id()
+            );
+            let revisions_visible = format!(
+                "Describes {what} at {} (base {}).",
+                proofread_comparison::short_revision(revisions.head.id()),
+                proofread_comparison::short_revision(revisions.base.id())
+            );
+            let revisions_tip = format!(
+                "Pinned head {}\nPinned base {}",
+                revisions.head.id(),
+                revisions.base.id()
+            );
             parts.push(
-                line(
-                    "proofread-finish-handoff-revisions",
-                    format!(
-                        "Describes {what} as read at head {} (base {}). It names these \
-                         revisions exactly, whatever the branch is now.",
-                        revisions.head.id(),
-                        revisions.base.id()
-                    ),
-                )
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .into_any_element(),
+                div()
+                    .id("proofread-finish-handoff-revisions")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(revisions_aria)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(revisions_tip.clone())
+                            .build(window, cx)
+                    })
+                    .child(revisions_visible)
+                    .into_any_element(),
             );
         }
         if let Some(behind) = &inputs.behind {
@@ -719,22 +763,39 @@ impl FinishPanel {
         body.push(section(std::mem::take(&mut parts)));
 
         let document = inputs.document.clone();
-        let preview_label = match &document {
-            Some(document) => format!(
-                "Preview of {}: this is the exact text that Copy handoff and Save handoff… use.",
-                document.file_name()
+        let (preview_aria, preview_detail) = match &document {
+            Some(document) => (
+                format!(
+                    "Preview of {}: this is the exact text that Copy handoff and Save handoff… use.",
+                    document.file_name()
+                ),
+                document.file_name().to_owned(),
             ),
-            None => "Preview: nothing to show yet.".to_owned(),
+            None => (
+                "Preview: nothing to show yet.".to_owned(),
+                "nothing to show yet".to_owned(),
+            ),
         };
         parts.push(
             div()
                 .id("proofread-finish-handoff-preview-label")
                 .role(Role::Label)
                 .test_support()
-                .aria_label(preview_label.clone())
+                .aria_label(preview_aria)
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x_2()
                 .text_size(proofread_theme::BODY)
                 .font_medium()
-                .child(preview_label)
+                .child("Preview")
+                .child(
+                    div()
+                        .text_size(proofread_theme::SMALL)
+                        .font_normal()
+                        .text_color(theme.muted_foreground)
+                        .child(preview_detail),
+                )
                 .into_any_element(),
         );
         parts.push(

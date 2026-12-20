@@ -1155,14 +1155,23 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
         );
         assert!(
             window
-                .try_find("proofread-outdated-thread/github/1004")
-                .is_some()
+                .try_find("proofread-thread-row/github/1004")
+                .is_some(),
+            "an outdated thread starts as a compact row in the tab"
         );
         assert!(
             window
-                .try_find("proofread-thread-row/github/1004")
+                .try_find("proofread-outdated-thread/github/1004")
                 .is_none(),
-            "a thread with no place in the diff is its own card in the tab, not a row"
+            "an outdated thread stays compact until chosen"
+        );
+        window.click("proofread-thread-row/github/1004", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-outdated-thread/github/1004")
+                .is_some(),
+            "choosing an outdated row expands its card in the tab"
         );
         window.within("proofread-list-tabs").click(0usize, cx);
         window.render_frame(cx);
@@ -1222,6 +1231,8 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
 
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("proofread-thread-row/github/1004", cx);
         window.render_frame(cx);
         let outdated = window
             .find("proofread-outdated-thread/github/1004")
@@ -1525,7 +1536,7 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
         );
     })
     .unwrap();
-    support::run_command_via(cx, handle, "Read the threads again");
+    support::run_command_via(cx, handle, "Refresh threads");
     settle_until(cx, handle, |window| {
         window
             .find("proofread-thread/github/1001")
@@ -2044,7 +2055,7 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
     assert!(
         problem.starts_with("Reply NOT confirmed.")
             && problem.contains("not known whether")
-            && problem.contains("Read the threads again"),
+            && problem.contains("Refresh threads"),
         "{problem}"
     );
     let attempts = github.writes();
@@ -2333,7 +2344,7 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
         window.try_find("proofread-thread/github/1001").is_some()
     });
     press(cx, handle, "t");
-    support::run_command_via(cx, handle, "Reply on GitHub…");
+    support::run_command_via(cx, handle, "Reply to thread…");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
@@ -4281,7 +4292,7 @@ fn the_handoff_command_still_works_after_the_threads_tab_was_used(cx: &mut TestA
     open_threads_tab(cx, handle);
     settle_until(cx, handle, |window| {
         window
-            .try_find("proofread-outdated-thread/github/1004")
+            .try_find("proofread-thread-row/github/1004")
             .is_some()
     });
     click_by_id(cx, handle, "proofread-thread-row/github/1003");
@@ -5552,6 +5563,12 @@ mod threads_in_place {
         open_threads_tab(cx, handle);
         settle_until(cx, handle, |window| {
             window
+                .try_find("proofread-thread-row/github/1004")
+                .is_some()
+        });
+        click_by_id(cx, handle, "proofread-thread-row/github/1004");
+        settle_until(cx, handle, |window| {
+            window
                 .try_find("proofread-outdated-thread-reply/github/1004")
                 .is_some()
         });
@@ -5702,6 +5719,12 @@ mod threads_in_place {
         .unwrap();
         click_by_id(cx, handle, "proofread-narrow-threads");
         slide_in(cx, handle);
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-thread-row/github/1004")
+                .is_some()
+        });
+        click_by_id(cx, handle, "proofread-thread-row/github/1004");
         settle_until(cx, handle, |window| {
             window
                 .try_find("proofread-outdated-thread-reply/github/1004")

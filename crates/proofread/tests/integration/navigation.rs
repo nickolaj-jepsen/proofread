@@ -694,16 +694,29 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
             ("inspect-ref", "Inspect ref… · Ctrl+Shift+B"),
             ("choose-worktree", "Choose worktree… · Ctrl+Shift+W"),
             ("open-repository", "Open repository… · Ctrl+O"),
-            (
-                "toggle-sidebar",
-                "Show or hide the repository sidebar · Ctrl+B",
-            ),
             ("open-sample", "Open sample review"),
-            ("plugins", "Plugins…"),
         ] {
             let row = window.find(format!("proofread-command/{id}"));
             assert_eq!(row.label(), Some(name), "{id}");
         }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        for (query, id, name) in [
+            (
+                "sidebar",
+                "toggle-sidebar",
+                "Show or hide the repository sidebar · Ctrl+B",
+            ),
+            ("plugins", "plugins", "Plugins…"),
+        ] {
+            assert_eq!(
+                support::command_label(window, cx, query, id).as_deref(),
+                Some(name),
+                "{id}"
+            );
+        }
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
 
         window.input("worktree", cx);
         window.render_frame(cx);

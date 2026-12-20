@@ -392,11 +392,11 @@ fn reply_button(parts: Parts<'_>) -> Button {
         .on_click(parts.on(&parts.handlers.reply))
 }
 
-fn reply_words(shown: &ShownThread) -> String {
+fn reply_words(shown: &ShownThread) -> &'static str {
     if shown.unsent.is_some() {
-        format!("Continue reply on {}…", shown.provider)
+        "Continue reply"
     } else {
-        format!("Reply on {}…", shown.provider)
+        "Reply"
     }
 }
 
