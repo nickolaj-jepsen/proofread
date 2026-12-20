@@ -35,17 +35,15 @@ impl Fixture {
     }
 
     fn commit(&self, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+        let mut index = self.repository.index().expect("a fixture index");
         for (path, content) in files {
             let full = self.path().join(path);
             if let Some(parent) = full.parent() {
                 std::fs::create_dir_all(parent).expect("a fixture directory");
             }
             std::fs::write(full, content).expect("a fixture file");
+            index.add_path(Path::new(path)).expect("stage fixture file");
         }
-        let mut index = self.repository.index().expect("a fixture index");
-        index
-            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
-            .expect("stage fixture files");
         let tree_id = index.write_tree().expect("a fixture tree");
         index.write().expect("write the fixture index");
         let tree = self.repository.find_tree(tree_id).expect("a tree");

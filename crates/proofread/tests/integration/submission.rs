@@ -2570,7 +2570,12 @@ fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit
         github: _github,
         environment: _environment,
     } = reviewer(cx, GitHub::serving([pull_request()]), None);
-    write_line(cx, handle, &"a long line of review words, ".repeat(60));
+    press(cx, handle, "c");
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "a long line of review words, ".repeat(60),
+    ));
+    press(cx, handle, "ctrl-v");
+    press(cx, handle, "ctrl-enter");
     for (width, height) in [(1260., 675.), (640., 480.)] {
         cx.simulate_window_resize(
             handle,

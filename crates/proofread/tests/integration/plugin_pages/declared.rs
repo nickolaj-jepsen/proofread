@@ -233,7 +233,16 @@ fn what_is_typed_counts_once_it_is_left_and_only_if_it_is_accepted(cx: &mut Test
         window.find(about.clone()).description()
             == Some(format!("There is no folder {missing}.").as_str())
     });
-    session.enter_setting(SETTINGS, "greeting", &"a".repeat(5000));
+    session.reach(&format!(
+        "proofread-setting/{}",
+        setting(SETTINGS, "greeting")
+    ));
+    press(&mut session.cx, session.handle, "ctrl-a");
+    session
+        .cx
+        .write_to_clipboard(gpui_kit::ClipboardItem::new_string("a".repeat(5000)));
+    press(&mut session.cx, session.handle, "ctrl-v");
+    press(&mut session.cx, session.handle, "enter");
     let refused = session.problem(SETTINGS, "greeting").expect("why");
     assert!(
         refused.starts_with("What is typed does not count."),

@@ -2004,6 +2004,11 @@ fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
         .expect("render");
 }
 
+fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(words.to_owned()));
+    press(cx, handle, "ctrl-v");
+}
+
 fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -3241,7 +3246,7 @@ mod composer {
         press(cx, handle, "escape");
         press(cx, handle, "c");
         let long = "x".repeat(proofread_review::MAX_FINDING_CHARS + 1);
-        write(cx, handle, &long);
+        paste(cx, handle, &long);
         // The editor offered the earlier value, so the exact input is both.
         let typed = format!("an earlier valid thought{long}");
 
@@ -3281,7 +3286,7 @@ mod composer {
         let (handle, _fixture) = reading(cx, &data);
         press(cx, handle, "c");
         let long = "x".repeat(proofread_review::MAX_FINDING_CHARS + 1);
-        write(cx, handle, &long);
+        paste(cx, handle, &long);
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, _| {
             assert!(

@@ -222,6 +222,8 @@ pub fn settle_until(
     mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut wait = std::time::Duration::from_millis(1);
+    let max_wait = std::time::Duration::from_millis(10);
     while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         let reached = cx
@@ -233,7 +235,8 @@ pub fn settle_until(
         if reached {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(max_wait);
     }
     panic!("the workspace did not reach the expected state");
 }

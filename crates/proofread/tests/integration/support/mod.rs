@@ -606,6 +606,8 @@ pub fn settle_within(
     mut done: impl FnMut(&Window) -> bool,
 ) -> bool {
     let deadline = std::time::Instant::now() + within;
+    let mut wait = std::time::Duration::from_millis(1);
+    let max_wait = std::time::Duration::from_millis(10);
     while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         let reached = cx
@@ -617,16 +619,20 @@ pub fn settle_within(
         if reached {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(max_wait);
     }
     false
 }
 
 pub fn wait_for_file(cx: &mut TestAppContext, file: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut wait = std::time::Duration::from_millis(1);
+    let max_wait = std::time::Duration::from_millis(10);
     while std::time::Instant::now() < deadline && !file.exists() {
         cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(max_wait);
     }
 }
 
