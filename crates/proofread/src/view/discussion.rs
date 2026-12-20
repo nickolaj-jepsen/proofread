@@ -1111,8 +1111,18 @@ impl Proofread {
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
         self.touch_discussion(cx);
-        self.detail
-            .update(cx, |detail, cx| detail.focus_diff(window, cx));
+        self.focus_after_reply(window, cx);
+    }
+
+    /// The reply's field is gone. A list open over the diff would close if the
+    /// diff took the keyboard, and the reply's thread with it.
+    fn focus_after_reply(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.narrow_list {
+            self.history_focus.focus(window, cx);
+        } else {
+            self.detail
+                .update(cx, |detail, cx| detail.focus_diff(window, cx));
+        }
     }
 
     pub(super) fn advance_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1172,8 +1182,7 @@ impl Proofread {
         }
         if sent && in_field {
             self.review.discussion.editor = None;
-            self.detail
-                .update(cx, |detail, cx| detail.focus_diff(window, cx));
+            self.focus_after_reply(window, cx);
         }
         self.review
             .discussion

@@ -3,6 +3,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 
+use super::narrow::NarrowItems;
 use super::*;
 use crate::branch;
 
@@ -175,21 +176,39 @@ impl Proofread {
     }
 
     /// The tabs of the list column, which stand over it in the window's row.
-    pub(super) fn render_list_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// About what the tabs and their menu take in a narrow row, in pixels at the
+    /// base font.
+    pub(super) fn tabs_width(&self, cx: &App) -> f32 {
+        let tab = |entry: &TabEntry| {
+            let count = entry.count.filter(|count| *count > 0);
+            let count = count.map_or(0., |count| count.to_string().len() as f32 * 7.5 + 18.);
+            entry.tab.name().len() as f32 * 7. + count + 12.
+        };
+        self.tab_entries(cx).iter().map(tab).sum::<f32>() + 36.
+    }
+
+    /// With `narrow`, the lists open over the diff, and their menu also holds
+    /// what that adds.
+    pub(super) fn render_list_tabs(
+        &self,
+        narrow: Option<NarrowItems>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if !self.files_navigator(cx) {
             return self.render_history_tabs(cx);
         }
         let entries = self.tab_entries(cx);
-        let open = self.review.column.tab;
+        let open = (narrow.is_none() || self.review.narrow_list).then_some(self.review.column.tab);
+        let fills = narrow.is_none();
         let strip = tab_strip(
             entries
                 .iter()
                 .map(|entry| (entry.tab.name(), entry.count))
                 .collect(),
-            entries.iter().position(|entry| entry.tab == open),
+            entries.iter().position(|entry| Some(entry.tab) == open),
             cx.listener(move |this, index: &usize, window, cx| {
                 if let Some(entry) = entries.get(*index) {
-                    this.show_list(entry.tab, window, cx);
+                    this.press_list_tab(entry.tab, window, cx);
                 }
             }),
             cx,
@@ -211,11 +230,11 @@ impl Proofread {
             .small()
             .ghost()
             .icon(Icon::new(IconName::Ellipsis))
-            .selected(more.iter().any(|entry| entry.tab == open))
+            .selected(more.iter().any(|entry| Some(entry.tab) == open))
             .accessibility_label(more_label.clone())
             .tooltip(more_label)
             .dropdown_menu(move |menu, _, _| {
-                more.iter().fold(menu, |menu, entry| {
+                let menu = more.iter().fold(menu, |menu, entry| {
                     let tab = entry.tab;
                     let view = view.clone();
                     let name = match tab {
@@ -224,12 +243,18 @@ impl Proofread {
                         }
                         _ => tab.name().to_owned(),
                     };
-                    menu.item(PopupMenuItem::new(name).checked(tab == open).on_click(
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.show_list(tab, window, cx));
-                        },
-                    ))
-                })
+                    menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(Some(tab) == open)
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.show_list(tab, window, cx));
+                            }),
+                    )
+                });
+                match &narrow {
+                    Some(items) => items(menu),
+                    None => menu,
+                }
             });
         let more = div()
             .relative()
@@ -239,7 +264,7 @@ impl Proofread {
             .child(menu)
             .children(self.plugin_runs_mark(cx))
             .into_any_element();
-        tabs_over_the_list(strip, Some(more))
+        tabs_over_the_list(strip, Some(more), fills)
     }
 
     fn render_history_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -260,7 +285,7 @@ impl Proofread {
             }),
             cx,
         );
-        tabs_over_the_list(strip, None)
+        tabs_over_the_list(strip, None, true)
     }
 
     /// Whether the column lists the files of the commit that is shown, in place
@@ -318,18 +343,20 @@ fn tab_strip(
         .on_click(on_click)
 }
 
-fn tabs_over_the_list(strip: TabBar, more: Option<AnyElement>) -> AnyElement {
+/// The tabs fill the width of their column, or take only their own in a row
+/// that has no column under it.
+fn tabs_over_the_list(strip: TabBar, more: Option<AnyElement>, fills: bool) -> AnyElement {
     div()
         .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
         .flex()
-        .flex_1()
+        .when(fills, |tabs| tabs.flex_1())
         .h_full()
         .min_w_0()
         .items_center()
         .gap_1()
         .child(
             div()
-                .flex_1()
+                .when(fills, |strip| strip.flex_1())
                 .min_w_0()
                 .self_end()
                 // The chosen tab's line lies on the row's own hairline.

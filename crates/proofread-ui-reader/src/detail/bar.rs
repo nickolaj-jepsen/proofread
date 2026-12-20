@@ -5,6 +5,8 @@ use super::*;
 /// What the window's row has room for beside its tabs and its main button.
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderRoom {
+    pub view: bool,
+    pub tools: bool,
     pub labels: bool,
     pub position: bool,
     pub totals: bool,
@@ -16,7 +18,7 @@ impl ReviewDetail {
         room: HeaderRoom,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        if self.narrow.is_some() || self.pending.is_some() {
+        if self.pending.is_some() {
             return None;
         }
         let nav = self
@@ -24,9 +26,13 @@ impl ReviewDetail {
             .filter(|nav| nav.file_count > 0 && self.error.is_none());
         let Some(nav) = nav else {
             // A mode that could not be read still needs the way to the other one.
-            return self.compare.map(|_| self.render_view_menu(cx));
+            return (self.compare.is_some() && room.view).then(|| self.render_view_menu(cx));
         };
-        let note = self.crossing_note().map(|note| Self::change_note(note, cx));
+        // A narrow row has no room to spare for it: it is said under the row.
+        let note = self
+            .crossing_note()
+            .filter(|_| !self.narrow)
+            .map(|note| Self::change_note(note, cx));
         let totals = self
             .change_totals()
             .filter(|_| room.totals)
@@ -46,24 +52,18 @@ impl ReviewDetail {
                 .children(note)
                 .children(room.position.then(|| Self::file_indicator(&nav)))
                 .children(totals)
-                .children(self.render_return_to_review(cx))
-                .children(self.render_editor_control(cx))
-                .children(self.render_comparison_tools(cx))
-                .child(self.render_view_menu(cx))
+                .when(room.tools, |this| {
+                    this.children(self.render_return_to_review(cx))
+                        .children(self.render_editor_control(cx))
+                        .children(self.render_comparison_tools(cx))
+                })
+                .children(room.view.then(|| self.render_view_menu(cx)))
                 .children(self.finding_button(room.labels, cx))
                 .into_any_element(),
         )
     }
 
-    pub(super) fn render_bar(
-        &self,
-        nav: NavState,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::AnyElement> {
-        let row = self
-            .narrow
-            .as_ref()
-            .map(|bar| self.render_bar_row(bar, &nav, cx));
+    pub(super) fn render_bar(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let muted = cx.theme().muted_foreground;
         let said = |id: &'static str, words: String| {
             div()
@@ -96,13 +96,13 @@ impl ReviewDetail {
             self.split_notice
                 .map(|note| said("proofread-split-notice", note.to_owned())),
         );
-        let crossed = self.crossing_note().filter(|_| row.is_some()).map(|note| {
+        let crossed = self.crossing_note().filter(|_| self.narrow).map(|note| {
             div()
                 .px(proofread_theme::INSET)
                 .py_0p5()
                 .child(Self::change_note(note, cx))
         });
-        if row.is_none() && crossed.is_none() && lines.is_empty() {
+        if crossed.is_none() && lines.is_empty() {
             return None;
         }
         Some(
@@ -115,35 +115,10 @@ impl ReviewDetail {
                 .bg(proofread_theme::look(cx).panel)
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .children(row)
                 .children(crossed)
                 .children(lines)
                 .into_any_element(),
         )
-    }
-
-    fn render_bar_row(
-        &self,
-        bar: &NarrowBar,
-        nav: &NavState,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .id("proofread-detail-caption-row")
-            .flex_shrink_0()
-            .min_h_9()
-            .px_2()
-            .py_1()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1()
-            .text_size(proofread_theme::SMALL)
-            .text_color(cx.theme().muted_foreground)
-            .children(self.render_narrow_controls(bar, nav, cx))
-            .child(div().flex_1())
-            .children(self.finding_button(true, cx))
     }
 
     /// The totals beside it complete the fact: `2 of 6 files +82 −21`.

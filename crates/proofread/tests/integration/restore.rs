@@ -2705,7 +2705,7 @@ fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut Te
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-diff-layout-unified").is_none());
-        window.click("proofread-narrow-overflow", cx);
+        window.click("proofread-diff-view-menu", cx);
         window.render_frame(cx);
         let split = window
             .find_all_by_label("Split, when the window is wider")

@@ -605,7 +605,7 @@ fn the_reason_is_said_where_the_diff_is_not_on_screen(cx: &mut TestAppContext) {
     let small = gpui_kit::size(gpui_kit::px(728.), gpui_kit::px(462.));
     cx.simulate_window_resize(reader.handle, small);
     assert!(reader.command(cx).contains("a.txt is not on disk"));
-    reader.click(cx, "proofread-narrow-overflow");
+    reader.click(cx, "proofread-list-more");
     let item = reader.frame(cx, |window| label(window, "proofread-narrow-no-editor"));
     assert_eq!(
         item.as_deref(),

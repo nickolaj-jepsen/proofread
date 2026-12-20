@@ -5685,7 +5685,6 @@ mod threads_in_place {
         .unwrap();
     }
 
-    /// Let the Kit's sheet finish sliding in; its controls are on screen only then.
     fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         for _ in 0..4 {
             cx.executor()
@@ -5708,14 +5707,15 @@ mod threads_in_place {
         slide_in(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-list-column").is_none());
-            let count = label_of(window, "proofread-narrow-threads").unwrap();
+            let count = support::list_tab(window, 2);
             assert!(
                 count.starts_with("Threads · "),
-                "the count is on the button: {count}"
+                "the count is on the tab: {count}"
             );
         })
         .unwrap();
-        click_by_id(cx, handle, "proofread-narrow-threads");
+        cx.update_window(handle, |_, window, cx| support::show_threads(window, cx))
+            .unwrap();
         slide_in(cx, handle);
         settle_until(cx, handle, |window| {
             window

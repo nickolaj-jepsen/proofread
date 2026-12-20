@@ -5216,7 +5216,16 @@ impl Proofread {
                             .child(self.render_sidebar(window, cx)),
                     )
                 })
-                .child(self.render_detail_pane(window, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(self.render_detail_pane(window, cx))
+                        .children(self.render_narrow_list(window, cx)),
+                )
                 .into_any_element();
         }
         div()
@@ -5302,12 +5311,11 @@ impl Proofread {
     /// frames running before it is taken back.
     fn take_back_stray_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let outside = !window.has_active_dialog(cx)
-            && !window.has_active_sheet(cx)
             && window.focused(cx).is_some()
             && !self.root_focus.contains_focused(window, cx);
         if outside && self.focus_outside_seen {
             self.focus_outside_seen = false;
-            if self.files_navigator(cx) && !self.list_column_fits(window) {
+            if self.narrow_review(window, cx) && !self.review.narrow_list {
                 self.detail_focus.focus(window, cx);
             } else {
                 self.history_focus.focus(window, cx);
@@ -5346,7 +5354,7 @@ impl Render for Proofread {
             .filter(|branch| !branch.of_uncommitted() && !branch.pinned_by_id())
             .map(|branch| branch.request().mode());
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
-        let narrow = self.narrow_bar(window, cx);
+        let narrow = self.lists_open_over_the_diff(window, cx);
         let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
         let sidebar_shown = self.sidebar_shown();
         self.detail.update(cx, |detail, _| {

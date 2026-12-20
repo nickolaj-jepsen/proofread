@@ -1,8 +1,10 @@
-use gpui_kit::base::Placement;
+use std::rc::Rc;
+
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 use super::column::ColumnTab;
 use super::*;
-use proofread_ui_reader::detail::{NarrowAsk, NarrowBar};
+use proofread_ui_reader::detail::NarrowBar;
 
 impl Proofread {
     pub(super) fn list_column_fits(&self, window: &Window) -> bool {
@@ -28,35 +30,46 @@ impl Proofread {
 
 const NARROW_LIST_WIDTH: Rems = proofread_theme::at_base(390.);
 
-/// What the Kit's sheet spends on its title row, which the list under it must
-/// leave: a little more than the row, so the sheet itself never scrolls.
-const SHEET_TITLE_HEIGHT: Rems = rems(3.2);
+/// Adds to the lists' menu what a narrow row has no room for.
+pub(super) type NarrowItems = Rc<dyn Fn(PopupMenu) -> PopupMenu>;
 
 impl Proofread {
     pub(super) fn narrow_review(&self, window: &Window, cx: &App) -> bool {
         self.files_navigator(cx) && !self.list_column_fits(window)
     }
 
-    pub(super) fn narrow_bar(&self, window: &Window, cx: &App) -> Option<NarrowBar> {
-        if !self.narrow_review(window, cx) {
-            return None;
-        }
-        let name = ColumnTab::PluginRuns.name();
-        Some(NarrowBar {
-            findings: self.tab_count_of(ColumnTab::Findings, cx).unwrap_or(0),
-            has_threads: self.threads_on_strip(),
-            threads: self.tab_count_of(ColumnTab::Threads, cx),
-            has_commits: !self.reviewing_uncommitted(),
-            filter: (!self.file_filters_offered(cx).is_empty()
-                || self.review.file_filter.active.is_some())
-            .then(|| self.file_filter_label()),
-            plugin_runs: match self.plugin_runs_activity() {
-                Some(activity) => format!("{name} · {activity}"),
-                None => name.to_owned(),
-            },
+    /// The lists open over the diff from the row's tabs. While Finish review
+    /// covers the diff there is nothing to open them over.
+    pub(super) fn lists_open_over_the_diff(&self, window: &Window, cx: &App) -> bool {
+        self.narrow_review(window, cx) && (!self.finish_is_open(cx) || self.finish_fits(window))
+    }
+
+    pub(super) fn narrow_items(&self, view_in_row: bool, cx: &mut Context<Self>) -> NarrowItems {
+        let filter = (!self.file_filters_offered(cx).is_empty()
+            || self.review.file_filter.active.is_some())
+        .then(|| self.file_filter_label());
+        let bar = NarrowBar {
             follow: self.narrow_follow(cx),
             editor_unavailable: self.editor_unavailable_in_short(cx),
             details: self.review_details(cx),
+        };
+        let rest = self
+            .detail
+            .update(cx, |detail, cx| detail.narrow_items(bar, view_in_row, cx));
+        let view = cx.entity();
+        Rc::new(move |menu| {
+            let menu = match &filter {
+                None => menu,
+                Some(filter) => {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(filter.clone()).on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.open_file_filter_picker(window, cx));
+                        }),
+                    )
+                }
+            };
+            rest(menu)
         })
     }
 
@@ -94,33 +107,23 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.set_column_tab(tab, cx);
-        if self.review.narrow_list && window.has_active_sheet(cx) {
-            self.history_focus.focus(window, cx);
-            return;
-        }
         self.review.narrow_list = true;
-        let this = cx.entity();
-        window.open_sheet_at(Placement::Left, cx, move |sheet, window, cx| {
-            let width = NARROW_LIST_WIDTH
-                .to_pixels(window.rem_size())
-                .min(window.viewport_size().width);
-            // The sheet's body scrolls and gives its content no height of its
-            // own, so the list is given what is left under the title row: its
-            // own lists scroll, and the sheet never does.
-            let height = (window.viewport_size().height
-                - cx.theme().sheet.margin_top
-                - SHEET_TITLE_HEIGHT.to_pixels(window.rem_size()))
-            .max(gpui_kit::Pixels::ZERO);
-            let list = this.update(cx, |this, cx| this.render_narrow_list(window, cx));
-            sheet
-                .size(width)
-                .resizable(false)
-                .p_0()
-                .title("Review lists")
-                .child(div().w_full().h(height).child(list))
-        });
         self.history_focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// A tab of the row: the one whose list is open over the diff closes it.
+    pub(super) fn press_list_tab(
+        &mut self,
+        tab: ColumnTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.narrow_list && self.review.column.tab == tab {
+            self.close_narrow_list(window, cx);
+        } else {
+            self.show_list(tab, window, cx);
+        }
     }
 
     pub(super) fn show_list(
@@ -137,33 +140,69 @@ impl Proofread {
         }
     }
 
-    fn render_narrow_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_narrow_list(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.review.narrow_list {
+            return None;
+        }
         let pane = self.render_history_pane(window, cx).into_any_element();
-        let list = div()
-            .id("proofread-narrow-list")
-            .test_support()
-            .key_context(WORKSPACE_KEY_CONTEXT)
-            .size_full()
-            .flex()
-            .flex_col();
-        commands::bind_command_keys(list, cx)
-            .on_action(
-                cx.listener(|this, _: &crate::OpenCommandPalette, window, cx| {
-                    this.open_command_palette(window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(proofread_theme::BAND)
-                    .px(proofread_theme::INSET)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(self.render_list_tabs(cx)),
-            )
-            .child(pane)
-            .into_any_element()
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("proofread-narrow-list")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Review lists")
+                .absolute()
+                .inset_0()
+                .flex()
+                .on_key_down(
+                    cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "escape" && !key.modifiers.modified() {
+                            cx.stop_propagation();
+                            this.close_narrow_list(window, cx);
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .w(NARROW_LIST_WIDTH)
+                        .max_w(gpui_kit::relative(0.9))
+                        .h_full()
+                        .bg(proofread_theme::look(cx).column)
+                        .border_r_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .occlude()
+                        .child(pane),
+                )
+                .child(
+                    div()
+                        .id("proofread-narrow-list-beside")
+                        .flex_1()
+                        .h_full()
+                        .bg(theme.overlay)
+                        .occlude()
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                // The press is for the list, not for the diff
+                                // under it.
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                this.close_narrow_list(window, cx);
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn close_narrow_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -171,9 +210,6 @@ impl Proofread {
             return;
         }
         self.review.narrow_list = false;
-        if window.has_active_sheet(cx) {
-            window.close_sheet(cx);
-        }
         self.detail_focus.focus(window, cx);
         cx.notify();
     }
@@ -182,33 +218,11 @@ impl Proofread {
         if !self.review.narrow_list {
             return;
         }
-        if !window.has_active_sheet(cx) {
+        if !self.lists_open_over_the_diff(window, cx) {
             self.review.narrow_list = false;
-            self.detail_focus.focus(window, cx);
-        } else if !self.narrow_review(window, cx) {
-            let this = cx.entity();
-            cx.defer_in(window, move |_, window, cx| {
-                this.update(cx, |this, cx| {
-                    this.review.narrow_list = false;
-                    window.close_sheet(cx);
-                    this.history_focus.focus(window, cx);
-                });
-            });
-        }
-    }
-
-    pub(super) fn on_narrow_ask(
-        &mut self,
-        ask: NarrowAsk,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match ask {
-            NarrowAsk::Findings => self.show_list(ColumnTab::Findings, window, cx),
-            NarrowAsk::Threads => self.show_list(ColumnTab::Threads, window, cx),
-            NarrowAsk::Commits => self.show_list(ColumnTab::Commits, window, cx),
-            NarrowAsk::PluginRuns => self.open_plugin_runs(window, cx),
-            NarrowAsk::FileFilter => self.open_file_filter_picker(window, cx),
+        } else if self.detail_focus.contains_focused(window, cx) {
+            // What was chosen in the list is being read.
+            self.review.narrow_list = false;
         }
     }
 }

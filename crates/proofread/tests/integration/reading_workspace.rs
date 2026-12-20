@@ -616,10 +616,11 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             assert_chrome_reachable(
                 window,
                 &[
-                    "proofread-narrow-file-picker",
-                    "proofread-narrow-findings",
-                    "proofread-narrow-overflow",
+                    "proofread-row-lists",
+                    "proofread-list-more",
+                    "proofread-diff-view-menu",
                     "proofread-write-finding",
+                    "proofread-finish-review",
                 ],
             );
             let region = window.find("proofread-comparison-region").bounds();
@@ -3284,11 +3285,7 @@ mod one_file_at_a_time {
     }
 
     fn shown_path(window: &Window) -> Option<String> {
-        support::read_path(window).or_else(|| {
-            let name = label_of(window, "proofread-narrow-file-picker")?;
-            let named = name.strip_prefix("Go to file · ")?;
-            Some(named.split(" · file ").next()?.to_owned())
-        })
+        support::read_path(window)
     }
 
     fn read_in_the_diff(window: &mut Window, cx: &mut gpui_kit::App) {
@@ -3906,7 +3903,7 @@ mod continuous_scroll {
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(
-                window.try_find("proofread-narrow-overflow").is_none(),
+                window.try_find("proofread-list-column").is_some(),
                 "the list column is still beside the diff: no narrow bar"
             );
             assert_eq!(
@@ -4020,43 +4017,12 @@ mod narrow_window {
         settle_frames(cx, handle);
     }
 
-    /// Draw frames while the Kit's sheet slides in; it is where it stays once it
-    /// has, and its controls are only on screen then.
-    fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-        for _ in 0..4 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(100));
-            cx.run_until_parked();
-            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-                .expect("render");
-        }
-    }
-
-    fn press_bar(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
+    fn press_tab(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
         cx.update_window(handle, |_, window, cx| {
-            window.click(id, cx);
-            window.render_frame(cx);
-            window.render_frame(cx);
+            support::open_list_tab(window, cx, index)
         })
-        .expect("press a control of the bar");
-        slide_in(cx, handle);
-    }
-
-    fn choose_overflow(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-        cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-narrow-overflow", cx);
-            window.render_frame(cx);
-            let entry = window
-                .find_all_by_label(words)
-                .into_iter()
-                .find(|entry| entry.visible())
-                .unwrap_or_else(|| panic!("an entry of the overflow menu named `{words}`"));
-            click_element(window, &entry, cx);
-            window.render_frame(cx);
-            window.render_frame(cx);
-        })
-        .expect("choose from the overflow menu");
-        slide_in(cx, handle);
+        .expect("press a tab of the row");
+        settle_frames(cx, handle);
     }
 
     fn assert_inside_the_window(window: &Window, when: &str) {
@@ -4141,7 +4107,10 @@ mod narrow_window {
                                     && list.right() <= diff.left() + px(1.),
                                 "{when}: both regions fit: {list:?} beside {diff:?}"
                             );
-                            assert!(window.try_find("proofread-narrow-file-picker").is_none());
+                            assert!(
+                                window.find("proofread-row-lists").bounds().right()
+                                    <= diff.left() + px(1.)
+                            );
                         } else {
                             assert!(
                                 window.try_find("proofread-list-column").is_none(),
@@ -4151,7 +4120,7 @@ mod narrow_window {
                                 diff.size.width.as_f32() >= room - 2.,
                                 "{when}: the diff has all the room the sidebar leaves: {diff:?}"
                             );
-                            assert!(window.find("proofread-narrow-file-picker").visible());
+                            assert!(window.find("proofread-row-lists").visible());
                         }
                         assert_inside_the_window(window, &when);
                     })
@@ -4165,21 +4134,13 @@ mod narrow_window {
         cx.update(|cx| gpui_kit::component::Theme::update(cx, |t| t.font_size = default_font));
     }
 
-    fn picker_words(window: &Window) -> String {
-        label_of(window, "proofread-narrow-file-picker").unwrap_or_default()
-    }
-
     fn file_number(window: &Window) -> usize {
-        let words = picker_words(window);
-        let after = words
-            .split(" · file ")
-            .nth(1)
-            .unwrap_or_else(|| panic!("a file position in `{words}`"));
-        after
-            .split('/')
-            .next()
+        let words = file_position(window);
+        words
+            .strip_prefix("File ")
+            .and_then(|rest| rest.split(' ').next())
             .and_then(|number| number.parse().ok())
-            .unwrap_or_else(|| panic!("a number in `{words}`"))
+            .unwrap_or_else(|| panic!("a file position in `{words}`"))
     }
 
     fn overlap(
@@ -4304,45 +4265,17 @@ mod narrow_window {
     }
 
     #[gpui_kit::test]
-    fn the_file_picker_button_names_the_file_and_its_position_and_opens_the_files(
-        cx: &mut TestAppContext,
-    ) {
+    fn ctrl_g_goes_to_a_file_by_name_and_the_row_says_which_it_is(cx: &mut TestAppContext) {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
         at_minimum(cx, handle);
-        let first = cx
-            .update_window(handle, |_, window, _| {
-                let words = picker_words(window);
-                assert!(
-                    words.starts_with("Go to file · ") && words.contains(" · file 1/"),
-                    "{words}"
-                );
-                assert!(
-                    window.find("proofread-narrow-file-key").visible(),
-                    "the key that opens it is on it"
-                );
-                words
-            })
-            .expect("the picker button");
         cx.update_window(handle, |_, window, cx| {
+            assert_eq!(file_position(window), "File 1 of 9");
             window.press("ctrl-g", cx);
             window.render_frame(cx);
             assert!(
                 support::picker_input(window).is_some(),
                 "Ctrl+G opens the files"
-            );
-            window.press("escape", cx);
-            window.render_frame(cx);
-        })
-        .expect("Ctrl+G");
-        settle_until(cx, handle, |window, _| {
-            support::picker_input(window).is_none()
-        });
-        press_bar(cx, handle, "proofread-narrow-file-picker");
-        cx.update_window(handle, |_, window, cx| {
-            assert!(
-                support::picker_input(window).is_some(),
-                "the button opens the files"
             );
             window.input("guide", cx);
             window.render_frame(cx);
@@ -4350,66 +4283,149 @@ mod narrow_window {
         })
         .expect("choose a file");
         settle_until(cx, handle, |window, _| {
-            support::picker_input(window).is_none()
+            support::picker_input(window).is_none() && file_position(window) != "File 1 of 9"
         });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let words = picker_words(window);
-            assert_ne!(words, first, "the button names the file that was chosen");
-            assert!(words.contains("guide.txt"), "{words}");
-            let before = words.clone();
-            window.press("r", cx);
-            window.render_frame(cx);
-            assert_ne!(picker_words(window), before);
-            assert!(
-                !picker_words(window).contains("reviewed"),
-                "{}",
-                picker_words(window)
-            );
-        })
-        .expect("the button follows the reading");
     }
 
     #[gpui_kit::test]
-    fn the_overflow_menu_holds_the_switches_commits_plugin_runs_and_the_branch_details(
+    fn a_tab_of_the_row_opens_its_list_over_the_diff_and_closes_it_again(cx: &mut TestAppContext) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        at_minimum(cx, handle);
+        let open_list = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                window
+                    .try_find("proofread-list-column")
+                    .map(|list| list.bounds())
+            })
+            .expect("look")
+        };
+        assert_eq!(open_list(cx), None);
+        press_tab(cx, handle, 0);
+        let list = open_list(cx).expect("Files opens the files");
+        cx.update_window(handle, |_, window, _| {
+            let tabs = window.find("proofread-row-lists").bounds();
+            assert!(
+                tabs.bottom() <= list.top() + px(1.) && tabs.left() >= list.left(),
+                "the list hangs under its tabs, which stay in reach: {tabs:?} over {list:?}"
+            );
+            assert_eq!(window.find("proofread-list-column").focused(), Some(true));
+        })
+        .expect("the open list");
+        press_tab(cx, handle, 1);
+        assert!(open_list(cx).is_some(), "another tab shows its list");
+        press_tab(cx, handle, 1);
+        assert_eq!(open_list(cx), None, "the same tab closes it");
+
+        press_tab(cx, handle, 0);
+        let list = open_list(cx).expect("open again");
+        let before = cx
+            .update_window(handle, |_, window, cx| {
+                let beside = gpui_kit::point(list.right() + px(40.), list.center().y);
+                let before = label_of(window, "proofread-selected-line");
+                window.pointer_down(beside, gpui_kit::MouseButton::Left, cx);
+                window.pointer_up(beside, gpui_kit::MouseButton::Left, cx);
+                before
+            })
+            .expect("press beside the list");
+        settle_frames(cx, handle);
+        assert_eq!(open_list(cx), None, "a press beside it closes it");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-selected-line"),
+                before,
+                "and selects nothing in the diff"
+            );
+            assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+        })
+        .expect("back in the diff");
+    }
+
+    #[gpui_kit::test]
+    fn every_control_of_the_row_is_in_reach_in_a_small_window_zoomed_to_150_percent(
         cx: &mut TestAppContext,
     ) {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        for (base_font, width, height) in [(1., 728., 462.), (1., 640., 480.), (1.5, 728., 462.)] {
+            zoom(cx, default_font.as_f32() * base_font);
+            cx.simulate_window_resize(handle, size(px(width), px(height)));
+            settle_frames(cx, handle);
+            let when = format!("at {width}x{height}, zoomed {base_font}");
+            let view_in_row = cx
+                .update_window(handle, |_, window, _| {
+                    let viewport = window.viewport_size();
+                    let view = window.try_find("proofread-diff-view-menu");
+                    let mut drawn = vec![
+                        window.find("proofread-list-more"),
+                        window.find("proofread-write-finding"),
+                        window.find("proofread-finish-review"),
+                    ];
+                    drawn.extend(view.clone());
+                    for (i, control) in drawn.iter().enumerate() {
+                        let bounds = control.bounds();
+                        assert!(
+                            control.visible()
+                                && bounds.left() >= px(0.)
+                                && bounds.right() <= viewport.width,
+                            "{when}: {:?} is in the window: {bounds:?}",
+                            control.label()
+                        );
+                        for other in &drawn[i + 1..] {
+                            assert!(
+                                !overlap(bounds, other.bounds()),
+                                "{when}: {:?} is not drawn over {:?}",
+                                control.label(),
+                                other.label()
+                            );
+                        }
+                    }
+                    for tab in 0..3usize {
+                        let bounds = window.within("proofread-list-tabs").find(tab).bounds();
+                        assert!(
+                            bounds.left() >= px(0.) && bounds.right() <= drawn[0].bounds().left(),
+                            "{when}: tab {tab} is whole, before the menu: {bounds:?}"
+                        );
+                    }
+                    view.is_some()
+                })
+                .expect("measure the row");
+            cx.update_window(handle, |_, window, cx| {
+                window.click("proofread-list-more", cx);
+                window.render_frame(cx);
+                let offered = window
+                    .find_all_by_label("Hide whitespace changes")
+                    .iter()
+                    .any(|entry| entry.visible());
+                assert_ne!(
+                    offered, view_in_row,
+                    "{when}: what View holds is in the row or in the menu"
+                );
+                window.press("escape", cx);
+                window.render_frame(cx);
+            })
+            .expect("open the menu");
+            settle_frames(cx, handle);
+        }
+        zoom(cx, default_font.as_f32());
+    }
+
+    #[gpui_kit::test]
+    fn the_lists_menu_holds_the_plugin_runs_and_the_branch_details(cx: &mut TestAppContext) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
         at_minimum(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-narrow-overflow", cx);
+            window.click("proofread-list-more", cx);
             window.render_frame(cx);
-            let seen: Vec<String> = window
-                .find_all_by_label("Continuous")
-                .iter()
-                .chain(window.find_all_by_label("Single file").iter())
-                .chain(window.find_all_by_label("Unified").iter())
-                .chain(window.find_all_by_label("Hide whitespace changes").iter())
-                .chain(window.find_all_by_label("Commits").iter())
-                .chain(window.find_all_by_label("Plugin runs").iter())
-                .filter(|entry| entry.visible())
-                .filter_map(|entry| entry.label().map(str::to_owned))
-                .collect();
-            for wanted in [
-                "Continuous",
-                "Single file",
-                "Unified",
-                "Hide whitespace changes",
-                "Commits",
-                "Plugin runs",
-            ] {
-                assert!(
-                    seen.iter().any(|label| label == wanted),
-                    "`{wanted}` in {seen:?}"
-                );
-            }
-            let labels: Vec<String> = window
-                .find_all_by_label("Target main: ")
-                .iter()
-                .map(|entry| entry.label().unwrap_or_default().to_owned())
-                .collect();
-            let _ = labels;
+            assert!(
+                window
+                    .find_all_by_label("Plugin runs")
+                    .iter()
+                    .any(|entry| entry.visible()),
+                "the list that has no tab of its own"
+            );
             assert!(
                 window
                     .find_all_by_role(Role::MenuItem)
@@ -4421,20 +4437,8 @@ mod narrow_window {
             window.press("escape", cx);
             window.render_frame(cx);
         })
-        .expect("the overflow menu");
-        choose_overflow(cx, handle, "Single file");
-        cx.update_window(handle, |_, window, cx| {
-            assert!(
-                window
-                    .find_all_by_label("Collapse docs/handbook.md")
-                    .is_empty()
-                    || file_number(window) >= 1
-            );
-            window.press("o", cx);
-            window.render_frame(cx);
-        })
-        .expect("the keys keep working");
-        choose_overflow(cx, handle, "Commits");
+        .expect("the lists' menu");
+        press_tab(cx, handle, 2);
         cx.update_window(handle, |_, window, cx| {
             assert!(window.find("proofread-branch-commits").visible());
             assert!(window.find("proofread-list-column").visible());
@@ -4472,7 +4476,7 @@ mod narrow_window {
                 window.try_find("proofread-diff-totals").is_none(),
                 "the bar has no room for them"
             );
-            window.click("proofread-narrow-overflow", cx);
+            window.click("proofread-list-more", cx);
             window.render_frame(cx);
             let items: Vec<String> = window
                 .find_all_by_role(Role::MenuItem)
@@ -4521,10 +4525,7 @@ mod narrow_window {
         let handle = review_topic(cx, &fixture);
         at_minimum(cx, handle);
         cx.update_window(handle, |_, window, _| {
-            assert_eq!(
-                label_of(window, "proofread-narrow-findings").as_deref(),
-                Some("Findings · 0")
-            );
+            assert_eq!(support::list_tab(window, 1), "Findings · 0");
         })
         .expect("no findings yet");
         write_file_finding(cx, handle, "Rename this module.");
@@ -4538,14 +4539,14 @@ mod narrow_window {
         let before = cx
             .update_window(handle, |_, window, _| {
                 assert_eq!(
-                    label_of(window, "proofread-narrow-findings").as_deref(),
-                    Some("Findings · 1"),
+                    support::list_tab(window, 1),
+                    "Findings · 1",
                     "the count is on the button"
                 );
                 file_number(window)
             })
             .expect("the count");
-        press_bar(cx, handle, "proofread-narrow-findings");
+        press_tab(cx, handle, 1);
         cx.update_window(handle, |_, window, _| {
             let rows = support::finding_rows(window);
             assert_eq!(
@@ -4593,7 +4594,7 @@ mod narrow_window {
         let fixture = kinds();
         let handle = review_topic(cx, &fixture);
         at_minimum(cx, handle);
-        press_bar(cx, handle, "proofread-narrow-findings");
+        press_tab(cx, handle, 1);
         cx.update_window(handle, |_, window, cx| {
             assert_eq!(
                 window.find("proofread-list-column").focused(),
@@ -4635,7 +4636,7 @@ mod narrow_window {
             assert_eq!(window.find("proofread-main-area").focused(), Some(true));
         })
         .expect("in the diff");
-        press_bar(cx, handle, "proofread-narrow-findings");
+        press_tab(cx, handle, 1);
         cx.update_window(handle, |_, window, cx| {
             assert!(window.find("proofread-list-column").visible());
             window.press("escape", cx);
@@ -4725,6 +4726,20 @@ mod narrow_window {
                 "f needs no list"
             );
             assert_eq!(file_number(window), written_on, "f goes to the finding");
+        })
+        .expect("f");
+        settle_frames(cx, handle);
+        // Out from under the header pinned over the top of the diff.
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(60.))),
+                cx,
+            );
+        })
+        .expect("scroll up");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
             let number = window
                 .find_all_by_label("Select Modified line 3")
                 .into_iter()
@@ -4864,7 +4879,7 @@ mod narrow_window {
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             assert!(
-                window.try_find("proofread-narrow-overflow").is_none(),
+                window.try_find("proofread-list-column").is_some(),
                 "the file list keeps its column, so this is the diff's own width"
             );
             support::choose_reading(window, cx, "proofread-diff-layout-split");

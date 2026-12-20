@@ -488,8 +488,7 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
         click(cx, handle, &row);
     }
     settle_until(cx, handle, |window| {
-        (label_of(window, "proofread-file-indicator").is_some()
-            || window.try_find("proofread-narrow-file-picker").is_some())
+        label_of(window, "proofread-file-indicator").is_some()
             && window.try_find("proofread-branch-title").is_some()
     });
 }
@@ -509,10 +508,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        // Beside the list the bar says "File N of M"; in a narrow window the file
-        // picker button says it.
-        (window.try_find("proofread-file-indicator").is_some()
-            || window.try_find("proofread-narrow-file-picker").is_some())
+        window.try_find("proofread-file-indicator").is_some()
             && window.try_find("proofread-write-finding").is_some()
     });
 }

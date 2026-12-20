@@ -523,16 +523,6 @@ fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-analyzers").is_some()
     });
-    // In a window with no list column the view is over the diff, in the Kit's
-    // sheet, which slides in.
-    let over_the_diff = cx
-        .update_window(handle, |_, window, _| {
-            window.try_find("sheet-content").is_some()
-        })
-        .unwrap();
-    if over_the_diff {
-        slide_in(cx, handle);
-    }
 }
 
 fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, analyzer: &str) {
@@ -3660,7 +3650,6 @@ fn the_view_lists_the_runs_newest_first_under_the_analyzers(cx: &mut TestAppCont
     .unwrap();
 }
 
-/// Let the Kit's sheet finish sliding in: its controls are on screen only then.
 fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     for _ in 0..4 {
         cx.executor()
@@ -3690,7 +3679,7 @@ fn plugin_runs_view_fits_at(cx: &mut TestAppContext, base_font: f32) {
     })
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-narrow-overflow", cx);
+        window.click("proofread-list-more", cx);
         window.render_frame(cx);
         let entry = window
             .find_all_by_label("Plugin runs")

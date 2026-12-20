@@ -479,24 +479,19 @@ pub fn open_list_tab(window: &mut Window, cx: &mut App, index: usize) {
 
 #[allow(dead_code)]
 pub fn show_findings(window: &mut Window, cx: &mut App) {
-    window.render_frame(cx);
-    if window.try_find("proofread-narrow-findings").is_some() {
-        window.click("proofread-narrow-findings", cx);
-        window.render_frame(cx);
-    } else {
-        open_list_tab(window, cx, 1);
-    }
+    open_list_tab(window, cx, 1);
 }
 
 #[allow(dead_code)]
 pub fn show_threads(window: &mut Window, cx: &mut App) {
-    window.render_frame(cx);
-    if window.try_find("proofread-narrow-threads").is_some() {
-        window.click("proofread-narrow-threads", cx);
-        window.render_frame(cx);
-    } else {
-        open_list_tab(window, cx, 2);
-    }
+    open_list_tab(window, cx, 2);
+}
+
+/// What the tab says, such as `Findings · 1`.
+#[allow(dead_code)]
+pub fn list_tab(window: &mut Window, index: usize) -> String {
+    let tab = window.within("proofread-list-tabs").find(index);
+    tab.label().unwrap_or_default().to_owned()
 }
 
 /// The Commits tab of a local branch review, which has no Threads tab before

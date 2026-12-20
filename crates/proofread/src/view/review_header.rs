@@ -45,9 +45,16 @@ impl Proofread {
             return None;
         }
         let regions = self.regions(window, cx);
-        let lists = regions.list_shown.then(|| self.render_list_tabs(cx));
+        let narrow = self.lists_open_over_the_diff(window, cx);
         let in_review = self.files_navigator(cx);
-        let update = in_review.then(|| self.render_update_button(cx)).flatten();
+        let moves = !self
+            .review
+            .branch
+            .as_ref()
+            .is_some_and(|branch| branch.pinned_by_id());
+        let update = (in_review && moves)
+            .then(|| self.render_update_button(cx))
+            .flatten();
         let status = in_review.then(|| self.render_revision_status(cx)).flatten();
         let beside = window.viewport_size().width
             - regions.sidebar
@@ -58,8 +65,11 @@ impl Proofread {
             };
         let main = self.main_button(cx);
         let mut left = Room::new(beside, window.rem_size());
-        // The ends of the row, and the View menu.
-        left.needs(24. + 76.);
+        // The ends of the row.
+        left.needs(24.);
+        if narrow {
+            left.needs(self.tabs_width(cx) + 24.);
+        }
         if in_review {
             // `+ Finding` without its word.
             left.needs(48.);
@@ -67,21 +77,34 @@ impl Proofread {
         if let Some(button) = &main {
             left.needs(button.width() + 12.);
         }
-        left.needs(self.detail.read(cx).tools_offered() as f32 * 72.);
-        if update.is_some() {
-            left.needs(132.);
-        }
-        if status.is_some() {
-            left.needs(132.);
+        let view = left.takes(76.) || !narrow;
+        if !narrow {
+            left.needs(self.detail.read(cx).tools_offered() as f32 * 72.);
+            if update.is_some() {
+                left.needs(132.);
+            }
+            if status.is_some() {
+                left.needs(132.);
+            }
         }
         let room = HeaderRoom {
-            labels: !in_review || left.takes(72.),
+            view,
+            tools: !narrow,
+            labels: !in_review || (!narrow && left.takes(72.)),
             position: left.takes(88.),
             totals: left.takes(88.),
         };
         // They shorten to what is left of them, and say the rest to a screen
         // reader.
-        let facts_fit = left.takes(96.);
+        let facts_fit = !narrow && left.takes(96.);
+        let items = narrow.then(|| self.narrow_items(view, cx));
+        let lists = (regions.list_shown || narrow).then(|| self.render_list_tabs(items, cx));
+        // Beside the tabs they would be cut to nothing.
+        let (under, status, update) = if narrow {
+            (status.into_iter().chain(update).collect(), None, None)
+        } else {
+            (Vec::new(), status, update)
+        };
         let reading = (!self.finish_is_open(cx) || self.finish_fits(window))
             .then(|| {
                 self.detail
@@ -107,55 +130,90 @@ impl Proofread {
         };
         let theme = cx.theme();
         let hairline = theme.border;
-        Some(
+        let row = div()
+            .id(id)
+            .role(Role::Group)
+            .test_support()
+            .aria_label(name)
+            .flex_shrink_0()
+            .flex()
+            .h(ROW_HEIGHT)
+            .bg(proofread_theme::look(cx).column)
+            .border_b_1()
+            .border_color(hairline)
+            .when(regions.sidebar > gpui_kit::Pixels::ZERO, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(regions.sidebar)
+                        .border_r_1()
+                        .border_color(hairline),
+                )
+            })
+            .children(lists.map(|tabs| {
+                div()
+                    .id("proofread-row-lists")
+                    .test_support()
+                    .flex()
+                    .px(proofread_theme::INSET)
+                    .map(|lists| {
+                        if narrow {
+                            lists.min_w_0()
+                        } else {
+                            lists
+                                .flex_shrink_0()
+                                .w(regions.list)
+                                .border_r_1()
+                                .border_color(hairline)
+                        }
+                    })
+                    .child(tabs)
+            }))
+            .child(
+                div()
+                    .id("proofread-row-reading")
+                    .test_support()
+                    .flex()
+                    .map(|reading| {
+                        if narrow {
+                            // The tabs give way, never the main button.
+                            reading.flex_grow(1.).flex_shrink_0()
+                        } else {
+                            reading.flex_1()
+                        }
+                    })
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .px(proofread_theme::INSET)
+                    .overflow_hidden()
+                    .children(review.map(|review| review.said))
+                    .child(div().flex_1().min_w_0())
+                    .children(reading)
+                    .children(main),
+            );
+        let notices = (!under.is_empty()).then(|| {
             div()
-                .id(id)
-                .role(Role::Group)
+                .id("proofread-row-notices")
                 .test_support()
-                .aria_label(name)
-                .flex_shrink_0()
                 .flex()
-                .h(ROW_HEIGHT)
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .px(proofread_theme::INSET)
+                .py_1()
                 .bg(proofread_theme::look(cx).column)
                 .border_b_1()
                 .border_color(hairline)
-                .when(regions.sidebar > gpui_kit::Pixels::ZERO, |row| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(regions.sidebar)
-                            .border_r_1()
-                            .border_color(hairline),
-                    )
-                })
-                .children(lists.map(|tabs| {
-                    div()
-                        .id("proofread-row-lists")
-                        .test_support()
-                        .flex()
-                        .flex_shrink_0()
-                        .w(regions.list)
-                        .px(proofread_theme::INSET)
-                        .border_r_1()
-                        .border_color(hairline)
-                        .child(tabs)
-                }))
-                .child(
-                    div()
-                        .id("proofread-row-reading")
-                        .test_support()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .gap_3()
-                        .min_w_0()
-                        .px(proofread_theme::INSET)
-                        .overflow_hidden()
-                        .children(review.map(|review| review.said))
-                        .child(div().flex_1().min_w_0())
-                        .children(reading)
-                        .children(main),
-                )
+                .children(under)
+        });
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .child(row)
+                .children(notices)
                 .into_any_element(),
         )
     }
@@ -167,12 +225,10 @@ impl Proofread {
         update: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Option<ReviewInTheRow> {
-        let mut moves = true;
         let mut name = "Review header".to_owned();
         let facts = match self.selected_entry(cx)? {
             SelectedEntry::Branch => {
                 let branch = self.review.branch.as_ref()?;
-                moves = !branch.pinned_by_id();
                 if !branch.of_uncommitted() {
                     name = format!("Comparison: {}", branch::pinned_sides(branch));
                 }
@@ -187,7 +243,7 @@ impl Proofread {
             .gap_3()
             .min_w_0()
             .children(status)
-            .children(update.filter(|_| moves))
+            .children(update)
             .when(facts_fit, |said| said.children(facts));
         Some(ReviewInTheRow {
             name,

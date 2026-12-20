@@ -630,11 +630,8 @@ fn how_the_diff_is_read_survives_a_window_too_narrow_for_the_list(cx: &mut TestA
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(
-            window.try_find("proofread-diff-view-menu").is_none(),
-            "the narrow bar's own menu holds the choices"
-        );
-        assert!(window.try_find("proofread-narrow-overflow").is_some());
+        assert!(window.try_find("proofread-list-column").is_none());
+        assert!(support::is_chosen(window, "proofread-files-view-single"));
     })
     .expect("render the narrow window");
     cx.simulate_window_resize(handle, normal);

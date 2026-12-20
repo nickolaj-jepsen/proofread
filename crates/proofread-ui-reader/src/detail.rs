@@ -36,7 +36,7 @@ pub mod threads;
 mod tool_controls;
 mod whitespace;
 
-pub use narrow::{NarrowAsk, NarrowBar};
+pub use narrow::NarrowBar;
 use tool_controls::ToolChoices;
 pub use tool_controls::{EditorControl, FollowControl, ToolChoice};
 
@@ -51,7 +51,6 @@ use crate::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextFile, ShowPreviousFile, SwitchDiffLayout,
     SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
 };
-use gpui_kit::Action as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use proofread_keys::key_text;
@@ -103,7 +102,6 @@ pub enum DetailEvent {
     RetryRead(FileId),
     ReadingChoicesChanged,
     Compare(BranchComparisonMode),
-    Narrow(NarrowAsk),
     FollowFile(Option<String>),
     ReturnToReview,
     OpenInEditor,
@@ -150,7 +148,6 @@ impl DetailEvent {
             | DetailEvent::ReplyConnect(_) => true,
             DetailEvent::ReadingChoicesChanged
             | DetailEvent::Compare(_)
-            | DetailEvent::Narrow(_)
             | DetailEvent::FollowFile(_)
             | DetailEvent::ReturnToReview
             | DetailEvent::OpenInEditor
@@ -339,7 +336,7 @@ pub struct ReviewDetail {
     sidebar_shown: bool,
     split_notice: Option<&'static str>,
     one_sided: bool,
-    narrow: Option<NarrowBar>,
+    narrow: bool,
     follow: Option<FollowControl>,
     editor: Option<EditorControl>,
     /// What is said of each file that was opened there, and `None` for no file.
@@ -501,7 +498,7 @@ impl ReviewDetail {
             sidebar_shown: false,
             split_notice: None,
             one_sided: false,
-            narrow: None,
+            narrow: false,
             follow: None,
             near_view: Vec::new(),
             tools,
@@ -954,7 +951,7 @@ impl ReviewDetail {
         }
     }
 
-    pub fn set_narrow(&mut self, narrow: Option<NarrowBar>) {
+    pub fn set_narrow(&mut self, narrow: bool) {
         self.narrow = narrow;
     }
 
@@ -1882,9 +1879,9 @@ impl Render for ReviewDetail {
                     .child(error.clone()),
             );
         }
-        let Some(nav) = self.nav_state() else {
+        if self.nav_state().is_none() {
             return root;
-        };
+        }
 
         if self
             .shown
@@ -1903,7 +1900,7 @@ impl Render for ReviewDetail {
                     .child("This comparison has no changed files."),
             );
         }
-        root = root.children(self.render_bar(nav, cx));
+        root = root.children(self.render_bar(cx));
         let whole_change = self.render_whole_change(cx);
         root = root.children(whole_change);
         // The diff stays in the tree, so its scrolling and focus survive; a file
