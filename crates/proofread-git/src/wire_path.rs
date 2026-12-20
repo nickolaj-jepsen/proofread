@@ -1,11 +1,10 @@
-use std::ffi::OsString;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 // A Unix path is bytes and need not be UTF-8, while serde's own form for a
-// path refuses one that is not.
+// path refuses one that is not. Windows cannot name such a path: one that
+// arrives there from a Unix host is read with its odd bytes replaced.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Form<'a> {
@@ -17,14 +16,14 @@ impl<'a> Form<'a> {
     fn of(path: &'a Path) -> Self {
         match path.to_str() {
             Some(text) => Self::Text(text.into()),
-            None => Self::Bytes(path.as_os_str().as_bytes().to_vec()),
+            None => Self::Bytes(path.as_os_str().as_encoded_bytes().to_vec()),
         }
     }
 
     fn into_path(self) -> PathBuf {
         match self {
             Self::Text(text) => PathBuf::from(text.into_owned()),
-            Self::Bytes(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+            Self::Bytes(bytes) => crate::raw_path::path_of(&bytes).into_owned(),
         }
     }
 }
@@ -54,8 +53,11 @@ pub mod optional {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
     use super::*;
 
     #[derive(Serialize, Deserialize, PartialEq, Debug)]

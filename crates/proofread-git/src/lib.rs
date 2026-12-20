@@ -10,6 +10,7 @@ mod navigation;
 mod nearby;
 mod open;
 mod problem;
+mod raw_path;
 mod remotes;
 mod revision;
 mod search;

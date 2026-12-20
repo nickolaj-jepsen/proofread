@@ -1,8 +1,6 @@
 //! Opens the file being read in the reviewer's editor: what is on disk, at the
 //! line the reviewer is at.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
 use proofread_comparison::{Comparison, ComparisonId, Content, FileId, Side};
@@ -131,7 +129,7 @@ impl Proofread {
             }
             // A local path is shown with what cannot be read in it escaped.
             Some(ActiveSource::Local) => FileHistoryPath::from_display(&name)
-                .map(|path| PathBuf::from(OsStr::from_bytes(path.raw())))
+                .map(|path| path.to_path())
                 .ok_or_else(|| format!("{name} is no path of this repository."))?,
         };
         if let Some(host) = local.host().alias() {
@@ -473,6 +471,7 @@ mod tests {
         assert!(find(true).is_err_and(|why| why.contains("delete it")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_to_a_workspace_is_one_too() {
         let directory = tempfile::tempdir().expect("a temporary directory");

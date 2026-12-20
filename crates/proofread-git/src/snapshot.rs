@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -204,9 +203,14 @@ fn open_store(repository: &git2::Repository) -> Result<git2::Repository, Problem
     if !borrowed.is_file() {
         let own = folder_path(repository);
         std::fs::create_dir_all(&own).map_err(|error| failed(&error))?;
-        // A file only its owner may read is kept here too.
-        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| failed(&error))?;
+        // A file only its owner may read is kept here too. Windows has no
+        // such mode: there the folder has the access of the repository it is in.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| failed(&error))?;
+        }
         let mut options = git2::RepositoryInitOptions::new();
         options.bare(true).external_template(false);
         git2::Repository::init_opts(&path, &options).map_err(|error| failed(&error))?;
