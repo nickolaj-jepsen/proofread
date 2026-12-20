@@ -226,7 +226,9 @@ impl<'repo> Checkout<'repo> {
             .include_untracked(true)
             .recurse_untracked_dirs(true)
             .show_untracked_content(true)
-            .context_lines(u32::MAX);
+            // Every line: `stored_text` reads the whole file out of the patch.
+            // Windows counts them in 32 signed bits, where `u32::MAX` is none.
+            .context_lines(i32::MAX as u32);
         let unstaged = repository
             .diff_index_to_workdir(Some(&index), Some(&mut options))
             .map_err(failed)?;

@@ -334,7 +334,8 @@ fn read(path: &std::path::Path) -> Option<KnownReview> {
         worktree: document
             .worktree
             .map(PathBuf::from)
-            .filter(|path| path.is_absolute()),
+            // From the root, as a checkout on a remote host is named on Windows too.
+            .filter(|path| path.is_absolute() || path.has_root()),
         host: document
             .host
             .filter(|host| !host.is_empty() && host.len() <= 255),

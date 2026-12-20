@@ -535,7 +535,12 @@ pub(crate) fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
 /// conversion injective: distinct byte paths always produce distinct display
 /// paths.
 pub(crate) fn display_path(path: &Path) -> String {
-    let bytes = path.as_os_str().as_encoded_bytes();
+    display_bytes(path.as_os_str().as_encoded_bytes())
+}
+
+/// As [`display_path`], of the bytes Git holds: no system has to be able to
+/// name them as a path.
+pub(crate) fn display_bytes(bytes: &[u8]) -> String {
     let mut display = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
