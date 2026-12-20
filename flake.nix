@@ -335,13 +335,13 @@
       overlays = {
         default = self.overlays.proofread;
         proofread =
-          final: _prev:
-          nixpkgs.lib.optionalAttrs (self.packages ? ${final.stdenv.hostPlatform.system}) (
+          _final: prev:
+          nixpkgs.lib.optionalAttrs (self.packages ? ${prev.stdenv.hostPlatform.system}) (
             {
-              proofread = self.packages.${final.stdenv.hostPlatform.system}.proofread;
+              proofread = self.packages.${prev.stdenv.hostPlatform.system}.proofread;
             }
-            // nixpkgs.lib.optionalAttrs (final.stdenv.hostPlatform.system == "x86_64-linux") {
-              proofread-remote = self.packages.${final.stdenv.hostPlatform.system}.proofread-remote;
+            // nixpkgs.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "x86_64-linux") {
+              proofread-remote = self.packages.${prev.stdenv.hostPlatform.system}.proofread-remote;
             }
           );
       };

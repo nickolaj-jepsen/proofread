@@ -254,12 +254,15 @@ let
         };
       };
 
+      overlaid = pkgs.extend self.overlays.default;
+
       checks = {
         "disabled installs nothing" = disabled.environment.systemPackages == [ ];
         "enabled installs this flake's proofread package" =
           lib.length enabled.environment.systemPackages == 1
           && (lib.head enabled.environment.systemPackages).pname == "proofread";
         "package option overrides the default" = overridden.environment.systemPackages == [ customPackage ];
+        "overlay exposes proofread without infinite recursion" = overlaid.proofread.pname == "proofread";
       };
       wrong = lib.attrNames (lib.filterAttrs (_: isRight: !isRight) checks);
     in
