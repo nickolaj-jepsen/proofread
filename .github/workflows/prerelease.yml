@@ -1,0 +1,186 @@
+name: Prerelease
+
+# A push to main publishes Linux prerelease archives as v<version>-main.<n>
+# once CI's run on that same commit has passed. Only the newest three are kept.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    # workflow_run also fires for PRs. Never check out a PR head in this privileged workflow.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    env:
+      sha: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      ver: ${{ steps.ver.outputs.ver }}
+      sha: ${{ steps.ver.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$sha" || { echo "checked out $(git rev-parse HEAD), not $sha" >&2; exit 1; }
+      - name: Prerelease version
+        id: ver
+        run: |
+          cargo_ver=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null); then
+            n=$(git rev-list --count "$tag..HEAD")
+            if [ "$n" -eq 0 ]; then
+              echo "this is release ${tag#v}: nothing to publish"
+              exit 0
+            fi
+            base="$cargo_ver"
+          else
+            n=$(git rev-list --count HEAD)
+            base="$cargo_ver"
+          fi
+          ver="${base}-main.${n}"
+          if gh release view "v$ver" >/dev/null 2>&1; then
+            echo "v$ver is out already: nothing to publish"
+            exit 0
+          fi
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.ver != ''
+    name: Build linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            build_remote: true
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            build_remote: false
+    steps:
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - name: Install system build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxrandr-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            wayland-protocols \
+            zlib1g-dev \
+            ${{ matrix.build_remote && 'musl-tools' || '' }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.build_remote && 'x86_64-unknown-linux-musl' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
+      - name: Build proofread
+        run: cargo build --release --locked -p proofread-app
+      - name: Build static proofread-remote
+        if: matrix.build_remote
+        env:
+          CARGO_BUILD_RUSTFLAGS: "-C target-feature=+crt-static"
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          LIBZ_SYS_STATIC: "1"
+        run: |
+          cargo build --release --locked -p proofread-remote --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/proofread-remote
+      - name: Package archive
+        run: |
+          if [ "${{ matrix.build_remote }}" = "true" ]; then
+            bash scripts/package-release.sh \
+              "${{ needs.version.outputs.ver }}" \
+              "${{ matrix.arch }}" \
+              target/release/proofread \
+              target/x86_64-unknown-linux-musl/release/proofread-remote
+          else
+            bash scripts/package-release.sh \
+              "${{ needs.version.outputs.ver }}" \
+              "${{ matrix.arch }}" \
+              target/release/proofread
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    needs: [version, build]
+    permissions:
+      contents: write
+    concurrency:
+      group: prerelease-publish
+    runs-on: ubuntu-latest
+    env:
+      ver: ${{ needs.version.outputs.ver }}
+      sha: ${{ needs.version.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Write checksums
+        run: (cd dist && sha256sum * > SHA256SUMS)
+      - name: Publish prerelease
+        run: |
+          tag="v$ver"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is out already: publishing nothing"
+          elif tagsha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null); then
+            test "$tagsha" = "$sha" || { echo "tag $tag is $tagsha, not $sha: never retag it" >&2; exit 1; }
+            gh release create "$tag" --verify-tag --prerelease --latest=false --generate-notes dist/*
+          else
+            gh release create "$tag" --target "$sha" --prerelease --latest=false --generate-notes dist/*
+          fi
+
+  prune:
+    needs: publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete older prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 200 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-main\\.[0-9]+$")))] | sort_by(.createdAt) | reverse | .[3:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
