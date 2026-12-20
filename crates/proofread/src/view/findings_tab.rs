@@ -1,8 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use gpui_kit::component::Icon;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::{FocusHandle, ScrollHandle};
 use proofread_review::{ComposerPlace, Finding, FindingId, FindingTarget, Shown};
 
@@ -456,7 +454,6 @@ impl Proofread {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.findings_head(cx))
             .child(
                 div()
                     .relative()
@@ -493,52 +490,6 @@ impl Proofread {
             list = list.child(self.finding_row(row, &stands, window, cx));
         }
         Some(list.into_any_element())
-    }
-
-    fn findings_head(&self, cx: &mut Context<Self>) -> AnyElement {
-        let view = cx.entity();
-        let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(proofread_theme::INSET)
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                Button::new("proofread-findings-menu")
-                    .small()
-                    .outline()
-                    .flex_shrink_0()
-                    .icon(Icon::new(IconName::Plus))
-                    .dropdown_caret(true)
-                    .label("Finding")
-                    .accessibility_label("Write a finding")
-                    .tooltip(
-                        "Write a finding on the selected line (c), the file (Shift+C) or the \
-                         whole change",
-                    )
-                    .dropdown_menu(move |menu, _, _| {
-                        [
-                            ("On the selected line…", 0),
-                            ("On the file…", 1),
-                            ("On the whole change…", 2),
-                        ]
-                        .into_iter()
-                        .fold(menu, |menu, (label, which)| {
-                            let view = view.clone();
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| match which {
-                                    0 => this.write_on_line(None, window, cx),
-                                    1 => this.write_on_file(window, cx),
-                                    _ => this.write_on_comparison(window, cx),
-                                });
-                            }))
-                        })
-                    }),
-            )
-            .into_any_element()
     }
 
     fn findings_foot(&self, stands: &finding_card::Stands, cx: &mut Context<Self>) -> AnyElement {

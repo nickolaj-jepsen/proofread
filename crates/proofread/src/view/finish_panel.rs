@@ -545,6 +545,7 @@ impl FinishPanel {
                         .aria_label("Destination")
                         .child(
                             TabBar::new("proofread-finish-destination-tabs")
+                                .underline()
                                 .small()
                                 .px(proofread_theme::INSET)
                                 .selected_index(

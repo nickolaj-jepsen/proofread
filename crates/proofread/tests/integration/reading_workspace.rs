@@ -2512,11 +2512,11 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
             }
         }
         assert!(
-            buttons.len() >= 12,
+            buttons.len() >= 11,
             "the tour reached the controls: {buttons:?}"
         );
-        assert!(window.try_find("proofread-findings-menu").is_some());
-        assert!(buttons.contains("Write a finding"), "{buttons:?}");
+        assert!(window.try_find("proofread-finding-menu").is_some());
+        assert!(buttons.contains("Finding"), "{buttons:?}");
     })
     .expect("tab through the window");
 }

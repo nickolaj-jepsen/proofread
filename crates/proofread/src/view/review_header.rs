@@ -47,16 +47,20 @@ impl Proofread {
                     .child(controls)
             });
         let update = moves.then(|| self.render_update_button(cx)).flatten();
-        // The one primary button is filled, and the Kit marks a filled button's
-        // focus with a faint line inside it. The keyboard's place must be as
-        // plain here as on every other control, so the ring is drawn around it.
         let focus = window
             .use_keyed_state("proofread-finish-review", cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
         let panel_open = self.finish_is_open(cx);
-        let composing = self.composer_open() || panel_open;
+        let unsent = self.review.findings.unsent_count();
+        let finish_label = if panel_open {
+            "Finish review".to_owned()
+        } else if unsent > 0 {
+            format!("Finish review ({unsent})…")
+        } else {
+            "Finish review…".to_owned()
+        };
         let theme = cx.theme();
         let title = div()
             .id(title_id)
@@ -77,18 +81,12 @@ impl Proofread {
             .border_color(proofread_theme::focus_outline(focused, theme))
             .child(
                 Button::new("proofread-finish-review")
-                    .map(|button| {
-                        if composing {
-                            button.outline()
-                        } else {
-                            button.primary()
-                        }
-                    })
+                    .outline()
                     .selected(panel_open)
                     .aria_selected(panel_open)
                     .focus_ring(false)
                     .track_focus(&focus)
-                    .label("Finish review…")
+                    .label(finish_label)
                     .tooltip_with_action(
                         "Choose the findings to send and send them",
                         &crate::SubmitReview,

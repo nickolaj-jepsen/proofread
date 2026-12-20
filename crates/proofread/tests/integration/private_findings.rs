@@ -4028,8 +4028,8 @@ mod findings_tab {
             assert!(empty.contains("c") && empty.contains("Shift+C"), "{empty}");
             assert!(sees(window, "Findings · 0"));
             assert!(
-                window.try_find("proofread-findings-menu").is_some(),
-                "the Finding menu is in the tab's head"
+                window.try_find("proofread-finding-menu").is_some(),
+                "the Finding menu is in the review header above"
             );
         })
         .expect("the empty tab");
@@ -4045,12 +4045,12 @@ mod findings_tab {
         show_findings(cx, handle);
         for (index, place) in [(0usize, "Line 3"), (1, "The file"), (2, "The whole change")] {
             cx.update_window(handle, |_, window, cx| {
-                window.click("proofread-findings-menu", cx);
+                window.click("proofread-finding-menu", cx);
                 window.render_frame(cx);
                 window.within("popup-menu").click(index, cx);
                 window.render_frame(cx);
             })
-            .expect("choose from the tab's menu");
+            .expect("choose from the Finding menu");
             settle_until(cx, handle, |window, _| finding_input(window).is_some());
             cx.update_window(handle, |_, window, _| {
                 let id = ["line", "file", "change"][index];

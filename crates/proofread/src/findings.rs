@@ -236,6 +236,17 @@ impl Findings {
         self.ledger.standing(id)
     }
 
+    pub(crate) fn unsent_count(&self) -> usize {
+        self.draft
+            .iter()
+            .flat_map(|draft| draft.findings())
+            .filter(|finding| {
+                let standing = self.ledger.standing(finding.id());
+                standing.sent.is_empty() && standing.uncertain.is_empty()
+            })
+            .count()
+    }
+
     pub(crate) fn follow(&mut self, scope: Option<ReviewScope>) -> bool {
         let same = match (&self.scope, &scope) {
             (Some(open), Some(wanted)) => open.same_review(wanted),

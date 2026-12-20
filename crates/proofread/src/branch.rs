@@ -401,15 +401,22 @@ pub(crate) fn comparison_menu(
         .trigger(
             Button::new("proofread-branch-comparison")
                 .ghost()
-                .label("Comparison…")
+                .dropdown_caret(true)
+                .label(mode.label())
                 .accessibility_label(format!("Comparison: {feature}, {target}"))
                 .tooltip("The merge base, the whole ids, and what the review is compared from"),
         )
         .content(move |_, _, _| {
-            let merge_base_line = match merge_base.as_deref() {
-                Some("") => "No merge base: the histories share no commit".to_owned(),
-                Some(id) => format!("Merge base {id}"),
-                None => "Merge base: still being read".to_owned(),
+            let (merge_base_line, merge_base_full) = match merge_base.as_deref() {
+                Some("") => (
+                    "No merge base: the histories share no commit".to_owned(),
+                    None,
+                ),
+                Some(id) => (
+                    format!("Merge base {}", id.chars().take(7).collect::<String>()),
+                    Some(format!("Merge base {id}")),
+                ),
+                None => ("Merge base: still being read".to_owned(), None),
             };
             let ids = format!(
                 "Target {}: {}\nFeature {}: {}\nMerge base: {}",
@@ -433,7 +440,8 @@ pub(crate) fn comparison_menu(
                 let button = Button::new("proofread-revision-check")
                     .small()
                     .ghost()
-                    .icon(IconName::RefreshCw);
+                    .icon(IconName::RefreshCw)
+                    .label("Refresh");
                 match &unsupported_by {
                     Some(title) => button
                         .disabled(true)
@@ -506,11 +514,12 @@ pub(crate) fn comparison_menu(
                         .id("proofread-branch-merge-base")
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(match merge_base.as_deref() {
-                            Some(id) if !id.is_empty() => {
-                                format!("Merge base {}", id.chars().take(7).collect::<String>())
-                            }
-                            _ => merge_base_line.clone(),
+                        .aria_label(merge_base_line.clone())
+                        .when_some(merge_base_full, |this, full| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                    .build(window, cx)
+                            })
                         })
                         .text_size(proofread_theme::SMALL)
                         .text_color(foreground)

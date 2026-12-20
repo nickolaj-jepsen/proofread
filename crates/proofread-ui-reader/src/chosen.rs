@@ -9,7 +9,7 @@ pub fn option(toggle: Toggle, is_chosen: bool, theme: &Theme) -> Toggle {
     let toggle = toggle.checked(is_chosen).px_1p5().border_color(theme.input);
     if is_chosen {
         toggle
-            .bg(theme.foreground.opacity(0.1))
+            .bg(theme.tab_active)
             .text_color(theme.foreground)
             .font_semibold()
     } else {
