@@ -3001,16 +3001,23 @@ impl ReviewDetail {
         self.keep_reply_focus(settled.reply.is_some(), window, cx);
         self.reveal_reply(settled.reply, cx);
         if self.reveal.is_some() {
-            // A composer is taller than its line: what has to be on screen is
-            // the composer.
-            let seen = if matches!(
+            let composing = matches!(
                 self.composer.as_ref().map(|view| &view.site),
                 Some(Site::Line(_))
-            ) {
-                settled.composer
+            );
+            let seen = if composing {
+                // Both have to be on screen, and a line whose words are
+                // selected has no marker to say where it is.
+                settled
+                    .composer
+                    .map(|seen| seen && settled.cursor != Some(false))
             } else {
                 settled.cursor
             };
+            if composing && seen != Some(true) {
+                // Under its line at the top, unless the two do not fit.
+                self.scroll.want(scroll::Wanted::Composer);
+            }
             self.settle_reveal(seen, cx);
         }
         for (path, visible) in &settled.ends {

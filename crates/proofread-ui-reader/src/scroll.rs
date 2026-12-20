@@ -6,9 +6,9 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState};
 use gpui_kit::{
-    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    canvas, div, px, rems,
+    App, Bounds, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, canvas, div, px, rems,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,14 +63,41 @@ struct Frame {
     header_height: Pixels,
     bodies: Vec<(String, Pixels)>,
     ends: Vec<(String, bool)>,
-    cursor: Option<bool>,
-    composer: Option<bool>,
+    cursor: Option<InView>,
+    composer: Option<InView>,
     reply: Option<Seen>,
+    /// The bottom of the header pinned over the top of the diff.
+    pinned_to: Option<Pixels>,
+    /// A window's first layout can be so narrow that the header's words wrap
+    /// over many lines, and the Kit keeps that height until it pins one again.
+    is_pinned_too_tall: bool,
+}
+
+#[derive(Clone, Copy)]
+struct InView {
+    top: Pixels,
+    in_viewport: bool,
+}
+
+impl InView {
+    fn of(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) -> Self {
+        Self {
+            top: bounds.top(),
+            in_viewport: bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+        }
+    }
+
+    /// The Kit scrolls a line clear of the header but for the header's border.
+    fn is_clear_of(self, pinned_to: Option<Pixels>) -> bool {
+        const BORDER: Pixels = gpui_kit::px(2.); // house-lint: allow raw-px borders are in pixels at every zoom
+        self.in_viewport && pinned_to.is_none_or(|bottom| self.top + BORDER >= bottom)
+    }
 }
 
 /// What its own row is to ask the list to bring into view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted {
+    Composer,
     Reply,
     Folded(String),
 }
@@ -88,6 +115,11 @@ struct Landing {
     file: usize,
     frames: u8,
 }
+
+/// After the first the Kit knows how far to keep a line from the pinned header,
+/// and after the second how high the rows above the line are. A line gone to
+/// before that is put in place again after each.
+const FIRST_FRAMES: u8 = 2;
 
 #[derive(Default)]
 pub struct Settled {
@@ -113,6 +145,8 @@ pub(crate) struct ReadingScroll {
     held: Held,
     landing: Option<Landing>,
     placed: Option<Placed>,
+    /// How many of the [`FIRST_FRAMES`] were drawn, at a width to read at.
+    first_frames: u8,
     /// The share of each file's own header that is above the view, of those
     /// that were drawn last.
     out_of_view: HashMap<String, f32>,
@@ -159,6 +193,7 @@ impl ReadingScroll {
             held: Held::Nothing,
             landing: None,
             placed: None,
+            first_frames: 0,
             out_of_view: HashMap::new(),
             ended: HashSet::new(),
             collapsed: HashSet::new(),
@@ -807,11 +842,44 @@ impl ReadingScroll {
         }
     }
 
-    pub fn settle(&mut self, cx: &App) -> Settled {
-        if self
+    /// Whether the line was put in place again, so that where the last frame had
+    /// it says nothing of what is being read.
+    fn place_after_first_frames<T: 'static>(&mut self, cx: &mut Context<T>) -> bool {
+        let is_drawn = {
+            let frame = self.frame.borrow();
+            (frame.viewport_top.is_some() || frame.pinned_to.is_some()) && !frame.is_pinned_too_tall
+        };
+        if self.first_frames >= FIRST_FRAMES || !is_drawn {
+            return false;
+        }
+        self.first_frames += 1;
+        if self.frame.borrow().pinned_to.is_none() {
+            return false;
+        }
+        let top = self.top_line(cx);
+        let Some(line) = self
             .placed
             .as_ref()
-            .is_some_and(|placed| placed.top.is_none())
+            .filter(|placed| placed.top.is_none() || placed.top == top)
+            .map(|placed| placed.line.clone())
+        else {
+            return false;
+        };
+        self.landing = self
+            .index_of(line.path())
+            .map(|file| Landing { file, frames: 0 });
+        self.place_line(line, cx);
+        cx.notify();
+        true
+    }
+
+    pub fn settle<T: 'static>(&mut self, cx: &mut Context<T>) -> Settled {
+        let placing = self.place_after_first_frames(cx);
+        if !placing
+            && self
+                .placed
+                .as_ref()
+                .is_some_and(|placed| placed.top.is_none())
         {
             let top = self.top_line(cx);
             if let Some(placed) = &mut self.placed {
@@ -829,17 +897,21 @@ impl ReadingScroll {
             request.frames == 0
         });
         let mut settled = Settled {
-            cursor: frame.cursor,
-            composer: frame.composer,
+            cursor: frame.cursor.map(|line| line.is_clear_of(frame.pinned_to)),
+            composer: frame
+                .composer
+                .map(|composer| composer.is_clear_of(frame.pinned_to)),
             reply: frame.reply,
             ..Settled::default()
         };
-        for (path, visible) in &frame.ends {
-            if *visible {
-                self.ended.insert(path.clone());
+        if !placing {
+            for (path, visible) in &frame.ends {
+                if *visible {
+                    self.ended.insert(path.clone());
+                }
             }
+            settled.ends = frame.ends;
         }
-        settled.ends = frame.ends;
         let index = |path: &str| self.by_path.get(path).copied();
         let mut headers: Vec<(usize, Pixels)> = frame
             .headers
@@ -879,6 +951,9 @@ impl ReadingScroll {
             .map(|(index, _)| *index)
             .chain(near_last.filter(|next| *next < self.files.len()))
             .collect();
+        if placing {
+            return settled;
+        }
         if let Some(landing) = &mut self.landing {
             if top == Some(landing.file) || landing.frames >= 3 {
                 self.landing = None;
@@ -917,10 +992,13 @@ impl Sentinels {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                if window.content_mask().bounds.size.height < bounds.size.height * 3. {
+                let mut frame = frame.borrow_mut();
+                let clip = window.content_mask().bounds;
+                if clip.size.height < bounds.size.height * 3. {
+                    frame.pinned_to = Some(clip.bottom());
+                    frame.is_pinned_too_tall = clip.size.height > pinned_header(window) * 2.;
                     return;
                 }
-                let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(window.content_mask().bounds.top());
                 frame.header_slack = header_slack(window);
                 frame.header_height = bounds.size.height;
@@ -958,11 +1036,9 @@ impl Sentinels {
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let viewport = window.content_mask().bounds;
-                let visible =
-                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
                 let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(viewport.top());
-                frame.cursor = Some(visible);
+                frame.cursor = Some(InView::of(bounds, viewport));
             },
         )
         .absolute()
@@ -972,30 +1048,30 @@ impl Sentinels {
 
     pub(crate) fn composer_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let viewport = window.content_mask().bounds;
-                let visible =
-                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
-                frame.borrow_mut().composer = Some(visible);
-            },
-        )
-        .absolute()
-        .size_full()
-        .into_any_element()
+        self.brought_into_view(Wanted::Composer, move |bounds, window| {
+            let viewport = window.content_mask().bounds;
+            frame.borrow_mut().composer = Some(InView::of(bounds, viewport));
+        })
     }
 
     pub(crate) fn reply_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
-        self.brought_into_view(Wanted::Reply, move |seen| {
+        self.brought_into_view(Wanted::Reply, move |bounds, window| {
+            let viewport = window.content_mask().bounds;
+            let seen = if bounds.top() < viewport.top() + pinned_header(window) {
+                Seen::CutAbove
+            } else if bounds.bottom() > viewport.bottom() {
+                Seen::CutBelow
+            } else {
+                Seen::Whole
+            };
             frame.borrow_mut().reply = Some(seen);
         })
     }
 
     /// Fills a folded thread's card.
     pub(crate) fn folded_sentinel(&self, thread: &str) -> gpui_kit::AnyElement {
-        self.brought_into_view(Wanted::Folded(thread.to_owned()), |_| {})
+        self.brought_into_view(Wanted::Folded(thread.to_owned()), |_, _| {})
     }
 
     /// The list that draws the diff scrolls to what one of its rows asks for
@@ -1003,7 +1079,7 @@ impl Sentinels {
     fn brought_into_view(
         &self,
         what: Wanted,
-        painted: impl FnOnce(Seen) + 'static,
+        painted: impl FnOnce(Bounds<Pixels>, &Window) + 'static,
     ) -> gpui_kit::AnyElement {
         let wanted = Rc::clone(&self.wanted);
         canvas(
@@ -1027,14 +1103,7 @@ impl Sentinels {
                 }
             },
             move |bounds, (), window, _| {
-                let viewport = window.content_mask().bounds;
-                painted(if bounds.top() < viewport.top() + pinned_header(window) {
-                    Seen::CutAbove
-                } else if bounds.bottom() > viewport.bottom() {
-                    Seen::CutBelow
-                } else {
-                    Seen::Whole
-                });
+                painted(bounds, window);
                 wanted.borrow_mut().take_if(|request| request.what == what);
             },
         )
@@ -1312,6 +1381,50 @@ mod tests {
             one_by_one: scroll(),
             together: scroll(),
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_first_line_gone_to_lands_where_it_would_once_the_diff_was_drawn(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::component::init);
+        let line = DiffLinePosition::new(path(0), DiffSide::Modified, 30);
+        // Gone to before the window draws anything.
+        let (reading, cx) = cx.add_window_view(|_, cx| {
+            let mut reading = unread_panes(cx);
+            let mut held = files();
+            let patch = format!(
+                "--- a/{0}\n+++ b/{0}\n@@ -0,0 +1,60 @@\n{1}",
+                path(0),
+                "+new\n".repeat(60)
+            );
+            held[0].document =
+                crate::presentation::parse_for_display(&path(0), &patch).expect("a patch");
+            reading.together.load(held);
+            reading.together.select(0, 0, true);
+            reading.together.show(Layout::Continuous, cx);
+            reading.together.bring_line_to_top(line.clone(), cx);
+            reading
+        });
+        let top = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                draw(cx);
+                reading.update(cx, |reading, cx| {
+                    reading.together.settle(cx);
+                });
+            }
+            reading.read_with(cx, |reading, cx| reading.together.top_line(cx))
+        };
+        let first = top(cx);
+        assert!(
+            first.as_ref().is_some_and(|top| top.line() < line.line()),
+            "the rows above it are under the header, not the line: {first:?}"
+        );
+        reading.update(cx, |reading, cx| {
+            reading.together.bring_line_to_top(line.clone(), cx);
+            cx.notify();
+        });
+        assert_eq!(first, top(cx));
     }
 
     #[gpui_kit::test]

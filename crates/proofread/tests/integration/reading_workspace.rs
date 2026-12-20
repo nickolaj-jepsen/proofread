@@ -3611,6 +3611,185 @@ mod one_file_at_a_time {
     }
 }
 
+mod under_the_header {
+    use super::*;
+
+    const PATH: &str = "src/deep.rs";
+
+    /// Two files of sixty lines, each edited only at its thirtieth.
+    fn deep_changes() -> Kinds {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let text = |edited: bool| -> Vec<u8> {
+            (1..=60)
+                .map(|line| match line {
+                    30 if edited => "line 30 edited\n".to_owned(),
+                    line => format!("line {line}\n"),
+                })
+                .collect::<String>()
+                .into_bytes()
+        };
+        let mut parent = None;
+        for (branch, edited) in [("main", false), ("topic", true)] {
+            let files = [PATH, "src/other.rs"].map(|path| (path, text(edited), 0o100_644));
+            let tree = tree(&repository, &files);
+            let parents: Vec<git2::Commit> = parent
+                .iter()
+                .map(|id| repository.find_commit(*id).expect("the parent"))
+                .collect();
+            let commit = repository
+                .commit(
+                    Some(&format!("refs/heads/{branch}")),
+                    &signature,
+                    &signature,
+                    branch,
+                    &tree,
+                    &parents.iter().collect::<Vec<_>>(),
+                )
+                .expect("a commit");
+            parent = Some(commit);
+        }
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("populate the working tree");
+        Kinds {
+            dir,
+            topic_tip: parent.expect("the topic's tip"),
+        }
+    }
+
+    fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..6 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    fn open_review(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+        let handle = review_branches(cx, fixture, "main", "topic");
+        settle_until(cx, handle, |window, _| {
+            line_top(window, "line 30 edited").is_some()
+        });
+        settle_frames(cx, handle);
+        handle
+    }
+
+    /// How far the line is below the words of the header over the diff.
+    fn below_the_header(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        line: &str,
+    ) -> gpui_kit::Pixels {
+        cx.update_window(handle, |_, window, _| {
+            let path = gpui_kit::ElementId::Name(format!("proofread-file-path/{PATH}").into());
+            // The file's own header may be drawn as well, above the pinned copy.
+            let header = window
+                .elements()
+                .iter()
+                .filter(|element| element.path().last() == Some(&path))
+                .map(|element| element.bounds().bottom())
+                .max()
+                .expect("the header over the diff");
+            let top = line_top(window, line).unwrap_or_else(|| panic!("`{line}` is drawn"));
+            top - header
+        })
+        .expect("measure")
+    }
+
+    /// Scrolls until the header covers half of the edited line.
+    fn cover_the_line(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        let below = below_the_header(cx, handle, "line 30 edited");
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -(below + px(6.)))),
+                cx,
+            );
+        })
+        .expect("scroll the diff");
+        settle_frames(cx, handle);
+        let below = below_the_header(cx, handle, "line 30 edited");
+        assert!(below < px(0.), "the line is under the header: {below:?}");
+    }
+
+    fn assert_editor_under_its_line(cx: &mut TestAppContext, handle: AnyWindowHandle, when: &str) {
+        let below = below_the_header(cx, handle, "line 30 edited");
+        assert!(below >= px(0.), "{when}: the line is covered: {below:?}");
+        cx.update_window(handle, |_, window, _| {
+            let editor = window.find("proofread-composer").bounds();
+            let line = line_top(window, "line 30 edited").expect("the line");
+            assert!(
+                editor.top() > line && editor.bottom() <= window.viewport_size().height,
+                "{when}: the whole editor is under its line: {editor:?}, the line at {line:?}"
+            );
+        })
+        .expect("measure the editor");
+    }
+
+    #[gpui_kit::test]
+    fn a_review_opens_on_its_first_change_and_the_editor_opens_under_it(cx: &mut TestAppContext) {
+        let fixture = deep_changes();
+        let handle = open_review(cx, &fixture);
+        let below = below_the_header(cx, handle, "line 30 edited");
+        assert!(below >= px(0.), "the first change is covered: {below:?}");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-write-finding", cx);
+        })
+        .expect("press Finding");
+        settle_frames(cx, handle);
+        assert_editor_under_its_line(cx, handle, "on the first change");
+    }
+
+    #[gpui_kit::test]
+    fn a_line_scrolled_under_the_header_comes_out_for_its_editor_and_for_the_arrow_keys(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = deep_changes();
+        let handle = open_review(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-write-finding", cx);
+            window.render_frame(cx);
+        })
+        .expect("choose the line");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close the editor");
+        settle_frames(cx, handle);
+
+        cover_the_line(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.press("c", cx))
+            .expect("write on the line");
+        settle_frames(cx, handle);
+        assert_editor_under_its_line(cx, handle, "after a scroll");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+        })
+        .expect("select the next line");
+        settle_frames(cx, handle);
+        cover_the_line(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.press("up", cx))
+            .expect("select the line above");
+        settle_frames(cx, handle);
+        let below = below_the_header(cx, handle, "line 30 edited");
+        assert!(
+            below >= px(0.),
+            "the selected line is not covered: {below:?}"
+        );
+    }
+}
+
 mod continuous_scroll {
     use super::*;
     use gpui_kit::ScrollDelta;
