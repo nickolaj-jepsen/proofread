@@ -109,7 +109,8 @@ fn location(
 }
 
 fn absolute(path: &Path) -> PathBuf {
-    path.canonicalize()
+    // Not as Windows itself answers: the path is shown, and kept for next time.
+    dunce::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf())
 }
@@ -149,7 +150,7 @@ mod tests {
     #[test]
     fn a_relative_folder_is_read_against_the_working_folder() {
         let here = std::env::current_dir().expect("the working folder");
-        let here = here.canonicalize().unwrap_or(here);
+        let here = dunce::canonicalize(&here).unwrap_or(here);
         assert_eq!(absolute(Path::new(".")), here);
         assert!(absolute(Path::new("not-there")).is_absolute());
     }

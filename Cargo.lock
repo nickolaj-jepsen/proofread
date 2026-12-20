@@ -6860,6 +6860,7 @@ dependencies = [
 name = "proofread-app"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "gpui-kit",
  "notify-rust",
  "proofread",
@@ -6900,6 +6901,7 @@ dependencies = [
 name = "proofread-editor"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "tempfile",
 ]
 

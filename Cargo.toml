@@ -59,6 +59,10 @@ gpui-shell = { version = "=1.1.0", default-features = false, features = ["gpui-p
 # The reviewer's own time zone, for a day told where they are. The version the
 # lock already holds through gpui-kit.
 jiff = "1.0.3"
+# A path with its links followed, as a person writes it: Windows' own answer
+# starts with `\\?\`, which few other programs take. The version the lock
+# already holds through gpui-kit.
+dunce = "1.0.5"
 # Parses what a reviewer writes, to style it as they type. The version the
 # lock already holds through gpui-kit.
 markdown = "1.0.0"
