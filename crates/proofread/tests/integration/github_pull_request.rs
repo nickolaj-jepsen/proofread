@@ -5389,6 +5389,55 @@ mod threads_in_place {
     }
 
     #[gpui_kit::test]
+    fn a_finding_and_a_thread_have_the_same_edges_and_the_same_heading(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]).with_discussion(
+            "octo",
+            "proofread",
+            12,
+            long_thread(),
+        );
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-thread/github/1001").is_some()
+        });
+        support::write_finding_on(cx, handle, 1);
+        cx.update_window(handle, |_, window, cx| {
+            window.input("A private note.", cx);
+            window.press("ctrl-enter", cx);
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finding/finding-1").is_some()
+                && window.try_find("proofread-thread/github/1001").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            let finding = window.find("proofread-finding/finding-1").bounds();
+            let thread = window.find("proofread-thread/github/1001").bounds();
+            assert_eq!(finding.left(), thread.left());
+            assert_eq!(finding.size.width, thread.size.width);
+            // The words of a heading are centred in it, so their middle is as
+            // far under the card's edge in both.
+            let middle = |id: &str, card: gpui_kit::Bounds<gpui_kit::Pixels>| {
+                window.find(id.to_owned()).bounds().center().y - card.top()
+            };
+            let (of_finding, of_thread) = (
+                middle("proofread-finding-whose/finding-1", finding),
+                middle("proofread-thread-heading/github/1001", thread),
+            );
+            assert!(
+                (of_finding - of_thread).abs() <= gpui_kit::px(1.),
+                "the headings are as high: {of_finding:?} and {of_thread:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_long_thread_is_folded_to_its_first_and_last_comments_and_can_be_opened(
         cx: &mut TestAppContext,
     ) {

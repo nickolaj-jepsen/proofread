@@ -313,9 +313,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         Frame::InDiff => proofread_ui_text::card::ground_in_diff(cx)
             .child(card)
             .into_any_element(),
-        Frame::Pinned => div()
-            .px(proofread_theme::INSET)
-            .py_1()
+        Frame::Pinned => proofread_ui_text::card::in_list()
             .child(card)
             .into_any_element(),
     }

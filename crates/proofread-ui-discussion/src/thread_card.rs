@@ -242,7 +242,9 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         Frame::InDiff => proofread_ui_text::card::ground_in_diff(cx)
             .child(card)
             .into_any_element(),
-        Frame::Column => div().px_2().py_1().child(card.w_full()).into_any_element(),
+        Frame::Column => proofread_ui_text::card::in_list()
+            .child(card.w_full())
+            .into_any_element(),
     }
 }
 

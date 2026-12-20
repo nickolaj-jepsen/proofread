@@ -21,6 +21,12 @@ pub fn ground_in_diff(cx: &App) -> Div {
         .bg(proofread_theme::look(cx).column)
 }
 
+/// The room around a card in a list, so that its edge lines up with the words of
+/// the rows above it.
+pub fn in_list() -> Div {
+    div().px(proofread_theme::INSET).py_1()
+}
+
 /// The card itself. A chosen card has a stronger edge.
 pub fn frame<E: Styled>(card: E, is_chosen: bool, cx: &App) -> E {
     let theme = cx.theme();
