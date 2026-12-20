@@ -18,6 +18,7 @@ path = "src/main.rs"
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+dunce.workspace = true
 gpui-kit.workspace = true
 proofread = { path = "../proofread" }
 

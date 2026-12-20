@@ -17,8 +17,9 @@ pub fn file_in(checkout: &Path, path: &Path) -> Result<PathBuf, NotInCheckout> {
     if !is_inside(path) {
         return Err(NotInCheckout::Outside);
     }
-    let checkout = checkout.canonicalize().map_err(why)?;
-    let file = checkout.join(path).canonicalize().map_err(why)?;
+    // Not as Windows itself answers: an editor is handed this path.
+    let checkout = dunce::canonicalize(checkout).map_err(why)?;
+    let file = dunce::canonicalize(checkout.join(path)).map_err(why)?;
     let inside = file
         .strip_prefix(&checkout)
         .map_err(|_| NotInCheckout::Outside)?;
@@ -71,7 +72,7 @@ mod tests {
         }
 
         fn path(&self) -> PathBuf {
-            let root = self.0.path().canonicalize().expect("the directory");
+            let root = dunce::canonicalize(self.0.path()).expect("the directory");
             root.join("work")
         }
 
