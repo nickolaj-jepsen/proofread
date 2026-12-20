@@ -178,8 +178,22 @@ def run():
         if crate not in members(metadata()):
             sys.exit(f"no workspace crate named {crate}")
         print("small" if crate in SMALL_GPUI else "own")
+    elif command == "test-target" and len(sys.argv) == 3:
+        module = sys.argv[2]
+        if not re.fullmatch(r"[a-z0-9_]+", module):
+            sys.exit(f"not a module name: {module}")
+        tests_dir = Path(__file__).resolve().parent.parent / "crates" / "proofread" / "tests"
+        pattern = re.compile(rf"^\s*mod\s+{re.escape(module)}\s*;", re.M)
+        matches = [
+            entry.stem
+            for entry in sorted(tests_dir.glob("integration_*.rs"))
+            if pattern.search(entry.read_text(encoding="utf-8"))
+        ]
+        if len(matches) != 1:
+            sys.exit(f"expected exactly one integration target for {module}, found {matches}")
+        print(matches[0])
     else:
-        sys.exit("usage: dev-recipes.py warn [--force] | prune | scope <crate> | doc-scope <crate|--workspace>")
+        sys.exit("usage: dev-recipes.py warn [--force] | prune | scope <crate> | doc-scope <crate|--workspace> | test-target <module>")
 
 
 if __name__ == "__main__":

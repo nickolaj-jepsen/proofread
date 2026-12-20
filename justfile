@@ -121,7 +121,7 @@ t crate *filters:
         cargo test --locked $doc_scope --doc
     fi
 
-# Run one module of the `proofread` integration tests, and only that module: `just ui-test coverage`.
+# Run one module of the `proofread` integration tests, compiling only its domain binary: `just ui-test coverage`.
 [script]
 ui-test module:
     trap 'scripts/dev-recipes.py warn' EXIT
@@ -129,7 +129,8 @@ ui-test module:
     case "{{ module }}" in
         ''|*[!a-z0-9_]*) echo "ui-test: not a module name: {{ module }}" >&2; exit 2 ;;
     esac
-    cargo nextest run --locked -p proofread --test integration --no-fail-fast -E "test(/^{{ module }}::/)"
+    target="$(scripts/dev-recipes.py test-target "{{ module }}")"
+    cargo nextest run --locked -p proofread --test "$target" --no-fail-fast -E "test(/^{{ module }}::/)"
 
 # Clean the workspace's own crates and keep the compiled dependencies.
 prune:

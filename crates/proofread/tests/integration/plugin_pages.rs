@@ -9,9 +9,13 @@ use crate::support;
 use crate::support::Asked;
 use crate::support::plugins::*;
 
+#[path = "plugin_pages/declared.rs"]
 mod declared;
+#[path = "plugin_pages/in_use.rs"]
 mod in_use;
+#[path = "plugin_pages/managed.rs"]
 mod managed;
+#[path = "plugin_pages/secrets.rs"]
 mod secrets;
 
 const VIEWER: &str = "dev.proofread.example.text-viewer";

@@ -22,7 +22,7 @@ real-ssh-cache = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = '''
-binary(integration) & (
+binary(integration_plugins) & (
     test(=plugin_lifecycle::a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool)
   | test(=plugin_lifecycle::an_artifact_over_the_side_bound_is_refused_without_truncation)
 )'''

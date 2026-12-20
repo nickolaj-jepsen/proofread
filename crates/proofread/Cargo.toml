@@ -6,6 +6,27 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
+
+[[test]]
+name = "integration_workspace"
+path = "tests/integration_workspace.rs"
+
+[[test]]
+name = "integration_reader"
+path = "tests/integration_reader.rs"
+
+[[test]]
+name = "integration_git"
+path = "tests/integration_git.rs"
+
+[[test]]
+name = "integration_forge"
+path = "tests/integration_forge.rs"
+
+[[test]]
+name = "integration_plugins"
+path = "tests/integration_plugins.rs"
 
 [dependencies]
 gpui-kit.workspace = true

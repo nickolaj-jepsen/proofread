@@ -1,3 +1,4 @@
+#[path = "settings/keyboard.rs"]
 mod keyboard;
 
 use std::path::{Path, PathBuf};

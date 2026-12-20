@@ -5343,7 +5343,9 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
     });
 }
 
+#[path = "github_pull_request/thread_states.rs"]
 mod thread_states;
+#[path = "github_pull_request/turned_off.rs"]
 mod turned_off;
 
 mod threads_in_place {

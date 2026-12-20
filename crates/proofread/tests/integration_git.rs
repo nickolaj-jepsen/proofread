@@ -1,0 +1,16 @@
+#[path = "integration/branch_review.rs"]
+mod branch_review;
+#[path = "integration/checkout.rs"]
+mod checkout;
+#[path = "integration/follow_file.rs"]
+mod follow_file;
+#[path = "integration/local_git.rs"]
+mod local_git;
+#[path = "integration/remote_repository.rs"]
+mod remote_repository;
+#[path = "integration/uncommitted.rs"]
+mod uncommitted;
+
+#[allow(dead_code)]
+#[path = "integration/support/mod.rs"]
+mod support;
