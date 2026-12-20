@@ -1,7 +1,7 @@
 name: Release
 
 # A `v<version>` tag (or `v<version>-<suffix>` other than `-main.<n>`) publishes
-# Linux release archives and verifies the Nix flake outputs.
+# release archives for Linux, macOS and Windows and verifies the Nix flake outputs.
 on:
   push:
     tags:
@@ -57,26 +57,78 @@ jobs:
           purge: false
       - run: nix flake check -L
 
-  build:
+  remote-helper:
     needs: check-tag
-    name: Build linux-${{ matrix.arch }}
+    name: Build proofread-remote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config zlib1g-dev musl-tools
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-remote
+      - name: Build static proofread-remote
+        env:
+          CARGO_BUILD_RUSTFLAGS: "-C target-feature=+crt-static"
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          LIBZ_SYS_STATIC: "1"
+        run: |
+          cargo build --release --locked -p proofread-remote --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/proofread-remote
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/proofread-remote \
+            "dist/proofread-remote-${{ needs.check-tag.outputs.ver }}-linux-x86_64"
+      # Every archive carries it: it runs on the remote host, whatever the reviewer's own system is.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: remote-helper
+          path: target/x86_64-unknown-linux-musl/release/proofread-remote
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist-remote
+          path: dist/*
+
+  build:
+    needs: [check-tag, remote-helper]
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
+            os: linux
             arch: x86_64
-            build_remote: true
+            bin: proofread
           - runner: ubuntu-24.04-arm
+            os: linux
             arch: aarch64
-            build_remote: false
+            bin: proofread
+          - runner: macos-latest
+            os: macos
+            arch: aarch64
+            bin: proofread
+          - runner: windows-latest
+            os: windows
+            arch: x86_64
+            bin: proofread.exe
     steps:
       - name: Free runner disk space
+        if: runner.os == 'Linux'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@v5
       - name: Install system build libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -95,44 +147,31 @@ jobs:
             libvulkan-dev \
             libwayland-dev \
             wayland-protocols \
-            zlib1g-dev \
-            ${{ matrix.build_remote && 'musl-tools' || '' }}
+            zlib1g-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
-          targets: ${{ matrix.build_remote && 'x86_64-unknown-linux-musl' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.arch }}
+          key: release-${{ matrix.os }}-${{ matrix.arch }}
       - name: Build proofread
         run: cargo build --release --locked -p proofread-app
-      - name: Build static proofread-remote
-        if: matrix.build_remote
-        env:
-          CARGO_BUILD_RUSTFLAGS: "-C target-feature=+crt-static"
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          LIBZ_SYS_STATIC: "1"
-        run: |
-          cargo build --release --locked -p proofread-remote --target x86_64-unknown-linux-musl
-          file target/x86_64-unknown-linux-musl/release/proofread-remote
+      - uses: actions/download-artifact@v7
+        with:
+          name: remote-helper
+          path: helper
       - name: Package archive
+        shell: bash
         run: |
-          if [ "${{ matrix.build_remote }}" = "true" ]; then
-            bash scripts/package-release.sh \
-              "${{ needs.check-tag.outputs.ver }}" \
-              "${{ matrix.arch }}" \
-              target/release/proofread \
-              target/x86_64-unknown-linux-musl/release/proofread-remote
-          else
-            bash scripts/package-release.sh \
-              "${{ needs.check-tag.outputs.ver }}" \
-              "${{ matrix.arch }}" \
-              target/release/proofread
-          fi
+          bash scripts/package-release.sh \
+            "${{ needs.check-tag.outputs.ver }}" \
+            "${{ matrix.os }}" \
+            "${{ matrix.arch }}" \
+            "target/release/${{ matrix.bin }}" \
+            helper/proofread-remote
       - uses: actions/upload-artifact@v6
         with:
-          name: dist-${{ matrix.arch }}
+          name: dist-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
 
   publish:
