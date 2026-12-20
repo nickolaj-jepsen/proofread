@@ -1,3 +1,6 @@
+// The helper is stood in for by `sh`.
+#![cfg(unix)]
+
 use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 use std::process::Command;

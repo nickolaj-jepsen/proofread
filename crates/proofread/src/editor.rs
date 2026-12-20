@@ -31,7 +31,7 @@ pub(crate) fn environment(cx: &App) -> Environment {
 }
 
 pub(crate) fn path(environment: &Environment) -> Option<&OsStr> {
-    environment.get(OsStr::new("PATH")).map(OsString::as_os_str)
+    proofread_editor::variable(environment, "PATH")
 }
 
 /// `None` is the command that the reviewer wrote.

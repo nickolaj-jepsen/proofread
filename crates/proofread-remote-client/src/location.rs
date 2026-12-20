@@ -43,7 +43,9 @@ impl RemoteLocation {
         if text.is_empty() {
             return Err(AddressProblem::NoPath);
         }
-        if !path.is_absolute() {
+        // The path is one of the host, which is a Unix system: there it starts
+        // at the root, whatever this device calls an absolute path.
+        if !text.as_encoded_bytes().starts_with(b"/") {
             return Err(AddressProblem::RelativePath(path.display().to_string()));
         }
         Ok(Self { alias, path })
@@ -61,7 +63,7 @@ impl RemoteLocation {
             return Some(Alias::new(host).and_then(|alias| Self::new(alias, path)));
         }
         let (host, path) = text.split_once(':')?;
-        if host.is_empty() || host.contains('/') {
+        if host.is_empty() || host.contains('/') || names_a_drive(host, cfg!(windows)) {
             return None;
         }
         Some(Alias::new(host).and_then(|alias| Self::new(alias, path)))
@@ -81,6 +83,12 @@ impl fmt::Display for RemoteLocation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "ssh://{}{}", self.alias, self.path.display())
     }
+}
+
+/// On Windows `C:/work` is a folder on drive C. A host of one letter is
+/// reached there as `ssh://c/work`.
+fn names_a_drive(host: &str, windows: bool) -> bool {
+    windows && host.len() == 1 && host.starts_with(|letter: char| letter.is_ascii_alphabetic())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +140,7 @@ mod tests {
     #[test]
     fn both_forms_name_a_host_and_an_absolute_path() {
         assert_eq!(remote("ssh://a/p"), ("a".into(), "/p".into()));
-        assert_eq!(remote("a:/p"), ("a".into(), "/p".into()));
+        assert_eq!(remote("ab:/p"), ("ab".into(), "/p".into()));
         assert_eq!(
             remote("ssh://dev.ao/srv/repo"),
             ("dev.ao".into(), "/srv/repo".into())
@@ -143,6 +151,15 @@ mod tests {
         );
         let location = parse("ssh://a/p").expect("remote").expect("usable");
         assert_eq!(location.to_string(), "ssh://a/p");
+    }
+
+    #[test]
+    fn a_drive_of_windows_is_no_host() {
+        assert!(names_a_drive("C", true));
+        assert!(names_a_drive("d", true));
+        assert!(!names_a_drive("C", false));
+        assert!(!names_a_drive("ci", true));
+        assert!(!names_a_drive("1", true));
     }
 
     #[test]
@@ -175,13 +192,13 @@ mod tests {
     #[test]
     fn an_empty_or_relative_path_is_refused() {
         assert_eq!(parse("ssh://a"), Some(Err(AddressProblem::NoPath)));
-        assert_eq!(parse("a:"), Some(Err(AddressProblem::NoPath)));
+        assert_eq!(parse("ab:"), Some(Err(AddressProblem::NoPath)));
         assert_eq!(
-            parse("a:repo"),
+            parse("ab:repo"),
             Some(Err(AddressProblem::RelativePath("repo".into())))
         );
         assert_eq!(
-            parse("a:~/repo"),
+            parse("ab:~/repo"),
             Some(Err(AddressProblem::RelativePath("~/repo".into())))
         );
     }
@@ -196,7 +213,7 @@ mod tests {
             "/r `x` & | > <",
         ] {
             assert_eq!(remote(&format!("ssh://a{path}")).1, path);
-            assert_eq!(remote(&format!("a:{path}")).1, path);
+            assert_eq!(remote(&format!("ab:{path}")).1, path);
         }
     }
 }

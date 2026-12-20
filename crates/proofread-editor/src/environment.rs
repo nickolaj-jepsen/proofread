@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 /// `nix/session-environment.sh` writes these in the wrapper of the package,
 /// before it changes a variable: empty for one that was not set, else `=` and
@@ -29,6 +29,37 @@ pub fn session_environment(
         }
     }
     environment
+}
+
+/// A variable of `environment`. Windows does not tell `Path` from `PATH`, and
+/// calls it the first.
+pub fn variable<'a>(
+    environment: &'a BTreeMap<OsString, OsString>,
+    name: &str,
+) -> Option<&'a OsStr> {
+    named(environment, name, cfg!(windows))
+}
+
+fn named<'a>(
+    environment: &'a BTreeMap<OsString, OsString>,
+    name: &str,
+    any_case: bool,
+) -> Option<&'a OsStr> {
+    let exact = environment.get(OsStr::new(name));
+    let other_case = || {
+        let same = |known: &&OsString| {
+            known
+                .to_str()
+                .is_some_and(|it| it.eq_ignore_ascii_case(name))
+        };
+        environment
+            .keys()
+            .find(same)
+            .and_then(|known| environment.get(known))
+    };
+    exact
+        .or_else(|| any_case.then(other_case).flatten())
+        .map(OsString::as_os_str)
 }
 
 #[cfg(unix)]
@@ -78,6 +109,18 @@ mod tests {
                 ("XDG_DATA_DIRS", ""),
             ])
         );
+    }
+
+    #[test]
+    fn windows_finds_a_variable_whatever_its_case() {
+        let current = environment(&[("Path", "C:\\bin"), ("HOME", "/home/someone")]);
+        assert_eq!(named(&current, "PATH", false), None);
+        assert_eq!(named(&current, "PATH", true), Some(OsStr::new("C:\\bin")));
+        assert_eq!(
+            named(&current, "HOME", false),
+            Some(OsStr::new("/home/someone"))
+        );
+        assert_eq!(named(&current, "USERPROFILE", true), None);
     }
 
     #[test]

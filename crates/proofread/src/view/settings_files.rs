@@ -183,6 +183,8 @@ impl SettingsPages {
     ) {
         const OPENER: &str = if cfg!(target_os = "macos") {
             "open"
+        } else if cfg!(windows) {
+            "explorer"
         } else {
             "xdg-open"
         };

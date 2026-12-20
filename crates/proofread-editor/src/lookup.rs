@@ -10,13 +10,28 @@ pub fn find_program(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     if given.is_absolute() {
         return is_program(given).then(|| given.to_path_buf());
     }
-    if program.is_empty() || program.contains('/') {
+    if program.is_empty() || program.contains(['/', std::path::MAIN_SEPARATOR]) {
         return None;
     }
+    let names = file_names(program, cfg!(windows));
     std::env::split_paths(path?)
         .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(program))
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
         .find(|found| is_program(found))
+}
+
+/// What Windows runs a program without an ending from, in the order it looks.
+const WINDOWS_ENDINGS: [&str; 4] = ["exe", "cmd", "bat", "com"];
+
+/// The files a program of this name may be. Windows runs `code` from
+/// `code.cmd`, and a file there named just `code` is a script for another
+/// shell, so a name without an ending is never the file itself.
+fn file_names(program: &str, windows: bool) -> Vec<String> {
+    if !windows || Path::new(program).extension().is_some() {
+        return vec![program.to_owned()];
+    }
+    let with = |ending: &&str| format!("{program}.{ending}");
+    WINDOWS_ENDINGS.iter().map(with).collect()
 }
 
 #[cfg(unix)]
@@ -29,6 +44,22 @@ fn is_program(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_program(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod names {
+    use super::file_names;
+
+    #[test]
+    fn windows_looks_for_a_name_with_the_endings_it_runs() {
+        assert_eq!(file_names("code", false), ["code"]);
+        assert_eq!(
+            file_names("code", true),
+            ["code.exe", "code.cmd", "code.bat", "code.com"]
+        );
+        assert_eq!(file_names("idea.sh", true), ["idea.sh"]);
+        assert_eq!(file_names("zed.exe", true), ["zed.exe"]);
+    }
 }
 
 #[cfg(all(test, unix))]

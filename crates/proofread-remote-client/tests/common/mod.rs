@@ -51,6 +51,10 @@ pub fn built_helper() -> PathBuf {
 }
 
 fn forget_copies_of_ended_processes(scratch: &std::path::Path) {
+    // Only Linux tells here which processes still run: elsewhere every copy stays.
+    if !std::path::Path::new("/proc/self").exists() {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(scratch) else {
         return;
     };
