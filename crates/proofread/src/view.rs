@@ -84,6 +84,7 @@ mod finish_handoff_window;
 mod finish_history;
 mod finish_panel;
 mod loading;
+mod main_button;
 mod narrow;
 mod notices;
 mod open_remote;
@@ -430,6 +431,7 @@ pub struct Proofread {
     closed_folders: std::collections::HashSet<String>,
     /// The list column shows the commit's files in place of the commits.
     commit_files_open: bool,
+    main_shown: main_button::Shown,
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
     /// and `main` name one commit would otherwise look like an inspected remote
     /// ref the moment the repository opened.
@@ -774,6 +776,7 @@ impl Proofread {
             files_revealed: std::cell::Cell::new(None),
             closed_folders: std::collections::HashSet::new(),
             commit_files_open: false,
+            main_shown: main_button::Shown::default(),
             inspected_ref: None,
             revealed_ref: None,
             holding: Vec::new(),
@@ -4981,23 +4984,9 @@ impl Proofread {
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
                 let totals = self.detail.read(cx).change_totals();
-                let continues = self
-                    .continuing_review(cx)
-                    .is_some_and(|entry| !self.menu_default_is_the_continued_review(&entry, cx));
                 let commit = description.metadata().id();
-                let review = review_menu::review_menu_button(commit.to_owned(), cx.entity());
                 let hidden_in = self.hiding_refs(commit, cx);
-                render_commit_metadata(
-                    description,
-                    &state,
-                    totals,
-                    CommitCommands {
-                        continues,
-                        review,
-                        hidden_in,
-                    },
-                    cx,
-                )
+                render_commit_metadata(description, &state, totals, hidden_in, cx)
             }
             SelectedEntry::Uncommitted => self.render_uncommitted_header(cx),
             SelectedEntry::Branch => match &self.review.branch {
@@ -5834,24 +5823,13 @@ fn render_empty_body_with(
         .into_any_element()
 }
 
-struct CommitCommands {
-    continues: bool,
-    review: AnyElement,
-    hidden_in: Option<Vec<String>>,
-}
-
 fn render_commit_metadata(
     description: &CommitDescription,
     state: &LocalBandState,
     totals: Option<ChangeTotals>,
-    commands: CommitCommands,
+    hidden_in: Option<Vec<String>>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
-    let CommitCommands {
-        continues,
-        review,
-        hidden_in,
-    } = commands;
     let metadata = description.metadata();
     let now = proofread_clock::Clock::now(cx);
     let age = proofread_clock::relative(now, metadata.authored_seconds());
@@ -5946,25 +5924,7 @@ fn render_commit_metadata(
                                 .tooltip("Copy the full commit id")
                                 .value(copy_id),
                         ),
-                )
-                .child(div().flex_1())
-                .child(review)
-                .when(continues, |this| {
-                    this.child(
-                        Button::new("proofread-continue-review")
-                            .small()
-                            .primary()
-                            .flex_shrink_0()
-                            .label("Continue review")
-                            .tooltip(
-                                "Return to the review in progress of the branch this commit is on, at \
-                                 the revisions it was pinned to",
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.run_command("continue-review", window, cx);
-                            })),
-                    )
-                }),
+                ),
         )
         .child(
             div()

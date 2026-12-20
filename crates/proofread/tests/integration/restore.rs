@@ -4439,7 +4439,7 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
 
     select_commit(cx, handle, "Propose changes");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-continue-review").is_none()
+        window.try_find("proofread-continue-review").is_some()
     });
     support::run_command_via(cx, handle, "continue the review of this commit");
     settle_until(cx, handle, |window| {

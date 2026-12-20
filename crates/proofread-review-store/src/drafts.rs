@@ -136,12 +136,6 @@ impl DraftStore {
                 .into_iter()
                 .filter_map(|(token, text)| Some((Destination::from_token(&token)?, text))),
         );
-        draft.set_verdict(
-            choices
-                .verdict
-                .as_deref()
-                .and_then(proofread_review::Verdict::from_token),
-        );
         Some(draft)
     }
 
@@ -229,8 +223,6 @@ struct Choices {
     left_out: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     handed_off: BTreeMap<String, u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    verdict: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaved: Vec<serde_json::Value>,
 }
@@ -268,7 +260,6 @@ impl Choices {
                 .saved_handed_off()
                 .map(|(id, at)| (id.as_str().to_owned(), at))
                 .collect(),
-            verdict: draft.verdict().map(|verdict| verdict.token().to_owned()),
             unsaved: draft
                 .unsaved_places()
                 .filter_map(|(place, text)| {
@@ -279,10 +270,7 @@ impl Choices {
     }
 
     fn is_empty(&self) -> bool {
-        self.left_out.is_empty()
-            && self.handed_off.is_empty()
-            && self.verdict.is_none()
-            && self.unsaved.is_empty()
+        self.left_out.is_empty() && self.handed_off.is_empty() && self.unsaved.is_empty()
     }
 }
 
@@ -419,8 +407,10 @@ struct Document {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     summaries: BTreeMap<String, String>,
     /// Read like `left_out`, and never written.
-    #[serde(default, skip_serializing)]
-    verdict: Option<String>,
+    /// An older build wrote it. The verdict is asked for again now, and a draft
+    /// that names one is still read.
+    #[serde(default, rename = "verdict", skip_serializing)]
+    _earlier_verdict: Option<String>,
     #[serde(default = "first_run", skip_serializing_if = "is_first_run")]
     next_run: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -850,7 +840,6 @@ impl Document {
             source: self.source.clone(),
             review: self.review.clone(),
             left_out: std::mem::take(&mut self.left_out),
-            verdict: self.verdict.take(),
             unsaved: std::mem::take(&mut self.unsaved),
             ..Choices::default()
         }
@@ -873,7 +862,7 @@ impl Document {
                 .saved_summaries()
                 .map(|(destination, text)| (destination.token().to_owned(), text.to_owned()))
                 .collect(),
-            verdict: None,
+            _earlier_verdict: None,
             next_run: draft.next_run_number(),
             runs: draft
                 .runs()
@@ -1351,9 +1340,9 @@ mod tests {
             store.load_replies(&key).texts,
             BTreeMap::from([("github/1001".to_owned(), "An unsent reply".to_owned())])
         );
-        assert_eq!(
-            store.load(&key).verdict(),
-            Some(proofread_review::Verdict::RequestChanges)
+        assert!(
+            store.load(&key).findings().is_empty(),
+            "the verdict an older build kept is read past"
         );
     }
 
@@ -1759,33 +1748,28 @@ mod tests {
     }
 
     #[test]
-    fn the_verdict_survives_and_an_older_file_loads_with_none() {
+    fn a_verdict_kept_by_an_older_build_is_read_past_and_not_written_again() {
         let dir = TempDir::new().unwrap();
-        let store = store(&dir);
         let mut saved = draft("main..topic");
+        let id = saved.findings()[0].id().clone();
+        saved.leave_out(Destination::Forge, &id).unwrap();
+        let store = store(&dir);
         store.save(&saved).unwrap();
-        let path = store.file(&saved.key());
-        assert!(
-            !std::fs::read_to_string(&path).unwrap().contains("verdict"),
-            "a draft with no verdict writes no such key"
-        );
-        assert_eq!(store.load(&saved.key()).verdict(), None);
-
-        saved.set_verdict(Some(proofread_review::Verdict::RequestChanges));
-        store.save(&saved).unwrap();
-        let loaded = store.load(&saved.key());
-        assert_eq!(
-            loaded.verdict(),
-            Some(proofread_review::Verdict::RequestChanges)
-        );
-        assert_eq!(loaded, saved);
-
         let choices = store.choices_file(&saved.key());
         let mut value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&choices).unwrap()).unwrap();
-        value["verdict"] = serde_json::json!("abstain");
+        value["verdict"] = serde_json::json!("approve");
         std::fs::write(&choices, value.to_string()).unwrap();
-        assert_eq!(store.load(&saved.key()).verdict(), None);
+
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved, "what else is in the file is still read");
+        store.save(&loaded).unwrap();
+        assert!(
+            !std::fs::read_to_string(&choices)
+                .unwrap()
+                .contains("verdict"),
+            "the next save leaves it out"
+        );
     }
 
     #[test]
@@ -1946,7 +1930,6 @@ mod tests {
         let mut saved = draft("main..topic");
         let id = saved.findings()[0].id().clone();
         saved.leave_out(Destination::Forge, &id).unwrap();
-        saved.set_verdict(Some(proofread_review::Verdict::RequestChanges));
         saved
             .keep_unsaved(ComposerPlace::Change, "half a thought")
             .unwrap();
@@ -2013,7 +1996,6 @@ mod tests {
         let mut saved = draft("main..topic");
         let id = saved.findings()[0].id().clone();
         saved.leave_out(Destination::Forge, &id).unwrap();
-        saved.set_verdict(Some(proofread_review::Verdict::Comment));
         let store = store(&dir);
         store.save(&saved).unwrap();
         // As the branch before this change wrote it: the choices in the draft.

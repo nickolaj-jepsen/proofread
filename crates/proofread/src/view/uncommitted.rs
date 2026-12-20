@@ -358,6 +358,19 @@ impl Proofread {
         }
     }
 
+    /// Why the changes on screen cannot be reviewed now; `None` around it when
+    /// there is nothing left to review.
+    pub(super) fn uncommitted_review_off(&self, cx: &App) -> Option<Option<String>> {
+        if self.uncommitted_behind(cx) == Some(Behind::Gone) {
+            return None;
+        }
+        Some(
+            self.keeping_uncommitted
+                .is_some()
+                .then(|| "The files are being read for the review.".to_owned()),
+        )
+    }
+
     pub(super) fn render_uncommitted_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.shown_uncommitted() else {
             return div().into_any_element();
@@ -419,7 +432,6 @@ impl Proofread {
             })
         });
         let refused = view.refused.is_some();
-        let keeping = self.keeping_uncommitted.is_some();
         let accessible = if words.is_empty() {
             title.clone()
         } else {
@@ -494,22 +506,6 @@ impl Proofread {
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.update_uncommitted(cx);
-                                })),
-                        )
-                    })
-                    .when(behind != Some(Behind::Gone), |this| {
-                        this.child(
-                            Button::new("proofread-uncommitted-review")
-                                .small()
-                                .outline()
-                                .flex_shrink_0()
-                                .label("Review changes")
-                                .disabled(keeping)
-                                .tooltip(
-                                    "Review every uncommitted file, staged or not, as it is now",
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.review_uncommitted(window, cx);
                                 })),
                         )
                     }),

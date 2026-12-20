@@ -56,12 +56,16 @@ impl Proofread {
             } else {
                 gpui_kit::Pixels::ZERO
             };
+        let main = self.main_button(cx);
         let mut left = Room::new(beside, window.rem_size());
         // The ends of the row, and the View menu.
         left.needs(24. + 76.);
         if in_review {
-            // `+` and Finish review…
-            left.needs(48. + 136.);
+            // `+ Finding` without its word.
+            left.needs(48.);
+        }
+        if let Some(button) = &main {
+            left.needs(button.width() + 12.);
         }
         left.needs(self.detail.read(cx).tools_offered() as f32 * 72.);
         if update.is_some() {
@@ -96,9 +100,7 @@ impl Proofread {
         let review = in_review
             .then(|| self.review_in_the_row(facts_fit, status, update, cx))
             .flatten();
-        let finish = review
-            .is_some()
-            .then(|| self.render_finish_button(window, cx));
+        let main = main.map(|button| self.render_main_button(button, window, cx));
         let (id, name) = match &review {
             Some(review) => ("proofread-review-header", review.name.clone()),
             None => ("proofread-commit-header", "Commit header".to_owned()),
@@ -152,7 +154,7 @@ impl Proofread {
                         .children(review.map(|review| review.said))
                         .child(div().flex_1().min_w_0())
                         .children(reading)
-                        .children(finish),
+                        .children(main),
                 )
                 .into_any_element(),
         )
@@ -191,47 +193,6 @@ impl Proofread {
             name,
             said: said.into_any_element(),
         })
-    }
-
-    fn render_finish_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let focus = window
-            .use_keyed_state("proofread-finish-review", cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
-        let focused = focus.is_focused(window);
-        let panel_open = self.finish_is_open(cx);
-        let unsent = self.review.findings.unsent_count();
-        let label = if panel_open {
-            "Finish review".to_owned()
-        } else if unsent > 0 {
-            format!("Finish review ({unsent})…")
-        } else {
-            "Finish review…".to_owned()
-        };
-        let theme = cx.theme();
-        div()
-            .flex_shrink_0()
-            .rounded(theme.radius)
-            .border_2()
-            .border_color(proofread_theme::focus_outline(focused, theme))
-            .child(
-                Button::new("proofread-finish-review")
-                    .outline()
-                    .selected(panel_open)
-                    .aria_selected(panel_open)
-                    .focus_ring(false)
-                    .track_focus(&focus)
-                    .label(label)
-                    .tooltip_with_action(
-                        "Choose the findings to send and send them",
-                        &crate::SubmitReview,
-                        Some(WORKSPACE_KEY_CONTEXT),
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.run_command("submit-review", window, cx);
-                    })),
-            )
-            .into_any_element()
     }
 }
 

@@ -5990,7 +5990,7 @@ fn a_merges_review_item_names_the_parent_it_compares_against(cx: &mut TestAppCon
             });
         }
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-review-menu", cx);
+            support::open_main_choices(window, cx, "proofread-review-menu");
             window.render_frame(cx);
             window.render_frame(cx);
             assert_eq!(

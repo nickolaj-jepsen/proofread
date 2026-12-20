@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use proofread_comparison::{ReviewPreset, ReviewShape};
 use proofread_extensions::ForgeBranchPull;
 use proofread_git::{CommitHolding, HistoryEntry, RefKind, RefTip};
@@ -1088,24 +1088,20 @@ pub(super) fn uncommitted_row_menu(
     live_menu(menu, window, cx, view, entries, target)
 }
 
-pub(super) fn review_menu_button(commit: String, view: Entity<Proofread>) -> AnyElement {
+pub(super) const COMMIT_ALONE: ReviewPreset = ReviewPreset::Commit;
+
+/// Every way to review the commit on screen, behind the main button's arrow.
+pub(super) fn commit_menu(
+    commit: String,
+    view: Entity<Proofread>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let entries: EntriesFor = {
         let view = view.clone();
         Rc::new(move |cx: &mut App| {
             view.update(cx, |this, cx| this.menu_entries(&commit, None, cx))
         })
     };
-    Button::new("proofread-review-menu")
-        .small()
-        .outline()
-        .flex_shrink_0()
-        .label("Review")
-        .dropdown_caret(true)
-        .accessibility_label("Review this commit")
-        .dropdown_menu(move |menu, window, cx| {
-            live_menu(menu, window, cx, &view, entries.clone(), None)
-        })
-        .into_any_element()
+    move |menu, window, cx| live_menu(menu, window, cx, &view, entries.clone(), None)
 }
 
 pub(super) fn row_menus(
@@ -1621,40 +1617,6 @@ impl Proofread {
         }
         found.sort_by_key(|(touched, _)| std::cmp::Reverse(*touched));
         found.into_iter().map(|(_, existing)| existing).collect()
-    }
-
-    pub(super) fn menu_default_is_the_continued_review(
-        &self,
-        entry: &super::switcher::ReviewEntry,
-        cx: &App,
-    ) -> bool {
-        let Some(SelectedEntry::Local(description)) = self.selected_entry(cx) else {
-            return false;
-        };
-        let state = self.review_menu_state(description.metadata().id(), cx);
-        let first = review_items(&state, None)
-            .into_iter()
-            .find_map(|entry| match entry {
-                Entry::Item(item) => item.action.ok(),
-                Entry::Pull(pull) => Some(Action::Pull(pull.url)),
-                Entry::Note(_)
-                | Entry::Slot(_)
-                | Entry::Command(_)
-                | Entry::Uncommitted(_)
-                | Entry::Separator
-                | Entry::Heading(_) => None,
-            });
-        let Some(Action::Branch(name)) = first else {
-            return false;
-        };
-        let SavedSubject::Branch(saved) = entry.known.review.subject() else {
-            return false;
-        };
-        self.local
-            .read(cx)
-            .catalog()
-            .and_then(|catalog| catalog.refs().iter().find(|tip| tip.name() == name))
-            .is_some_and(|tip| tip.display() == saved.feature.name())
     }
 
     fn forget_failed_pull(&mut self, cx: &mut Context<Self>) {

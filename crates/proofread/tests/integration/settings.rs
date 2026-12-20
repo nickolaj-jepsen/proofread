@@ -1080,10 +1080,10 @@ fn the_folder_for_handoffs_is_typed_or_chosen_and_a_missing_one_is_said(cx: &mut
         .advance_clock(std::time::Duration::from_secs(2));
     reviewer.until(cx, "the handoff", |window| {
         window
-            .try_find("proofread-finish-handoff-save")
-            .is_some_and(|save| save.disabled() != Some(true))
+            .try_find("proofread-finish-handoff-copy")
+            .is_some_and(|copy| copy.disabled() != Some(true))
     });
-    reviewer.click(cx, "proofread-finish-handoff-save");
+    support::save_handoff(cx, reviewer.handle);
     cx.run_until_parked();
     cx.simulate_new_path_selection(move |start| {
         assert_eq!(start, folder);

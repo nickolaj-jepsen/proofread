@@ -4278,7 +4278,7 @@ mod narrow_window {
                 let controls = [
                     "proofread-diff-view-menu",
                     "proofread-finding-menu",
-                    "proofread-finish-review",
+                    "proofread-finish-done",
                 ];
                 for id in controls {
                     let bounds = window.find(id).bounds();

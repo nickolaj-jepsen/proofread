@@ -216,6 +216,16 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
 }
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    if [
+        "proofread-finish-send",
+        "proofread-finish-handoff-copy",
+        "proofread-finish-done",
+        "proofread-finish-review",
+    ]
+    .contains(&id)
+    {
+        support::settle_main_button(cx, handle);
+    }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(id.to_owned(), cx);
@@ -1073,7 +1083,7 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: Comment")
+            Some("Verdict")
         );
         assert_eq!(summary_of(window), "Kept for later.");
         assert_eq!(
@@ -1089,7 +1099,7 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     })
     .unwrap();
 
-    begin_submission(cx, handle);
+    prepare(cx, handle, "comment", None);
     preview(cx, handle);
     press(cx, handle, "ctrl-shift-enter");
     press(cx, handle, "ctrl-shift-enter");
@@ -1615,8 +1625,8 @@ fn an_accepted_review_is_held_while_another_is_opened_and_settles_only_in_its_ow
         );
         assert_eq!(
             label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict: Comment"),
-            "the verdict the reviewer kept with the draft comes back"
+            Some("Verdict"),
+            "the verdict is asked for again"
         );
         assert!(
             window.try_find("proofread-finish-tick/finding-1").is_none()
@@ -1901,15 +1911,7 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
 }
 
 fn prepare_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    begin_submission(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        assert_ne!(
-            label_of(window, "proofread-finish-verdict-label").as_deref(),
-            Some("Verdict"),
-            "the verdict was kept"
-        );
-    })
-    .unwrap();
+    prepare(cx, handle, "approve", None);
 }
 
 #[gpui_kit::test]
@@ -2562,9 +2564,7 @@ fn the_panel_leaves_out_an_empty_history_and_keeps_a_sent_one_closed_until_asked
 }
 
 #[gpui_kit::test]
-fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit(
-    cx: &mut TestAppContext,
-) {
+fn the_verdict_stays_on_screen_with_more_findings_than_fit(cx: &mut TestAppContext) {
     let Reviewer {
         handle,
         github: _github,
@@ -2585,15 +2585,15 @@ fn the_verdict_stays_on_screen_above_the_send_button_with_more_findings_than_fit
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let body = window.find("proofread-finish-body").bounds();
-            let send = window.find("proofread-finish-send").bounds();
+            let panel = window.find("proofread-finish").bounds();
             let tops = ["comment", "approve", "request-changes"].map(|verdict| {
                 let option = window
                     .find(format!("proofread-finish-verdict/{verdict}"))
                     .bounds();
                 assert!(
-                    option.top() >= body.bottom() && option.bottom() <= send.top(),
-                    "{verdict} is between the scrolling body and the send button at \
-                     {width}x{height}: {option:?}, {body:?}, {send:?}"
+                    option.top() >= body.bottom() && option.bottom() <= panel.bottom(),
+                    "{verdict} is on screen below the scrolling body at \
+                     {width}x{height}: {option:?}, {body:?}, {panel:?}"
                 );
                 option.top()
             });
@@ -3410,7 +3410,6 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
             }
             for id in [
                 "proofread-finish-close",
-                "proofread-finish-send",
                 "proofread-finish-lines",
                 "proofread-finish-verdict/comment",
                 "proofread-finish-verdict/approve",
@@ -3422,13 +3421,17 @@ fn the_panel_beside_the_shown_sidebar_stays_inside_the_window_and_wraps_its_text
                     "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
                 );
             }
-            for id in ["proofread-finish-close", "proofread-finish-send"] {
-                let bounds = window.find(id).bounds();
-                assert!(
-                    bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom(),
-                    "{id} is on screen at {width}x{height}: {bounds:?} in {panel:?}"
-                );
-            }
+            let send = window.find("proofread-finish-send").bounds();
+            assert!(
+                send.left() >= gpui_kit::px(0.) && send.right() <= window.viewport_size().width,
+                "the send button is on screen at {width}x{height}: {send:?}"
+            );
+            let id = "proofread-finish-close";
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom(),
+                "{id} is on screen at {width}x{height}: {bounds:?} in {panel:?}"
+            );
         })
         .unwrap();
         close_dialog(cx, handle);
@@ -4642,17 +4645,52 @@ fn card_text(window: &gpui_kit::Window, id: &str) -> String {
     text
 }
 
-mod verdict_kept {
+mod verdict_asked_again {
     use super::*;
 
     fn verdict_words(window: &gpui_kit::Window) -> String {
         label_of(window, "proofread-finish-verdict-label").unwrap_or_default()
     }
 
+    fn asks_for_a_verdict(window: &gpui_kit::Window) {
+        assert_eq!(verdict_words(window), "Verdict");
+        for verdict in ["approve", "comment", "request-changes"] {
+            assert_ne!(
+                window
+                    .find(format!("proofread-finish-verdict/{verdict}"))
+                    .checked(),
+                Some(true),
+                "{verdict} is not chosen"
+            );
+        }
+    }
+
+    /// As a build that kept the verdict left the draft on this device.
+    fn keep_a_verdict_as_an_older_build_did(environment: &Environment) {
+        let drafts = environment.directory.path().join("state/drafts");
+        let draft = std::fs::read_dir(&drafts)
+            .expect("the drafts")
+            .map(|entry| entry.expect("a draft").path())
+            .find(|path| {
+                let name = path.to_string_lossy();
+                name.ends_with(".json") && !name.ends_with(".choices.json")
+            })
+            .expect("the review's draft");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&draft).expect("the draft"))
+                .expect("a document");
+        let choices = serde_json::json!({
+            "version": 1,
+            "source": saved["source"],
+            "review": saved["review"],
+            "verdict": "approve",
+        });
+        std::fs::write(draft.with_extension("choices.json"), choices.to_string())
+            .expect("the choices");
+    }
+
     #[gpui_kit::test]
-    fn a_chosen_verdict_is_chosen_again_after_a_restart_and_the_send_button_names_it(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_verdict_is_asked_for_each_time_the_panel_opens(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()]);
         let Reviewer {
             github,
@@ -4661,76 +4699,93 @@ mod verdict_kept {
             ..
         } = reviewer(cx, github, None);
         write_line(cx, handle, FIRST);
-        prepare(cx, handle, "request-changes", None);
+        prepare(cx, handle, "request-changes", Some("Kept words."));
+        close_dialog(cx, handle);
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            asks_for_a_verdict(window);
+            assert_eq!(summary_of(window), "Kept words.", "the summary is kept");
+        })
+        .unwrap();
         close_dialog(cx, handle);
 
         let (mut restarted, handle) = restart(cx, &environment);
         begin_submission(&mut restarted, handle);
         restarted
-            .update_window(handle, |_, window, _| {
-                assert_eq!(
-                    window
-                        .find("proofread-finish-verdict/request-changes")
-                        .checked(),
-                    Some(true)
-                );
-                assert!(
-                    window
-                        .find("proofread-finish-send")
-                        .label()
-                        .unwrap()
-                        .contains("Request changes"),
-                    "{:?}",
-                    window.find("proofread-finish-send").label()
-                );
-            })
+            .update_window(handle, |_, window, _| asks_for_a_verdict(window))
             .unwrap();
         assert!(github.writes().is_empty());
     }
 
     #[gpui_kit::test]
-    fn a_draft_with_no_verdict_chosen_opens_with_none(cx: &mut TestAppContext) {
+    fn a_double_click_on_finish_review_sends_nothing(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()]);
         let Reviewer {
-            github: _github,
+            github,
             handle,
             environment,
             ..
         } = reviewer(cx, github, None);
         write_line(cx, handle, FIRST);
-        begin_submission(cx, handle);
-        close_dialog(cx, handle);
+        cx.run_until_parked();
+        keep_a_verdict_as_an_older_build_did(&environment);
 
         let (mut restarted, handle) = restart(cx, &environment);
-        begin_submission(&mut restarted, handle);
-        restarted
-            .update_window(handle, |_, window, _| {
-                assert_eq!(verdict_words(window), "Verdict");
-            })
-            .unwrap();
+        let cx = &mut restarted;
+        support::settle_main_button(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let at = window.find("proofread-finish-review").bounds().center();
+            for _ in 0..2 {
+                window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+                window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("proofread-finish").is_some());
+            asks_for_a_verdict(window);
+        })
+        .unwrap();
+        assert!(github.writes().is_empty(), "{:?}", github.writes());
     }
 
     #[gpui_kit::test]
-    fn a_verdict_the_provider_no_longer_offers_is_not_restored_as_chosen(cx: &mut TestAppContext) {
+    fn a_press_right_after_the_button_became_another_one_is_not_taken(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()]);
         let Reviewer {
-            github: _github,
+            github,
             handle,
-            environment,
+            environment: _environment,
             ..
         } = reviewer(cx, github, None);
         write_line(cx, handle, FIRST);
         prepare(cx, handle, "approve", None);
-        close_dialog(cx, handle);
+        preview(cx, handle);
+        confirm(cx, handle);
+        assert_eq!(github.writes().len(), 1);
 
-        let environment = environment.with_github_verdicts("[\"comment\"]");
-        let (mut restarted, handle) = restart(cx, &environment);
-        begin_submission(&mut restarted, handle);
-        restarted
-            .update_window(handle, |_, window, _| {
-                assert_eq!(verdict_words(window), "Verdict");
+        let press_done = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("proofread-finish-done", cx);
+                window.render_frame(cx);
+                window.try_find("proofread-finish").is_some()
             })
-            .unwrap();
+            .unwrap()
+        };
+        assert!(
+            press_done(cx),
+            "the second half of a double-click on Send does not close the receipt"
+        );
+        support::settle_main_button(cx, handle);
+        assert!(!press_done(cx), "a press that means Done closes it");
+        assert_eq!(github.writes().len(), 1);
     }
 
     #[gpui_kit::test]
@@ -4932,8 +4987,8 @@ mod narrow_panel {
             cx.update_window(handle, |_, window, _| {
                 assert_eq!(
                     label_of(window, "proofread-finish-verdict-label").as_deref(),
-                    Some("Verdict: Request changes"),
-                    "the verdict is kept"
+                    Some("Verdict"),
+                    "the verdict is asked for again"
                 );
                 assert_eq!(
                     summary_of(window),

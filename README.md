@@ -39,7 +39,7 @@ In the state directory:
 | --- | --- |
 | `workspace.json` | Recent repositories and layout, the open review and your place in it |
 | `drafts/<digest>.json` | A review's findings and its plugin runs (the newest 50) |
-| `drafts/<digest>.choices.json` | What you left out of each destination, the verdict and summary, unfinished text, what was handed off |
+| `drafts/<digest>.choices.json` | What you left out of each destination, the summary, unfinished text, what was handed off |
 | `drafts/<digest>.replies.json` | Unsent replies, and a reply that was sent with no answer |
 | `coverage/<digest>.json` | Reviewed marks, and the holds left by unreviewing a file (at most 1000) |
 | `publications/<digest>.json` | Every attempt to send a review to GitHub, at most 100 records and 8 MiB |

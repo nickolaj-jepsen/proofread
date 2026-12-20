@@ -2343,6 +2343,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     settle_until(cx, handle, |window| {
         window.find("proofread-finish-handoff-copy").disabled() != Some(true)
     });
+    support::settle_main_button(cx, handle);
     click(cx, handle, "proofread-finish-handoff-copy");
     settle_frames(cx, handle);
     assert!(

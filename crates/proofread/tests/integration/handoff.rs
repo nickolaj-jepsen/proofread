@@ -162,6 +162,16 @@ fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
 }
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    if [
+        "proofread-finish-send",
+        "proofread-finish-handoff-copy",
+        "proofread-finish-done",
+        "proofread-finish-review",
+    ]
+    .contains(&id)
+    {
+        support::settle_main_button(cx, handle);
+    }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(id.to_owned(), cx);
@@ -384,6 +394,21 @@ fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
     .unwrap()
 }
 
+/// Whether the arrow beside Copy handoff has a Save handoff… that can be chosen.
+fn save_is_offered(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
+    let offered = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            support::open_main_choices(window, cx, "proofread-finish-handoff-more");
+            let save = window.within("popup-menu").find(0usize);
+            assert_eq!(save.label(), Some("Save handoff…"));
+            save.disabled() != Some(true)
+        })
+        .unwrap();
+    press(cx, handle, "escape");
+    offered
+}
+
 fn handoff_tick(window: &gpui_kit::Window, id: &str) -> Option<bool> {
     window
         .find(format!("proofread-finish-handoff-tick/{id}"))
@@ -569,19 +594,14 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
 
     cx.update_window(handle, |_, window, _| {
         let copy = window.find("proofread-finish-handoff-copy");
-        let save = window.find("proofread-finish-handoff-save");
         assert_eq!(
             copy.label(),
             Some("Copy handoff: put the previewed text on the clipboard")
         );
-        assert_ne!(save.disabled(), Some(true));
         assert_ne!(copy.disabled(), Some(true));
-        assert!(
-            save.bounds().right() <= copy.bounds().left() + gpui_kit::px(1.),
-            "Save handoff… is beside Copy handoff"
-        );
     })
     .unwrap();
+    assert!(save_is_offered(cx, handle));
 
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
@@ -591,7 +611,7 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     );
 
     let target = reviewer.environment.directory.path().join("task.md");
-    click(cx, handle, "proofread-finish-handoff-save");
+    support::save_handoff(cx, handle);
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-handoff-note")
@@ -664,6 +684,7 @@ fn a_copy_pressed_before_the_next_frame_is_refused_for_what_is_true_now(cx: &mut
     preview_holds(cx, handle, SECOND);
     let stale = preview(cx, handle);
     assert_eq!(clipboard(cx), None);
+    support::settle_main_button(cx, handle);
 
     // Untick a finding and press Copy with no frame drawn between the two: the
     // panel was last given its inputs before the untick.
@@ -724,7 +745,7 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
     second_in_the_panel(cx, &reviewer);
     let shown = preview(cx, handle);
 
-    click(cx, handle, "proofread-finish-handoff-save");
+    support::save_handoff(cx, handle);
     cx.run_until_parked();
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
@@ -740,7 +761,7 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
         .directory
         .path()
         .join("no-such-directory/task.md");
-    click(cx, handle, "proofread-finish-handoff-save");
+    support::save_handoff(cx, handle);
     choose_save_path(cx, handle, missing.clone());
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-handoff-note")
@@ -753,7 +774,7 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
 
     assert_eq!(preview(cx, handle), shown);
     let target = reviewer.environment.directory.path().join("again.md");
-    click(cx, handle, "proofread-finish-handoff-save");
+    support::save_handoff(cx, handle);
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-handoff-note")
@@ -796,13 +817,10 @@ fn nothing_ticked_means_nothing_to_copy_or_save_and_the_panel_says_why(cx: &mut 
             window.find("proofread-finish-handoff-copy").disabled(),
             Some(true)
         );
-        assert_eq!(
-            window.find("proofread-finish-handoff-save").disabled(),
-            Some(true)
-        );
         assert_eq!(preview_of(window), "");
     })
     .unwrap();
+    assert!(!save_is_offered(cx, handle));
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
     assert_eq!(note_of(cx, handle), None, "a disabled button says nothing");
@@ -932,12 +950,9 @@ fn without_a_handoff_format_the_commands_say_so_and_the_draft_is_untouched(
             window.find("proofread-finish-handoff-copy").disabled(),
             Some(true)
         );
-        assert_eq!(
-            window.find("proofread-finish-handoff-save").disabled(),
-            Some(true)
-        );
     })
     .unwrap();
+    assert!(!save_is_offered(cx, handle));
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), None);
     press(cx, handle, "escape");
@@ -1680,7 +1695,7 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
     click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx).as_deref(), Some(text.as_str()));
     let target = state.path().join("local.md");
-    click(cx, handle, "proofread-finish-handoff-save");
+    support::save_handoff(cx, handle);
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-finish-handoff-note")
@@ -1917,7 +1932,9 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     .unwrap();
     press(cx, handle, "enter");
     assert_eq!(clipboard(cx), Some(preview(cx, handle)));
-    press(cx, handle, "shift-tab");
+    press(cx, handle, "tab");
+    press(cx, handle, "enter");
+    press(cx, handle, "down");
     press(cx, handle, "enter");
     cx.run_until_parked();
     cx.simulate_new_path_selection(|_| None);
@@ -1953,11 +1970,12 @@ fn the_panel_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_ins
         preview_holds(cx, handle, FIRST);
         cx.update_window(handle, |_, window, _| {
             let viewport = window.viewport_size();
-            for id in [
-                "proofread-finish-handoff-copy",
-                "proofread-finish-handoff-save",
-            ] {
-                let bounds = window.find(id).bounds();
+            let copy = window.find("proofread-finish-handoff-copy").bounds();
+            let more = window
+                .within("proofread-finish-handoff-more")
+                .find("popup")
+                .bounds();
+            for (id, bounds) in [("Copy handoff", copy), ("its arrow", more)] {
                 assert!(
                     bounds.left() >= gpui_kit::px(0.)
                         && bounds.right() <= viewport.width
@@ -2059,7 +2077,7 @@ fn a_local_review_with_nothing_to_hand_off_says_how_far_it_got_and_offers_the_wa
             "no provider tab and no advice where there is nothing to hand off"
         );
         assert!(window.try_find("proofread-finish-handoff-copy").is_none());
-        assert!(window.try_find("proofread-finish-handoff-save").is_none());
+        assert!(window.try_find("proofread-finish-handoff-more").is_none());
         assert!(
             window
                 .find("proofread-finish-done")
@@ -2332,16 +2350,20 @@ fn the_panel_beside_a_reopened_branch_review_stays_inside_the_window_and_wraps_i
                     && panel.bottom() <= viewport.height,
                 "the panel is inside the {width}x{height} window: {panel:?} in {viewport:?}"
             );
-            for id in ["proofread-finish-close", "proofread-finish-handoff-copy"] {
-                let bounds = window.find(id).bounds();
-                assert!(
-                    bounds.left() >= panel.left()
-                        && bounds.right() <= panel.right()
-                        && bounds.top() >= panel.top()
-                        && bounds.bottom() <= panel.bottom(),
-                    "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
-                );
-            }
+            let copy = window.find("proofread-finish-handoff-copy").bounds();
+            assert!(
+                copy.left() >= gpui_kit::px(0.) && copy.right() <= viewport.width,
+                "Copy handoff is inside the {width}x{height} window: {copy:?}"
+            );
+            let id = "proofread-finish-close";
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.left() >= panel.left()
+                    && bounds.right() <= panel.right()
+                    && bounds.top() >= panel.top()
+                    && bounds.bottom() <= panel.bottom(),
+                "{id} is inside the panel at {width}x{height}: {bounds:?} in {panel:?}"
+            );
             for (what, id) in [
                 (
                     "the reason GitHub is off",

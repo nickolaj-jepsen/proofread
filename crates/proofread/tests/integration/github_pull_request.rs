@@ -6144,7 +6144,7 @@ mod commit_menu {
         open_commit(cx, handle, &fixture);
 
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-review-menu", cx);
+            support::open_main_choices(window, cx, "proofread-review-menu");
             window.render_frame(cx);
         })
         .expect("open the Review menu");
@@ -6196,7 +6196,7 @@ mod commit_menu {
 
     fn open_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-review-menu", cx);
+            support::open_main_choices(window, cx, "proofread-review-menu");
             window.render_frame(cx);
         })
         .expect("open the Review menu");
@@ -6425,7 +6425,7 @@ mod commit_menu {
         let fixture = fixture();
         open_commit(cx, handle, &fixture);
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-review-menu", cx);
+            support::open_main_choices(window, cx, "proofread-review-menu");
             window.render_frame(cx);
         })
         .expect("open the Review menu");
@@ -6473,7 +6473,7 @@ mod commit_menu {
         assert_eq!(pulls_asked(&github), 1, "asked once while the menu is open");
         press(cx, handle, "escape");
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-review-menu", cx);
+            support::open_main_choices(window, cx, "proofread-review-menu");
             window.render_frame(cx);
         })
         .expect("open the Review menu again");

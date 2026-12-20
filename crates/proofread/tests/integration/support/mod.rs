@@ -672,6 +672,36 @@ pub fn open_comparison(window: &mut Window, cx: &mut gpui_kit::App) {
     }
 }
 
+/// The main button takes no press until it has been what it is for a moment.
+#[allow(dead_code)]
+pub fn settle_main_button(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("draw the main button");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+}
+
+/// The arrow beside the main button, which holds its other choices.
+#[allow(dead_code)]
+pub fn open_main_choices(window: &mut Window, cx: &mut App, split: &'static str) {
+    window.within(split).click("popup", cx);
+    window.render_frame(cx);
+}
+
+#[allow(dead_code)]
+pub fn save_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_main_choices(window, cx, "proofread-finish-handoff-more");
+        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+    })
+    .expect("save the handoff");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 /// From the diff, where `]` is the next file.
 #[allow(dead_code)]
 pub fn next_file(window: &mut Window, cx: &mut App) {

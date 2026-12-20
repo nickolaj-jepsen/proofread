@@ -184,6 +184,9 @@ fn side_tree(fixture: &Fixture) -> tempfile::TempDir {
 }
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
+    if id == "proofread-uncommitted-review" {
+        support::settle_main_button(cx, handle);
+    }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);

@@ -510,13 +510,6 @@ impl Findings {
         Ok(())
     }
 
-    pub(crate) fn set_verdict(&mut self, verdict: Option<proofread_review::Verdict>) {
-        if let Some(draft) = self.draft.as_mut() {
-            draft.set_verdict(verdict);
-            self.keep();
-        }
-    }
-
     pub(crate) fn take_run_number(&mut self) -> Option<u64> {
         let number = self.draft.as_mut()?.take_run_number();
         self.keep();

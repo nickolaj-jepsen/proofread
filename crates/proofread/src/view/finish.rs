@@ -67,7 +67,7 @@ impl Proofread {
     }
 
     /// The panel is not being updated while this runs.
-    fn apply_finish_event(
+    pub(super) fn apply_finish_event(
         &mut self,
         event: FinishEvent,
         window: &mut Window,
@@ -283,20 +283,9 @@ impl Proofread {
         self.review.findings.clear_notice();
         self.review.findings.settle_hand_again();
         self.review.submission.requested = None;
-        let kept = self
-            .review
-            .findings
-            .draft()
-            .and_then(|draft| draft.verdict())
-            .filter(|verdict| {
-                self.extensions
-                    .read(cx)
-                    .forge_submit_support()
-                    .is_ok_and(|offered| offered.contains(verdict))
-            });
         self.review
             .finish
-            .update(cx, |panel, _| panel.reset(destination, kept));
+            .update(cx, |panel, _| panel.reset(destination));
         self.reset_handoff(cx);
         self.review.findings.ledger_mut().reload();
         self.extensions
@@ -343,13 +332,9 @@ impl Proofread {
                 verdict.words()
             )
         });
-        if let Some(chosen) = self
-            .review
+        self.review
             .finish
-            .update(cx, |panel, _| panel.choose_verdict(verdict, refusal))
-        {
-            self.review.findings.set_verdict(Some(chosen));
-        }
+            .update(cx, |panel, _| panel.choose_verdict(verdict, refusal));
         cx.notify();
     }
 
@@ -815,7 +800,6 @@ impl Proofread {
                 if same_draft {
                     self.review.findings.settle_send_again(&ids);
                     let _ = self.review.findings.set_summary("");
-                    self.review.findings.set_verdict(None);
                     if let Some(summary) = self.review.finish.read(cx).summary().cloned() {
                         summary.update(cx, |input, cx| input.set_value("", window, cx));
                     }
@@ -1261,7 +1245,6 @@ mod tests {
                     .findings
                     .set_summary("the first summary")
                     .expect("a summary");
-                view.review.findings.set_verdict(Some(Verdict::Comment));
                 finding
             })
         })

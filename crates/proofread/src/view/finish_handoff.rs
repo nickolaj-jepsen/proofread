@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{InputEvent, Textarea, TextareaState},
@@ -394,6 +394,11 @@ impl FinishPanel {
         "The handoff is still being prepared.".to_owned()
     }
 
+    /// Why the handoff can be neither copied nor saved now.
+    pub(super) fn handoff_off(&self, cx: &App) -> Option<String> {
+        self.handoff_block(cx).map(|block| block.words)
+    }
+
     fn handoff_block(&self, cx: &App) -> Option<Block> {
         let inputs = &self.inputs.handoff;
         if inputs.formats == 0 {
@@ -461,10 +466,10 @@ impl FinishPanel {
         None
     }
 
-    fn finish_without_findings(&self) -> (Vec<AnyElement>, AnyElement) {
+    fn finish_without_findings(&self) -> (Vec<AnyElement>, Option<AnyElement>) {
         let inputs = &self.inputs.handoff;
         let words = self.nothing_to_hand_off_words();
-        let body: Vec<AnyElement> = vec![
+        let mut body: Vec<AnyElement> = vec![
             div()
                 .id("proofread-finish-nothing-to-hand-off")
                 .role(Role::Status)
@@ -476,44 +481,25 @@ impl FinishPanel {
                 .child(words)
                 .into_any_element(),
         ];
-        let foot = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .child(
+        if inputs.back_to_repository {
+            body.push(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1())
-                    .when(inputs.back_to_repository, |row| {
-                        row.child(
-                            Button::new("proofread-finish-back-to-repository")
-                                .small()
-                                .outline()
-                                .label("Back to the repository")
-                                .accessibility_label(
-                                    "Back to the repository: close Finish review and leave this \
-                                     review",
-                                )
-                                .on_click(self.on(|| FinishEvent::BackToRepository)),
-                        )
-                    })
                     .child(
-                        Button::new("proofread-finish-done")
+                        Button::new("proofread-finish-back-to-repository")
                             .small()
-                            .primary()
-                            .label("Done")
+                            .outline()
+                            .label("Back to the repository")
                             .accessibility_label(
-                                "Done: close Finish review; the marks stay on this device",
+                                "Back to the repository: close Finish review and leave this \
+                                     review",
                             )
-                            .on_click(self.on(|| FinishEvent::Close)),
-                    ),
-            )
-            .into_any_element();
-        (body, foot)
+                            .on_click(self.on(|| FinishEvent::BackToRepository)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        (body, None)
     }
 
     fn nothing_to_hand_off_words(&self) -> String {
@@ -553,7 +539,7 @@ impl FinishPanel {
         &self,
         pane: &HandoffPane,
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, AnyElement) {
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let theme = cx.theme().clone();
         let inputs = &self.inputs.handoff;
         if inputs.local && inputs.nothing_to_hand_off() {
@@ -822,7 +808,6 @@ impl FinishPanel {
         body.push(section(parts));
 
         let block = self.handoff_block(cx);
-        let ready = block.is_none();
         let mut foot = div().flex().flex_col().gap_2().min_w_0();
         if let Some(block) = &block {
             foot = if block.busy {
@@ -885,42 +870,8 @@ impl FinishPanel {
                 );
             }
         }
-        let foot = foot
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("proofread-finish-handoff-save")
-                            .small()
-                            .outline()
-                            .label("Save handoff…")
-                            .disabled(!ready)
-                            .accessibility_label(if ready {
-                                "Save handoff: choose where to save the previewed text"
-                            } else {
-                                "Save handoff, not available yet; the reason is shown above"
-                            })
-                            .on_click(self.on(|| FinishEvent::HandoffSave)),
-                    )
-                    .child(
-                        Button::new("proofread-finish-handoff-copy")
-                            .small()
-                            .primary()
-                            .label("Copy handoff")
-                            .disabled(!ready)
-                            .accessibility_label(if ready {
-                                "Copy handoff: put the previewed text on the clipboard"
-                            } else {
-                                "Copy handoff, not available yet; the reason is shown above"
-                            })
-                            .on_click(self.on(|| FinishEvent::HandoffCopy)),
-                    ),
-            )
-            .into_any_element();
-        (body, foot)
+        let said = block.is_some() || inputs.commits.is_some() || state.note.is_some();
+        (body, said.then(|| foot.into_any_element()))
     }
 
     fn handoff_row(&self, row: &HandoffRow, cx: &mut Context<Self>) -> AnyElement {

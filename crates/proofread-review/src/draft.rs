@@ -5,7 +5,6 @@ use crate::id::{
     ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewKey, ReviewSourceId, SnapshotId,
 };
 use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
-use crate::submission::Verdict;
 use crate::{ChangedFile, Comparison, Content, FileSide};
 use proofread_comparison::Side;
 
@@ -445,7 +444,6 @@ pub struct ReviewDraft {
     handed_off: BTreeMap<FindingId, u64>,
     hand_again: BTreeSet<FindingId>,
     summaries: BTreeMap<Destination, String>,
-    verdict: Option<Verdict>,
     next_run: u64,
     runs: Vec<RunRecord>,
     contributed: Vec<(String, String)>,
@@ -465,7 +463,6 @@ impl ReviewDraft {
             handed_off: BTreeMap::new(),
             hand_again: BTreeSet::new(),
             summaries: BTreeMap::new(),
-            verdict: None,
             next_run: 1,
             runs: Vec::new(),
             contributed: Vec::new(),
@@ -896,14 +893,6 @@ impl ReviewDraft {
             self.summaries.insert(destination, text);
         }
         Ok(())
-    }
-
-    pub fn verdict(&self) -> Option<Verdict> {
-        self.verdict
-    }
-
-    pub fn set_verdict(&mut self, verdict: Option<Verdict>) {
-        self.verdict = verdict;
     }
 
     pub fn unsaved(&self, place: &ComposerPlace) -> Option<&str> {
@@ -1477,16 +1466,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn the_verdict_is_none_until_chosen_and_can_be_cleared() {
-        let mut draft = draft();
-        assert_eq!(draft.verdict(), None);
-        draft.set_verdict(Some(Verdict::Approve));
-        assert_eq!(draft.verdict(), Some(Verdict::Approve));
-        draft.set_verdict(None);
-        assert_eq!(draft.verdict(), None);
     }
 
     #[test]

@@ -32,6 +32,7 @@ use proofread_ui_text::{MarkdownField, comment_body};
 
 use super::finish_handoff::{HandoffInputs, HandoffPane, HandoffSide};
 use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
+use super::main_button::Subject;
 use proofread_keys::{bound_key, key_cap};
 
 pub(crate) const SUMMARY_PAUSE: Duration = Duration::from_millis(700);
@@ -255,7 +256,7 @@ impl FinishPanel {
         self.open.as_ref().map(|open| &open.summary)
     }
 
-    pub(super) fn reset(&mut self, destination: FinishDestination, kept: Option<Verdict>) {
+    pub(super) fn reset(&mut self, destination: FinishDestination) {
         self.scroll.set_offset(gpui_kit::point(
             gpui_kit::Pixels::ZERO,
             gpui_kit::Pixels::ZERO,
@@ -271,9 +272,7 @@ impl FinishPanel {
         self.hold = false;
         self.handoff.reset();
         self.destination = destination;
-        if self.verdict.is_none() {
-            self.verdict = kept;
-        }
+        self.verdict = None;
     }
 
     pub(super) fn open(
@@ -326,23 +325,18 @@ impl FinishPanel {
         self.hold = false;
     }
 
-    pub(super) fn choose_verdict(
-        &mut self,
-        verdict: Verdict,
-        refusal: Option<String>,
-    ) -> Option<Verdict> {
+    pub(super) fn choose_verdict(&mut self, verdict: Verdict, refusal: Option<String>) {
         if !self.workflow.is_composing() {
-            return None;
+            return;
         }
         if let Some(refusal) = refusal {
             self.problem = Some(refusal);
-            return None;
+            return;
         }
         self.verdict = Some(verdict);
         self.problem = None;
         self.hold = false;
         self.raw_open = false;
-        Some(verdict)
     }
 
     pub(super) fn summary_changed(&mut self, kept: bool, cx: &mut Context<Self>) {
@@ -431,6 +425,41 @@ impl FinishPanel {
         Rc::new(move |settle, window, cx| intents(FinishEvent::Settle(settle), window, cx))
     }
 
+    /// What the row's main button does while this panel is open.
+    pub(super) fn subject(&self, cx: &App) -> Subject {
+        let inputs = &self.inputs;
+        match (self.destination, &inputs.stage) {
+            (FinishDestination::Handoff, _)
+                if inputs.handoff.local && inputs.handoff.nothing_to_hand_off() =>
+            {
+                Subject::Finished
+            }
+            (FinishDestination::Handoff, _) => Subject::HandingOff {
+                off: self.handoff_off(cx),
+            },
+            (FinishDestination::GitHub, Stage::Accepted(_)) => Subject::Finished,
+            (FinishDestination::GitHub, stage) => Subject::Sending {
+                verdict: self.verdict,
+                findings: match stage {
+                    Stage::Ready {
+                        prepared,
+                        current: true,
+                    } => prepared.submission().findings().len(),
+                    _ => [
+                        &inputs.groups.lines,
+                        &inputs.groups.body,
+                        &inputs.groups.already,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| row.ticked)
+                    .count(),
+                },
+                off: inputs.blocker.clone(),
+            },
+        }
+    }
+
     pub(super) fn render_panel(
         &self,
         window: &Window,
@@ -463,7 +492,7 @@ impl FinishPanel {
         let close_label = if accepted.is_some() {
             "Done: close the panel. What was sent is in the publication history"
         } else {
-            "Close; the verdict, the summary and the ticks are kept"
+            "Close; the summary and the ticks are kept"
         };
         let destinations = !(destination == FinishDestination::Handoff
             && self.inputs.handoff.local
@@ -605,7 +634,7 @@ impl FinishPanel {
                         )
                         .vertical_scrollbar(&self.scroll),
                 )
-                .child(
+                .children(foot.map(|foot| {
                     div()
                         .flex()
                         .flex_col()
@@ -614,8 +643,8 @@ impl FinishPanel {
                         .py_2()
                         .border_t_1()
                         .border_color(theme.border)
-                        .child(foot),
-                )
+                        .child(foot)
+                }))
                 .into_any_element(),
         )
     }
@@ -656,7 +685,7 @@ impl FinishPanel {
         panel: &Editors,
         short: bool,
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, AnyElement) {
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let inputs = &self.inputs;
         let repository = &inputs.repository;
         let provider_title = &inputs.provider_title;
@@ -1302,11 +1331,9 @@ impl FinishPanel {
             });
         }
 
-        let foot = div().flex().flex_col().gap_3().min_w_0();
-
         if let Some(sent) = accepted {
             let url = sent.url().and_then(web_address).map(str::to_owned);
-            let foot = foot.child(
+            body.push(
                 div()
                     .flex()
                     .flex_wrap()
@@ -1323,7 +1350,6 @@ impl FinishPanel {
                                 .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url)),
                         )
                     })
-                    .child(div().flex_1())
                     .child(
                         Button::new("proofread-finish-another")
                             .small()
@@ -1335,61 +1361,20 @@ impl FinishPanel {
                             )
                             .on_click(self.on(|| FinishEvent::StartAnother)),
                     )
-                    .child(
-                        Button::new("proofread-finish-done")
-                            .small()
-                            .primary()
-                            .label("Done")
-                            .accessibility_label(
-                                "Done: close Finish review. What was sent is kept in the \
-                                 publication history",
-                            )
-                            .on_click(self.on(|| FinishEvent::Close)),
-                    ),
+                    .into_any_element(),
             );
-            return (body, foot.into_any_element());
+            return (body, None);
         }
-
-        let count = prepared_current
-            .map(|prepared| prepared.submission().findings().len())
-            .unwrap_or_else(|| {
-                ticked(&groups.lines) + ticked(&groups.body) + ticked(&groups.already)
-            });
-        let send_label = match verdict {
-            None => "Send review".to_owned(),
-            Some(chosen) if count == 0 => chosen.words().to_owned(),
-            Some(chosen) => format!(
-                "{} · {}",
-                chosen.words(),
-                plural(count, "finding", "findings")
-            ),
-        };
-        let key = key_cap(&crate::SendReview, cx);
         let decision = (!decision.is_empty()).then(|| section(decision));
-        let foot = foot.children(decision).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(status)
-                .child(
-                    Button::new("proofread-finish-send")
-                        .small()
-                        .primary()
-                        .label(send_label.clone())
-                        .disabled(blocker.is_some())
-                        .tooltip_with_action(
-                            format!("Send the review to {provider_title}"),
-                            &crate::SendReview,
-                            Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
-                        )
-                        .when_some(key, |button, key| button.child(div().ml_1().child(key)))
-                        .on_click(self.on(|| FinishEvent::Send)),
-                ),
-        );
-        (body, foot.into_any_element())
+        let foot = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .children(decision)
+            .child(status)
+            .into_any_element();
+        (body, Some(foot))
     }
 
     fn finish_row(
