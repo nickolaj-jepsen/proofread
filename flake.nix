@@ -60,8 +60,10 @@
           wayland
         ];
 
+      workspaceMeta = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package;
+
       workspaceSource = pkgs: {
-        version = "0.1.0";
+        inherit (workspaceMeta) version;
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
@@ -142,6 +144,7 @@
             cargoArtifacts = craneLib.buildDepsOnly common;
             meta = {
               description = "Proofread's helper, run on a remote host over ssh";
+              homepage = workspaceMeta.homepage;
               license = pkgs.lib.licenses.asl20;
               mainProgram = "proofread-remote";
               platforms = [ "x86_64-linux" ];
@@ -171,12 +174,26 @@
             postInstall =
               let
                 bundledFonts = proofreadFonts pkgs;
+                desktopItem = pkgs.makeDesktopItem {
+                  name = "dev.proofread.Proofread";
+                  desktopName = "Proofread";
+                  genericName = "Code Review";
+                  comment = "Review local Git changes and GitHub pull requests";
+                  exec = "proofread %f";
+                  terminal = false;
+                  categories = [
+                    "Development"
+                    "RevisionControl"
+                  ];
+                  startupWMClass = "dev.proofread.Proofread";
+                };
                 remoteHelper = pkgs.lib.optionalString (
                   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
                 ) "--set-default PROOFREAD_REMOTE_HELPER ${proofreadRemote pkgs}/bin/proofread-remote";
               in
               ''
-                mkdir -p $out/etc/fonts
+                mkdir -p $out/etc/fonts $out/share/applications
+                cp ${desktopItem}/share/applications/* $out/share/applications/
 
                 # Fontconfig reads this file instead of the compiled default. It
                 # keeps the host's system and per-user configuration when they
@@ -218,7 +235,7 @@
 
             meta = {
               description = "Native review application for local Git changes";
-              homepage = "https://github.com/longbridge/gpui-kit";
+              homepage = workspaceMeta.homepage;
               license = pkgs.lib.licenses.asl20;
               mainProgram = "proofread";
               platforms = pkgs.lib.platforms.linux;
@@ -315,8 +332,48 @@
         };
       });
 
-      homeModules.default = nixpkgs.lib.modules.importApply ./nix/home-manager.nix { inherit self; };
+      overlays = {
+        default = self.overlays.proofread;
+        proofread =
+          final: _prev:
+          nixpkgs.lib.optionalAttrs (self.packages ? ${final.stdenv.hostPlatform.system}) (
+            {
+              proofread = self.packages.${final.stdenv.hostPlatform.system}.proofread;
+            }
+            // nixpkgs.lib.optionalAttrs (final.stdenv.hostPlatform.system == "x86_64-linux") {
+              proofread-remote = self.packages.${final.stdenv.hostPlatform.system}.proofread-remote;
+            }
+          );
+      };
 
-      formatter = eachSystem (pkgs: pkgs.nixfmt-rfc-style);
+      nixosModules = {
+        default = self.nixosModules.proofread;
+        proofread = nixpkgs.lib.modules.importApply ./nix/nixos.nix { inherit self; };
+      };
+
+      homeModules = {
+        default = self.homeModules.proofread;
+        proofread = nixpkgs.lib.modules.importApply ./nix/home-manager.nix { inherit self; };
+      };
+
+      checks = eachSystem (
+        pkgs:
+        let
+          moduleChecks = import ./nix/checks.nix {
+            inherit self pkgs;
+            inherit (nixpkgs) lib;
+          };
+        in
+        {
+          proofread = self.packages.${pkgs.stdenv.hostPlatform.system}.proofread;
+          home-manager-module = pkgs.writeText "proofread-home-manager-module-check" moduleChecks.homeManager;
+          nixos-module = pkgs.writeText "proofread-nixos-module-check" moduleChecks.nixos;
+        }
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          proofread-remote = self.packages.${pkgs.stdenv.hostPlatform.system}.proofread-remote;
+        }
+      );
+
+      formatter = eachSystem (pkgs: pkgs.nixfmt-tree);
     };
 }

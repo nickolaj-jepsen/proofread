@@ -39,6 +39,7 @@ check:
     run_job spelling typos
     run_job unused-dependencies cargo machete
     run_job home-manager-module nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-home-manager.nix
+    run_job nixos-module nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-nixos.nix
     run_job fmt cargo fmt --all -- --check
     run_job clippy cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -77,6 +78,10 @@ unused-dependencies:
 # Evaluate the Home Manager module with stand-ins for Home Manager, and hold it to the managed.json the Rust tests read. Builds nothing.
 home-manager-module:
     nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-home-manager.nix
+
+# Evaluate the NixOS module with stand-ins for NixOS. Builds nothing.
+nixos-module:
+    nix eval --extra-experimental-features 'nix-command flakes' --impure --raw --file nix/check-nixos.nix
 
 # Run the workspace tests through nextest, then the doctests (skipped when no crate has any). Filters select nextest tests only, for example `just test navigation:: coverage::`; doctests always run when present.
 [positional-arguments]

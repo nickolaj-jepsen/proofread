@@ -1,0 +1,11 @@
+# Evaluates the NixOS module without NixOS: the options it sets are stand-ins.
+# `just nixos-module` runs it.
+let
+  flake = builtins.getFlake "git+file://${toString ../.}?shallow=1";
+  inherit (flake.inputs.nixpkgs) lib;
+  pkgs = flake.inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
+in
+(import ./checks.nix {
+  self = flake;
+  inherit lib pkgs;
+}).nixos

@@ -140,6 +140,8 @@ programs.proofread = {
 };
 ```
 
+On NixOS, `nixosModules.default` provides `programs.proofread.enable` (and `programs.proofread.package`) to install Proofread system-wide, and `overlays.default` adds `pkgs.proofread` (and `pkgs.proofread-remote` on `x86_64-linux`).
+
 ### Generated files
 
 Lock files and other well-known generated names start collapsed: `KNOWN` in `crates/proofread-generated/src/known.rs` lists them. `generated_files` adds to them, and each entry is a pattern in the style of a `.gitignore`:
