@@ -5921,6 +5921,11 @@ fn the_commit_header_scrolls_away_and_returns_above_the_diff(cx: &mut TestAppCon
     .expect("read within the patch");
     for _ in 0..3 {
         wheel(cx, 5000.);
+        // On macOS a scroll area keeps the wheel for a quarter of a second
+        // after it moved, as that system's own do: the page takes the next
+        // scroll, not the rest of this one.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
     }
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
