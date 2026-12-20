@@ -4,19 +4,19 @@ use std::path::PathBuf;
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, NewSince, Problem,
-    RefTip, RemoteAddress, RepositoryOpen,
+    FileHistoryPage, FileHistoryPath, HistoryPage, HistorySearch, HistorySearchPage,
+    NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. A change to a message's shape raises it.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The build of a helper that is not run from a file of its own, such as
 /// `proofread_remote::serve` on a thread in this process: the package version
 /// and the protocol.
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p3");
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p4");
 
 /// The hash names a build; it is not a check against tampering: whoever can
 /// write the host's cache folder already runs as its user.
@@ -129,6 +129,18 @@ pub enum Request {
         after: Option<String>,
         limit: usize,
     },
+    /// One part of a search, over the commits [`Request::ReadHistoryAt`]
+    /// reads with the same `target` and hidden refs.
+    SearchHistory {
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        target: Option<String>,
+        hidden_names: Vec<String>,
+        hidden_prefixes: Vec<String>,
+        search: HistorySearch,
+        after: Option<String>,
+        limit: usize,
+    },
     NewSince {
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
@@ -235,6 +247,7 @@ pub enum ReviewSide {
 pub enum Answer {
     Open(RepositoryOpen),
     History(Result<HistoryPage, Problem>),
+    HistorySearch(Result<HistorySearchPage, Problem>),
     NewSince(Result<NewSince, Problem>),
     FileCounts(Result<Vec<Option<usize>>, Problem>),
     CommitHolding(Result<CommitHolding, Problem>),

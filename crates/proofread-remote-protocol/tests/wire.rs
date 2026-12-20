@@ -9,8 +9,9 @@ use proofread_comparison::{
 };
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    ComparisonParent, FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby,
-    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
+    ComparisonParent, FileHistoryPage, FileHistoryPath, HistoryPage, HistorySearch,
+    HistorySearchPage, NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress,
+    RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, ReviewSide,
@@ -345,6 +346,16 @@ fn every_request_crosses_unchanged() {
         after: None,
         limit: 50,
     });
+    request_trips(Request::SearchHistory {
+        path: path.clone(),
+        target: None,
+        hidden_names: vec!["refs/heads/main".to_owned()],
+        hidden_prefixes: vec!["refs/remotes/origin/".to_owned()],
+        search: HistorySearch::new("added:unwrap on:main", 1_765_400_000, 3600)
+            .reviewed(PARENT, OID),
+        after: Some(OID.to_owned()),
+        limit: 1000,
+    });
     request_trips(Request::CountFiles {
         path: path.clone(),
         commits: vec![OID.to_owned(), PARENT.to_owned()],
@@ -415,6 +426,50 @@ fn a_side_answer_crosses_unchanged_and_one_over_the_bound_is_refused() {
         frame["answer"]["Side"]["Ok"]["Text"] = json!(over);
     });
     assert!(!error.is_empty(), "a side over the bound is refused");
+}
+
+fn search_page_json() -> Value {
+    json!({
+        "matches": [{
+            "entry": {
+                "oid": OID, "subject": "Add b", "author": "Ada",
+                "authored_at": "2026-12-10 23:00 +0100", "authored_seconds": 1_765_400_000,
+                "parents": [PARENT], "refs": []
+            },
+            "subject": [{"start": 0, "end": 3}],
+            "lines": 2
+        }],
+        "searched": 40, "total": 90, "next": OID, "unknown_refs": ["gone"], "unread": 1,
+    })
+}
+
+#[test]
+fn a_part_of_a_search_crosses_unchanged() {
+    let page: HistorySearchPage = value(search_page_json());
+    assert_eq!(page.matches()[0].subject().first(), Some(&(0..3)));
+    assert_eq!(page.matches()[0].lines(), 2);
+    assert_eq!((page.searched(), page.total()), (40, 90));
+    assert_eq!(page.next(), Some(OID));
+    assert_eq!(page.unknown_refs(), ["gone"]);
+    assert_eq!(page.unread(), 1);
+    answer_trips(Answer::HistorySearch(Ok(page)));
+    answer_trips(Answer::HistorySearch(Err(Problem::new("no such ref"))));
+}
+
+#[test]
+fn a_part_of_a_search_that_does_not_add_up_is_refused() {
+    let refused = |spoil: &dyn Fn(&mut Value)| {
+        answer_is_refused(
+            Answer::HistorySearch(Ok(value(search_page_json()))),
+            |frame| spoil(&mut frame["answer"]["HistorySearch"]["Ok"]),
+        )
+    };
+    let nowhere = refused(&|page| page["matches"][0]["subject"][0]["end"] = json!(6));
+    assert!(nowhere.contains("nowhere in a subject"), "{nowhere}");
+    let too_far = refused(&|page| page["searched"] = json!(91));
+    assert!(too_far.contains("asked 91 of 90"), "{too_far}");
+    let no_end = refused(&|page| page["searched"] = json!(90));
+    assert!(no_end.contains("says where to go on"), "{no_end}");
 }
 
 #[test]

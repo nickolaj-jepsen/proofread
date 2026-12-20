@@ -102,6 +102,25 @@ fn answer(request: Request, budget: usize) -> Answer {
             after: after.as_deref(),
             limit,
         })),
+        Request::SearchHistory {
+            path,
+            target,
+            hidden_names,
+            hidden_prefixes,
+            search,
+            after,
+            limit,
+        } => Answer::HistorySearch(search_history(
+            HistoryRequest {
+                path: &path,
+                target: target.as_deref(),
+                hidden_names,
+                hidden_prefixes,
+                after: after.as_deref(),
+                limit,
+            },
+            &search,
+        )),
         Request::NewSince { path, was, tip } => {
             Answer::NewSince(proofread_git::read_new_since(&path, &was, &tip))
         }
@@ -184,6 +203,18 @@ fn read_history(request: HistoryRequest<'_>) -> Result<proofread_git::HistoryPag
         None => HistoryScope::Visible { hidden: &hidden },
     };
     proofread_git::read_history_at(request.path, scope, request.after, request.limit)
+}
+
+fn search_history(
+    request: HistoryRequest<'_>,
+    search: &proofread_git::HistorySearch,
+) -> Result<proofread_git::HistorySearchPage, Problem> {
+    let hidden = hidden_refs(request.hidden_names, request.hidden_prefixes)?;
+    let scope = match request.target {
+        Some(name) => HistoryScope::Ref(name),
+        None => HistoryScope::Visible { hidden: &hidden },
+    };
+    proofread_git::search_history(request.path, scope, search, request.after, request.limit)
 }
 
 /// A hidden set past [`MAX_HIDDEN_REFS`], or a ref name past

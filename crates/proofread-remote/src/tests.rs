@@ -588,6 +588,62 @@ fn a_hidden_set_past_the_bound_is_a_problem_not_a_wider_graph() {
 }
 
 #[test]
+fn a_search_asks_the_commits_the_history_read_would_list() {
+    let repository = Branched::new();
+    let search = |id: RequestId, query: &str, target: Option<&str>, hidden: &[&str]| {
+        let answer = ask(
+            id,
+            json!({"SearchHistory": {
+                "path": repository.path.to_string_lossy(),
+                "target": target,
+                "hidden_names": hidden,
+                "hidden_prefixes": [],
+                "search": proofread_git::HistorySearch::new(query, 1_700_000_100, 0),
+                "after": null,
+                "limit": 50,
+            }}),
+        );
+        let Answer::HistorySearch(page) = answer else {
+            panic!("a part of a search: {answer:?}");
+        };
+        page
+    };
+    let subjects = |page: &proofread_git::HistorySearchPage| -> Vec<String> {
+        let mut subjects: Vec<String> = page
+            .matches()
+            .iter()
+            .map(|found| found.entry().subject().to_owned())
+            .collect();
+        subjects.sort();
+        subjects
+    };
+
+    let everywhere = search(1, "s", None, &[]).expect("a search of every ref");
+    assert_eq!(subjects(&everywhere), ["First", "Second", "Side"]);
+    assert_eq!((everywhere.searched(), everywhere.total()), (4, 4));
+    assert_eq!(everywhere.next(), None);
+
+    let on_side = search(2, "on:side on:nowhere", None, &[]).expect("a search of one branch");
+    assert_eq!(subjects(&on_side), ["First", "Side"]);
+    assert_eq!(on_side.unknown_refs(), ["nowhere"]);
+
+    let hidden = search(3, "s", None, &["refs/heads/side"]).expect("a search with a ref hidden");
+    assert_eq!(subjects(&hidden), ["First", "Second"]);
+    let one = search(4, "s", Some("refs/heads/side"), &[]).expect("a search of one ref");
+    assert_eq!(subjects(&one), ["First", "Side"]);
+
+    let many: Vec<String> = (0..=MAX_HIDDEN_REFS)
+        .map(|index| format!("refs/heads/hidden-{index}"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let problem = search(5, "s", None, &many).expect_err("a hidden set over the bound");
+    assert!(problem.message().contains("cannot hide"), "{problem:?}");
+    let long = "s".repeat(proofread_git::MAX_QUERY_BYTES + 1);
+    let problem = search(6, &long, None, &[]).expect_err("a query over the bound");
+    assert!(problem.message().contains("at most"), "{problem:?}");
+}
+
+#[test]
 fn files_are_counted_for_each_commit_asked_for() {
     let repository = Branched::new();
     let answer = ask(

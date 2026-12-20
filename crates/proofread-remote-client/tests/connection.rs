@@ -304,6 +304,52 @@ fn a_scoped_history_read_carries_hidden_refs_and_the_new_reads_answer() {
     assert_eq!(subjects_of(&next), ["First"]);
     assert!(!next.has_more());
 
+    let search = proofread_git::HistorySearch::new("s -on:side", 1_700_000_100, 0);
+    let first_part = hosts
+        .search_history(
+            &alias,
+            &path,
+            HistoryScope::Visible { hidden: &hidden },
+            &search,
+            None,
+            1,
+        )
+        .expect("the first part of a search");
+    assert_eq!((first_part.searched(), first_part.total()), (1, 2));
+    let found: Vec<&str> = first_part
+        .matches()
+        .iter()
+        .map(|found| found.entry().subject())
+        .collect();
+    assert_eq!(found, ["Second"]);
+    let last_part = hosts
+        .search_history(
+            &alias,
+            &path,
+            HistoryScope::Visible { hidden: &hidden },
+            &search,
+            first_part.next(),
+            1,
+        )
+        .expect("the last part of a search");
+    assert!(
+        last_part.matches().is_empty(),
+        "the root is on the side branch too"
+    );
+    assert_eq!((last_part.searched(), last_part.next()), (2, None));
+    let on_one = hosts
+        .search_history(
+            &alias,
+            &path,
+            HistoryScope::Ref("refs/heads/side"),
+            &proofread_git::HistorySearch::new("side", 1_700_000_100, 0),
+            None,
+            50,
+        )
+        .expect("a search of one ref");
+    assert_eq!(on_one.matches().len(), 1);
+    assert_eq!(on_one.matches()[0].subject().first(), Some(&(0..4)));
+
     let old = hosts
         .read_history_at(&alias, &path, None, None, 50)
         .expect("the default history");

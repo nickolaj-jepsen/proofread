@@ -6,8 +6,8 @@ use std::time::Instant;
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HiddenRefs, HistoryPage, HistoryScope, NavigationCatalog,
-    NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
+    FileHistoryPage, FileHistoryPath, HiddenRefs, HistoryPage, HistoryScope, HistorySearch,
+    HistorySearchPage, NavigationCatalog, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, MAX_HOLDING_BRANCHES, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
@@ -124,16 +124,7 @@ impl RemoteHosts {
         after: Option<&str>,
         limit: usize,
     ) -> Result<HistoryPage, Problem> {
-        let mut hidden_names = Vec::new();
-        let mut hidden_prefixes = Vec::new();
-        let target = match scope {
-            HistoryScope::Ref(name) => Some(name.to_owned()),
-            HistoryScope::Visible { hidden } => {
-                hidden_names = hidden.names().iter().cloned().collect();
-                hidden_prefixes = hidden.prefixes().iter().cloned().collect();
-                None
-            }
-        };
+        let (target, hidden_names, hidden_prefixes) = scope_parts(scope);
         let request = Request::ReadHistoryAt {
             path: path.to_path_buf(),
             target,
@@ -144,6 +135,33 @@ impl RemoteHosts {
         };
         match self.call(alias, request)? {
             Answer::History(page) => page.map(|page| page.with_total_at_most(MAX_HISTORY_TOTAL)),
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    pub fn search_history(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        scope: HistoryScope<'_>,
+        search: &HistorySearch,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<HistorySearchPage, Problem> {
+        let (target, hidden_names, hidden_prefixes) = scope_parts(scope);
+        let request = Request::SearchHistory {
+            path: path.to_path_buf(),
+            target,
+            hidden_names,
+            hidden_prefixes,
+            search: search.clone(),
+            after: after.map(str::to_owned),
+            limit,
+        };
+        match self.call(alias, request)? {
+            Answer::HistorySearch(page) => {
+                page.map(|page| page.with_total_at_most(MAX_HISTORY_TOTAL))
+            }
             other => Err(unexpected(alias, other)),
         }
     }
@@ -415,6 +433,18 @@ fn bounded_problem(mut problem: String) -> String {
         problem.push('…');
     }
     problem
+}
+
+/// A scope as a request names it: the one ref, or the refs not walked from.
+fn scope_parts(scope: HistoryScope<'_>) -> (Option<String>, Vec<String>, Vec<String>) {
+    match scope {
+        HistoryScope::Ref(name) => (Some(name.to_owned()), Vec::new(), Vec::new()),
+        HistoryScope::Visible { hidden } => (
+            None,
+            hidden.names().iter().cloned().collect(),
+            hidden.prefixes().iter().cloned().collect(),
+        ),
+    }
 }
 
 fn unexpected(alias: &Alias, answer: Answer) -> Problem {
