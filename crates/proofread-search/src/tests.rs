@@ -232,6 +232,9 @@ fn is_tells_merges_and_reviewed_commits() {
     assert!(finds("-is:merge"));
     assert!(finds("is:unreviewed"));
     assert!(!finds("is:reviewed"));
+    assert!(Query::parse("-is:reviewed").has_reviewed());
+    assert!(Query::parse("is:unreviewed").has_reviewed());
+    assert!(!Query::parse("is:merge reviewed").has_reviewed());
     let query = Query::parse("is:merge is:reviewed");
     let merge = commit().merge(true);
     assert!(query.matches(&merge, NOW).is_none());

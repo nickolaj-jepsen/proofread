@@ -299,6 +299,14 @@ impl Query {
         })
     }
 
+    /// Whether `is:reviewed` or `is:unreviewed` is asked, so that somebody has
+    /// to find out which commits a review covered.
+    pub fn has_reviewed(&self) -> bool {
+        self.terms
+            .iter()
+            .any(|term| matches!(term.kind, Kind::Is(State::Reviewed | State::Unreviewed)))
+    }
+
     /// The branches and tags of `on:`. A commit must be in one of them.
     pub fn on(&self) -> Vec<&str> {
         self.refs(false)
@@ -406,6 +414,16 @@ impl Content<'_> {
             }
         }
         merged(ranges)
+    }
+
+    /// Whether a term is in any line of a file's whole text on one side.
+    /// The lines of a file whose two sides hold none change nothing here, so
+    /// nobody has to work out which of them a commit added or removed.
+    pub fn is_in(&self, side: Side, text: &str) -> bool {
+        self.terms
+            .iter()
+            .filter(|term| term.side.is_none_or(|only| only == side))
+            .any(|term| text.lines().any(|line| term.matcher.is_in(line)))
     }
 
     /// Whether the lines given so far make the commit match.
