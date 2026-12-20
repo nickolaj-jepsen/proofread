@@ -110,11 +110,17 @@ let
   secretsOf =
     plugin:
     let
-      folder = "${plugin.source}";
-      file = "${folder}/proofread-plugin.json";
+      # Keep a Nix path as a path so reading its manifest does not require a
+      # separate store copy before evaluation (e.g. under `nix flake check --no-build`).
+      file =
+        if builtins.isPath plugin.source then
+          plugin.source + "/proofread-plugin.json"
+        else
+          "${plugin.source}/proofread-plugin.json";
+      readable = builtins.isPath plugin.source || isReadable "${plugin.source}";
       declared = lib.importJSON file;
     in
-    lib.optionals (plugin.source != null && isReadable folder && lib.pathExists file) (
+    lib.optionals (plugin.source != null && readable && lib.pathExists file) (
       map (setting: setting.key) (
         lib.filter (setting: setting.type or null == "secret") (declared.settings or [ ])
       )

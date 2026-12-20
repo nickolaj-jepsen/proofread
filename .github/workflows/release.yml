@@ -18,7 +18,7 @@ jobs:
       ver: ${{ steps.tag.outputs.ver }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Verify tag matches Cargo.toml version
         id: tag
         run: |
@@ -46,7 +46,7 @@ jobs:
     steps:
       - name: Free runner disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
       - name: Cache Nix store
         uses: nix-community/cache-nix-action@v7
@@ -75,7 +75,7 @@ jobs:
     steps:
       - name: Free runner disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install system build libraries
         run: |
           sudo apt-get update

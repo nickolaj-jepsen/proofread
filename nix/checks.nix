@@ -115,7 +115,7 @@ let
         };
       # As a flake input is: in the store already, and an attribute set.
       input = {
-        outPath = "${plugin}";
+        outPath = "${self}/fixtures/settings-plugin";
       };
       # It cannot be built, so the check fails if anything tries to.
       package = derivation {
