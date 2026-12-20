@@ -47,6 +47,23 @@ impl Generated {
     }
 }
 
+/// One line of the list as a pattern of its own, for telling files by their
+/// paths elsewhere, as a search does. A `!` before it means nothing here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathPattern(Pattern);
+
+impl PathPattern {
+    pub fn parse(line: &str) -> Result<Self, Unusable> {
+        Pattern::parse(line).map(Self)
+    }
+
+    /// `path` is the file's path in the repository, with `/` between folders.
+    pub fn matches(&self, path: &str) -> bool {
+        let names: Vec<&str> = path.split('/').collect();
+        self.0.matches(&names)
+    }
+}
+
 /// A line that is empty or a note says nothing.
 fn says(line: &str) -> bool {
     let line = line.trim();

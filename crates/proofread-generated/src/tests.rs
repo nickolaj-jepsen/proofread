@@ -224,3 +224,13 @@ fn any_text_is_a_path() {
     }
     assert!(includes(&[], "a/../Cargo.lock"));
 }
+
+#[test]
+fn a_pattern_of_its_own_knows_none_of_the_built_in_names() {
+    let pattern = PathPattern::parse("src/**").expect("a pattern");
+    assert!(pattern.matches("src/reader.rs"));
+    assert!(pattern.matches("src/view/detail.rs"));
+    assert!(!pattern.matches("Cargo.lock"));
+    assert!(!pattern.matches("docs/src.md"));
+    assert_eq!(PathPattern::parse("a//b"), Err(Unusable::TwoSlashes));
+}
