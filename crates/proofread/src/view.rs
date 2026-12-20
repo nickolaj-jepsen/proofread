@@ -469,7 +469,11 @@ pub struct Proofread {
     search_request: u64,
     search_task: Option<Task<()>>,
     search_scroll: VirtualListScrollHandle,
-    pending_search: Option<ComparisonId>,
+    /// A commit found that the history is being read down to, and whether the
+    /// list scrolls to it once it is there.
+    pending_search: Option<(ComparisonId, bool)>,
+    /// The commits found are listed on their own, without the graph.
+    search_only: bool,
     /// The commits the search was asked of.
     search_place: Option<history_search::SearchPlace>,
     local_outcome: Option<LocalOutcome>,
@@ -823,6 +827,7 @@ impl Proofread {
             search_task: None,
             search_scroll: VirtualListScrollHandle::new(),
             pending_search: None,
+            search_only: false,
             search_place: None,
             follow_landing: None,
             _local_subscription: local_subscription,
@@ -4142,9 +4147,14 @@ impl Proofread {
                     self.local_history_body(window, cx)
                 }
                 None => {
-                    let band =
-                        crate::search::band(&self.history_search.input, self.search.as_ref(), cx);
-                    let list = match self.search.as_ref().filter(|scope| scope.is_asked()) {
+                    let band = crate::search::band(
+                        &self.history_search.input,
+                        self.search.as_ref(),
+                        self.search_only,
+                        cx,
+                    );
+                    let listed = self.search_only.then_some(self.search.as_ref()).flatten();
+                    let list = match listed.filter(|scope| scope.is_asked()) {
                         Some(scope) => {
                             let entity = cx.entity();
                             crate::search::results(scope, &self.search_scroll, entity, window, cx)
@@ -4501,9 +4511,10 @@ impl Proofread {
                     .unwrap_or(rems(this.history_width_rem).to_pixels(window.rem_size()));
                 let view = cx.entity();
                 let now = proofread_clock::Clock::now(cx);
+                let search = this.search.as_ref();
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
-                    let (entry, graph_row) = match graph.get(index) {
+                    let (entry, at, graph_row) = match graph.get(index) {
                         Some(HistoryRow::Uncommitted { id, graph }) => {
                             let Some((checkout, changes)) = local
                                 .dirty_checkout(id)
@@ -4538,13 +4549,16 @@ impl Proofread {
                                     },
                                     keyboard: Some(keyboard.clone()),
                                 },
+                                search.map_or(history::Sought::Unasked, |search| {
+                                    search.sought_above()
+                                }),
                                 window,
                                 cx,
                             ));
                             continue;
                         }
                         Some(HistoryRow::Commit { index: at, graph }) if entries.len() > *at => {
-                            (&entries[*at], graph)
+                            (&entries[*at], *at, graph)
                         }
                         _ => {
                             built.push(history::unread_row(index, window));
@@ -4574,6 +4588,9 @@ impl Proofread {
                             quiet,
                             column,
                             files: this.file_counts.of(entry.oid()),
+                            sought: search.map_or(history::Sought::Unasked, |search| {
+                                search.sought(&entry.comparison_id(), at)
+                            }),
                         },
                         window,
                         cx,

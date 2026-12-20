@@ -39,9 +39,9 @@ impl SearchField {
         cx: &mut Context<Proofread>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(search::PLACEHOLDER));
-        let typed = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+        let typed = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
             InputEvent::Change => this.search_history_for_the_field(cx),
-            InputEvent::PressEnter { shift, .. } => this.step_history_search(*shift, window, cx),
+            InputEvent::PressEnter { shift, .. } => this.step_history_search(*shift, cx),
             _ => {}
         });
         let repository = cx.subscribe_in(local, window, |this, _, event, window, cx| {
@@ -106,8 +106,10 @@ impl Proofread {
     }
 
     fn begin_history_search(&mut self, query: String, pause: bool, cx: &mut Context<Self>) {
+        // While typing, what the search before found stays on show.
+        let earlier = self.search.take().filter(|_| pause);
         self.leave_history_search();
-        self.search = Some(SearchScope::new(query));
+        self.search = Some(SearchScope::new(query).showing(earlier));
         self.search_scroll = VirtualListScrollHandle::new();
         self.read_history_search(None, pause, cx);
         cx.notify();
@@ -247,26 +249,73 @@ impl Proofread {
         }
     }
 
-    /// Enter in the field goes to the next commit found, Shift+Enter to the one
-    /// before, and the keyboard goes to the list with it.
-    fn step_history_search(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .search
-            .as_ref()
-            .is_none_or(|scope| scope.matches().is_empty())
-        {
+    /// Enter in the field goes to the next commit found below the one shown,
+    /// Shift+Enter to the one before it, and round at either end. The keyboard
+    /// stays in the field, to go on to the one after.
+    fn step_history_search(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(scope) = self.search.as_ref() else {
             return;
-        }
-        self.history_focus.focus(window, cx);
-        if back {
-            self.select_previous_commit(cx);
-        } else {
-            self.select_next_commit(cx);
-        }
+        };
+        let found = scope.matches();
+        let Some(last) = found.len().checked_sub(1) else {
+            return;
+        };
+        let at = |commit: &ComparisonId| {
+            found
+                .iter()
+                .position(|found| &found.entry().comparison_id() == commit)
+        };
+        let step = |index: usize| match back {
+            true => index.checked_sub(1).unwrap_or(last),
+            false => (index + 1) % found.len(),
+        };
+        let next = match self.selected.as_ref() {
+            None => step(last),
+            Some(shown) => match at(shown) {
+                Some(index) => step(index),
+                // Between two commits found, or above or below them all.
+                None => {
+                    let entries = self.local.read(cx).history_entries();
+                    let row = |commit: &ComparisonId| {
+                        entries
+                            .iter()
+                            .position(|entry| &entry.comparison_id() == commit)
+                    };
+                    // A commit found that is not read yet is below every row.
+                    let below = match row(shown) {
+                        Some(shown) => found
+                            .iter()
+                            .position(|found| {
+                                row(&found.entry().comparison_id()).is_none_or(|row| row > shown)
+                            })
+                            .unwrap_or(found.len()),
+                        None => 0,
+                    };
+                    match back {
+                        true => below.checked_sub(1).unwrap_or(last),
+                        false => below % found.len(),
+                    }
+                }
+            },
+        };
+        let commit = found[next].entry().comparison_id();
+        self.go_to_found(commit, true, cx);
     }
 
+    /// Whether the commits found are listed on their own, or shown in the graph
+    /// with the others faint.
+    pub(crate) fn toggle_search_only(&mut self, cx: &mut Context<Self>) {
+        self.search_only = !self.search_only;
+        self.reveal_selected_row(cx);
+        cx.notify();
+    }
+
+    /// The commits found, when they are what the column lists.
     pub(super) fn search_order(&self) -> Option<Vec<ComparisonId>> {
-        let scope = self.search.as_ref().filter(|scope| scope.is_asked())?;
+        let scope = self
+            .search
+            .as_ref()
+            .filter(|scope| self.search_only && scope.is_asked())?;
         Some(
             scope
                 .matches()
@@ -277,6 +326,12 @@ impl Proofread {
     }
 
     pub(crate) fn select_search_row(&mut self, commit: ComparisonId, cx: &mut Context<Self>) {
+        self.go_to_found(commit, false, cx);
+    }
+
+    /// `reveal` scrolls the list to the commit: for one stepped to, not for one
+    /// pointed at.
+    fn go_to_found(&mut self, commit: ComparisonId, reveal: bool, cx: &mut Context<Self>) {
         if !self
             .search
             .as_ref()
@@ -287,7 +342,7 @@ impl Proofread {
         if let Some(scope) = self.search.as_mut() {
             scope.note(None);
         }
-        self.pending_search = Some(commit);
+        self.pending_search = Some((commit, reveal));
         self.advance_pending_search(cx);
         cx.notify();
     }
@@ -296,7 +351,7 @@ impl Proofread {
     /// commits far below them: the history is read on until it holds the one
     /// chosen.
     pub(super) fn advance_pending_search(&mut self, cx: &mut Context<Self>) {
-        let Some(commit) = self.pending_search.clone() else {
+        let Some((commit, reveal)) = self.pending_search.clone() else {
             return;
         };
         let local = self.local.read(cx);
@@ -307,6 +362,9 @@ impl Proofread {
         if is_read {
             self.pending_search = None;
             self.select_comparison(commit, cx);
+            if reveal {
+                self.reveal_selected_row(cx);
+            }
             return;
         }
         if local.has_more() {

@@ -192,8 +192,16 @@ fn search(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, query: &s
         .advance_clock(std::time::Duration::from_secs(1));
 }
 
+/// The rows of the graph that say a search found them.
+fn found_rows(window: &gpui_kit::Window) -> Vec<String> {
+    rows(window)
+        .into_iter()
+        .filter(|row| row.ends_with(" · matches the search"))
+        .collect()
+}
+
 #[gpui_kit::test]
-fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut TestAppContext) {
+fn a_search_keeps_the_graph_and_enter_goes_to_the_commit_found(cx: &mut TestAppContext) {
     let fixture = Fixture::with_commits(6);
     let handle = opened(cx, &fixture, "Change number 6");
 
@@ -202,14 +210,14 @@ fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut 
         summary(window).as_deref() == Some("1 commit matches")
     });
     cx.update_window(handle, |_, window, cx| {
-        let found = rows(window);
+        assert_eq!(rows(window).len(), 6, "every commit stays in the graph");
+        let found = found_rows(window);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].starts_with("Change number 3 · "), "{found:?}");
-        assert!(found[0].ends_with(" · 1 line"), "{found:?}");
+        assert!(found[0].contains(" · Change number 3 · "), "{found:?}");
         assert_eq!(
-            selected_row(window),
-            None,
-            "the commit shown is not among them"
+            label_of(window, "proofread-commit-subject").as_deref(),
+            Some("Change number 6"),
+            "a search shows no other commit by itself"
         );
         window.press("enter", cx);
     })
@@ -219,14 +227,27 @@ fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut 
     });
     cx.update_window(handle, |_, window, cx| {
         assert!(
-            selected_row(window).is_some_and(|row| row.starts_with("Change number 3 · ")),
+            selected_row(window).is_some_and(|row| row.contains(" · Change number 3 · ")),
             "{:?}",
             rows(window)
         );
         assert_eq!(
             window.find("proofread-history-search").focused(),
+            Some(true),
+            "the keyboard stays in the field, for the next commit found"
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-history-search").focused(),
             Some(false),
-            "Enter takes the keyboard to the list"
+            "Down leaves the field for the list"
+        );
+        assert_eq!(summary(window).as_deref(), Some("1 commit matches"));
+        assert!(
+            selected_row(window).is_some_and(|row| row.contains(" · Change number 3 · ")),
+            "leaving the field selects no other commit: {:?}",
+            selected_row(window)
         );
         window.press("ctrl-f", cx);
         window.render_frame(cx);
@@ -237,7 +258,7 @@ fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut 
         window.press("escape", cx);
     })
     .expect("empty the field");
-    settle_until(cx, handle, "the history, listed again", |window| {
+    settle_until(cx, handle, "the history without a search", |window| {
         summary(window).is_none()
     });
     cx.update_window(handle, |_, window, _| {
@@ -246,7 +267,8 @@ fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut 
             Some(false),
             "Escape leaves the field"
         );
-        assert_eq!(rows(window).len(), 6, "the history is listed again");
+        assert_eq!(rows(window).len(), 6);
+        assert_eq!(found_rows(window), Vec::<String>::new());
         assert!(
             selected_row(window).is_some_and(|row| row.contains("Change number 3")),
             "the commit stays shown: {:?}",
@@ -254,6 +276,66 @@ fn a_search_lists_the_commits_found_and_escape_brings_the_history_back(cx: &mut 
         );
     })
     .expect("leave the search");
+}
+
+#[gpui_kit::test]
+fn enter_steps_through_the_commits_found_and_round(cx: &mut TestAppContext) {
+    let fixture = Fixture::with_commits(6);
+    let handle = opened(cx, &fixture, "Change number 6");
+
+    search(cx, handle, "/", "/number [24]/");
+    settle_until(cx, handle, "the two commits", |window| {
+        summary(window).as_deref() == Some("2 commits match")
+    });
+    for (key, subject) in [
+        ("enter", "Change number 4"),
+        ("enter", "Change number 2"),
+        ("enter", "Change number 4"),
+        ("shift-enter", "Change number 2"),
+        ("shift-enter", "Change number 4"),
+    ] {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("step");
+        settle_until(cx, handle, &format!("{subject} after {key}"), |window| {
+            shown_subject(window).as_deref() == Some(subject)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn only_matches_lists_the_commits_found_on_their_own(cx: &mut TestAppContext) {
+    let fixture = Fixture::with_commits(6);
+    let handle = opened(cx, &fixture, "Change number 6");
+
+    search(cx, handle, "/", "added:needle");
+    settle_until(cx, handle, "the one commit that adds the line", |window| {
+        summary(window).as_deref() == Some("1 commit matches")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-search-only", cx);
+        window.render_frame(cx);
+        let found = rows(window);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("Change number 3 · "), "{found:?}");
+        assert!(found[0].ends_with(" · 1 line"), "{found:?}");
+        assert_eq!(
+            selected_row(window),
+            None,
+            "the commit shown is not among them"
+        );
+        window.click(proofread::identity::search_row(&fixture.third), cx);
+    })
+    .expect("choose the commit found");
+    settle_until(cx, handle, "the commit found", |window| {
+        shown_subject(window).as_deref() == Some("Change number 3")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-search-only", cx);
+        window.render_frame(cx);
+        assert_eq!(rows(window).len(), 6, "the graph is back");
+        assert_eq!(found_rows(window).len(), 1);
+    })
+    .expect("the graph again");
 }
 
 #[gpui_kit::test]
@@ -266,14 +348,27 @@ fn a_commit_found_far_below_the_rows_read_is_read_and_shown(cx: &mut TestAppCont
         summary(window).as_deref() == Some("1 commit matches")
     });
     cx.update_window(handle, |_, window, cx| {
-        let found = rows(window);
-        assert!(found[0].starts_with("Change number 3 · "), "{found:?}");
-        window.click(proofread::identity::search_row(&fixture.third), cx);
+        assert_eq!(
+            found_rows(window),
+            Vec::<String>::new(),
+            "the commit found is below the rows read"
+        );
+        window.press("enter", cx);
     })
-    .expect("choose the commit found");
+    .expect("go to the commit found");
     settle_until(cx, handle, "the old commit", |window| {
         shown_subject(window).as_deref() == Some("Change number 3")
     });
+    cx.update_window(handle, |_, window, _| {
+        let found = found_rows(window);
+        assert!(
+            found
+                .iter()
+                .any(|row| row.contains(" · Change number 3 · ")),
+            "the list is scrolled to it: {found:?}"
+        );
+    })
+    .expect("the old commit's row");
 }
 
 #[gpui_kit::test]
@@ -283,7 +378,7 @@ fn a_term_that_cannot_be_asked_is_said_and_the_rest_is_searched(cx: &mut TestApp
 
     search(cx, handle, "/", "number after:soon on:nowhere");
     settle_until(cx, handle, "every commit, by the word", |window| {
-        summary(window).as_deref() == Some("4 commits match · newest first")
+        summary(window).as_deref() == Some("4 commits match")
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(

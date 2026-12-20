@@ -48,13 +48,55 @@ pub struct RowMenus {
 }
 
 #[derive(Clone, Copy)]
-pub struct RowHints {
+pub struct RowHints<'a> {
     /// A popup is open: no tooltip is drawn, because the Kit draws tooltips
     /// above popups and would cover the menu's first items.
     pub quiet: bool,
     pub column: Pixels,
     /// How many files the commit changed, once that has been read.
     pub files: Option<usize>,
+    pub sought: Sought<'a>,
+}
+
+/// How a row stands in a search of the history it is listed in.
+#[derive(Clone, Copy, Default)]
+pub enum Sought<'a> {
+    /// Nothing is searched for, or the search has not come to the row.
+    #[default]
+    Unasked,
+    /// The search passed the row by. Its words are drawn faint and its graph
+    /// as ever, so the lanes between the commits found stay whole.
+    Passed,
+    Found {
+        /// Where the subject holds what was searched for.
+        subject: &'a [std::ops::Range<usize>],
+        /// How many lines the commit adds or removes that hold it.
+        lines: usize,
+    },
+}
+
+impl Sought<'_> {
+    fn is_passed(self) -> bool {
+        matches!(self, Self::Passed)
+    }
+}
+
+/// How strong the words of a row are that a search passed by.
+const PASSED_OPACITY: f32 = 0.4;
+
+/// What a row found by a search adds to its accessible name: the faint rows
+/// around it say nothing to a reader who does not see them.
+pub const FOUND_LABEL: &str = "matches the search";
+
+/// `text` with the parts a search found in it marked.
+pub fn marked(text: &str, found: &[std::ops::Range<usize>], colour: Hsla) -> gpui_kit::StyledText {
+    let style = gpui_kit::HighlightStyle {
+        color: Some(colour),
+        font_weight: Some(gpui_kit::FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    gpui_kit::StyledText::new(text.to_owned())
+        .with_highlights(found.iter().map(|range| (range.clone(), style)))
 }
 
 pub type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
@@ -813,6 +855,7 @@ pub fn uncommitted_row(
     graph: &GraphRow,
     gutter_lanes: usize,
     selection: UncommittedSelection,
+    sought: Sought<'_>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -874,6 +917,7 @@ pub fn uncommitted_row(
                 .flex()
                 .flex_col()
                 .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
+                .when(sought.is_passed(), |this| this.opacity(PASSED_OPACITY))
                 .child(
                     div()
                         .id(identity::row_subject(id))
@@ -913,7 +957,7 @@ pub fn commit_row(
     selection: RowSelection,
     now: i64,
     menus: &RowMenus,
-    hints: RowHints,
+    hints: RowHints<'_>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -964,6 +1008,17 @@ pub fn commit_row(
         let s = if files == 1 { "" } else { "s" };
         meta.push_str(&format!(" · {files} file{s}"));
     }
+    let (found_in_subject, found) = match hints.sought {
+        Sought::Found { subject, lines } => {
+            match lines {
+                0 => {}
+                1 => meta.push_str(" · 1 line"),
+                lines => meta.push_str(&format!(" · {lines} lines")),
+            }
+            (subject, true)
+        }
+        Sought::Unasked | Sought::Passed => (&[][..], false),
+    };
     let full_date = format!("Authored {}", entry.authored_at());
     let full_id = entry.oid().to_owned();
     let hover_text = format!("{full_id}\n{full_date}");
@@ -972,11 +1027,16 @@ pub fn commit_row(
         .role(Role::ListItem)
         .test_support()
         .aria_label(format!(
-            "{} · {} · {} · {age} · commit {full_id} · {}",
+            "{} · {} · {} · {age} · commit {full_id} · {}{}",
             entry.short_oid(),
             entry.subject(),
             entry.author(),
-            full_date.to_lowercase()
+            full_date.to_lowercase(),
+            if found {
+                format!(" · {FOUND_LABEL}")
+            } else {
+                String::new()
+            }
         ))
         .aria_selected(selected || in_range || menu_target)
         .when(
@@ -1030,6 +1090,9 @@ pub fn commit_row(
                 .flex()
                 .flex_col()
                 .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
+                .when(hints.sought.is_passed(), |this| {
+                    this.opacity(PASSED_OPACITY)
+                })
                 .child(
                     div()
                         .id(identity::row_subject(&entry.comparison_id()))
@@ -1039,7 +1102,7 @@ pub fn commit_row(
                         .truncate()
                         .text_size(proofread_theme::BODY)
                         .when(here || selected, |this| this.font_semibold())
-                        .child(entry.subject().to_owned()),
+                        .child(marked(entry.subject(), found_in_subject, theme.primary)),
                 )
                 .child(
                     div()

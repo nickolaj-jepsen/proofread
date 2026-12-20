@@ -1,16 +1,16 @@
 //! A search of the open repository's history, as the history column shows it:
 //! what was typed, what of it cannot be asked, and the commits found so far.
 
-use std::ops::Range;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputState};
+use gpui_kit::component::input::{Enter, Escape, Input, InputState, MoveDown};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Role, Size, StatefulInteractiveElement as _, Styled as _,
@@ -22,7 +22,7 @@ use proofread_search::Query;
 
 use crate::Proofread;
 use crate::identity;
-use proofread_ui_repositories::history::{self, SelectHandler};
+use proofread_ui_repositories::history::{self, SelectHandler, Sought};
 
 pub(crate) const PLACEHOLDER: &str = "Search commits";
 
@@ -60,13 +60,34 @@ enum Progress {
     Failed(String),
 }
 
+/// The commits a search has found, and how far down the history it has looked.
+#[derive(Default)]
+struct Found {
+    matches: Vec<HistoryMatch>,
+    by_commit: HashMap<ComparisonId, usize>,
+    searched: usize,
+}
+
+impl Found {
+    fn add(&mut self, page: &HistorySearchPage) {
+        for found in page.matches() {
+            self.by_commit
+                .insert(found.entry().comparison_id(), self.matches.len());
+            self.matches.push(found.clone());
+        }
+        self.searched = self.searched.max(page.searched());
+    }
+}
+
 pub(crate) struct SearchScope {
     query: String,
     /// What of the query is not asked of any commit, and why.
     unused: Vec<String>,
     is_asked: bool,
-    matches: Vec<HistoryMatch>,
-    searched: usize,
+    found: Found,
+    /// What the search before this one found, shown until this one has its
+    /// first part: the list does not empty and fill at every letter typed.
+    earlier: Option<Found>,
     total: usize,
     next: Option<String>,
     unknown_refs: Vec<String>,
@@ -95,8 +116,8 @@ impl SearchScope {
             query,
             unused,
             is_asked,
-            matches: Vec::new(),
-            searched: 0,
+            found: Found::default(),
+            earlier: None,
             total: 0,
             next: None,
             unknown_refs: Vec::new(),
@@ -118,22 +139,57 @@ impl SearchScope {
         self.is_asked
     }
 
+    /// Keeps on show what `earlier` found, for as long as this search has no
+    /// part of its own.
+    pub(crate) fn showing(mut self, earlier: Option<SearchScope>) -> Self {
+        self.earlier = earlier
+            .filter(|_| self.is_reading())
+            .map(|earlier| earlier.earlier.unwrap_or(earlier.found));
+        self
+    }
+
+    fn shown(&self) -> &Found {
+        self.earlier.as_ref().unwrap_or(&self.found)
+    }
+
     pub(crate) fn matches(&self) -> &[HistoryMatch] {
-        &self.matches
+        &self.shown().matches
     }
 
     pub(crate) fn holds(&self, commit: &ComparisonId) -> bool {
-        self.matches
-            .iter()
-            .any(|found| &found.entry().comparison_id() == commit)
+        self.shown().by_commit.contains_key(commit)
+    }
+
+    /// How the commit at `index` of the history stands: found, passed by, or
+    /// not come to yet. The search asks the commits in the history's order.
+    pub(crate) fn sought(&self, commit: &ComparisonId, index: usize) -> Sought<'_> {
+        let shown = self.shown();
+        match shown.by_commit.get(commit).map(|at| &shown.matches[*at]) {
+            _ if !self.is_asked => Sought::Unasked,
+            Some(found) => Sought::Found {
+                subject: found.subject(),
+                lines: found.lines(),
+            },
+            None if index < shown.searched => Sought::Passed,
+            None => Sought::Unasked,
+        }
+    }
+
+    /// How a row above every commit stands: one that is no commit, so a search
+    /// that has begun has passed it by.
+    pub(crate) fn sought_above(&self) -> Sought<'_> {
+        match self.is_asked && self.shown().searched > 0 {
+            true => Sought::Passed,
+            false => Sought::Unasked,
+        }
     }
 
     /// Adds one part of the search and says where the next begins. A part that
     /// asked no further commit ends the search, whatever it says about more.
     pub(crate) fn take(&mut self, page: HistorySearchPage) -> Option<String> {
-        let went_on = page.searched() > self.searched;
-        self.matches.extend(page.matches().iter().cloned());
-        self.searched = self.searched.max(page.searched());
+        let went_on = page.searched() > self.found.searched;
+        self.earlier = None;
+        self.found.add(&page);
         self.total = page.total();
         self.unread += page.unread();
         self.unknown_refs = page.unknown_refs().to_vec();
@@ -145,11 +201,13 @@ impl SearchScope {
     }
 
     pub(crate) fn fail(&mut self, problem: String) {
+        self.earlier = None;
         self.progress = Progress::Failed(problem);
     }
 
     pub(crate) fn stop(&mut self) {
         if self.progress == Progress::Reading {
+            self.earlier = None;
             self.progress = Progress::Stopped;
         }
     }
@@ -171,8 +229,9 @@ impl SearchScope {
         self.notice = notice;
     }
 
-    fn summary(&self) -> String {
-        let found = self.matches.len();
+    /// `only` is whether the commits found are listed on their own.
+    fn summary(&self, only: bool) -> String {
+        let found = self.found.matches.len();
         let commits = |count: usize| format!("{count} commit{}", if count == 1 { "" } else { "s" });
         match &self.progress {
             _ if !self.is_asked => {
@@ -181,18 +240,19 @@ impl SearchScope {
             Progress::Reading if self.total == 0 => "Searching…".to_owned(),
             Progress::Reading => format!(
                 "Searching… {found} found in {} of {}",
-                self.searched,
+                self.found.searched,
                 commits(self.total)
             ),
             Progress::Stopped => format!(
                 "Stopped: {found} found in {} of {}",
-                self.searched,
+                self.found.searched,
                 commits(self.total)
             ),
             Progress::Failed(_) => "The search could not finish.".to_owned(),
             Progress::Done if found == 0 => format!("No match in {}", commits(self.total)),
             Progress::Done if found == 1 => "1 commit matches".to_owned(),
-            Progress::Done => format!("{found} commits match · newest first"),
+            Progress::Done if only => format!("{found} commits match · newest first"),
+            Progress::Done => format!("{found} commits match"),
         }
     }
 
@@ -221,12 +281,13 @@ impl SearchScope {
 pub(crate) fn band(
     input: &Entity<InputState>,
     scope: Option<&SearchScope>,
+    only: bool,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let theme = cx.theme();
     let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
     let escaped = input.clone();
-    let view = cx.entity();
+    let (view, below) = (cx.entity(), cx.entity());
     let field = div()
         .flex()
         .items_center()
@@ -238,6 +299,15 @@ pub(crate) fn band(
                 escaped.update(cx, |field, cx| field.clean(window, cx));
             }
             view.update(cx, |this, cx| this.focus_history_list(window, cx));
+        })
+        // The field passes Enter on once it has said so. Nothing above takes
+        // it, and the key would then reach the field a second time.
+        .on_action(|_: &Enter, _, _| {})
+        // Down leaves the field for the list and keeps the search.
+        .capture_action(move |_: &MoveDown, window, cx| {
+            below.update(cx, |this, cx| this.focus_history_list(window, cx));
+            // The key leaves the field; it does not also move the selection.
+            cx.stop_propagation();
         })
         .child(
             div().flex_1().min_w_0().child(
@@ -251,7 +321,7 @@ pub(crate) fn band(
         )
         .child(syntax_help(cx));
     let status = scope.map(|scope| {
-        let summary = scope.summary();
+        let summary = scope.summary(only);
         let problem = match &scope.progress {
             Progress::Failed(problem) => Some(problem.clone()),
             _ => None,
@@ -303,6 +373,23 @@ pub(crate) fn band(
                                 .label("Search the rest")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.go_on_with_history_search(cx);
+                                })),
+                        )
+                    })
+                    .when(scope.is_asked, |this| {
+                        this.child(
+                            Button::new("proofread-search-only")
+                                .xsmall()
+                                .ghost()
+                                .flex_shrink_0()
+                                .selected(only)
+                                .label("Only matches")
+                                .tooltip(match only {
+                                    true => "Show the graph again, with the other commits faint",
+                                    false => "List the commits found on their own",
+                                })
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_search_only(cx);
                                 })),
                         )
                     })
@@ -429,7 +516,7 @@ pub(crate) fn results(
 ) -> AnyElement {
     let theme = cx.theme();
     let row_height = window.rem_size() * history::ROW_HEIGHT_REMS;
-    let count = scope.matches.len();
+    let count = scope.matches().len();
     if count == 0 {
         let words = match scope.is_reading() {
             true => "No commit found yet.",
@@ -468,7 +555,7 @@ pub(crate) fn results(
                 }));
             let mut built = Vec::with_capacity(range.len());
             for index in range {
-                let Some(found) = scope.matches.get(index) else {
+                let Some(found) = scope.matches().get(index) else {
                     continue;
                 };
                 let selected = shown.as_ref() == Some(&found.entry().comparison_id());
@@ -554,7 +641,11 @@ fn row(
                 .truncate()
                 .text_size(proofread_theme::BODY)
                 .when(selected, |this| this.font_semibold())
-                .child(highlighted(entry.subject(), found.subject(), theme.primary)),
+                .child(history::marked(
+                    entry.subject(),
+                    found.subject(),
+                    theme.primary,
+                )),
         )
         .child(
             div()
@@ -568,16 +659,6 @@ fn row(
             on_select(&id, window, cx)
         })
         .into_any_element()
-}
-
-fn highlighted(text: &str, found: &[Range<usize>], colour: gpui_kit::Hsla) -> gpui_kit::StyledText {
-    let style = gpui_kit::HighlightStyle {
-        color: Some(colour),
-        font_weight: Some(gpui_kit::FontWeight::SEMIBOLD),
-        ..Default::default()
-    };
-    gpui_kit::StyledText::new(text.to_owned())
-        .with_highlights(found.iter().map(|range| (range.clone(), style)))
 }
 
 #[cfg(test)]
@@ -595,7 +676,7 @@ mod tests {
                 "`is:open` takes merge, reviewed, unreviewed.",
             ]
         );
-        assert_eq!(scope.summary(), "Searching…");
+        assert_eq!(scope.summary(false), "Searching…");
     }
 
     #[test]
@@ -604,7 +685,7 @@ mod tests {
         assert!(!scope.is_asked());
         assert!(!scope.is_reading());
         assert_eq!(
-            scope.summary(),
+            scope.summary(false),
             "Nothing was searched: the search needs a correction."
         );
     }

@@ -224,7 +224,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-+ or Ctrl-= / Ctrl-- / Ctrl-0 | Zoom in / out / back to the normal size |
 | H | Hide or show the sidebar row's ref in the graph |
 | Ctrl-L | Load more history |
-| `/` or Ctrl-F, Enter / Shift-Enter, Esc | Search the commits of the history, go to the next or previous one found, and empty the field |
+| `/` or Ctrl-F, Enter / Shift-Enter, Down, Esc | Search the commits of the history, go to the next or previous one found, leave the field for the list, and empty the field |
 | Ctrl-Up / Ctrl-Down | Previous or next branch tip in the commit list |
 | Shift-Up / Shift-Down, Esc | Extend a range of commits, and leave it |
 | Enter, Shift-F10, Menu | The selected commit's Review menu. With a range selected, Enter reviews it |
