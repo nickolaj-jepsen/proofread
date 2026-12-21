@@ -41,6 +41,8 @@ const PLACES: [(&str, &[Entry]); 7] = [
             Act("Commands", || Box::new(crate::OpenCommandPalette)),
             Command("keyboard-shortcuts"),
             Command("settings"),
+            #[cfg(target_os = "macos")]
+            Command("close-window"),
             Command("open-repository"),
             Command("switch-repository"),
             Command("switch-review"),
@@ -51,6 +53,10 @@ const PLACES: [(&str, &[Entry]); 7] = [
             Command("choose-worktree"),
             Command("inspect-ref"),
             Command("toggle-sidebar"),
+            #[cfg(target_os = "macos")]
+            Command("minimize-window"),
+            #[cfg(target_os = "macos")]
+            Command("toggle-full-screen"),
             Command("zoom-in"),
             Command("zoom-out"),
             Command("reset-zoom"),

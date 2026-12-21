@@ -12,6 +12,25 @@ struct Guards(Vec<CloseGuard>);
 
 impl gpui_kit::Global for Guards {}
 
+#[derive(Default)]
+struct QuitRequested(bool);
+
+impl gpui_kit::Global for QuitRequested {}
+
+pub(crate) fn request_quit(cx: &mut App) {
+    cx.default_global::<QuitRequested>().0 = true;
+    if cx.windows().is_empty() {
+        cx.quit();
+    } else {
+        request_close_of_every_window(cx);
+    }
+}
+
+pub(crate) fn is_quit_requested(cx: &App) -> bool {
+    cx.try_global::<QuitRequested>()
+        .is_some_and(|requested| requested.0)
+}
+
 pub(crate) fn request_close_of_every_window(cx: &mut App) {
     let guards = std::mem::take(&mut cx.default_global::<Guards>().0);
     let open: Vec<CloseGuard> = guards
@@ -23,6 +42,23 @@ pub(crate) fn request_close_of_every_window(cx: &mut App) {
     // participant answering for it must be able to read it.
     for guard in open {
         cx.defer(move |cx| guard.request_close(cx));
+    }
+}
+
+pub(crate) fn request_close_of(window: AnyWindowHandle, cx: &mut App) {
+    let guard = cx
+        .default_global::<Guards>()
+        .0
+        .iter()
+        .find(|guard| guard.window == window)
+        .cloned();
+    if let Some(guard) = guard {
+        // Native menu dispatch can arrive during a window update.
+        cx.defer(move |cx| guard.request_close(cx));
+    } else {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        });
     }
 }
 
@@ -203,6 +239,41 @@ mod tests {
                  (native first: {native_first})"
             );
         }
+    }
+
+    #[gpui_kit::test]
+    fn closing_one_window_leaves_the_other_open(cx: &mut TestAppContext) {
+        let first = cx.add_empty_window();
+        let first_handle = first.window_handle();
+        let asked = Rc::new(Cell::new(0));
+        let asked_by_guard = Rc::clone(&asked);
+        first.update(|window, cx| {
+            install(
+                window,
+                vec![Box::new(move |_| {
+                    asked_by_guard.set(asked_by_guard.get() + 1);
+                    false
+                })],
+                cx,
+            )
+        });
+        let second = cx.add_empty_window();
+        let second_handle = second.window_handle();
+
+        cx.update(|cx| request_close_of(first_handle, cx));
+        cx.run_until_parked();
+
+        let windows = cx.update(|cx| cx.windows());
+        assert!(!windows.contains(&first_handle));
+        assert!(windows.contains(&second_handle));
+        assert_eq!(asked.get(), 1, "the closing window's guard was asked");
+    }
+
+    #[gpui_kit::test]
+    fn quit_without_a_window_is_still_a_quit_request(cx: &mut TestAppContext) {
+        assert!(!cx.update(|cx| is_quit_requested(cx)));
+        cx.update(request_quit);
+        assert!(cx.update(|cx| is_quit_requested(cx)));
     }
 
     fn window_is_gone(cx: &mut gpui_kit::VisualTestContext, window: AnyWindowHandle) -> bool {
