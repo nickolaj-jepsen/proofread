@@ -14,7 +14,7 @@ nix run . -- ~/dev/project     # open a repository
 
 Inside `nix develop`, `just dev [repository]` launches the checkout the same way.
 
-The Nix shell and the `just` recipes are for Linux. On macOS and Windows, with Rust 1.100 and a C compiler (Xcode's tools, or the Visual Studio build tools), from the checkout:
+The Nix shell and most `just` recipes are for Linux; the UI session recipes also work on macOS. On macOS and Windows, with Rust 1.100 and a C compiler (Xcode's tools, or the Visual Studio build tools), from the checkout:
 
 ```sh
 PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
@@ -22,9 +22,11 @@ PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
 
 In PowerShell, set it first: `$env:PROOFREAD_BUNDLED_PLUGINS = "$PWD\plugins"`.
 
-A release has an archive for Linux (x86-64 and AArch64), `Proofread.app` for macOS on Apple silicon, and a folder for 64-bit Windows whose `bin\proofread.exe` is the program. **Proofread has not been run on macOS or Windows yet:** it is built, linted and tested there by CI only.
+On macOS, `just ui-start sample` drives the app in the background and saves offscreen screenshots; set `PROOFREAD_UI_FOREGROUND=1` to watch it instead. The other UI session scenarios are Linux-only.
 
-- The macOS and Windows releases are not signed. macOS refuses to open `Proofread.app` until you run `xattr -dr com.apple.quarantine Proofread.app`; Windows asks under **More info** whether to run it anyway.
+A release has an archive for Linux (x86-64 and AArch64), `Proofread.app` for macOS on Apple silicon, and a folder for 64-bit Windows whose `bin\proofread.exe` is the program. The macOS and Windows releases are not signed with a Developer ID or notarized.
+
+- macOS refuses to open `Proofread.app` until you run `xattr -dr com.apple.quarantine Proofread.app`; Windows asks under **More info** whether to run it anyway.
 - On Windows a release build opens no console, so what it says of a wrong command line is not shown in a terminal.
 
 `proofread <repository>` opens a folder, `proofread .` the current one. A repository on another machine is `ssh://<host>/<absolute path>` or `<host>:/<absolute path>`; the second form is remote only when no local path has that name. On Windows one letter before the colon is a drive: write such a host as `ssh://`.
@@ -256,7 +258,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | --- | --- |
 | Ctrl-K | Command palette |
 | Ctrl-, | Settings |
-| `?` | Every key, in the settings |
+| `?` / Cmd-? | Every key, in the settings (`?` or Cmd-? on macOS) |
 | Ctrl-O / Ctrl-Shift-O | Open a repository / switch to one you visited |
 | Ctrl-J | Switch review |
 | Ctrl-Shift-P / Ctrl-Shift-D | Review a pull request / compare two branches |
@@ -303,9 +305,14 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `s` | Finish review |
 | `1` / `2` / `3` | In Finish review: Comment / Approve / Request changes |
 | Ctrl-Shift-Enter | Send the review, or post the reply being confirmed |
+| Cmd-W | Close the window (macOS) |
+| Cmd-M | Minimize the window (macOS) |
+| Ctrl-Cmd-F | Toggle full screen (macOS) |
 | Ctrl-Q | Quit. Text being typed is saved with the draft first |
 
 A search of the commits is at most 4096 bytes long, and a word, phrase, pattern or value in it at most 256 characters. A commit is found by what it adds or removes against its first parent; a merge only by its message.
+
+On macOS, closing the last window leaves Proofread running in the Dock. Click its Dock icon for a new window, or press Cmd-Q to quit.
 
 ## Plugins
 
@@ -324,7 +331,7 @@ Then open the plugin under Plugins in the settings and choose **Approve and load
 
 ## Verify
 
-The `just` recipes enter the pinned shell themselves; `just --list` shows them all.
+On Linux, the `just` recipes enter the pinned shell themselves; on macOS, they use the tools on `PATH`. `just --list` shows them all.
 
 ```sh
 just t proofread-theme       # one crate's tests; add a filter to narrow

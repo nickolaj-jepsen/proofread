@@ -6,5 +6,10 @@ if [[ -n "${IN_NIX_SHELL:-}" ]]; then
     exec bash "$@"
 fi
 
+# The pinned shell is Linux-only. macOS uses the Rust tools on PATH.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    exec bash "$@"
+fi
+
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 exec nix develop "$root" -c bash "$@"
