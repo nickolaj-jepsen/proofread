@@ -213,6 +213,9 @@ start() {
     i=$((i + 1))
   done
   [ -n "$ready" ] || die "the app's driver did not answer (log: $session/app.log)"
+  if [ -n "$foreground" ]; then
+    send 'foreground on' >/dev/null || die "the app did not come to the foreground"
+  fi
   send 'click label:"Open sample review"' >/dev/null || die "the sample review did not open"
   trap - EXIT
 
