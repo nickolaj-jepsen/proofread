@@ -17,6 +17,8 @@ mod groups;
 mod host;
 pub mod identity;
 mod local_git;
+#[cfg(target_os = "macos")]
+mod macos;
 mod notices;
 mod preferences;
 mod publications;
@@ -83,6 +85,16 @@ gpui_kit::actions!(
     proofread,
     [
         QuitProofread,
+        #[cfg(target_os = "macos")]
+        NewProofreadWindow,
+        #[cfg(target_os = "macos")]
+        CloseWindow,
+        #[cfg(target_os = "macos")]
+        MinimizeWindow,
+        #[cfg(target_os = "macos")]
+        ZoomWindow,
+        #[cfg(target_os = "macos")]
+        ToggleFullScreen,
         ToggleSidebar,
         OpenCommandPalette,
         OpenSettings,
@@ -266,7 +278,9 @@ pub fn init(cx: &mut App) {
     proofread_theme::install(cx);
     proofread_extensions::init(cx);
     proofread_ui_text::init(cx);
-    cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
+    cx.on_action(|_: &QuitProofread, cx| close_guard::request_quit(cx));
+    #[cfg(target_os = "macos")]
+    cx.on_action(|_: &NewProofreadWindow, cx| open_user_window(None, None, cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
     cx.on_action(|_: &OpenSettings, cx| view::open_settings_in_active_window(cx));
     cx.on_action(|_: &ZoomIn, cx| view::zoom_active_window(Zoom::In, cx));
@@ -278,10 +292,18 @@ pub fn init(cx: &mut App) {
     let choosing_a_name = Some(choosing_a_name.as_str());
     cx.bind_keys([
         KeyBinding::new(primary!("q"), QuitProofread, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new(primary!("b"), ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(primary!("k"), OpenCommandPalette, None),
         KeyBinding::new(primary!(","), OpenSettings, None),
         KeyBinding::new("?", ShowShortcuts, Some(WORKSPACE_SINGLE_KEYS)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-?", ShowShortcuts, None),
         // A plus is a key of its own on some layouts and a shifted one on
         // others. The last is the one the palette shows.
         KeyBinding::new(primary!("shift-="), ZoomIn, None),
@@ -516,9 +538,12 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn application() -> Application {
-    gpui_kit::application()
+    let application = gpui_kit::application()
         .with_assets(assets::Assets)
-        .with_quit_mode(QuitMode::Explicit)
+        .with_quit_mode(QuitMode::Explicit);
+    #[cfg(target_os = "macos")]
+    macos::register(&application);
+    application
 }
 
 /// The window opens on a later turn of the loop, and dropping the task cancels
@@ -572,14 +597,26 @@ pub fn open_with_location(
 
 pub fn launch(repository: Option<RepositoryLocation>, arrivals: Option<Arrivals>, cx: &mut App) {
     init(cx);
+    #[cfg(target_os = "macos")]
+    macos::install(cx);
 
     cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        if cx.windows().is_empty()
+            && (!cfg!(target_os = "macos") || close_guard::is_quit_requested(cx))
+        {
             cx.quit();
         }
     })
     .detach();
 
+    open_user_window(repository, arrivals, cx);
+}
+
+fn open_user_window(
+    repository: Option<RepositoryLocation>,
+    arrivals: Option<Arrivals>,
+    cx: &mut App,
+) {
     let state = StateStore::from_environment();
     let state_unavailable = state.is_none();
     let opening = open_window_with_preferences(
@@ -608,8 +645,8 @@ pub(crate) fn ssh_connector() -> Arc<dyn Connector> {
     Arc::new(SshConnector::from_environment())
 }
 
-/// Only [`launch`] uses the reviewer's own preferences; every other window's
-/// are kept with its state, or nowhere.
+/// Windows opened through [`open_user_window`] use the reviewer's own
+/// preferences; every other window's are kept with its state, or nowhere.
 fn open_window(
     sources: ExtensionSources,
     state: Option<StateStore>,
