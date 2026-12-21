@@ -46,8 +46,9 @@ To watch the running app instead, start the session with `PROOFREAD_UI_FOREGROUN
 PROOFREAD_UI_FOREGROUND=1 just ui-start sample
 ```
 
-That sets `GPUI_KIT_DRIVER_FOREGROUND=1` for the app. The driver commands `foreground on` and
-`foreground off` also switch at runtime. Native menus are not testable through this driver.
+That sets `GPUI_KIT_DRIVER_FOREGROUND=1` for the app and sends `foreground on` after the driver
+is ready. The driver commands `foreground on` and `foreground off` also switch at runtime. Native
+menus are not testable through this driver.
 
 ## Driver commands
 
