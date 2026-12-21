@@ -141,25 +141,25 @@ ui-test module:
 prune:
     scripts/dev-recipes.py prune
 
-# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review; `just ui-start branch` restores into a generated branch review; `just ui-start pr` opens pull request 12 from the stand-in GitHub on 127.0.0.1, with its made-up token as the account (never a real one). `just ui-start remote` opens a generated repository as `ssh://localhost/<path>`, through this checkout's helper and a stand-in for ssh (scripts/ssh-loopback.sh). `just ui-start remote-install` is `remote` with the static helper from `nix build .#proofread-remote`, which the app installs into the session's empty home first. One session per checkout; it builds the app first.
+# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway on Linux or a private background driver with offscreen screenshots on macOS, without reaching your desktop by default. On Linux `just ui-start sample` opens the built-in sample review; `just ui-start branch` restores into a generated branch review; `just ui-start pr` opens pull request 12 from the stand-in GitHub on 127.0.0.1, with its made-up token as the account (never a real one). `just ui-start remote` opens a generated repository as `ssh://localhost/<path>`, through this checkout's helper and a stand-in for ssh (scripts/ssh-loopback.sh). `just ui-start remote-install` is `remote` with the static helper from `nix build .#proofread-remote`, which the app installs into the session's empty home first. On macOS only `sample` is supported and the other scenario names fail as unsupported; the app stays in the background by default, and `PROOFREAD_UI_FOREGROUND=1` lets it show its window. One session per checkout; it builds the app first.
 [no-exit-message]
 [positional-arguments]
 ui-start scenario:
     @scripts/ui-session.sh start "$1"
 
-# Send one driver command to the session and print its JSON reply, for example `just ui find label:Commands`, `just ui click label:Commands`, `just ui type hello`, `just ui resize 900 600`, `just ui appearance dark`. An argument with spaces is quoted for the driver.
+# Send one driver command to the session and print its JSON reply, for example `just ui find label:Commands`, `just ui click label:Commands`, `just ui type hello`, `just ui resize 900 600`, `just ui appearance dark`. An argument with spaces is quoted for the driver. Works the same on Linux and macOS.
 [no-exit-message]
 [positional-arguments]
 ui +command:
     @scripts/ui-session.sh cmd "$@"
 
-# Take a picture of the session's app window with grim: `just ui-shot palette.png` (relative to where you run it).
+# Take a picture of the session's app window: `just ui-shot palette.png` (relative to where you run it). Uses grim on Linux and the driver's offscreen screenshot on macOS.
 [no-exit-message]
 [positional-arguments]
 ui-shot file:
     @cd {{ quote(invocation_directory()) }} && {{ quote(justfile_directory()) }}/scripts/ui-session.sh shot "$1"
 
-# Stop the session: the app and its sway, by the process ids it recorded. Also clears a session whose processes died.
+# Stop the session: on Linux the app and its sway, on macOS only the recorded app, by the process ids it recorded. Also clears a session whose processes died.
 [no-exit-message]
 ui-stop:
     @scripts/ui-session.sh stop

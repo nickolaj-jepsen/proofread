@@ -22,6 +22,12 @@
 # Mesa's software Vulkan driver.
 set -euo pipefail
 
+# macOS has its own session: GPUI Kit's background driver with offscreen
+# screenshots, instead of a headless compositor and grim.
+if [ "$(uname -s)" = Darwin ]; then
+  exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/ui-session-macos.sh" "$@"
+fi
+
 die() {
   echo "ui: $*" >&2
   exit 1
