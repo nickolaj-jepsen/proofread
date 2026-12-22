@@ -395,11 +395,15 @@ impl Sessions {
     }
 
     fn surroundings(&self, tree: &Path, launch: &Launch) -> Surroundings {
+        let real = |folder: &Path| std::fs::canonicalize(folder).ok().map(plain);
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|name| self.environment.get(std::ffi::OsStr::new(name)));
         let outside: Vec<_> = launch
             .outside
             .iter()
             .filter_map(|(folder, name)| {
-                let folder = plain(std::fs::canonicalize(folder).ok()?);
+                let folder = real(folder)?;
                 folder.parent()?;
                 Some((folder, name.clone()))
             })
@@ -410,6 +414,13 @@ impl Sessions {
         Surroundings {
             tree: tree.to_owned(),
             outside,
+            home: home.and_then(|home| real(Path::new(home))),
+            readable: launch
+                .readable
+                .iter()
+                .chain(&launch.writable)
+                .filter_map(|folder| real(folder))
+                .collect(),
             notes: launch.notes.clone(),
         }
     }

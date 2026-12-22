@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::client::Patience;
-use crate::servers::{Launch, Tool};
+use crate::servers::Launch;
+#[cfg(target_os = "linux")]
+use crate::servers::Tool;
 use crate::session::Times;
 use crate::{
     Answer, Ask, Definition, Failure, Found, Isolation, Languages, Place, Progress, Question,
@@ -744,6 +746,7 @@ fn one_that_nobody_comes_back_for_makes_room() {
     let asks = ["a", "b", "c"].map(definition_in);
     bench.ask(&asks[0]);
     bench.ask(&asks[1]);
+    until_so("two servers", || bench.fake.heard("initialize").len() == 2);
     until_so("a third server", || {
         bench.ask(&asks[2]);
         bench.fake.heard("initialize").len() == 3
@@ -853,6 +856,27 @@ fn a_dependency_is_read_only_from_a_folder_that_was_named() {
     // Also after the server is gone.
     bench.languages().stop("/home/me/project");
     assert!(read(&found.source).is_ok());
+}
+
+#[test]
+fn a_file_at_home_that_no_server_needs_is_not_shown() {
+    let home = tempfile::tempdir().unwrap();
+    let secret = home.path().join("secret.rs");
+    fs::write(&secret, "secret").unwrap();
+    let mut environment = bare();
+    for (home, count) in [(home.path(), 0), (Path::new("/nowhere"), 1)] {
+        environment.insert("HOME".into(), home.into());
+        let bench = Bench::with(
+            quick(),
+            environment.clone(),
+            |fake| {
+                let answer = location(secret.to_str().unwrap(), 0, 0, 6);
+                fake.answers.insert(DEFINITION.to_owned(), answer);
+            },
+            |_| {},
+        );
+        assert_eq!(bench.definitions(&definition_in("a")).len(), count);
+    }
 }
 
 #[test]

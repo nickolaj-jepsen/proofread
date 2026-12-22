@@ -29,7 +29,20 @@ pub(crate) struct Surroundings {
     pub(crate) tree: PathBuf,
     /// Folders with no link in them, each with its name.
     pub(crate) outside: Vec<(PathBuf, String)>,
+    /// Nothing in it is shown but what is in one of `readable`: a server that
+    /// the code has taken over could name any file there.
+    pub(crate) home: Option<PathBuf>,
+    pub(crate) readable: Vec<PathBuf>,
     pub(crate) notes: Vec<String>,
+}
+
+impl Surroundings {
+    fn may_show(&self, file: &Path) -> bool {
+        let is_in = |folder: &PathBuf| file.starts_with(folder);
+        !self.home.as_ref().is_some_and(is_in)
+            || self.readable.iter().any(is_in)
+            || self.outside.iter().any(|(folder, _)| is_in(folder))
+    }
 }
 
 pub(crate) fn answer(
@@ -395,6 +408,9 @@ impl Reader<'_> {
         if file.starts_with(&self.around.tree) {
             return self.source(&file);
         }
+        if !self.around.may_show(&file) {
+            return None;
+        }
         let source = Source::Outside {
             label: label(&self.around.outside, &file)?,
             path: {
@@ -532,11 +548,12 @@ fn label(outside: &[(PathBuf, String)], path: &Path) -> Option<String> {
             format!("{name}{between}{rest}")
         }
         None => {
-            let path = path.to_str()?;
-            let parts: Vec<_> = path
-                .split(std::path::MAIN_SEPARATOR)
-                .filter(|part| !part.is_empty())
+            let parts: Option<Vec<_>> = path
+                .components()
+                .filter(|part| matches!(part, std::path::Component::Normal(_)))
+                .map(|part| part.as_os_str().to_str())
                 .collect();
+            let parts = parts?;
             parts[parts.len().saturating_sub(4)..].join("/")
         }
     };
