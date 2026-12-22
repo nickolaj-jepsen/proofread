@@ -124,7 +124,14 @@ fn branch(mode: BranchComparisonMode) -> BranchComparison {
         comparison(),
     )
     .expect("a merge base is named")
-    .with_commits(vec![BranchCommit::new(OID, "Add b", "Ada", 1)], true)
+    .with_commits(
+        vec![
+            BranchCommit::new(OID, "Add b", "Ada", 1)
+                .with_authored_at("1970-01-01 00:00")
+                .with_parents(vec![OID.to_owned()]),
+        ],
+        true,
+    )
 }
 
 fn parent_json() -> Value {

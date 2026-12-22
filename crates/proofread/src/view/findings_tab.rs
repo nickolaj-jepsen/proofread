@@ -103,7 +103,7 @@ fn place_of(finding: &Finding) -> Place {
         Shown::Unmatched(_) => match finding.target() {
             FindingTarget::Line(file, line) => Place {
                 name: format!("{}:{}", file.path(), line.line()),
-                tag: Some("not found in the updated review"),
+                tag: Some("not found in this review"),
             },
             FindingTarget::File(file) => Place {
                 name: file.path().to_owned(),

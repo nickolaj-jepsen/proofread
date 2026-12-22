@@ -507,7 +507,7 @@ impl Proofread {
                         }
                         if finding.is_unmatched() {
                             notes.push(
-                                "Its line was not found in the updated review, so it cannot go \
+                                "Its line was not found in this review, so it cannot go \
                                  to GitHub; the handoff quotes it as it was written."
                                     .to_owned(),
                             );

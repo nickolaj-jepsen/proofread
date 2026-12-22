@@ -948,6 +948,84 @@ pub fn uncommitted_row(
         .into_any_element()
 }
 
+/// The row over a list of commits that stands for all of them.
+pub fn every_commit_row(
+    title: &str,
+    meta: &str,
+    gutter_lanes: usize,
+    selected: bool,
+    list_has_keyboard: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let rem = window.rem_size();
+    div()
+        .id("proofread-every-commit-row")
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label(format!("{title} · {meta}"))
+        .aria_selected(selected)
+        .flex_shrink_0()
+        .w_full()
+        .h(rem * ROW_HEIGHT_REMS)
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(proofread_theme::at_base(4.))
+        .pr(proofread_theme::INSET)
+        .relative()
+        .text_color(theme.foreground)
+        .map(|this| {
+            if selected {
+                this.bg(theme.list_active)
+            } else {
+                this.hover(|style| style.bg(theme.list_hover))
+            }
+        })
+        .when(selected && list_has_keyboard, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(theme.ring),
+            )
+        })
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(rem * (LANE_WIDTH_REMS * gutter_lanes as f32)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::BODY)
+                        .when(selected, |this| this.font_semibold())
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(meta.to_owned()),
+                ),
+        )
+        .on_click(on_click)
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn commit_row(
     entry: &HistoryEntry,

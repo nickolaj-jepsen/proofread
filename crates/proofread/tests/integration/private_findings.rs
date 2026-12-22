@@ -1607,7 +1607,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
                 .try_find("proofread-finding-whose/finding-3")
                 .and_then(|whose| whose.label().map(str::to_owned))
                 .as_deref(),
-            Some("Your finding · not found in the updated review"),
+            Some("Your finding · not found in this review"),
             "{:#?}",
             visible_labels(window)
         );
@@ -1668,11 +1668,11 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
         );
         assert!(
             row("Why this return type?")
-                .contains("line 3 of src/lib.rs (modified side), not found in the updated review")
+                .contains("line 3 of src/lib.rs (modified side), not found in this review")
         );
         assert!(
             row("Why this return type?")
-                .contains("The line this was written on changed or is gone in the updated review.")
+                .contains("The line this was written on changed or is gone in this review.")
         );
         assert!(row("Why this return type?").contains("It said: fn three() -> u8 { 3 }"));
         assert!(
@@ -1777,7 +1777,7 @@ fn the_reviewer_decides_what_becomes_of_a_finding_whose_line_was_not_found(
                 .unwrap_or_else(|| panic!("a row for {id}"));
             assert!(row.contains(words), "{row}");
             assert!(
-                row.contains("not found in the updated review"),
+                row.contains("not found in this review"),
                 "nothing was silently placed: {row}"
             );
             assert!(
@@ -1805,7 +1805,7 @@ fn the_reviewer_decides_what_becomes_of_a_finding_whose_line_was_not_found(
             "what it was written on is kept as history: {placed}"
         );
         let kept = row("finding-2").expect("the kept finding");
-        assert!(kept.contains("not found in the updated review"), "{kept}");
+        assert!(kept.contains("not found in this review"), "{kept}");
         assert!(kept.contains("You kept it as it is."), "{kept}");
         assert!(
             window
@@ -4490,8 +4490,7 @@ mod findings_tab {
         assert_eq!(order(cx, handle), ["finding-1", "finding-2"]);
         let label = row_of(cx, handle, "finding-1");
         assert!(
-            label
-                .contains("line 1 of src/more.rs (modified side), not found in the updated review"),
+            label.contains("line 1 of src/more.rs (modified side), not found in this review"),
             "what it was written on, in place: {label}"
         );
         assert!(label.contains("Written against "), "the revisions: {label}");
@@ -4527,7 +4526,7 @@ mod findings_tab {
         let placed = row_of(cx, handle, "finding-1");
         assert!(
             placed.contains("line 4 of src/lib.rs (modified side)")
-                && !placed.contains("not found in the updated review"),
+                && !placed.contains("not found in this review"),
             "{placed}"
         );
         click(cx, handle, "proofread-findings-keep/finding-2");

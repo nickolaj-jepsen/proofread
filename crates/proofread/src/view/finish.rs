@@ -1087,7 +1087,7 @@ impl Proofread {
                 }
                 Inclusion::Unplaced => groups.cannot.push((
                     row(false),
-                    "Cannot be sent: its line was not found in the updated review. Place it on \
+                    "Cannot be sent: its line was not found in this review. Place it on \
                      a line, keep it as it is, or remove it."
                         .to_owned(),
                 )),

@@ -2560,7 +2560,7 @@ fn an_update_whose_line_is_gone_keeps_a_finding_as_it_was_rather_than_moving_it(
             "its words are kept: {row}"
         );
         assert!(
-            row.contains("not found in the updated review"),
+            row.contains("not found in this review"),
             "it is not silently moved to another line: {row}"
         );
         assert!(

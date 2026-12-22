@@ -1806,7 +1806,7 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
     cx.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
         assert!(
-            row.contains("not found in the updated review"),
+            row.contains("not found in this review"),
             "the update released it, and the Findings tab says why: {row}"
         );
         assert!(

@@ -38,14 +38,10 @@ impl UnmatchedReason {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::FileGone => "The file this was written on is no longer in this review.",
-            Self::SideGone => {
-                "The side of the file this was written on is gone in the updated review."
-            }
-            Self::LineChanged => {
-                "The line this was written on changed or is gone in the updated review."
-            }
+            Self::SideGone => "The side of the file this was written on is gone in this review.",
+            Self::LineChanged => "The line this was written on changed or is gone in this review.",
             Self::Ambiguous => {
-                "The line this was written on appears in more than one place in the updated review."
+                "The line this was written on appears in more than one place in this review."
             }
         }
     }
@@ -149,14 +145,72 @@ fn resolve_file<'a>(comparison: &'a Comparison, was: &FileContext) -> Option<&'a
     if let Some(same) = comparison.file(was.file()) {
         return Some(same);
     }
-    comparison.files().iter().find(|file| {
-        let (Some(original), Some(modified)) =
-            (file.original().version(), file.modified().version())
-        else {
-            return false;
+    let files = comparison.files().iter();
+    // A file added in one comparison and changed in the other has another id.
+    files
+        .clone()
+        .find(|file| file.path() == was.path())
+        .or_else(|| {
+            files.clone().find(|file| {
+                let (Some(original), Some(modified)) =
+                    (file.original().version(), file.modified().version())
+                else {
+                    return false;
+                };
+                original.path() == was.path() && modified.path() != original.path()
+            })
+        })
+}
+
+fn side_lines(file: &ChangedFile, side: Side) -> Option<Vec<&str>> {
+    let side = match side {
+        Side::Original => file.original(),
+        Side::Modified => file.modified(),
+    };
+    text_lines(side)
+}
+
+/// The one-based number `line` has in `to`, where everything above it or
+/// everything below it is the same in both texts.
+fn same_line(from: &[&str], to: &[&str], line: usize) -> Option<usize> {
+    let above = from.get(..line)?;
+    if to.get(..line) == Some(above) {
+        return Some(line);
+    }
+    let below = from.get(line.checked_sub(1)?..)?;
+    to.ends_with(below).then(|| to.len() - below.len() + 1)
+}
+
+/// Like [`carry`], for a finding written on `from`, which is at hand: a line
+/// whose text stands in several places is still followed to its own.
+pub fn carry_between(
+    finding: &Finding,
+    from: &Comparison,
+    to: &Comparison,
+    against: ComparisonContext,
+) -> Carried {
+    let followed = || {
+        let Anchor::Line(was, line) = finding.shown_anchor() else {
+            return None;
         };
-        original.path() == was.path() && modified.path() != original.path()
-    })
+        let before = resolve_file(from, was)?;
+        let file = resolve_file(to, was)?;
+        let number = same_line(
+            &side_lines(before, line.side())?,
+            &side_lines(file, line.side())?,
+            line.line(),
+        )?;
+        Some(CarriedPlace::Line {
+            file: FileContext::of(file),
+            line: anchor_at(to, file, line.side(), number)?,
+            moved_from: (number != line.line()).then_some(line.line()),
+            placed: false,
+        })
+    };
+    match followed() {
+        Some(place) => Carried::new(against, place),
+        None => carry(finding, to, against),
+    }
 }
 
 enum Found {
@@ -330,6 +384,24 @@ impl ReviewDraft {
             finding.carried = Some(carried);
         }
         report
+    }
+
+    /// Places the findings written on `from`, a part of the review, on the
+    /// whole of it. Returns whether there were any.
+    pub fn carry_out_of(
+        &mut self,
+        from: &Comparison,
+        whole: &Comparison,
+        against: &ComparisonContext,
+    ) -> bool {
+        let mut any = false;
+        for finding in &mut self.findings {
+            if finding.carried.is_none() && finding.written_against().comparison() == from.id() {
+                finding.carried = Some(carry_between(finding, from, whole, against.clone()));
+                any = true;
+            }
+        }
+        any
     }
 
     pub fn keep_unmatched(&mut self, id: &FindingId) -> Result<(), DraftError> {
@@ -514,6 +586,41 @@ mod tests {
             Shown::File(_)
         ));
         assert_eq!(draft.finding(&all).unwrap().shown(), Shown::Comparison);
+    }
+
+    #[test]
+    fn a_finding_written_on_one_commit_is_placed_on_the_whole_change() {
+        let one = comparison(
+            "one",
+            vec![file(
+                "changed",
+                Some(("x", "}\n}\n")),
+                Some(("x", "}\n}\n}\nx\n")),
+            )],
+        );
+        // The file is added by the whole change, so it has another id there.
+        let whole = |text| comparison("whole", vec![file("added", None, Some(("x", text)))]);
+        let placed = |text, line| {
+            let mut draft = ReviewDraft::new(ReviewSourceId::new("s"), ReviewId::new("r"));
+            let target =
+                FindingTarget::line(&one, &FileId::new("changed"), Side::Modified, line).unwrap();
+            let id = draft.add("here", context(&one, "one"), target).unwrap();
+            let whole = whole(text);
+            assert!(draft.carry_out_of(&one, &whole, &context(&whole, "whole")));
+            assert!(
+                !draft.carry_out_of(&one, &whole, &context(&whole, "whole")),
+                "it is placed once"
+            );
+            match draft.finding(&id).unwrap().shown() {
+                Shown::Line(file, line) => Some((file.file().as_str().to_owned(), line.line())),
+                _ => None,
+            }
+        };
+        let at = |line| Some(("added".to_owned(), line));
+        assert_eq!(placed("}\n}\n}\nx\n", 2), at(2), "one of several alike");
+        assert_eq!(placed("}\n}\n}\ny\n", 2), at(2), "all above it is the same");
+        assert_eq!(placed("new\n}\n}\n}\nx\n", 2), at(3), "all below it is");
+        assert_eq!(placed("}\n}\n}\ny\n", 4), None, "a later commit changed it");
     }
 
     #[test]

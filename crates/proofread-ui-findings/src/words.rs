@@ -23,7 +23,7 @@ pub fn place(finding: &Finding) -> String {
         }
         Shown::Unmatched(_) => match finding.target() {
             FindingTarget::Line(file, line) => format!(
-                "line {} of {} ({} side), not found in the updated review",
+                "line {} of {} ({} side), not found in this review",
                 line.line(),
                 file.path(),
                 side_word(line.side())
@@ -60,7 +60,7 @@ pub(crate) fn written_on_note(finding: &Finding, of_files: bool) -> Option<Strin
     }
     let short = |revision: &str| revision.chars().take(7).collect::<String>();
     Some(format!(
-        "Written on {} → {}, the review is now at {} → {}",
+        "Written on {} → {}; the review is {} → {}",
         short(was.base_revision()),
         short(was.head_revision()),
         short(now.base_revision()),
@@ -162,7 +162,7 @@ mod tests {
         ));
         assert_eq!(
             place(&unmatched),
-            "line 3 of src/lib.rs (modified side), not found in the updated review"
+            "line 3 of src/lib.rs (modified side), not found in this review"
         );
     }
 

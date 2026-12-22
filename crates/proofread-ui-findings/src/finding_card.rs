@@ -74,7 +74,7 @@ fn title(finding: &Finding) -> String {
     match finding.shown() {
         Shown::Comparison => words.push_str(" on the whole change"),
         Shown::File(_) => words.push_str(" on the file"),
-        Shown::Unmatched(_) => words.push_str(" · not found in the updated review"),
+        Shown::Unmatched(_) => words.push_str(" · not found in this review"),
         Shown::Line(..) => {}
     }
     words

@@ -425,6 +425,15 @@ pub struct SavedSince {
     pub shown: bool,
 }
 
+/// The commits of a branch review it is narrowed to: what `newest` holds that
+/// `base`, the first parent of `oldest`, does not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedCommits {
+    pub base: String,
+    pub oldest: String,
+    pub newest: String,
+}
+
 const MAX_UPDATE_PATHS: usize = 50;
 const MAX_UPDATE_TEXT: usize = 512;
 const MAX_UPDATE_NOTES: usize = 4;
@@ -460,6 +469,7 @@ pub struct SavedReview {
     update: Option<SavedUpdate>,
     tab: Option<String>,
     since: Option<SavedSince>,
+    commits: Option<SavedCommits>,
 }
 
 impl SavedReview {
@@ -508,6 +518,7 @@ impl SavedReview {
             update: None,
             tab: None,
             since: None,
+            commits: None,
         })
     }
 
@@ -523,6 +534,19 @@ impl SavedReview {
 
     pub fn since(&self) -> Option<&SavedSince> {
         self.since.as_ref()
+    }
+
+    pub fn with_commits(mut self, commits: Option<SavedCommits>) -> Self {
+        self.commits = commits.filter(|commits| {
+            [&commits.base, &commits.oldest, &commits.newest]
+                .into_iter()
+                .all(|id| bounded(id))
+        });
+        self
+    }
+
+    pub fn commits(&self) -> Option<&SavedCommits> {
+        self.commits.as_ref()
     }
 
     pub fn tab(&self) -> Option<&str> {
@@ -578,6 +602,17 @@ pub struct ReviewField {
     /// build that does not know it refuses the file (`deny_unknown_fields`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     since: Option<SinceField>,
+    /// The commits the review is narrowed to. Optional, as `since` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commits: Option<CommitsField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CommitsField {
+    base: String,
+    oldest: String,
+    newest: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -903,6 +938,11 @@ impl ReviewField {
                 rewritten: since.rewritten,
                 shown: since.shown,
             }),
+            commits: review.commits.as_ref().map(|commits| CommitsField {
+                base: commits.base.clone(),
+                oldest: commits.oldest.clone(),
+                newest: commits.newest.clone(),
+            }),
         }
     }
 
@@ -975,6 +1015,11 @@ impl ReviewField {
                     commits: since.commits,
                     rewritten: since.rewritten,
                     shown: since.shown,
+                }))
+                .with_commits(self.commits.map(|commits| SavedCommits {
+                    base: commits.base,
+                    oldest: commits.oldest,
+                    newest: commits.newest,
                 })),
         )
     }

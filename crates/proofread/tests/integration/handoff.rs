@@ -1808,7 +1808,7 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = row_with(window, FIRST);
-        assert!(row.contains("not found in the updated review"), "{row}");
+        assert!(row.contains("not found in this review"), "{row}");
     })
     .unwrap();
     assert_eq!(

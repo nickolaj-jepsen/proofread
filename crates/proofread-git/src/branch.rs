@@ -13,6 +13,7 @@ use crate::commit::{changed_files, diff_against};
 use crate::open::{open_repository, short};
 use crate::problem::Problem;
 use crate::snapshot::is_uncommitted_name;
+use crate::time::format_timestamp;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BranchRequest {
@@ -560,12 +561,17 @@ fn feature_commits(
             return Ok((commits, true));
         }
         let commit = repository.find_commit(oid).map_err(unreadable)?;
-        commits.push(BranchCommit::new(
-            oid.to_string(),
-            commit.summary().ok().flatten().unwrap_or("(no subject)"),
-            commit.author().name().unwrap_or("unknown author"),
-            commit.author().when().seconds(),
-        ));
+        let when = commit.author().when();
+        commits.push(
+            BranchCommit::new(
+                oid.to_string(),
+                commit.summary().ok().flatten().unwrap_or("(no subject)"),
+                commit.author().name().unwrap_or("unknown author"),
+                when.seconds(),
+            )
+            .with_authored_at(format_timestamp(when.seconds(), when.offset_minutes()))
+            .with_parents(commit.parent_ids().map(|id| id.to_string()).collect()),
+        );
     }
     Ok((commits, false))
 }

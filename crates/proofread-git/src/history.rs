@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use proofread_comparison::ComparisonId;
+use proofread_comparison::{BranchCommit, ComparisonId};
 
 use crate::HeadState;
 use crate::commit_comparison_id;
@@ -137,6 +137,22 @@ impl From<HistoryEntryFields> for HistoryEntry {
             authored_seconds: fields.authored_seconds,
             parents: fields.parents,
             refs: fields.refs,
+        }
+    }
+}
+
+impl From<&BranchCommit> for HistoryEntry {
+    /// A commit of a branch review as the history lists it, with no references.
+    fn from(commit: &BranchCommit) -> Self {
+        Self {
+            short_oid: short(commit.id()),
+            oid: commit.id().to_owned(),
+            subject: commit.subject().to_owned(),
+            author: commit.author().to_owned(),
+            authored_at: commit.authored_at().to_owned(),
+            authored_seconds: commit.authored_seconds(),
+            parents: commit.parents().to_vec(),
+            refs: Vec::new(),
         }
     }
 }

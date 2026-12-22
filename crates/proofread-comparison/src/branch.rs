@@ -33,6 +33,8 @@ pub struct BranchCommit {
     subject: String,
     author: String,
     authored_seconds: i64,
+    authored_at: String,
+    parents: Vec<String>,
 }
 
 impl BranchCommit {
@@ -47,7 +49,31 @@ impl BranchCommit {
             subject: subject.into(),
             author: author.into(),
             authored_seconds,
+            authored_at: String::new(),
+            parents: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_parents(mut self, parents: Vec<String>) -> Self {
+        self.parents = parents;
+        self
+    }
+
+    #[must_use]
+    pub fn with_authored_at(mut self, authored_at: impl Into<String>) -> Self {
+        self.authored_at = authored_at.into();
+        self
+    }
+
+    /// The first is the one the commit was made on.
+    pub fn parents(&self) -> &[String] {
+        &self.parents
+    }
+
+    /// The date in the author's own time zone, as shown.
+    pub fn authored_at(&self) -> &str {
+        &self.authored_at
     }
 
     /// When the commit was authored, in seconds since the Unix epoch.
