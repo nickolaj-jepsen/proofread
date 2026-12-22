@@ -1,0 +1,18 @@
+[package]
+name = "proofread-language"
+description = "Definitions and uses of the names in one revision of a repository, asked of a language server that is started when it is needed and stopped when it is not."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true

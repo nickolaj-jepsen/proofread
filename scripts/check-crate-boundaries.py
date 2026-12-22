@@ -203,6 +203,9 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-markdown-edit": leaf_rule(),
     # What starts another program knows nothing of Proofread.
     "proofread-editor": leaf_rule(),
+    # It runs in the window and in the helper on another host, so what writes a
+    # revision's files is handed to it.
+    "proofread-language": leaf_rule(),
     # Names and paths in, yes or no out.
     "proofread-generated": leaf_rule(),
     # A file's bytes or a plugin's answer in, what is to be drawn of it out.
