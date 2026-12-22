@@ -142,6 +142,8 @@
           common
           // {
             cargoArtifacts = craneLib.buildDepsOnly common;
+            # Its tests clone a repository.
+            nativeCheckInputs = [ pkgs.git ];
             meta = {
               description = "Proofread's helper, run on a remote host over ssh";
               homepage = workspaceMeta.repository;
