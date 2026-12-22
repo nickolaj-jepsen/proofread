@@ -65,6 +65,7 @@ struct Frame {
     ends: Vec<(String, bool)>,
     cursor: Option<InView>,
     composer: Option<InView>,
+    is_card_drawn: bool,
     reply: Option<Seen>,
     /// The bottom of the header pinned over the top of the diff.
     pinned_to: Option<Pixels>,
@@ -98,6 +99,8 @@ impl InView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted {
     Composer,
+    /// The card about a name.
+    Card,
     Reply,
     Folded(String),
 }
@@ -129,6 +132,7 @@ pub struct Settled {
     pub near: Vec<usize>,
     pub cursor: Option<bool>,
     pub composer: Option<bool>,
+    pub is_card_drawn: bool,
     pub reply: Option<Seen>,
 }
 
@@ -147,6 +151,8 @@ pub(crate) struct ReadingScroll {
     placed: Option<Placed>,
     /// How many of the [`FIRST_FRAMES`] were drawn, at a width to read at.
     first_frames: u8,
+    /// The bottom of the pinned header in the last frame.
+    pinned_to: Option<Pixels>,
     /// The share of each file's own header that is above the view, of those
     /// that were drawn last.
     out_of_view: HashMap<String, f32>,
@@ -194,6 +200,7 @@ impl ReadingScroll {
             landing: None,
             placed: None,
             first_frames: 0,
+            pinned_to: None,
             out_of_view: HashMap::new(),
             ended: HashSet::new(),
             collapsed: HashSet::new(),
@@ -629,6 +636,17 @@ impl ReadingScroll {
         [DiffSide::Modified, DiffSide::Original].map(|side| diff.top_visible_line(side))
     }
 
+    /// Whether the pinned header covers the diff here. The Kit finds the text
+    /// under it all the same.
+    pub(crate) fn is_under_the_header(&self, at: gpui_kit::Point<Pixels>) -> bool {
+        self.pinned_to.is_some_and(|bottom| at.y < bottom)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pinned_to(&self) -> Option<Pixels> {
+        self.pinned_to
+    }
+
     /// The line that was asked for, while the view is where that put it.
     pub(crate) fn line_put_at_top(&self, cx: &App) -> Option<DiffLinePosition> {
         let placed = self.placed.as_ref()?;
@@ -887,6 +905,7 @@ impl ReadingScroll {
             }
         }
         let frame = std::mem::take(&mut *self.frame.borrow_mut());
+        self.pinned_to = frame.pinned_to;
         if let Some(top) = frame.viewport_top {
             let share = |y: Pixels| ((top - y) / frame.header_height).clamp(0., 1.);
             let headers = frame.headers.iter();
@@ -901,6 +920,7 @@ impl ReadingScroll {
             composer: frame
                 .composer
                 .map(|composer| composer.is_clear_of(frame.pinned_to)),
+            is_card_drawn: frame.is_card_drawn,
             reply: frame.reply,
             ..Settled::default()
         };
@@ -1054,6 +1074,13 @@ impl Sentinels {
         })
     }
 
+    pub(crate) fn card_sentinel(&self) -> gpui_kit::AnyElement {
+        let frame = Rc::clone(&self.frame);
+        self.brought_into_view(Wanted::Card, move |_, _| {
+            frame.borrow_mut().is_card_drawn = true;
+        })
+    }
+
     pub(crate) fn reply_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         self.brought_into_view(Wanted::Reply, move |bounds, window| {
@@ -1097,6 +1124,11 @@ impl Sentinels {
                             let header = pinned_header(window);
                             asked.origin.y -= header;
                             asked.size.height += header;
+                        }
+                        if matches!(what, Wanted::Card) {
+                            // Of one taller than the view, the top is read first.
+                            let view = window.content_mask().bounds.size.height;
+                            asked.size.height = asked.size.height.min(view - pinned_header(window));
                         }
                         window.request_autoscroll(asked);
                     }

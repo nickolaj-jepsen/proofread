@@ -25,11 +25,16 @@ use proofread_review_discussion::{Placement, ThreadCount, ThreadId};
 mod bar;
 pub use bar::HeaderRoom;
 mod cards;
+mod definition;
 mod drawn;
 mod generated;
 mod layout;
 mod moved;
+mod names;
+#[cfg(test)]
+mod names_tests;
 mod narrow;
+mod reveal;
 mod selection;
 pub mod threads;
 mod tool_controls;
@@ -44,6 +49,7 @@ use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
 use crate::lines::{self, Folding, Spot};
+use crate::names::NameAsk;
 use crate::pick::LinePick;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
@@ -114,12 +120,14 @@ pub enum DetailEvent {
         file: FileId,
         change: ChangeIdentity,
     },
+    Name(NameAsk),
 }
 
 impl DetailEvent {
     /// The composer belongs here too: after a switch the region holds the new
     /// review's composer, so an ask drawn from the old one's would save, discard
-    /// or close the wrong words.
+    /// or close the wrong words. A name is asked about by its path and line,
+    /// which two reviews can share.
     pub fn names_a_draft_target(&self) -> bool {
         match self {
             DetailEvent::WriteOnLine(_)
@@ -145,7 +153,8 @@ impl DetailEvent {
             | DetailEvent::ReplyPost
             | DetailEvent::ReplyBack
             | DetailEvent::ReplyClose
-            | DetailEvent::ReplyConnect(_) => true,
+            | DetailEvent::ReplyConnect(_)
+            | DetailEvent::Name(_) => true,
             DetailEvent::ReadingChoicesChanged
             | DetailEvent::Compare(_)
             | DetailEvent::FollowFile(_)
@@ -393,6 +402,11 @@ pub struct ReviewDetail {
     /// It narrows the list and the stepping between files; nothing else
     /// (coverage, findings and the review's totals are about every file).
     listed: Option<(ComparisonId, std::collections::BTreeSet<FileId>)>,
+    names: names::Names,
+    definition: definition::Definition,
+    /// The line that was gone to last: it stays in the diff.
+    revealed: Option<DiffLinePosition>,
+    going_to: Option<reveal::GoingTo>,
     highlighter: crate::syntax::DiffHighlighter,
     _diff_subscription: Subscription,
     _theme_subscription: Subscription,
@@ -453,7 +467,12 @@ impl ReviewDetail {
             DiffEvent::SelectionEnded(range) => {
                 this.picked = Some(this.run_selected(range));
             }
+            DiffEvent::SelectionChanged(Some(_)) => {
+                this.leave_line_for(None);
+                cx.notify();
+            }
             DiffEvent::SelectionChanged(None) => {
+                this.leave_names(cx);
                 this.let_go_at = Some(this.scroll.top_lines(cx));
             }
             DiffEvent::FileCollapsed(path) => {
@@ -463,6 +482,10 @@ impl ReviewDetail {
             DiffEvent::FileExpanded(path) => {
                 this.note_toggled(path, false);
                 cx.notify();
+            }
+            DiffEvent::Scrolled => {
+                this.going_to = None;
+                this.forget_hovered_name(cx);
             }
             _ => {}
         });
@@ -532,6 +555,10 @@ impl ReviewDetail {
             updated_paths: Default::default(),
             listed: None,
             actions: Default::default(),
+            names: names::Names::default(),
+            definition: definition::Definition::new(cx.focus_handle()),
+            revealed: None,
+            going_to: None,
             highlighter,
             _diff_subscription: diff_subscription,
             _theme_subscription: theme_subscription,
@@ -1014,10 +1041,9 @@ impl ReviewDetail {
             return None;
         };
         let pick = LinePick::one(file.path.clone(), side, line);
-        let range = DiffLineRange::new(pick.path.clone(), diff_side(side), line, line);
-        self.diff
-            .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
-        self.picked = Some(pick.clone());
+        let position = DiffLinePosition::new(pick.path.clone(), diff_side(side), line);
+        self.leave_line_for(Some(&position));
+        self.select_line(&position, cx);
         self.focus_diff(window, cx);
         Some(pick)
     }
@@ -1078,6 +1104,7 @@ impl ReviewDetail {
 
     fn clear_line_selection(&mut self, cx: &mut Context<Self>) {
         self.picked = None;
+        self.leave_line_for(None);
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(None, cx));
     }
@@ -1239,6 +1266,9 @@ impl ReviewDetail {
         self.remember_shown();
         self.clear_line_selection(cx);
         self.crossed = None;
+        self.forget_names();
+        self.definition.forget();
+        self.revealed = None;
         self.shown = None;
         self.drawn.clear();
         self.comparison = None;
@@ -1813,6 +1843,7 @@ impl Render for ReviewDetail {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .map(|region| self.with_name_keys(region, cx))
                 .child(self.render_diff(window, cx))
                 .child({
                     let detail = cx.entity();
@@ -2611,6 +2642,7 @@ impl ReviewDetail {
         let views = std::rc::Rc::new(self.views_in_the_diff());
         let mut annotations: Vec<DiffAnnotation> =
             views.iter().map(viewed::ViewCard::annotation).collect();
+        annotations.extend(self.definition.annotation());
         annotations.extend(self.finding_annotations());
         let shown_threads = self.threads_in_the_diff();
         annotations.extend(self.thread_annotations(&shown_threads));
@@ -2660,6 +2692,7 @@ impl ReviewDetail {
         let end_sentinels = self.scroll.sentinels();
         let detail = cx.entity();
         let views_detail = detail.clone();
+        let code_card = self.code_card_in_diff(&detail);
         let adding = detail.clone();
         let adding_owner = owner.clone();
         let focusing = detail.clone();
@@ -2691,6 +2724,9 @@ impl ReviewDetail {
                             composer_sentinels.composer_sentinel(),
                             cx,
                         );
+                    }
+                    if let Some(card) = code_card.as_ref().filter(|card| card.is_at(annotation)) {
+                        return card.render(window, cx);
                     }
                     if let Some(card) = views.iter().find(|card| &card.id() == annotation.id()) {
                         return card.render_in_diff(&views_detail, cx);
@@ -2731,6 +2767,7 @@ impl ReviewDetail {
                         None => div().into_any_element(),
                     }
                 });
+        let diff = self.with_names(diff, &detail, window, cx);
         if self.findings.is_none() {
             return diff;
         }
@@ -2901,6 +2938,10 @@ impl ReviewDetail {
         let settled = self.scroll.settle(cx);
         self.keep_composer_focus(settled.composer.is_some(), window, cx);
         self.keep_reply_focus(settled.reply.is_some(), window, cx);
+        self.keep_card_focus(settled.is_card_drawn, window, cx);
+        self.bring_card_into_view(settled.is_card_drawn, cx);
+        self.keep_choosing_while_focused(window, cx);
+        self.give_up_when_read_on(cx);
         self.reveal_reply(settled.reply, cx);
         if self.reveal.is_some() {
             let composing = matches!(

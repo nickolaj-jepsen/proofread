@@ -54,6 +54,7 @@ impl ReviewDetail {
                     && prepared.reach().context() == this.tools.context_lines()
                 {
                     this.show_widened(prepared, cx);
+                    this.land_where_asked(cx);
                 }
                 // A file's text or a card arrived in the meantime.
                 this.widen(cx);
@@ -73,23 +74,23 @@ impl ReviewDetail {
         reach
     }
 
-    /// Whether something is on a line that a file with changes is cut before.
+    /// Whether something is on a line that a file is cut before.
     fn stops_short(&self) -> bool {
         self.lines_in_use().iter().any(|(path, side, line)| {
             self.shown_at(path).is_some_and(|file| {
-                !file.changes.is_empty()
+                !file.lines.is_empty()
                     && !file.lines.iter().any(|held| held.on(*side) == Some(*line))
             })
         })
     }
 
-    fn shown_at(&self, path: &str) -> Option<&ShownFile> {
+    pub(super) fn shown_at(&self, path: &str) -> Option<&ShownFile> {
         let index = self.scroll.index_of(path)?;
         self.shown.as_ref()?.files.get(index)
     }
 
-    /// The lines with a finding, a thread, a waiting draft or the open composer
-    /// on them.
+    /// The lines with a finding, a thread, a waiting draft, the open composer or
+    /// the card about a name on them, and the one that was gone to.
     fn lines_in_use(&self) -> Vec<(String, Side, usize)> {
         let mut lines: Vec<(String, Side, usize)> = self
             .line_findings()
@@ -119,6 +120,11 @@ impl ReviewDetail {
         if let Some(Site::Line(pick)) = self.composer.as_ref().map(|view| &view.site) {
             lines.push((pick.path.clone(), pick.side, pick.line));
         }
+        lines.extend(self.definition.line());
+        lines.extend(self.revealed.as_ref().map(|line| {
+            let side = side_of(line.side());
+            (line.path().to_string(), side, line.line())
+        }));
         lines
     }
 

@@ -104,4 +104,25 @@ mod tests {
     fn the_workspace_key_context_keeps_its_name() {
         assert_eq!(WORKSPACE_KEY_CONTEXT, "ProofreadWorkspace");
     }
+
+    #[test]
+    fn the_actions_about_names_keep_the_window_namespace() {
+        for (name, expected) in [
+            (ShowDefinition.name(), "proofread::ShowDefinition"),
+            (ShowUses.name(), "proofread::ShowUses"),
+            (PreviousName.name(), "proofread::PreviousName"),
+            (NextName.name(), "proofread::NextName"),
+            (ChooseName.name(), "proofread::ChooseName"),
+            (LeaveNames.name(), "proofread::LeaveNames"),
+            (CloseCodeCard.name(), "proofread::CloseCodeCard"),
+        ] {
+            assert_eq!(name, expected);
+        }
+    }
+
+    #[test]
+    fn the_key_contexts_of_names_keep_the_words_keys_are_bound_with() {
+        assert_eq!(NAMES_KEY_CONTEXT, "ProofreadNames");
+        assert_eq!(CODE_CARD_KEY_CONTEXT, "ProofreadCodeCard");
+    }
 }

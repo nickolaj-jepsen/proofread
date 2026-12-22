@@ -24,6 +24,8 @@ impl ReviewDetail {
     pub(super) fn apply_whitespace(&mut self, cx: &mut Context<Self>) {
         let hide = self.choices.hide_whitespace;
         self.highlighter.hide_whitespace(hide);
+        // Lines can be worded anew under the names they were found in.
+        self.forget_names();
         let top = self.scroll.top_line(cx);
         let (selected, change) = (self.scroll.file(), self.scroll.change());
         let Some(shown) = self.shown.as_mut() else {

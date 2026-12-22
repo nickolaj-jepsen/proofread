@@ -53,6 +53,7 @@ impl ReviewDetail {
         if !pick.is_run() && self.diff.read(cx).selected_lines().is_none() {
             return;
         }
+        self.leave_names(cx);
         let range = DiffLineRange::new(
             pick.path.clone(),
             diff_side(pick.side),
@@ -145,6 +146,7 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) {
         let side = diff_side(spot.side);
+        self.leave_line_for(Some(&DiffLinePosition::new(path.clone(), side, spot.line)));
         let range = match run {
             Some(run) => DiffLineRange::new(path.clone(), run.side(), run.start(), spot.line)
                 .with_end_side(side),
@@ -165,6 +167,7 @@ impl ReviewDetail {
         words: bool,
         cx: &mut Context<Self>,
     ) {
+        self.leave_line_for(Some(&position));
         let path = position.path().clone();
         let (side, line) = (position.side(), position.line());
         self.picked = Some(LinePick::one(path.to_string(), side_of(side), line));
