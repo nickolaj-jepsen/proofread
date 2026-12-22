@@ -325,6 +325,32 @@ pub fn carry(finding: &Finding, comparison: &Comparison, against: ComparisonCont
     Carried::new(against, place)
 }
 
+/// `finding` as it stands on `part`, some of the commits of the change `whole`
+/// that it is placed on: where it was written if that is there. `None` where
+/// `part` does not hold its line.
+pub fn seen_in(finding: &Finding, whole: &Comparison, part: &Comparison) -> Option<Finding> {
+    let mut seen = finding.clone();
+    let against = finding.written_against();
+    if against.comparison() == part.id() {
+        seen.carried = None;
+        return Some(seen);
+    }
+    // An unmatched finding's line number is not one of `whole`, so only the
+    // text around it can find its line.
+    let mut carried = if finding.is_unmatched() {
+        carry(finding, part, against.clone())
+    } else {
+        carry_between(finding, whole, part, against.clone())
+    };
+    match &mut carried.place {
+        CarriedPlace::Unmatched { .. } => return None,
+        CarriedPlace::Line { moved_from, .. } => *moved_from = None,
+        _ => {}
+    }
+    seen.carried = Some(carried);
+    Some(seen)
+}
+
 enum Anchor<'a> {
     Comparison,
     File(&'a FileContext),
@@ -621,6 +647,33 @@ mod tests {
         assert_eq!(placed("}\n}\n}\ny\n", 2), at(2), "all above it is the same");
         assert_eq!(placed("new\n}\n}\n}\nx\n", 2), at(3), "all below it is");
         assert_eq!(placed("}\n}\n}\ny\n", 4), None, "a later commit changed it");
+    }
+
+    #[test]
+    fn a_finding_is_seen_on_the_commits_that_hold_its_line() {
+        let part = |tag: &str, text| {
+            comparison(tag, vec![file("x", Some(("x", "a\n")), Some(("x", text)))])
+        };
+        let (one, two) = (part("one", "a\nb\n"), part("two", "a\nB\n"));
+        let whole = part("whole", "a\nB\n");
+        let mut draft = ReviewDraft::new(ReviewSourceId::new("s"), ReviewId::new("r"));
+        let line = |on| FindingTarget::line(on, &FileId::new("x"), Side::Modified, 2).unwrap();
+        let early = draft.add("b", context(&one, "one"), line(&one)).unwrap();
+        let late = draft
+            .add("B", context(&whole, "whole"), line(&whole))
+            .unwrap();
+        draft.carry_out_of(&one, &whole, &context(&whole, "whole"));
+        let early = draft.finding(&early).unwrap();
+        let late = draft.finding(&late).unwrap();
+        assert!(early.is_unmatched(), "the review no longer has the line");
+        let seen = |finding, part| {
+            seen_in(finding, &whole, part).map(|seen| match seen.shown() {
+                Shown::Line(_, line) => line.line(),
+                _ => 0,
+            })
+        };
+        assert_eq!((seen(early, &one), seen(early, &two)), (Some(2), None));
+        assert_eq!((seen(late, &one), seen(late, &two)), (None, Some(2)));
     }
 
     #[test]
