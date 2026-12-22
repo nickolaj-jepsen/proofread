@@ -1,17 +1,20 @@
 pub mod answer;
 mod changed_words;
 pub mod chosen;
+pub mod code_card;
 pub mod composer;
 pub mod coverage;
 pub mod detail;
 pub mod files;
 mod identity;
 pub mod lines;
+pub mod names;
 pub mod pick;
 pub mod picture;
 pub mod presentation;
 mod scope;
 pub mod scroll;
+pub mod source_page;
 mod syntax;
 
 pub use syntax::code_styles;
@@ -27,10 +30,22 @@ gpui_kit::actions!(
         SwitchWhitespace,
         ShowPreviousChange,
         ShowNextChange,
+        ShowDefinition,
+        ShowUses,
+        PreviousName,
+        NextName,
+        ChooseName,
+        LeaveNames,
+        CloseCodeCard,
     ]
 );
 
 pub const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
+
+/// While a name of the selected line is being chosen with the keyboard.
+pub const NAMES_KEY_CONTEXT: &str = "ProofreadNames";
+
+pub const CODE_CARD_KEY_CONTEXT: &str = "ProofreadCodeCard";
 
 pub const WORKSPACE_KEY_CONTEXT: &str = "ProofreadWorkspace";
 
