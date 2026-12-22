@@ -44,6 +44,10 @@ const MAX_REVISION_ROLE: usize = 24;
 
 const MAX_SIDE_BYTES: usize = 256 * 1024;
 
+/// A side that is no text and is read by itself, such as a picture. The
+/// exchange carries no more in one answer.
+const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024;
+
 const BLOB_MEDIA: &str = "application/octet-stream";
 const BLOB_SCHEMA: &str = "forge/blob";
 
@@ -664,7 +668,11 @@ pub fn fetched_content(response: &ProviderResponse) -> Content {
         Some(_) => (Content::TEXT_MEDIA_TYPE, Content::TEXT_SCHEMA),
         None => (BLOB_MEDIA, BLOB_SCHEMA),
     };
-    if body.len() > MAX_SIDE_BYTES {
+    let most = match text {
+        Some(_) => MAX_SIDE_BYTES,
+        None => MAX_BLOB_BYTES,
+    };
+    if body.len() > most {
         return Content::unloaded(media, schema, body.len() as u64);
     }
     match text {
@@ -1460,5 +1468,24 @@ mod tests {
             let refused = translate_result(&value, &request).expect_err("a bad template");
             assert!(refused.contains("later"), "{template}: {refused}");
         }
+    }
+
+    #[test]
+    fn a_picture_read_by_itself_may_be_larger_than_a_text() {
+        let of = |body: Vec<u8>| fetched_content(&content_response("side", 200, Some(body)));
+        let picture = |len: usize| {
+            let mut bytes = vec![b'a'; len];
+            bytes[0] = 0xff;
+            bytes
+        };
+        assert_eq!(
+            of(picture(MAX_SIDE_BYTES + 1)).bytes().len(),
+            MAX_SIDE_BYTES + 1
+        );
+        assert!(of(picture(MAX_BLOB_BYTES + 1)).as_unloaded().is_some());
+        assert!(
+            of(vec![b'a'; MAX_SIDE_BYTES + 1]).as_unloaded().is_some(),
+            "a text of that size is still not loaded"
+        );
     }
 }

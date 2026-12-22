@@ -22,8 +22,8 @@ pub use branch::{
 };
 pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
-    CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
-    describe_commit, read_commit, read_commit_based, read_side_content,
+    CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent, WholeSide,
+    describe_commit, read_commit, read_commit_based, read_side_content, read_whole_side,
 };
 pub use copies::{Cleared, Copies, CopyInUse, OldCopies, clear_copies, read_copies, use_copy};
 pub use fetch::{FetchOutcome, FetchSummary, fetch_repository, fetch_repository_checked};

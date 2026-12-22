@@ -613,6 +613,69 @@ pub fn read_side_content(
     Ok(blob_content(&repository, oid))
 }
 
+/// Where one side of a file is, to be read whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WholeSide {
+    /// The id of the object that holds it.
+    Object(String),
+    /// The file as it is on disk now, by its path in the repository.
+    OnDisk(String),
+}
+
+/// All of a side, for what a comparison leaves unloaded because it is no text
+/// to be compared line by line. Larger than `most` is a problem.
+pub fn read_whole_side(
+    path: impl AsRef<Path>,
+    side: &WholeSide,
+    most: usize,
+) -> Result<Vec<u8>, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    let too_large =
+        |size: u64| Problem::new(format!("It is {size} bytes; {most} at most are read."));
+    match side {
+        WholeSide::Object(id) => {
+            let oid = git2::Oid::from_str(id)
+                .map_err(|error| Problem::new(format!("`{id}` is not an object id: {error}")))?;
+            let failed = |error: git2::Error| {
+                Problem::new(format!("It could not be read from the repository: {error}"))
+            };
+            let (size, _) = repository
+                .odb()
+                .and_then(|odb| odb.read_header(oid))
+                .map_err(failed)?;
+            if size > most {
+                return Err(too_large(size as u64));
+            }
+            let blob = repository.find_blob(oid).map_err(failed)?;
+            Ok(blob.content().to_vec())
+        }
+        WholeSide::OnDisk(file) => {
+            use std::io::Read as _;
+            let failed =
+                |error: std::io::Error| Problem::new(format!("It could not be read: {error}"));
+            let full = repository
+                .workdir()
+                .ok_or_else(|| Problem::new("The repository has no files on disk."))?
+                .join(file);
+            // Not a link, a device or a pipe, which could be read without end.
+            let found = std::fs::symlink_metadata(&full).map_err(failed)?;
+            if !found.is_file() {
+                return Err(Problem::new("It is not a file."));
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(&full)
+                .map_err(failed)?
+                .take(most as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(failed)?;
+            if bytes.len() > most {
+                return Err(too_large(found.len()));
+            }
+            Ok(bytes)
+        }
+    }
+}
+
 /// The bound is checked against the object header, which is authoritative and
 /// reads no content: a delta's own size can still be zero before its content is
 /// materialized, so trusting it would let a large blob be loaded in full.

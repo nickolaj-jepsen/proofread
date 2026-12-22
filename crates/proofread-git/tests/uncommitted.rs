@@ -481,3 +481,47 @@ mod snapshots {
         assert!(problem.message().contains("large.bin"));
     }
 }
+
+#[test]
+fn a_side_left_unloaded_is_read_whole_from_its_object_or_from_disk() {
+    use proofread_git::{WholeSide, read_whole_side};
+
+    let fixture = Fixture::empty();
+    let old = vec![0_u8; 600 * 1024];
+    let new = vec![1_u8; 700 * 1024];
+    write(&fixture, "a.png", &old);
+    stage(&fixture, "a.png");
+    fixture.commit("First", &[Change::Text("b.txt", "one\n")]);
+    write(&fixture, "a.png", &old);
+    stage(&fixture, "a.png");
+    write(&fixture, "a.png", &new);
+
+    let files = files(&fixture, UncommittedSide::Unstaged);
+    let picture = files
+        .iter()
+        .find(|file| file.path() == "a.png")
+        .expect("the picture changed");
+    let [before, after] = [picture.original(), picture.modified()]
+        .map(|side| side.version().expect("both sides are there"));
+    assert!(
+        before.content().as_unloaded().is_some(),
+        "too large to load"
+    );
+    assert!(after.content().as_unloaded().is_some(), "too large to load");
+    assert_eq!(after.identity(), None, "nothing names what is on disk");
+
+    let object = WholeSide::Object(before.identity().expect("an object").to_owned());
+    let disk = WholeSide::OnDisk("a.png".to_owned());
+    let read = |side: &WholeSide, most| read_whole_side(fixture.path(), side, most);
+    assert_eq!(read(&object, 1024 * 1024).unwrap(), old);
+    assert_eq!(read(&disk, 1024 * 1024).unwrap(), new);
+    for side in [&object, &disk] {
+        assert!(read(side, 1024).is_err(), "{side:?} is over the bound");
+    }
+    assert!(read(&WholeSide::OnDisk("gone.png".to_owned()), 1024).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/dev/zero", fixture.path().join("link.png")).expect("a link");
+        assert!(read(&WholeSide::OnDisk("link.png".to_owned()), 1024).is_err());
+    }
+}
