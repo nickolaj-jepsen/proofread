@@ -82,6 +82,8 @@ pub struct NavigationCatalog {
     worktrees: Vec<WorktreeEntry>,
     refs: Vec<RefTip>,
     tags: Vec<RefTip>,
+    #[serde(default)]
+    remotes: Vec<String>,
     default_branch: Option<String>,
     branch_activity: Vec<BranchActivity>,
     problem: Option<String>,
@@ -98,6 +100,10 @@ impl NavigationCatalog {
 
     pub fn tags(&self) -> &[RefTip] {
         &self.tags
+    }
+
+    pub fn remotes(&self) -> &[String] {
+        &self.remotes
     }
 
     pub fn default_branch(&self) -> Option<&str> {
@@ -174,12 +180,27 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
         .into_iter()
         .filter(|tip| !matches!(tip.kind(), RefKind::Head | RefKind::Tag))
         .collect();
+    let remotes = repository
+        .remotes()
+        .map(|names| {
+            let mut remotes: Vec<String> = names
+                .iter()
+                .flatten()
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+            remotes.sort();
+            remotes.dedup();
+            remotes
+        })
+        .unwrap_or_default();
     let default_branch = default_branch(&repository, &refs);
     let branch_activity = branch_activity(&repository, &refs, default_branch.as_deref());
     Ok(NavigationCatalog {
         worktrees,
         refs,
         tags,
+        remotes,
         default_branch,
         branch_activity,
         problem,

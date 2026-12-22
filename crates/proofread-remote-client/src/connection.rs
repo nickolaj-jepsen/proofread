@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,12 +48,14 @@ enum Pending {
 pub(crate) enum CallFailure {
     Lost(Problem),
     Failed(Problem),
+    Cancelled,
 }
 
 impl CallFailure {
     pub(crate) fn into_problem(self) -> Problem {
         match self {
             Self::Lost(problem) | Self::Failed(problem) => problem,
+            Self::Cancelled => Problem::new("Cancelled."),
         }
     }
 }
@@ -222,6 +224,18 @@ impl Connection {
     }
 
     pub(crate) fn exchange(&self, request: Request) -> Result<Answer, CallFailure> {
+        let never = AtomicBool::new(false);
+        self.exchange_cancellable(request, &never)
+    }
+
+    pub(crate) fn exchange_cancellable(
+        &self,
+        request: Request,
+        cancel: &AtomicBool,
+    ) -> Result<Answer, CallFailure> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CallFailure::Cancelled);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = mpsc::channel();
         match &mut *lock(&self.pending) {
@@ -244,24 +258,38 @@ impl Connection {
             *lock(&self.pending) = Pending::Closed(reason.clone());
             return Err(CallFailure::Lost(Problem::new(reason)));
         }
-        match answer.recv_timeout(self.call_deadline) {
-            Ok(answer) => answer.map_err(CallFailure::Failed),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+        let deadline = Instant::now() + self.call_deadline;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
                 if let Pending::Open(waiting) = &mut *lock(&self.pending) {
                     waiting.remove(&id);
                 }
-                Err(CallFailure::Failed(Problem::new(format!(
+                return Err(CallFailure::Cancelled);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                if let Pending::Open(waiting) = &mut *lock(&self.pending) {
+                    waiting.remove(&id);
+                }
+                return Err(CallFailure::Failed(Problem::new(format!(
                     "{} did not answer within {} seconds.",
                     self.alias,
                     self.call_deadline.as_secs_f32().ceil()
-                ))))
+                ))));
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure::Lost(Problem::new(
-                match &*lock(&self.pending) {
-                    Pending::Closed(reason) => reason.clone(),
-                    Pending::Open(_) => format!("Lost the connection to {}.", self.alias),
-                },
-            ))),
+            let step = remaining.min(Duration::from_millis(50));
+            match answer.recv_timeout(step) {
+                Ok(answer) => return answer.map_err(CallFailure::Failed),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CallFailure::Lost(Problem::new(
+                        match &*lock(&self.pending) {
+                            Pending::Closed(reason) => reason.clone(),
+                            Pending::Open(_) => format!("Lost the connection to {}.", self.alias),
+                        },
+                    )));
+                }
+            }
         }
     }
 }

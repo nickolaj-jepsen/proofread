@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HiddenRefs, HistoryPage, HistoryScope, HistorySearch,
-    HistorySearchPage, NavigationCatalog, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
+    FetchOutcome, FileHistoryPage, FileHistoryPath, HiddenRefs, HistoryPage, HistoryScope,
+    HistorySearch, HistorySearchPage, NavigationCatalog, NewSince, Problem, RefTip, RemoteAddress,
+    RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, MAX_HOLDING_BRANCHES, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
@@ -376,6 +378,40 @@ impl RemoteHosts {
         }
     }
 
+    pub fn fetch(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        remote: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> FetchOutcome {
+        let request = Request::Fetch {
+            path: path.to_path_buf(),
+            remote: remote.map(str::to_owned),
+        };
+        match self.call_cancellable(alias, request, cancel) {
+            Ok(Answer::Fetch(outcome)) => match outcome {
+                FetchOutcome::Refused { reason } => FetchOutcome::Refused {
+                    reason: bounded_problem(reason),
+                },
+                FetchOutcome::Failed { reason, summary } => FetchOutcome::Failed {
+                    reason: bounded_problem(reason),
+                    summary,
+                },
+                other => other,
+            },
+            Ok(other) => FetchOutcome::Failed {
+                reason: unexpected(alias, other).message().to_owned(),
+                summary: None,
+            },
+            Err(CallFailure::Cancelled) => FetchOutcome::Cancelled { summary: None },
+            Err(failure) => FetchOutcome::Failed {
+                reason: bounded_problem(failure.into_problem().message().to_owned()),
+                summary: None,
+            },
+        }
+    }
+
     pub fn read_side(
         &self,
         alias: &Alias,
@@ -419,6 +455,31 @@ impl RemoteHosts {
                 .exchange(request)
                 .map_err(CallFailure::into_problem),
             answered => answered.map_err(CallFailure::into_problem),
+        }
+    }
+
+    fn call_cancellable(
+        &self,
+        alias: &Alias,
+        request: Request,
+        cancel: &AtomicBool,
+    ) -> Result<Answer, CallFailure> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CallFailure::Cancelled);
+        }
+        let began = Instant::now();
+        let connection = self
+            .connection_reporting(alias, &Setup::quiet())
+            .map_err(CallFailure::Failed)?;
+        match connection.exchange_cancellable(request.clone(), cancel) {
+            Err(CallFailure::Lost(_))
+                if connection.opened() < began && !cancel.load(Ordering::Relaxed) =>
+            {
+                self.connection_reporting(alias, &Setup::quiet())
+                    .map_err(CallFailure::Failed)?
+                    .exchange_cancellable(request, cancel)
+            }
+            answered => answered,
         }
     }
 }

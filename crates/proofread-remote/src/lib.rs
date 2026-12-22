@@ -173,6 +173,7 @@ fn answer(request: Request, budget: usize) -> Answer {
             }),
         ),
         Request::ReadRemotes { path } => Answer::Remotes(proofread_git::read_remotes(&path)),
+        Request::Fetch { path, remote } => Answer::Fetch(fetch(&path, remote.as_deref())),
         Request::ReadSide {
             path,
             review,
@@ -234,6 +235,18 @@ fn hidden_refs(names: Vec<String>, prefixes: Vec<String>) -> Result<HiddenRefs, 
         )));
     }
     Ok(HiddenRefs::from_parts(names, prefixes))
+}
+
+fn fetch(path: &Path, remote: Option<&str>) -> proofread_git::FetchOutcome {
+    if remote.is_some_and(|name| name.len() > MAX_REF_NAME_BYTES) {
+        return proofread_git::FetchOutcome::Refused {
+            reason: format!(
+                "The helper cannot fetch a remote name longer than {MAX_REF_NAME_BYTES} bytes."
+            ),
+        };
+    }
+    let never = std::sync::atomic::AtomicBool::new(false);
+    proofread_git::fetch_repository(path, remote, &never)
 }
 
 fn read_holding(

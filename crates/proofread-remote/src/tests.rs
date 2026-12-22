@@ -789,3 +789,87 @@ fn commits_between_counts_only_the_tip_own_commits() {
         "a ref that is not a commit id is a problem"
     );
 }
+
+#[test]
+fn fetch_updates_remote_tracking_refs_and_refuses_hostile_names() {
+    use proofread_git::FetchOutcome;
+
+    let remote_dir = TempDir::new().expect("a bare remote");
+    let bare = git2::Repository::init_bare(remote_dir.path()).expect("init bare");
+    let author = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_700_000_000, 0),
+    )
+    .expect("signature");
+    let commit = |message: &str, content: &str, parents: &[&git2::Commit<'_>]| {
+        let blob = bare.blob(content.as_bytes()).expect("blob");
+        let mut builder = bare.treebuilder(None).expect("tree builder");
+        builder
+            .insert("notes.txt", blob, git2::FileMode::Blob.into())
+            .expect("insert");
+        let tree = bare
+            .find_tree(builder.write().expect("write tree"))
+            .expect("tree");
+        bare.commit(
+            Some("refs/heads/main"),
+            &author,
+            &author,
+            message,
+            &tree,
+            parents,
+        )
+        .expect("commit")
+    };
+    let first = commit("First", "one\n", &[]);
+    bare.set_head("refs/heads/main").expect("set head");
+
+    let work_dir = TempDir::new().expect("work dir");
+    let clone_path = work_dir.path().join("repo");
+    let url = format!("file://{}", remote_dir.path().display());
+    let cloned = std::process::Command::new("git")
+        .args(["clone", &url])
+        .arg(&clone_path)
+        .status()
+        .expect("git clone");
+    assert!(cloned.success());
+
+    let first_commit = bare.find_commit(first).expect("first commit");
+    let second = commit("Second", "two\n", &[&first_commit]);
+
+    let Answer::Fetch(outcome) = ask(
+        1,
+        json!({"Fetch": {"path": clone_path.to_string_lossy(), "remote": null}}),
+    ) else {
+        panic!("expected Fetch answer");
+    };
+    let FetchOutcome::Fetched(summary) = outcome else {
+        panic!("expected fetched outcome: {outcome:?}");
+    };
+    assert_eq!(summary.updated(), 1);
+    let local = git2::Repository::open(&clone_path).expect("open clone");
+    assert_eq!(
+        local
+            .find_reference("refs/remotes/origin/main")
+            .expect("origin/main")
+            .target(),
+        Some(second)
+    );
+
+    let Answer::Fetch(refused_flag) = ask(
+        2,
+        json!({"Fetch": {"path": clone_path.to_string_lossy(), "remote": "--upload-pack=sh"}}),
+    ) else {
+        panic!("expected Fetch answer");
+    };
+    assert!(matches!(refused_flag, FetchOutcome::Refused { .. }));
+
+    let too_long = "a".repeat(MAX_REF_NAME_BYTES + 1);
+    let Answer::Fetch(refused_len) = ask(
+        3,
+        json!({"Fetch": {"path": clone_path.to_string_lossy(), "remote": too_long}}),
+    ) else {
+        panic!("expected Fetch answer");
+    };
+    assert!(matches!(refused_len, FetchOutcome::Refused { .. }));
+}

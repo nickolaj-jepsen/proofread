@@ -4,19 +4,19 @@ use std::path::PathBuf;
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HistoryPage, HistorySearch, HistorySearchPage,
+    FetchOutcome, FileHistoryPage, FileHistoryPath, HistoryPage, HistorySearch, HistorySearchPage,
     NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. A change to a message's shape raises it.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The build of a helper that is not run from a file of its own, such as
 /// `proofread_remote::serve` on a thread in this process: the package version
 /// and the protocol.
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p4");
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p5");
 
 /// The hash names a build; it is not a check against tampering: whoever can
 /// write the host's cache folder already runs as its user.
@@ -212,6 +212,12 @@ pub enum Request {
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
     },
+    Fetch {
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        #[serde(default)]
+        remote: Option<String>,
+    },
     ReadSide {
         #[serde(with = "proofread_git::wire_path")]
         path: PathBuf,
@@ -261,6 +267,7 @@ pub enum Answer {
     Tips(Result<BranchTips, Problem>),
     Branch(Result<BranchComparison, Problem>),
     Remotes(Vec<RemoteAddress>),
+    Fetch(FetchOutcome),
     Side(Result<Content, Problem>),
     Refused(#[serde(deserialize_with = "truncated_reason")] String),
 }
