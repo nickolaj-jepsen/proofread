@@ -209,12 +209,26 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
                 .aria_label(label.clone())
                 .flex_1()
                 .min_w_0()
-                .py_1()
-                .px_1()
-                .truncate()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.foreground)
-                .child(label),
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::BODY)
+                        .text_color(theme.foreground)
+                        .child(commit.subject().to_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{} · {}", commit.author(), commit.short_id())),
+                ),
         )
         .child(
             Button::new(format!("proofread-pr-commit-toggle/{id}"))
