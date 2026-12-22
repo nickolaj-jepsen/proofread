@@ -42,7 +42,8 @@ pub struct Picture {
     width: f32,
     height: f32,
     format: &'static str,
-    bytes: u64,
+    /// `None` for a page, which is a part of its file.
+    bytes: Option<u64>,
     is_first_of_many: bool,
 }
 
@@ -63,13 +64,27 @@ impl Picture {
         } else {
             ""
         };
-        format!(
-            "{} · {} × {} · {}{first}",
-            self.format,
-            self.width.round(),
-            self.height.round(),
-            size_words(self.bytes)
-        )
+        let (width, height) = (self.width.round(), self.height.round());
+        match self.bytes {
+            Some(bytes) => format!(
+                "{} · {width} × {height} · {}{first}",
+                self.format,
+                size_words(bytes)
+            ),
+            None => format!("{width} × {height} pt"),
+        }
+    }
+
+    /// `width` and `height` are in points.
+    pub(crate) fn of_page(pixels: RgbaImage, width: f32, height: f32) -> Self {
+        Self {
+            pixels: Arc::new(pixels),
+            width,
+            height,
+            format: "Page",
+            bytes: None,
+            is_first_of_many: false,
+        }
     }
 
     pub fn frame(&self) -> Frame {
@@ -133,7 +148,7 @@ impl Picture {
                 Some(ImageFormat::Ico) => "ICO",
                 _ => "Picture",
             },
-            bytes: bytes.len() as u64,
+            bytes: Some(bytes.len() as u64),
             is_first_of_many: is_animated(format, bytes),
         })
     }
@@ -174,7 +189,7 @@ impl Picture {
             width,
             height,
             format: "SVG",
-            bytes: bytes.len() as u64,
+            bytes: Some(bytes.len() as u64),
             is_first_of_many: false,
         })
     }
@@ -348,7 +363,23 @@ impl PicturePair {
             let (path, bytes) = given.unzip();
             PictureSide::of(path.unwrap_or_default(), bytes)
         };
-        let (original, modified) = (side(original), side(modified));
+        Self::of_sides(side(original), side(modified))
+    }
+
+    /// Pictures already drawn, or why one could not be.
+    pub(crate) fn of(
+        original: Option<Result<Picture, String>>,
+        modified: Option<Result<Picture, String>>,
+    ) -> Self {
+        let side = |given| match given {
+            None => PictureSide::Missing,
+            Some(Ok(picture)) => PictureSide::Shown(picture),
+            Some(Err(problem)) => PictureSide::Problem(problem),
+        };
+        Self::of_sides(side(original), side(modified))
+    }
+
+    fn of_sides(original: PictureSide, modified: PictureSide) -> Self {
         // By the same scale, so that what lies on each other still does.
         let longest = [&original, &modified]
             .into_iter()

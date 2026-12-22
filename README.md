@@ -188,6 +188,7 @@ Limits:
 | A file side shown as text | 512 KiB. A line over 1000 bytes is not coloured |
 | Lines one finding is on | 200, on one side of the file |
 | A picture | 16 MiB, 2 MiB from GitHub, 64 KiB over SSH, and 16384 pixels a side |
+| A PDF | As a picture. 500 pages are compared, as many as are drawn in 10 s, and the first 8 that differ are shown |
 | A file side given to a plugin's file viewer | 4 MiB, 256 KiB from GitHub, 512 KiB over SSH. It has 10 s and 256 MiB of memory to answer |
 | Findings in one review | 100, with 256 KiB of your words, in a request of at most 512 KiB |
 

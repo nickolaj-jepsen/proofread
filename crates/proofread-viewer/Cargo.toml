@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 # The versions the lock already holds through gpui-kit, whose image cells take
 # this `image`'s frames.
+hayro = "0.10.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 proofread-comparison = { path = "../proofread-comparison" }
 resvg = "0.49.0"

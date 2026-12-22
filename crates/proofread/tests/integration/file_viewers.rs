@@ -399,6 +399,56 @@ fn a_notebook_shows_its_changed_cells_and_what_they_drew(cx: &mut TestAppContext
     assert_eq!(drawn.len(), 2, "the old plot and the new one: {drawn:?}");
 }
 
+/// A page `height` points high with nothing on it.
+fn blank_pdf(heights: &[usize]) -> Vec<u8> {
+    let kids: Vec<_> = (0..heights.len())
+        .map(|at| format!("{} 0 R", at + 3))
+        .collect();
+    let mut file =
+        b"%PDF-1.4\n%\xff\xfe\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n".to_vec();
+    file.extend(
+        format!(
+            "2 0 obj\n<</Type/Pages/Kids[{}]/Count {}>>\nendobj\n",
+            kids.join(" "),
+            heights.len()
+        )
+        .bytes(),
+    );
+    for (at, height) in heights.iter().enumerate() {
+        let page = format!(
+            "{} 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 {height}]>>\nendobj\n",
+            at + 3
+        );
+        file.extend(page.bytes());
+    }
+    file.extend(b"trailer\n<</Root 1 0 R>>\n%%EOF\n");
+    file
+}
+
+#[gpui_kit::test]
+fn a_pdf_shows_the_pages_that_look_different(cx: &mut TestAppContext) {
+    let before = vec![
+        ("guide.pdf", blank_pdf(&[100, 200])),
+        ("no.pdf", b"\xffa".to_vec()),
+    ];
+    let after = vec![
+        ("guide.pdf", blank_pdf(&[100, 150])),
+        ("no.pdf", b"\xffb".to_vec()),
+    ];
+    let mut reading = Reading::of(cx, &before, &after);
+    for is_single in [false, true] {
+        if is_single {
+            reading.read_single();
+        }
+        reading.card("guide.pdf", "PDF: 1 of 2 pages changed");
+        let pages = reading.act(|window, _| plugins::labels_of(window, Role::Image));
+        assert_eq!(pages, ["Before · 200 × 200 pt", "After · 200 × 150 pt"]);
+        if !is_single {
+            reading.card("no.pdf", "PDF: It cannot be read as a PDF.");
+        }
+    }
+}
+
 fn settings(count: usize, icon: &[u8]) -> Vec<u8> {
     let keys: String = (0..count)
         .map(|key| format!("\"k{key}\": {key}, "))

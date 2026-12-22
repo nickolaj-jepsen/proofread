@@ -1,4 +1,4 @@
-//! Pictures and plugins' file viewers: what each file near the view is read
+//! Pictures, PDF files and plugins' file viewers: what each file near the view is read
 //! for, away from the thread that draws.
 
 use std::collections::HashMap;
@@ -13,7 +13,8 @@ use proofread_ui_reader::answer::{AnswerView, PreparedAnswer};
 use proofread_ui_reader::detail::{FileView, FileViews, ShownView};
 use proofread_ui_reader::picture::{PictureView, PreparedPictures};
 use proofread_viewer::{
-    MAX_PICTURE_BYTES, MAX_VIEWER_SIDE_BYTES, PicturePair, is_picture, size_words,
+    MAX_PICTURE_BYTES, MAX_VIEWER_SIDE_BYTES, PicturePair, ViewerAnswer, compare_documents,
+    is_document, is_picture, size_words,
 };
 
 use super::*;
@@ -29,6 +30,7 @@ const VIEWS_KEPT: usize = 32;
 #[derive(Clone, Debug, PartialEq)]
 enum Viewer {
     Picture,
+    Document,
     Plugin(FileViewer),
 }
 
@@ -36,13 +38,14 @@ impl Viewer {
     fn title(&self) -> String {
         match self {
             Self::Picture => "Picture".to_owned(),
+            Self::Document => "PDF".to_owned(),
             Self::Plugin(viewer) => viewer.title().to_owned(),
         }
     }
 
     fn most_bytes(&self) -> usize {
         match self {
-            Self::Picture => MAX_PICTURE_BYTES,
+            Self::Picture | Self::Document => MAX_PICTURE_BYTES,
             Self::Plugin(_) => MAX_VIEWER_SIDE_BYTES,
         }
     }
@@ -90,6 +93,15 @@ enum Prepared {
     Answer(PreparedAnswer),
 }
 
+impl Prepared {
+    fn of(answer: Result<ViewerAnswer, String>) -> Self {
+        match answer {
+            Ok(answer) => Self::Answer(PreparedAnswer::new(answer)),
+            Err(problem) => Self::Failed(problem),
+        }
+    }
+}
+
 impl Request {
     fn prepare(self, stopped: &Arc<AtomicBool>) -> Prepared {
         let most = self.viewer.most_bytes();
@@ -108,6 +120,12 @@ impl Request {
                 );
                 Prepared::Picture(PreparedPictures::new(&pair))
             }
+            Viewer::Document => {
+                let answer = original.transpose().and_then(|original| {
+                    compare_documents(original, modified.transpose()?, stopped)
+                });
+                Prepared::of(answer)
+            }
             Viewer::Plugin(viewer) => {
                 let answer = original.transpose().and_then(|original| {
                     let modified = modified.transpose()?;
@@ -118,10 +136,7 @@ impl Request {
                         stopped,
                     )
                 });
-                match answer {
-                    Ok(answer) => Prepared::Answer(PreparedAnswer::new(answer)),
-                    Err(problem) => Prepared::Failed(problem),
-                }
+                Prepared::of(answer)
             }
         }
     }
@@ -279,6 +294,7 @@ impl Proofread {
         let viewer = match self.extensions.read(cx).file_viewer(file.path()) {
             Some(viewer) => Viewer::Plugin(viewer),
             None if sides.iter().any(|side| is_picture(&path_of(side))) => Viewer::Picture,
+            None if sides.iter().any(|side| is_document(&path_of(side))) => Viewer::Document,
             None => return None,
         };
         let [original, modified] = sides.map(|side| (path_of(side), self.side_bytes(side, cx)));
