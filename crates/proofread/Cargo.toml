@@ -29,6 +29,7 @@ name = "integration_plugins"
 path = "tests/integration_plugins.rs"
 
 [dependencies]
+futures = "0.3"
 gpui-kit.workspace = true
 proofread-clock = { path = "../proofread-clock" }
 proofread-comparison = { path = "../proofread-comparison" }
@@ -60,7 +61,6 @@ proofread-workspace-store = { path = "../proofread-workspace-store" }
 
 [dev-dependencies]
 anyhow = "1"
-futures = "0.3"
 http_client = { package = "gpui_http_client", version = "0.3.0" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 git2 = { workspace = true }

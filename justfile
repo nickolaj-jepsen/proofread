@@ -7,7 +7,7 @@ default:
 # Launch the checkout with bundled plugins; optionally open a repository: `just dev ~/dev/project`.
 [positional-arguments]
 dev *args:
-    PROOFREAD_BUNDLED_PLUGINS="{{ justfile_directory() }}/plugins" cargo run --locked -p proofread-app -- "$@"
+    PROOFREAD_BUNDLED_PLUGINS="{{ justfile_directory() }}/plugins" cargo run --locked -p proofread-app -- --new-window "$@"
 
 # Build all workspace crates using the development profile.
 build:

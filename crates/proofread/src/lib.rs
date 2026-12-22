@@ -1,5 +1,6 @@
 mod actions;
 mod analyzers;
+mod arrivals;
 mod assets;
 mod branch;
 mod close_guard;
@@ -34,6 +35,7 @@ mod ui_sources;
 mod view;
 mod words;
 
+pub use arrivals::{ArrivalSender, Arrivals, arrivals, follow_arrivals};
 pub use editor::set_environment;
 pub use host::RepositoryLocation;
 pub use notices::{NoticeService, probe_notice_service};
@@ -463,7 +465,7 @@ pub fn open_with_location(
     open_window(sources, state, false, Some(location), connector, cx)
 }
 
-pub fn launch(repository: Option<RepositoryLocation>, cx: &mut App) {
+pub fn launch(repository: Option<RepositoryLocation>, arrivals: Option<Arrivals>, cx: &mut App) {
     init(cx);
 
     cx.on_window_closed(|cx, _| {
@@ -484,8 +486,11 @@ pub fn launch(repository: Option<RepositoryLocation>, cx: &mut App) {
         ssh_connector(),
         cx,
     );
-    cx.spawn(async move |_| {
-        opening.await.expect("failed to open the Proofread window");
+    cx.spawn(async move |cx| {
+        let (window, view) = opening.await.expect("failed to open the Proofread window");
+        if let Some(arrivals) = arrivals {
+            cx.update(|cx| follow_arrivals(window, &view, arrivals, cx));
+        }
     })
     .detach();
 }

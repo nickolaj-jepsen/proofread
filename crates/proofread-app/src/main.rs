@@ -1,13 +1,16 @@
+#[cfg(unix)]
+mod running;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use proofread::{RemoteLocation, RepositoryLocation};
 
-const USAGE: &str = "usage: proofread [repository | ssh://host/path | host:/path]";
+const USAGE: &str = "usage: proofread [--new-window] [repository | ssh://host/path | host:/path]";
 
 fn main() {
-    let repository = match repository_argument(std::env::args_os().skip(1)) {
-        Ok(repository) => repository,
+    let (new_window, repository) = match arguments(std::env::args_os().skip(1)) {
+        Ok(arguments) => arguments,
         Err(()) => {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -22,10 +25,20 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(unix)]
+    let arrivals = match arrivals(new_window, repository.as_ref()) {
+        Start::Here(arrivals) => arrivals,
+        Start::HandedOver => return,
+    };
+    #[cfg(not(unix))]
+    let arrivals = {
+        let _ = new_window;
+        None
+    };
     proofread::application().run(move |cx| {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         proofread::probe_notice_service(notice_service, cx);
-        proofread::launch(repository, cx);
+        proofread::launch(repository, arrivals, cx);
     });
 }
 
@@ -38,16 +51,42 @@ fn notice_service() -> Result<proofread::NoticeService, String> {
     })
 }
 
-fn repository_argument(
-    mut arguments: impl Iterator<Item = OsString>,
-) -> Result<Option<OsString>, ()> {
-    let Some(first) = arguments.next() else {
-        return Ok(None);
+#[cfg(unix)]
+enum Start {
+    Here(Option<proofread::Arrivals>),
+    HandedOver,
+}
+
+#[cfg(unix)]
+fn arrivals(new_window: bool, repository: Option<&RepositoryLocation>) -> Start {
+    let state = proofread::StateStore::from_environment();
+    let Some(directory) = state.as_ref().and_then(|state| state.path().parent()) else {
+        return Start::Here(None);
     };
-    if arguments.next().is_some() || first.to_string_lossy().starts_with('-') {
-        return Err(());
+    match running::claim(directory) {
+        Some(running) => {
+            let (sender, arrivals) = proofread::arrivals();
+            Start::Here(running.listen(sender).ok().map(|()| arrivals))
+        }
+        None if !new_window && running::hand_over(directory, repository) => Start::HandedOver,
+        None => Start::Here(None),
     }
-    Ok(Some(first))
+}
+
+/// Whether a window of its own is asked for, and the repository.
+fn arguments(arguments: impl Iterator<Item = OsString>) -> Result<(bool, Option<OsString>), ()> {
+    let mut new_window = false;
+    let mut repository = None;
+    for argument in arguments {
+        if argument == "--new-window" {
+            new_window = true;
+        } else if repository.is_some() || argument.to_string_lossy().starts_with('-') {
+            return Err(());
+        } else {
+            repository = Some(argument);
+        }
+    }
+    Ok((new_window, repository))
 }
 
 fn location(
@@ -75,8 +114,18 @@ fn absolute(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn parse(arguments: &[&str]) -> Result<Option<OsString>, ()> {
-        repository_argument(arguments.iter().map(OsString::from))
+    fn parse(given: &[&str]) -> Result<Option<OsString>, ()> {
+        arguments(given.iter().map(OsString::from)).map(|(_, repository)| repository)
+    }
+
+    #[test]
+    fn a_window_of_its_own_is_asked_for_on_either_side_of_the_folder() {
+        let repo = Some(OsString::from("repo"));
+        let read = |given: &[&str]| arguments(given.iter().map(OsString::from));
+        assert_eq!(read(&["repo"]), Ok((false, repo.clone())));
+        assert_eq!(read(&["--new-window", "repo"]), Ok((true, repo.clone())));
+        assert_eq!(read(&["repo", "--new-window"]), Ok((true, repo)));
+        assert_eq!(read(&["--new-window"]), Ok((true, None)));
     }
 
     #[test]

@@ -16,6 +16,8 @@ Inside `nix develop`, `just dev [repository]` launches the checkout the same way
 
 `proofread <repository>` opens a folder, `proofread .` the current one. A repository on another machine is `ssh://<host>/<absolute path>` or `<host>:/<absolute path>`; the second form is remote only when no local path has that name.
 
+While Proofread runs, the command opens the repository in its window and ends. `--new-window` starts another Proofread instead.
+
 | Variable | Effect |
 | --- | --- |
 | `PROOFREAD_GITHUB_API_URL` | The GitHub API address, for GitHub Enterprise or a local test server |
@@ -43,6 +45,7 @@ In the state directory:
 | `drafts/<digest>.replies.json` | Unsent replies, and a reply that was sent with no answer |
 | `coverage/<digest>.json` | Reviewed marks, and the holds left by unreviewing a file (at most 1000) |
 | `publications/<digest>.json` | Every attempt to send a review to GitHub, at most 100 records and 8 MiB |
+| `running.lock`, `running.sock` | The Proofread that runs, and where a later `proofread` command hands it a repository. Not on Windows |
 | `reviews/` | One small record per review, which the review picker lists from |
 
 In the data directory:

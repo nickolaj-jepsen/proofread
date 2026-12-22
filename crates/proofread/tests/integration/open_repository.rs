@@ -459,3 +459,45 @@ fn a_folder_named_on_the_command_line_that_is_not_a_repository_says_why(cx: &mut
     })
     .expect("render the Proofread window");
 }
+
+#[gpui_kit::test]
+fn a_later_command_opens_its_repository_in_the_same_window(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let alpha = folder.repository("alpha");
+    let beta = folder.repository("beta");
+    let notes = folder.plain("notes");
+    let local = |path: &Path| Some(proofread::RepositoryLocation::Local(path.to_path_buf()));
+    cx.update(proofread::init);
+    let (handle, view) = support::open_app(cx, support::Entry::Default);
+    let (sender, arrivals) = proofread::arrivals();
+    // One that came before the window did.
+    assert!(sender.send(local(&alpha)));
+    cx.update(|cx| proofread::follow_arrivals(handle, &view, arrivals, cx));
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("alpha")
+    });
+    assert!(sender.send(local(&beta)));
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("beta")
+    });
+
+    show_sample(cx, handle);
+    assert!(sender.send(None));
+    assert!(sender.send(local(&beta)));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            titlebar_context(window).as_deref(),
+            Some("Sample review"),
+            "the repository already open keeps what is read"
+        );
+    })
+    .expect("render the Proofread window");
+
+    assert!(sender.send(local(&notes)));
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-problem").is_some()
+    });
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}

@@ -269,7 +269,7 @@
                 exit 1
               fi
               export PROOFREAD_BUNDLED_PLUGINS="''${PROOFREAD_BUNDLED_PLUGINS:-$PWD/plugins}"
-              exec nix develop . -c cargo run --locked -p proofread-app -- "$@"
+              exec nix develop . -c cargo run --locked -p proofread-app -- --new-window "$@"
             ''
           );
         };

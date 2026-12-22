@@ -312,6 +312,27 @@ impl Proofread {
         cx.notify();
     }
 
+    /// What a later `proofread` command named. The repository already open keeps the review and
+    /// the place in it.
+    pub(crate) fn open_arrival(
+        &mut self,
+        location: RepositoryLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let local = self.local.read(cx);
+        let is_open = local
+            .summary()
+            .is_some_and(|summary| summary.path() == location.path())
+            && local.host().alias().map(|alias| alias.as_str()) == location.host();
+        if is_open {
+            self.opening_repository = None;
+            cx.notify();
+            return;
+        }
+        self.open_location_at(location, OpenOrigin::Chosen, window, cx);
+    }
+
     fn finish_opening_repository(
         &mut self,
         opened: proofread_git::RepositoryOpen,
