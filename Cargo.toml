@@ -50,11 +50,11 @@ repository = "https://github.com/nickolaj-jepsen/proofread"
 
 [workspace.dependencies]
 # `syntect` makes the diff component colour syntax (pure Rust, no system library).
-gpui-kit = { version = "=1.0.0", features = ["syntect"] }
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
 # The script runtime for independently loaded extensions. The component catalog
 # and WebView features are off: Proofread renders a plugin's own script-authored
 # view in a native slot and does not ship a component marketplace or a browser.
-gpui-shell = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "quickjs"] }
+gpui-shell = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "quickjs"] }
 # The reviewer's own time zone, for a day told where they are. The version the
 # lock already holds through gpui-kit.
 jiff = "1.0.3"

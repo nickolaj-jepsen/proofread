@@ -3621,8 +3621,8 @@ impl Proofread {
             ),
         };
         // One way to choose a row, for the pointer (through the Kit's own
-        // confirmation) and for Enter (taken below, so it acts in the keypress
-        // and not a turn later).
+        // confirmation) and for Enter (taken from the field below, so it acts in
+        // the keypress and not a turn later).
         let choose: ChooseRow = {
             let view = this.clone();
             Rc::new(move |row_ix, window, cx| {
@@ -3654,13 +3654,13 @@ impl Proofread {
                 let choose = choose.clone();
                 let row_of = row_of.clone();
                 let highlighted = command.clone();
-                move |_: &gpui_kit::base::actions::Confirm, window, cx| match highlighted
-                    .read(cx)
-                    .selected_index()
-                {
-                    Some(index) => choose(row_of(index.section, index.row), window, cx),
-                    None => cx.propagate(),
-                }
+                on_plain_enter(move |window, cx| {
+                    let Some(index) = highlighted.read(cx).selected_index() else {
+                        return false;
+                    };
+                    choose(row_of(index.section, index.row), window, cx);
+                    true
+                })
             })
             .flex()
             .flex_col()
@@ -3771,18 +3771,17 @@ impl Proofread {
             }
             let typed = command.clone();
             let opener = this.clone();
-            content =
-                content.capture_action(move |_: &gpui_kit::base::actions::Confirm, window, cx| {
-                    let (matched, path) = {
-                        let state = typed.read(cx);
-                        (state.matched_count(), state.query(cx).trim().to_owned())
-                    };
-                    if matched > 0 || path.is_empty() {
-                        cx.propagate();
-                        return;
-                    }
-                    opener.update(cx, |view, cx| view.open_typed_repository(path, window, cx));
-                });
+            content = content.capture_action(on_plain_enter(move |window, cx| {
+                let (matched, path) = {
+                    let state = typed.read(cx);
+                    (state.matched_count(), state.query(cx).trim().to_owned())
+                };
+                if matched > 0 || path.is_empty() {
+                    return false;
+                }
+                opener.update(cx, |view, cx| view.open_typed_repository(path, window, cx));
+                true
+            }));
         } else if kind == PickerKind::PullRequest {
             if let Some(problem) = self
                 .picker
@@ -3798,18 +3797,17 @@ impl Proofread {
             }
             let typed = command.clone();
             let opener = this.clone();
-            content =
-                content.capture_action(move |_: &gpui_kit::base::actions::Confirm, window, cx| {
-                    let (matched, address) = {
-                        let state = typed.read(cx);
-                        (state.matched_count(), state.query(cx).trim().to_owned())
-                    };
-                    if matched > 0 || address.is_empty() {
-                        cx.propagate();
-                        return;
-                    }
-                    opener.update(cx, |view, cx| view.submit_pull_request(address, window, cx));
-                });
+            content = content.capture_action(on_plain_enter(move |window, cx| {
+                let (matched, address) = {
+                    let state = typed.read(cx);
+                    (state.matched_count(), state.query(cx).trim().to_owned())
+                };
+                if matched > 0 || address.is_empty() {
+                    return false;
+                }
+                opener.update(cx, |view, cx| view.submit_pull_request(address, window, cx));
+                true
+            }));
         }
         if kind != PickerKind::PullRequest
             && kind != PickerKind::Repository
@@ -5875,6 +5873,20 @@ pub(crate) fn check_button(unsupported_by: Option<&str>, cx: &mut Context<Proofr
         .accessibility_label("Check for new revisions")
         .tooltip("Look for a newer revision of this review. Nothing on screen changes.")
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_revisions(true, cx)))
+}
+
+/// Enter in a one-line field, for `act` to take: it says whether it did.
+///
+/// What it takes goes no further. The dialog around the field would make a
+/// confirmation of it a turn later, for whatever dialog is open by then.
+fn on_plain_enter(
+    act: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) -> impl Fn(&gpui_kit::component::input::Enter, &mut Window, &mut App) + 'static {
+    move |enter, window, cx| {
+        if !enter.secondary && !enter.shift && act(window, cx) {
+            cx.stop_propagation();
+        }
+    }
 }
 
 fn history_message(

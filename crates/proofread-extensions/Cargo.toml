@@ -24,7 +24,7 @@ proofread-review-id = { path = "../proofread-review-id" }
 proofread-viewer = { path = "../proofread-viewer" }
 # The engine the script runtime is built on, for the file viewers: they run on
 # threads of their own. The version the lock already holds through gpui-shell.
-rquickjs = { package = "quickjs-jit", version = "=0.14.1" }
+rquickjs = { package = "quickjs-jit", version = "=0.15.0" }
 serde_json = "1"
 url = "2.5"
 
