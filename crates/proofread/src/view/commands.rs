@@ -232,6 +232,15 @@ fn check_out(this: &Proofread, cx: &App) -> Option<String> {
         })
 }
 
+fn fetch_unavailable(this: &Proofread, cx: &App) -> Option<String> {
+    needs_repository(this, cx).or_else(|| {
+        this.local
+            .read(cx)
+            .fetch_in_flight()
+            .then(|| "A fetch is already running.".to_owned())
+    })
+}
+
 fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
     (this.active == Some(ActiveSource::Sample))
         .then(|| "The sample review is already open.".to_owned())
@@ -428,6 +437,8 @@ commands! {
                 this.open_picker(PickerKind::Checkout, window, cx);
             }
         };
+    "fetch-repository", "Fetch remotes", [FetchRepository], fetch_unavailable,
+        |this, _, cx| this.fetch_repository(None, cx);
     "go-to-file", "Go to file…", [GoToFile], needs_files,
         |this, window, cx| this.open_file_picker(window, cx);
     "choose-worktree", "Choose worktree…", [ChooseWorktree], needs_repository,

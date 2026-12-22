@@ -118,6 +118,7 @@ gpui_kit::actions!(
         ChooseWorktree,
         InspectRef,
         CheckoutBranch,
+        FetchRepository,
         CompareBranches,
         ToggleBranchMode,
         ToggleReviewContext,
@@ -343,6 +344,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-r", FetchRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-d", CompareBranches, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(
             "ctrl-shift-t",

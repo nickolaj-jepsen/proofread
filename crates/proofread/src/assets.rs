@@ -45,6 +45,10 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/message-square.svg"),
     ),
     (
+        "icons/refresh-cw.svg",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
+    ),
+    (
         "icons/rotate-ccw-clock.svg",
         include_bytes!("../assets/icons/rotate-ccw-clock.svg"),
     ),
@@ -136,6 +140,7 @@ mod tests {
             IconName::Keyboard,
             IconName::Layers,
             IconName::ListChecks,
+            IconName::RefreshCw,
             IconName::RotateCcwClock,
             IconName::Send,
         ] {

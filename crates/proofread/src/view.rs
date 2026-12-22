@@ -1673,6 +1673,16 @@ impl Proofread {
                 // the handler loop on its own status event.
                 cx.notify();
             }
+            LocalGitEvent::FetchStatusChanged => {
+                cx.notify();
+            }
+            LocalGitEvent::FetchFinished => {
+                if self.review.branch.is_some() {
+                    self.check_for_revisions(false, cx);
+                }
+                self.note_repository_for_waiting(cx);
+                cx.notify();
+            }
             LocalGitEvent::CheckoutSettled => {
                 // The committed context is queued before the close is asked
                 // again, so a deferred close cannot complete between a checkout
@@ -3987,6 +3997,100 @@ impl Proofread {
         }
     }
 
+    pub(super) fn fetch_repository(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
+        let _ = self.local.update(cx, |local, cx| local.fetch(remote, cx));
+    }
+
+    pub(super) fn cancel_fetch(&mut self, cx: &mut Context<Self>) {
+        self.local.update(cx, |local, cx| local.cancel_fetch(cx));
+    }
+
+    pub(super) fn dismiss_fetch_notice(&mut self, cx: &mut Context<Self>) {
+        self.local
+            .update(cx, |local, cx| local.clear_fetch_notice(cx));
+    }
+
+    fn render_fetch_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let look = proofread_theme::look(cx);
+        let bar = || {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(proofread_theme::INSET)
+                .py_0p5()
+                .bg(look.panel)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_size(proofread_theme::SMALL)
+        };
+        let local = self.local.read(cx);
+        if let Some(remote) = local.fetching_remote() {
+            let words = match remote {
+                Some(name) => format!("Fetching {name}…"),
+                None => "Fetching remotes…".to_owned(),
+            };
+            return Some(
+                bar()
+                    .id("proofread-fetch-busy")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                            .child(div().min_w_0().truncate().child(words)),
+                    )
+                    .child(
+                        Button::new("proofread-fetch-cancel")
+                            .xsmall()
+                            .ghost()
+                            .flex_shrink_0()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_fetch(cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let (message, is_error) = local.fetch_notice()?;
+        let message = message.to_owned();
+        Some(
+            bar()
+                .id("proofread-fetch-notice")
+                .role(if is_error { Role::Alert } else { Role::Status })
+                .test_support()
+                .aria_label(message.clone())
+                .text_color(if is_error {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(div().min_w_0().truncate().child(message))
+                .child(
+                    Button::new("proofread-fetch-dismiss")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Dismiss")
+                        .accessibility_label("Dismiss fetch status")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dismiss_fetch_notice(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar_toggle = self.render_sidebar_toggle(cx);
         let commands = self.render_commands_control(window, cx);
@@ -5473,6 +5577,7 @@ impl Render for Proofread {
             .text_color(theme.foreground)
             .child(self.render_chrome(window, cx))
             .children(self.render_row(window, cx))
+            .children(self.render_fetch_status(cx))
             .children(self.render_editor_note(cx))
             .child(self.render_workspace(window, cx))
     }
@@ -6250,6 +6355,7 @@ fn command_group(choice: &commands::CommandChoice) -> Option<&'static str> {
             | "review-pull-request"
             | "compare-branches"
             | "check-out-branch"
+            | "fetch-repository"
             | "choose-worktree"
             | "inspect-ref"
             | "open-sample"

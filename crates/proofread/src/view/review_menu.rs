@@ -100,6 +100,7 @@ pub(super) enum Action {
     ToggleHidden(String),
     CheckOut(String),
     CopyName(String),
+    Fetch(Option<String>),
     Uncommitted(ComparisonId),
 }
 
@@ -1065,6 +1066,20 @@ pub(super) fn branch_row_menu(
     live_menu(menu, window, cx, view, entries, None)
 }
 
+pub(super) fn remote_row_menu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    view: &Entity<Proofread>,
+    remote: String,
+) -> PopupMenu {
+    let entries: EntriesFor = {
+        let view = view.clone();
+        Rc::new(move |cx: &mut App| view.read(cx).remote_row_entries(&remote, cx))
+    };
+    live_menu(menu, window, cx, view, entries, None)
+}
+
 /// The menu of an "Uncommitted changes" row. `target` is the history row to
 /// mark while the menu is up, and `None` for a row in the sidebar.
 pub(super) fn uncommitted_row_menu(
@@ -1425,6 +1440,32 @@ impl Proofread {
             state.checked_out.as_deref(),
         );
         Ok((chosen.len() == 1).then(|| chosen[0].display.clone()))
+    }
+
+    pub(super) fn remote_row_entries(&self, remote: &str, cx: &App) -> Vec<Entry> {
+        let busy = self
+            .local
+            .read(cx)
+            .fetch_in_flight()
+            .then(|| "A fetch is already running.".to_owned());
+        let action_for = |target: Option<String>| match &busy {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(Action::Fetch(target)),
+        };
+        vec![
+            Entry::Command(BranchCommand {
+                part: "fetch",
+                label: format!("Fetch {remote}"),
+                key: None,
+                action: action_for(Some(remote.to_owned())),
+            }),
+            Entry::Command(BranchCommand {
+                part: "fetch-all",
+                label: "Fetch all remotes".to_owned(),
+                key: proofread_keys::key_text(&crate::FetchRepository, cx),
+                action: action_for(None),
+            }),
+        ]
     }
 
     pub(super) fn branch_row_entries(
@@ -1829,6 +1870,7 @@ impl Proofread {
             Action::CopyName(name) => {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(name));
             }
+            Action::Fetch(remote) => self.fetch_repository(remote, cx),
             Action::CheckOut(name) => {
                 let tip = self
                     .local
@@ -1867,6 +1909,7 @@ impl Proofread {
             Action::Start(_) | Action::Pull(_) => {}
             Action::ToggleHidden(_)
             | Action::CopyName(_)
+            | Action::Fetch(_)
             | Action::CheckOut(_)
             | Action::Uncommitted(_) => {}
             Action::NewSince { branch, since } => self.review_new_since(&branch, since, window, cx),

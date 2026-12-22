@@ -1,14 +1,16 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitHolding, CommitReview, ComparisonBase,
-    FileHistoryPage, FileHistoryPath, HistoryPage, HistoryScope, HistorySearch, HistorySearchPage,
-    NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
+    FetchOutcome, FileHistoryPage, FileHistoryPath, HistoryPage, HistoryScope, HistorySearch,
+    HistorySearchPage, NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress,
+    RepositoryId, RepositoryOpen,
 };
 use proofread_remote_client::{
     Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
@@ -314,6 +316,41 @@ impl RepositoryHost {
                 .read_remotes(alias, path)
                 .map_err(|problem| problem.message().to_owned()),
         }
+    }
+
+    pub(crate) fn fetch(
+        &self,
+        path: &Path,
+        expected: Option<&RepositoryId>,
+        remote: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> FetchOutcome {
+        match self {
+            Self::Local => proofread_git::fetch_repository_checked(path, expected, remote, cancel),
+            Self::Remote { hosts, alias } => hosts.fetch(alias, path, remote, cancel),
+        }
+    }
+
+    pub(crate) async fn fetch_on_thread(
+        &self,
+        path: PathBuf,
+        expected: Option<RepositoryId>,
+        remote: Option<String>,
+        cancel: Arc<AtomicBool>,
+    ) -> FetchOutcome {
+        let (sender, answer) = mailbox();
+        let host = self.clone();
+        let started = std::thread::Builder::new()
+            .name("proofread-fetch".to_owned())
+            .spawn(move || {
+                let outcome = host.fetch(&path, expected.as_ref(), remote.as_deref(), &cancel);
+                sender.send(outcome);
+            });
+        drop(started);
+        answer.next().await.unwrap_or(FetchOutcome::Failed {
+            reason: "Fetching ended without an answer.".to_owned(),
+            summary: None,
+        })
     }
 
     pub(crate) fn read_side(

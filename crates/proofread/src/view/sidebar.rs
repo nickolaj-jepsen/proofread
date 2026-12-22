@@ -7,7 +7,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, ShowContextMenu};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement,
     ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Role,
@@ -515,6 +517,9 @@ impl Proofread {
         }
 
         let mut remotes: std::collections::BTreeMap<String, Vec<&RefTip>> = Default::default();
+        for name in catalog.remotes() {
+            remotes.entry(name.clone()).or_default();
+        }
         for tip in catalog
             .refs()
             .iter()
@@ -533,29 +538,31 @@ impl Proofread {
             remotes.entry(remote.to_owned()).or_default().push(tip);
         }
         if !remotes.is_empty() {
-            entries.push(Entry::Heading(
-                "Remotes",
-                Some(remotes.len()),
-                Some(
-                    Eye::new(
-                        "remotes",
-                        "every remote",
-                        remotes
-                            .values()
-                            .flatten()
-                            .map(|tip| tip.name().to_owned())
-                            .collect(),
-                        hidden,
-                    )
-                    .group("refs/remotes/"),
-                ),
-            ));
+            let tracked: Vec<String> = remotes
+                .values()
+                .flatten()
+                .map(|tip| tip.name().to_owned())
+                .collect();
+            let eye = (!tracked.is_empty()).then(|| {
+                Eye::new("remotes", "every remote", tracked, hidden).group("refs/remotes/")
+            });
+            entries.push(Entry::Heading("Remotes", Some(remotes.len()), eye));
         }
         for (remote, tips) in remotes {
+            let has_tips = !tips.is_empty();
             let holds_choice = tips
                 .iter()
                 .any(|tip| inspected.as_deref() == Some(tip.name()));
-            let open = holds_choice || self.sidebar.opened_remotes.contains(&remote);
+            let open = has_tips && (holds_choice || self.sidebar.opened_remotes.contains(&remote));
+            let eye = has_tips.then(|| {
+                Eye::new(
+                    format!("refs/remotes/{remote}/"),
+                    remote.clone(),
+                    tips.iter().map(|tip| tip.name().to_owned()).collect(),
+                    hidden,
+                )
+                .group(format!("refs/remotes/{remote}/"))
+            });
             entries.push(Entry::Row(Row {
                 id: Group::Remote(remote.clone()).row_id(),
                 label: remote.clone(),
@@ -563,19 +570,11 @@ impl Proofread {
                 selected: false,
                 indent: false,
                 parent: None,
-                expanded: Some(open),
+                expanded: has_tips.then_some(open),
                 second_line: None,
                 new: None,
                 heading: false,
-                eye: Some(
-                    Eye::new(
-                        format!("refs/remotes/{remote}/"),
-                        remote.clone(),
-                        tips.iter().map(|tip| tip.name().to_owned()).collect(),
-                        hidden,
-                    )
-                    .group(format!("refs/remotes/{remote}/")),
-                ),
+                eye,
                 action: RowAction::Group(Group::Remote(remote.clone())),
             }));
             if open {
@@ -796,6 +795,31 @@ impl Proofread {
                     eye.always_drawn() || self.sidebar.hovered.as_deref() == Some(&section_id)
                 });
                 let eye = eye.clone().map(|eye| self.render_eye(eye, drawn, cx));
+                let fetch = (title == "Remotes").then(|| {
+                    let fetching = self.local.read(cx).fetch_in_flight();
+                    Button::new("proofread-sidebar-fetch")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .tab_stop(false)
+                        .disabled(fetching)
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .accessibility_label(if fetching {
+                            "Fetching remotes…"
+                        } else {
+                            "Fetch all remotes"
+                        })
+                        .tooltip_with_action(
+                            "Fetch all remotes",
+                            &crate::FetchRepository,
+                            Some(WORKSPACE_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.fetch_repository(None, cx);
+                        }))
+                });
+                let has_trailing = eye.is_some() || fetch.is_some();
                 let branches_new = (title == "Branches")
                     .then(|| self.updated_total(cx))
                     .filter(|total| *total > 0)
@@ -847,7 +871,9 @@ impl Proofread {
                             )
                         })
                     })
-                    .when_some(eye, |this, eye| this.child(div().flex_1()).child(eye))
+                    .when(has_trailing, |this| {
+                        this.child(div().flex_1()).children(fetch).children(eye)
+                    })
                     .into_any_element()
             }
             Entry::Note(id, text) => div()
@@ -1128,6 +1154,42 @@ impl Proofread {
             }
             _ => None,
         };
+        let remote_menu = match &row.action {
+            RowAction::Group(Group::Remote(remote)) => Some(remote.clone()),
+            _ => None,
+        };
+        let fetch_remote = remote_menu.as_ref().and_then(|remote| {
+            let fetching = self.local.read(cx).fetching_remote();
+            let fetching_any = fetching.is_some();
+            let fetching_this = fetching == Some(Some(remote.as_str()));
+            let drawn = is_cursor
+                || self.sidebar.hovered.as_deref() == Some(row.id.as_str())
+                || fetching_this;
+            if !drawn {
+                return None;
+            }
+            let target = remote.clone();
+            Some(
+                div().flex_shrink_0().child(
+                    Button::new(format!("proofread-sidebar-fetch-remote/{remote}"))
+                        .xsmall()
+                        .ghost()
+                        .tab_stop(false)
+                        .disabled(fetching_any)
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .accessibility_label(if fetching_this {
+                            format!("Fetching {remote}…")
+                        } else {
+                            format!("Fetch {remote}")
+                        })
+                        .tooltip(format!("Fetch {remote}"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.fetch_repository(Some(target.clone()), cx);
+                        })),
+                ),
+            )
+        });
         let uncommitted = match &row.action {
             RowAction::Uncommitted(id) => Some(id.clone()),
             _ => None,
@@ -1246,6 +1308,7 @@ impl Proofread {
                         .child(new),
                 ),
             })
+            .children(fetch_remote)
             .children(search_on)
             .children(eye)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1281,6 +1344,14 @@ impl Proofread {
                         id.clone(),
                         None,
                     )
+                })
+                .into_any_element();
+        }
+        if let Some(remote) = remote_menu {
+            return row
+                .when(is_cursor, |this| this.track_focus(&menu_focus))
+                .context_menu(move |menu, window, cx| {
+                    super::review_menu::remote_row_menu(menu, window, cx, &view, remote.clone())
                 })
                 .into_any_element();
         }
@@ -1449,6 +1520,7 @@ impl Proofread {
                         matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking)
                     }
                     RowAction::Uncommitted(_) => true,
+                    RowAction::Group(Group::Remote(_)) => true,
                     RowAction::Worktree { .. } | RowAction::Group(_) => false,
                 }
         });

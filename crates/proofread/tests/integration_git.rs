@@ -2,6 +2,8 @@
 mod branch_review;
 #[path = "integration/checkout.rs"]
 mod checkout;
+#[path = "integration/fetch.rs"]
+mod fetch;
 #[path = "integration/follow_file.rs"]
 mod follow_file;
 #[path = "integration/history_search.rs"]

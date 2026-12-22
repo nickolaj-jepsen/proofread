@@ -47,6 +47,7 @@ const PLACES: [(&str, &[Entry]); 6] = [
             Command("review-pull-request"),
             Command("compare-branches"),
             Command("check-out-branch"),
+            Command("fetch-repository"),
             Command("choose-worktree"),
             Command("inspect-ref"),
             Command("toggle-sidebar"),

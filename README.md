@@ -166,7 +166,7 @@ The program is a name on your `PATH` or a full path. In the arguments, `{file}` 
 
 ## Remote repositories
 
-A remote repository is read over ssh and is read-only: no checkout, and no uncommitted changes.
+A remote repository is read over ssh and has no checkout or uncommitted changes. Fetching runs `git` non-interactively on that host; if it needs a passphrase or sign-in, run `git fetch` in a terminal there once.
 
 - The host is the name you give `ssh`, so `~/.ssh/config` decides the address, user and keys. Two names for one machine are two repositories.
 - Proofread runs `ssh -o BatchMode=yes` and never asks for a password, passphrase or host key. When ssh needs one, connect once with `ssh <host>` in a terminal, then retry.
@@ -220,6 +220,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-J | Switch review |
 | Ctrl-Shift-P / Ctrl-Shift-D | Review a pull request / compare two branches |
 | Ctrl-Shift-C / Ctrl-Shift-W / Ctrl-Shift-B | Check out a branch / choose a worktree / inspect a ref |
+| Ctrl-R | Fetch remotes |
 | Ctrl-B | Show or hide the sidebar |
 | Ctrl-+ or Ctrl-= / Ctrl-- / Ctrl-0 | Zoom in / out / back to the normal size |
 | H | Hide or show the sidebar row's ref in the graph |

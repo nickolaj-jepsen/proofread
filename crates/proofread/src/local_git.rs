@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task};
 use proofread_comparison::{BranchComparison, Comparison, PinnedRevision};
 use proofread_git::{
     BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
-    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HiddenRefs, HistoryEntry, HistoryScope,
-    NavigationCatalog, RefKind, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
+    ComparisonBase, FetchOutcome, HISTORY_PAGE_SIZE, HeadState, HiddenRefs, HistoryEntry,
+    HistoryScope, NavigationCatalog, RefKind, RefTip, RepositoryId, RepositoryOpen,
+    RepositorySummary,
 };
 use proofread_repository_session::{
     CheckoutChoice, CheckoutOperation, Close, HandedOff, KnownRepository, Reopened,
@@ -148,11 +150,33 @@ pub(crate) enum LocalGitEvent {
     CheckoutStatusChanged,
     CheckoutSettled,
     CheckoutFinished,
+    FetchStatusChanged,
+    FetchFinished,
     TipsChecked {
         base: PinnedRevision,
         head: PinnedRevision,
         result: Result<proofread_git::BranchTips, String>,
     },
+}
+
+struct RunningFetch {
+    repository: RepositoryId,
+    path: PathBuf,
+    remote: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for RunningFetch {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+struct FetchNotice {
+    repository: RepositoryId,
+    path: PathBuf,
+    message: String,
+    is_error: bool,
 }
 
 pub(crate) struct LocalGit {
@@ -174,6 +198,9 @@ pub(crate) struct LocalGit {
     /// It is not cleared by a new browsing request: an operation that already
     /// started writing keeps its task until it finishes.
     checkout_task: Option<Task<()>>,
+    fetch: Option<RunningFetch>,
+    fetch_task: Option<Task<()>>,
+    fetch_notice: Option<FetchNotice>,
     /// It is deliberately outside the request generation: a newer browse read
     /// may supersede its rows, but the checkout's actual `HEAD` is a fact that
     /// still has to reach the workspace.
@@ -230,6 +257,9 @@ impl LocalGit {
             notice: None,
             tools,
             checkout_task: None,
+            fetch: None,
+            fetch_task: None,
+            fetch_notice: None,
             refresh_task: None,
             open_task: None,
             page_in_flight: false,
@@ -464,6 +494,7 @@ impl LocalGit {
         self.catalog = None;
         self.catalog_problem = None;
         self.notice = None;
+        self.fetch_notice = None;
         self.session.clear_checkout_notice();
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
@@ -678,6 +709,103 @@ impl LocalGit {
 
     pub(crate) fn checkout_notice(&self) -> Option<&str> {
         self.session.checkout_notice(shown(&self.state))
+    }
+
+    pub(crate) fn fetch(
+        &mut self,
+        remote: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(summary) = self.summary().cloned() else {
+            return Err("Open a repository before fetching.".to_owned());
+        };
+        if self.fetch.is_some() {
+            return Err("A fetch is already running.".to_owned());
+        }
+        let repository = summary.id().clone();
+        let path = summary.path().to_path_buf();
+        let expected = (!self.host.is_remote()).then(|| repository.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.fetch_notice = None;
+        self.fetch = Some(RunningFetch {
+            repository: repository.clone(),
+            path: path.clone(),
+            remote: remote.clone(),
+            cancel: Arc::clone(&cancel),
+        });
+        cx.emit(LocalGitEvent::FetchStatusChanged);
+        cx.notify();
+        let host = self.host.clone();
+        let fetched_path = path.clone();
+        self.fetch_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = host
+                .fetch_on_thread(fetched_path, expected, remote, cancel)
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_fetch(repository, path, outcome, cx)
+            })
+            .ok();
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn cancel_fetch(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = &self.fetch {
+            running.cancel.store(true, Ordering::Relaxed);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn fetch_in_flight(&self) -> bool {
+        self.fetch.is_some()
+    }
+
+    pub(crate) fn fetching_remote(&self) -> Option<Option<&str>> {
+        let running = self.fetch.as_ref()?;
+        self.shows_checkout(&running.repository, &running.path)
+            .then_some(running.remote.as_deref())
+    }
+
+    pub(crate) fn fetch_notice(&self) -> Option<(&str, bool)> {
+        let notice = self.fetch_notice.as_ref()?;
+        self.shows_checkout(&notice.repository, &notice.path)
+            .then_some((notice.message.as_str(), notice.is_error))
+    }
+
+    pub(crate) fn clear_fetch_notice(&mut self, cx: &mut Context<Self>) {
+        if self.fetch_notice.take().is_some() {
+            cx.emit(LocalGitEvent::FetchStatusChanged);
+            cx.notify();
+        }
+    }
+
+    fn finish_fetch(
+        &mut self,
+        repository: RepositoryId,
+        path: PathBuf,
+        outcome: FetchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        self.fetch = None;
+        self.fetch_task = None;
+        if self.shows_checkout(&repository, &path) {
+            let (message, is_error) = outcome.notice();
+            self.fetch_notice = Some(FetchNotice {
+                repository,
+                path,
+                message,
+                is_error,
+            });
+            let changed = outcome.changed();
+            if matches!(outcome, FetchOutcome::Fetched(_)) || changed {
+                self.read_history_again(cx);
+                self.cancel_catalog();
+                self.load_catalog(cx);
+                cx.emit(LocalGitEvent::FetchFinished);
+            }
+        }
+        cx.emit(LocalGitEvent::FetchStatusChanged);
+        cx.notify();
     }
 
     fn shows_checkout(&self, repository: &RepositoryId, path: &Path) -> bool {
@@ -973,6 +1101,7 @@ impl LocalGit {
     }
 
     fn begin_navigation(&mut self, cx: &mut Context<Self>) {
+        self.fetch_notice = None;
         if self.session.begin_navigation() {
             cx.emit(LocalGitEvent::CheckoutSettled);
         }
