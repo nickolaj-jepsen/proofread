@@ -168,7 +168,7 @@ impl Proofread {
             .p_3()
             .text_size(proofread_theme::SMALL)
             .text_color(theme.danger)
-            .child(div().min_w_0().whitespace_normal().child(text))
+            .child(selectable("problem", text))
             .child(buttons);
         div()
             .id("proofread-history-body")

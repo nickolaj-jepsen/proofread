@@ -340,10 +340,9 @@ pub(super) fn forge_review_details(
             .test_support()
             .aria_label(full)
             .min_w_0()
-            .whitespace_normal()
             .text_size(proofread_theme::SMALL)
             .text_color(theme.muted_foreground)
-            .child(shown)
+            .child(selectable("fact", shown))
     };
     let all = review
         .revisions()

@@ -6,14 +6,25 @@ mod suggestion;
 pub use markdown::{comment_body, comment_with_suggestions};
 pub use proofread_markdown_edit::excerpt;
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Paste, Textarea, TextareaState,
 };
 use gpui_kit::{
-    App, AppContext as _, Entity, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, RenderOnce, SharedString, Window, div,
+    App, AppContext as _, Div, ElementId, Entity, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
 };
 use proofread_markdown_edit::Mark;
+
+/// Plain words that can be selected and copied, in one drag with the words
+/// around them. A key among its siblings names them.
+pub fn selectable(key: impl Into<ElementId>, words: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .whitespace_normal()
+        .cursor_text()
+        .child(SelectableText::new(key, words).in_paint_order())
+}
 
 /// The key context of a Markdown field, deeper than any window's, so its keys
 /// win over the same keys of the window around it.

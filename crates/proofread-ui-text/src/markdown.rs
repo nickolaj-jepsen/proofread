@@ -3,7 +3,7 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, ImageCacheError, ImageSource, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StyleRefinement, Styled as _, Window, div,
+    IntoElement as _, ParentElement as _, StyleRefinement, Styled as _, Window, div,
 };
 use proofread_markdown_edit::Part;
 
@@ -44,8 +44,7 @@ pub fn comment_body(id: impl Into<ElementId>, body: &str) -> AnyElement {
     if proofread_markdown_edit::too_costly(body) {
         return div()
             .id(id)
-            .whitespace_normal()
-            .child(SharedString::from(body.to_owned()))
+            .child(crate::selectable("words", body.to_owned()))
             .into_any_element();
     }
     TextView::markdown(id, line_breaks_kept(body))
@@ -114,22 +113,23 @@ fn line_breaks_kept(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{comment_body, is_web_address, line_breaks_kept};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Context, IntoElement, Render, TestAppContext, Window};
+
+    struct Words(String);
+
+    impl Render for Words {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            comment_body("words", &self.0)
+        }
+    }
 
     #[gpui_kit::test]
     fn deeply_nested_words_are_shown_as_plain_text_not_parsed(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let body = "- ".repeat(2_000) + "deep";
-        let window = cx.add_empty_window();
-        window.draw(
-            gpui_kit::Point::default(),
-            gpui_kit::size(
-                gpui_kit::AvailableSpace::MaxContent,
-                gpui_kit::AvailableSpace::MaxContent,
-            ),
-            |_, _| comment_body("words", &body),
-        );
-        window.update(|window, _| {
+        let (_, window) = cx.add_window_view(|_, _| Words(body));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
             assert!(
                 gpui_kit::base::test_support::texts(window).is_empty(),
                 "the Markdown path paints text components; the plain path paints none"

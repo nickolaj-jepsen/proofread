@@ -682,7 +682,7 @@ impl Proofread {
                 .border_color(theme.border)
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.danger)
-                .child(div().min_w_0().whitespace_normal().child(text))
+                .child(selectable("problem", text))
                 .child(buttons)
                 .children(findings)
                 .into_any_element(),

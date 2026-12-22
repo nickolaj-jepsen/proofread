@@ -482,8 +482,7 @@ impl Proofread {
                             .border_b_1()
                             .border_color(theme.border)
                             .text_size(proofread_theme::SMALL)
-                            .whitespace_normal()
-                            .child(review.description().to_owned()),
+                            .child(selectable("description", review.description().to_owned())),
                     );
                 }
                 let commits = self.commits_view(cx);

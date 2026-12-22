@@ -899,3 +899,25 @@ fn confirm_turning_off(window: &mut Window, cx: &mut App, asked: Asked) {
         close_settings(window, cx);
     }
 }
+
+/// Drags over the whole of the element `id` and copies what that selects.
+#[allow(dead_code)]
+pub fn copy_by_dragging_over(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    id: &str,
+) -> Option<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let area = window.find(id.to_owned()).bounds();
+        let inset = gpui_kit::px(2.);
+        window.drag(
+            gpui_kit::point(area.left() + inset, area.top() + inset),
+            gpui_kit::point(area.right() - inset, area.bottom() - inset),
+            cx,
+        );
+        window.press("secondary-c", cx);
+    })
+    .expect("drag over the words and copy them");
+    cx.read_from_clipboard().and_then(|item| item.text())
+}

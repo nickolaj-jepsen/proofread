@@ -61,6 +61,7 @@ use proofread_ui_reader::detail::{ChangeTotals, DetailPosition, ReadingChoices, 
 use proofread_ui_reader::files;
 use proofread_ui_repositories::history;
 use proofread_ui_repositories::history::ReviewSection;
+use proofread_ui_text::selectable;
 use proofread_workspace_store::{SavedRepository, SavedWorkspace, SavedWorktree};
 
 mod accounts;
@@ -4721,7 +4722,7 @@ impl Proofread {
                                 .aria_label(notice.clone())
                                 .text_size(proofread_theme::SMALL)
                                 .text_color(theme.danger)
-                                .child(notice),
+                                .child(selectable("words", notice)),
                         )
                     })
                     .when_some(checkout_busy, |this, branch| {
@@ -4745,7 +4746,7 @@ impl Proofread {
                                 .aria_label(notice.clone())
                                 .text_size(proofread_theme::SMALL)
                                 .text_color(theme.danger)
-                                .child(notice),
+                                .child(selectable("words", notice)),
                         )
                     })
                     .into_any_element()
@@ -5290,10 +5291,9 @@ impl Proofread {
                         div()
                             .max_h_12()
                             .overflow_y_scrollbar()
-                            .whitespace_normal()
                             .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
-                            .child(metadata.body().to_owned()),
+                            .child(selectable("message", metadata.body().to_owned())),
                     ),
             )
             .child(
@@ -5798,7 +5798,7 @@ fn render_forge_metadata(
                     .aria_label(problem.clone())
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.danger)
-                    .child(problem),
+                    .child(selectable("words", problem)),
             )
         })
         .when_some(comparison.files_note().map(str::to_owned), |this, note| {
@@ -5932,7 +5932,7 @@ fn history_message_with(
         } else {
             theme.muted_foreground
         })
-        .child(div().min_w_0().whitespace_normal().child(text.to_owned()));
+        .child(selectable("message", text.to_owned()));
     if let Some(action) = action {
         column = column.child(action);
     }
@@ -6244,10 +6244,9 @@ fn render_commit_metadata(
                     .test_support()
                     .aria_label(body.to_owned())
                     .max_w(rems(60.))
-                    .whitespace_normal()
                     .text_size(proofread_theme::BODY)
                     .text_color(cx.theme().foreground)
-                    .child(body.to_owned()),
+                    .child(selectable("message", body.to_owned())),
             ),
         );
     }

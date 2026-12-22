@@ -90,7 +90,7 @@ impl Proofread {
                     .aria_label(problem.clone())
                     .text_size(proofread_theme::SMALL)
                     .text_color(cx.theme().danger)
-                    .child(problem.clone()),
+                    .child(selectable("problem", problem.clone())),
             );
         }
         let cancel = {

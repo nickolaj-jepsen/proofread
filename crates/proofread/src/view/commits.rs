@@ -79,7 +79,7 @@ pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) ->
                 .py_1()
                 .text_size(proofread_theme::SMALL)
                 .text_color(theme.danger)
-                .child(div().min_w_0().whitespace_normal().child(text))
+                .child(selectable("problem", text))
                 .child(
                     Button::new("proofread-commits-retry")
                         .small()
@@ -271,9 +271,8 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
                             .aria_label(full.clone())
                             .min_w_0()
                             .flex_1()
-                            .whitespace_normal()
                             .text_color(theme.foreground)
-                            .child(full),
+                            .child(selectable("id", full)),
                     )
                     .child(
                         div().flex_shrink_0().child(
@@ -309,8 +308,7 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
                         div()
                             .max_h(rems(6.))
                             .overflow_y_scrollbar()
-                            .whitespace_normal()
-                            .child(commit.message().to_owned()),
+                            .child(selectable("message", commit.message().to_owned())),
                     ),
             )
             .when_some(commit.url().map(str::to_owned), |this, url| {

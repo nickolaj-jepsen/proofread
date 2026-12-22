@@ -744,3 +744,23 @@ fn a_file_without_a_text_diff_is_named_instead_of_showing_no_changes(cx: &mut Te
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_commits_message_can_be_selected_and_copied(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| open_sample(window, cx))
+        .expect("open the sample");
+    let body = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .find("proofread-commit-message")
+                .label()
+                .map(str::to_owned)
+        })
+        .expect("read the message");
+    assert!(body.as_ref().is_some_and(|body| !body.is_empty()));
+    assert_eq!(
+        support::copy_by_dragging_over(cx, handle, "proofread-commit-message"),
+        body
+    );
+}
