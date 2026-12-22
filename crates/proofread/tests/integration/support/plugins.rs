@@ -60,11 +60,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         &["forge-provider:example-forge"],
     ),
     ("plugins/github", &["forge-provider:github"]),
-    (
-        "fixtures/text-viewer-plugin",
-        &["comparison-tool:line-stats"],
-    ),
-    ("fixtures/viewer-plugin", &["comparison-tool:size-view"]),
+    ("fixtures/text-viewer-plugin", &["file-viewer:line-stats"]),
     (
         "fixtures/grouping-plugin",
         &["grouping-provider:review-groups"],
@@ -244,6 +240,23 @@ pub fn settle_until(
         wait = (wait * 2).min(max_wait);
     }
     panic!("the workspace did not reach the expected state");
+}
+
+/// What a plugin's viewer or a picture says of a file, under its heading.
+pub fn card_of(window: &gpui_kit::Window, path: &str) -> Option<String> {
+    label_of(window, &format!("proofread-file-view/{path}"))
+}
+
+pub fn wait_for_card(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str, wanted: &str) {
+    let mut last = None;
+    settle_until(cx, handle, |window| {
+        let card = card_of(window, path);
+        if card != last {
+            println!("{path}: {card:?}");
+        }
+        last = card;
+        last.as_deref() == Some(wanted)
+    });
 }
 
 pub fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {

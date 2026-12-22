@@ -675,3 +675,72 @@ fn the_root_sample_commit_is_reviewed_against_a_genuine_empty_baseline(cx: &mut 
     })
     .expect("render the Proofread window");
 }
+
+#[gpui_kit::test]
+fn a_file_without_a_text_diff_is_named_instead_of_showing_no_changes(cx: &mut TestAppContext) {
+    /// The commit that changes a text file, then the record; the next one
+    /// changes the record alone.
+    const MIXED: usize = 5;
+    let record = proofread_sample::REVIEW_RECORD_PATH;
+    let open_commit = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index| {
+        window.click(format!("proofread-commit-row/{}", commit_id(index)), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    };
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        open_commit(window, cx, MIXED);
+
+        assert!(window.find("proofread-file-indicator").visible());
+        assert!(
+            window.try_find("proofread-unsupported-artifacts").is_none(),
+            "no band above the diff repeats what the file's header says"
+        );
+        support::next_file(window, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let summary = window
+            .find(format!("proofread-no-text-diff/{record}"))
+            .label()
+            .expect("the artifact is named")
+            .to_string();
+        for expected in [
+            "binary file",
+            "no text diff",
+            proofread_sample::REVIEW_RECORD_MEDIA,
+            proofread_sample::REVIEW_RECORD_SCHEMA,
+            "bytes",
+        ] {
+            assert!(
+                summary.contains(expected),
+                "the file's header says `{expected}`: {summary}"
+            );
+        }
+
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 2 of 2")
+        );
+        assert_eq!(
+            support::change_indicator(window),
+            None,
+            "there is no changed line to count"
+        );
+
+        open_commit(window, cx, MIXED + 1);
+        assert!(
+            window
+                .find(format!("proofread-no-text-diff/{record}"))
+                .visible()
+        );
+        assert_eq!(
+            support::change_indicator(window),
+            None,
+            "there is no changed line to count"
+        );
+    })
+    .unwrap();
+}

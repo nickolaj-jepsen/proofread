@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 use proofread_review::{ComparisonId, ReviewId};
@@ -13,7 +13,6 @@ use proofread_sample::SampleReview;
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const PROVIDER: &str = "fixture-forge";
-const CONTRIBUTION: &str = "artifact-diff";
 
 const PROVIDER_COMMAND: &str = "Source: Fixture forge";
 const PROVIDER_ROW: &str = "source/fixture-forge";
@@ -337,7 +336,7 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
-    let (handle, view) = open(cx, &fixtures);
+    let (handle, _view) = open(cx, &fixtures);
     forge_source_on(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
@@ -406,52 +405,20 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         );
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-
-        let result = window.find("proofread-plugin-comparison");
+    let summary = "Fixture records: 3 changed fields";
+    support::plugins::wait_for_card(cx, handle, FORGE_RECORD_PATH, summary);
+    cx.update_window(handle, |_, window, _| {
+        let digests = format!(
+            "original {} · modified {}",
+            fnv1a_hex(&record(RECORD_V1)),
+            fnv1a_hex(&record(RECORD_V2))
+        );
         assert!(
-            result.visible(),
-            "the plugin computed on the supplied artifact"
+            !window.find_all_by_label(digests.as_str()).is_empty(),
+            "the viewer is given exactly the bytes the forge provider supplied"
         );
-        let summary = window
-            .find("proofread-plugin-comparison-summary")
-            .label()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            summary.contains(FORGE_RECORD_PATH) && summary.contains("3 changed fields"),
-            "the plugin parsed the supplied PRR1 bytes: {summary}"
-        );
-        let digests = window
-            .find("proofread-plugin-comparison-digests")
-            .label()
-            .unwrap_or_default()
-            .to_string();
-        assert_eq!(
-            digests,
-            format!(
-                "original {} · modified {}",
-                fnv1a_hex(&record(RECORD_V1)),
-                fnv1a_hex(&record(RECORD_V2))
-            ),
-            "the compared bytes are exactly the ones the forge provider supplied"
-        );
-
-        assert!(window.find("proofread-comparison-tool-text").visible());
     })
     .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        let result = host.comparison_result().expect("the forge artifact result");
-        assert_eq!(result.path(), FORGE_RECORD_PATH);
-        assert_eq!(result.original_digest(), fnv1a_hex(&record(RECORD_V1)));
-        assert_eq!(result.modified_digest(), fnv1a_hex(&record(RECORD_V2)));
-    });
 }
 
 #[gpui_kit::test]
@@ -760,11 +727,9 @@ fn unloading_the_forge_plugin_leaves_a_clear_built_in_recovery(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result(
-    cx: &mut TestAppContext,
-) {
+fn an_empty_supplied_comparison_shows_nothing_of_the_one_before(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
-    let (handle, view) = open(cx, &fixtures);
+    let (handle, _view) = open(cx, &fixtures);
     forge_source_on(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
@@ -775,23 +740,8 @@ fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result
         window.render_frame(cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.find("proofread-plugin-comparison").visible());
-    })
-    .unwrap();
-    cx.update(|cx| {
-        assert!(
-            view.read(cx)
-                .extensions()
-                .read(cx)
-                .comparison_result()
-                .is_some()
-        );
-    });
+    let summary = "Fixture records: 3 changed fields";
+    support::plugins::wait_for_card(cx, handle, FORGE_RECORD_PATH, summary);
 
     cx.update_window(handle, |_, window, cx| {
         window.click(row(COMPARISON_EMPTY), cx);
@@ -805,31 +755,13 @@ fn selecting_an_empty_supplied_comparison_invalidates_the_previous_plugin_result
             window.find("proofread-comparison-target").label(),
             Some("main@9a0b1c2 → backport/empty")
         );
-        assert!(
-            window.try_find("proofread-plugin-comparison").is_none(),
-            "the earlier artifact's result is not displayed under an empty comparison"
-        );
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-error")
-                .is_none(),
-            "an empty comparison is not a plugin failure"
-        );
+        assert_eq!(support::plugins::card_of(window, FORGE_RECORD_PATH), None);
         assert!(
             window.try_find("proofread-file-indicator").is_none(),
             "an empty comparison does not claim a file position"
         );
     })
     .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        assert!(
-            host.comparison_result().is_none(),
-            "the replaced comparison's plugin result is not retained"
-        );
-        assert!(host.comparison_error().is_none());
-    });
 }
 
 #[gpui_kit::test]

@@ -6,6 +6,8 @@ use super::*;
 
 const UNSENT: &str = "Why is there a second reader?";
 const TYPED: &str = "Still being typed";
+const TOOLS: &str = "dev.proofread.example.review-tools";
+const TOOLS_FOLDER: &str = "review-tools-plugin";
 
 fn reading(cx: &TestAppContext, github: &GitHub) -> (Computer, Session) {
     let computer = Computer {
@@ -125,23 +127,23 @@ fn a_review_that_is_being_sent_is_not_cut_off(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_tool_in_use_is_named_before_its_plugin_is_turned_off(cx: &mut TestAppContext) {
+fn the_filter_in_use_is_named_before_its_plugin_is_turned_off(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let computer = Computer {
-        environment: Environment::new(github.url()).with_manual(&[VIEWER_FOLDER]),
+        environment: Environment::new(github.url()).with_manual(&[TOOLS_FOLDER]),
     };
     let mut session = computer.start(cx);
-    session.approve(VIEWER);
+    session.approve(TOOLS);
     open_pull_request(&mut session.cx, session.handle);
-    press(&mut session.cx, session.handle, "]");
-    session.click("proofread-comparison-tool/line-stats");
-    session.press_on("turn-off", VIEWER);
+    session.click("proofread-file-filter-open");
+    session.click(&format!("proofread-file-filter-choice/{TOOLS}/docs-only"));
+    session.press_on("turn-off", TOOLS);
     assert_eq!(
         session.label(QUESTION).as_deref(),
-        Some("Turn off Example text viewer?\nThe change is shown as text again.")
+        Some("Turn off Example review tools?\nEvery file is listed again.")
     );
     session.click(CONFIRM);
-    assert_eq!(session.status(VIEWER), PluginStatus::NotLoaded);
+    assert_eq!(session.status(TOOLS), PluginStatus::NotLoaded);
     session.close();
     assert!(session.act(|window, _| visible(window, "proofread-review-title")));
 }
@@ -172,39 +174,39 @@ fn what_other_plugins_do_for_the_review_is_named_too(cx: &mut TestAppContext) {
 }
 
 fn rename_in_use(computer: &Computer, session: &mut Session) {
-    session.approve(VIEWER);
+    session.approve(TOOLS);
     open_pull_request(&mut session.cx, session.handle);
-    press(&mut session.cx, session.handle, "]");
-    session.click("proofread-comparison-tool/line-stats");
-    std::fs::rename(computer.folder(VIEWER_FOLDER), computer.folder("elsewhere"))
+    session.click("proofread-file-filter-open");
+    session.click(&format!("proofread-file-filter-choice/{TOOLS}/docs-only"));
+    std::fs::rename(computer.folder(TOOLS_FOLDER), computer.folder("elsewhere"))
         .expect("move the plugin");
     session.plugins();
     session.click("proofread-plugins-look-again");
-    session.press_on("review", VIEWER);
+    session.press_on("review", TOOLS);
 }
 
-fn with_viewer(github: &GitHub) -> Computer {
+fn with_tools(github: &GitHub) -> Computer {
     Computer {
-        environment: Environment::new(github.url()).with_manual(&[VIEWER_FOLDER]),
+        environment: Environment::new(github.url()).with_manual(&[TOOLS_FOLDER]),
     }
 }
 
 #[gpui_kit::test]
 fn approving_what_runs_from_its_old_folder_asks_before_it_takes_its_place(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
-    let computer = with_viewer(&github);
+    let computer = with_tools(&github);
     let mut session = computer.start(cx);
     rename_in_use(&computer, &mut session);
-    assert!(session.says("moved", VIEWER).is_some());
-    session.press_on("approve", VIEWER);
+    assert!(session.says("moved", TOOLS).is_some());
+    session.press_on("approve", TOOLS);
     assert_eq!(
         session.label(QUESTION).as_deref(),
-        Some("Approve and load Example text viewer?\nThe change is shown as text again.")
+        Some("Approve and load Example review tools?\nEvery file is listed again.")
     );
     session.click(CONFIRM);
-    assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
-    assert_eq!(session.says("state", VIEWER), None);
-    assert_eq!(session.says("changed", VIEWER), None, "the new folder runs");
+    assert_eq!(session.status(TOOLS), PluginStatus::Loaded);
+    assert_eq!(session.says("state", TOOLS), None);
+    assert_eq!(session.says("changed", TOOLS), None, "the new folder runs");
 }
 
 #[gpui_kit::test]
@@ -212,33 +214,33 @@ fn reloading_withdrawing_and_removing_ask_where_the_review_uses_the_plugin(
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
-    let computer = with_viewer(&github);
+    let computer = with_tools(&github);
     let mut session = computer.start(cx);
-    session.approve(VIEWER);
+    session.approve(TOOLS);
     open_pull_request(&mut session.cx, session.handle);
-    press(&mut session.cx, session.handle, "]");
-    session.click("proofread-comparison-tool/line-stats");
-    computer.change_manifest(VIEWER_FOLDER, |manifest| {
+    session.click("proofread-file-filter-open");
+    session.click(&format!("proofread-file-filter-choice/{TOOLS}/docs-only"));
+    computer.change_manifest(TOOLS_FOLDER, |manifest| {
         manifest["version"] = "0.2.0".into()
     });
     session.plugins();
     session.click("proofread-plugins-look-again");
-    session.press_on("open", VIEWER);
+    session.press_on("open", TOOLS);
     for (button, title) in [
-        ("reload", "Reload Example text viewer?"),
-        ("withdraw", "Withdraw the approval of Example text viewer?"),
-        ("remove", "Remove Example text viewer?"),
+        ("reload", "Reload Example review tools?"),
+        ("withdraw", "Withdraw the approval of Example review tools?"),
+        ("remove", "Remove Example review tools?"),
     ] {
-        session.press_on(button, VIEWER);
+        session.press_on(button, TOOLS);
         session.until(|window| window.try_find(QUESTION).is_some());
         let asked = session.label(QUESTION).expect("the question");
         assert!(
-            asked.starts_with(&format!("{title}\nThe change is shown as text again.")),
+            asked.starts_with(&format!("{title}\nEvery file is listed again.")),
             "{asked}"
         );
         session.click(CANCEL);
         assert_eq!(session.label(QUESTION), None);
-        assert_eq!(session.status(VIEWER), PluginStatus::Loaded);
+        assert_eq!(session.status(TOOLS), PluginStatus::Loaded);
     }
 }
 

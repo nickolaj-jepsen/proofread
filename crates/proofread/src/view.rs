@@ -581,8 +581,7 @@ impl Proofread {
         let tools = std::sync::Arc::new(tools::comparison_tools());
         let detail = {
             let tools = std::sync::Arc::clone(&tools);
-            let intents = reader_plugins::plugin_intents(&extensions);
-            cx.new(|cx| ReviewDetail::new(tools, intents, cx))
+            cx.new(|cx| ReviewDetail::new(tools, cx))
         };
         reader_plugins::push_reader_plugin_inputs(&detail, &extensions, Default::default(), cx);
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
@@ -1351,14 +1350,10 @@ impl Proofread {
         if let Some(arrived) = files_filled(&shown, &current) {
             let filled = self.detail.update(cx, |detail, cx| {
                 let mut holding = shown.clone();
-                let filled = arrived.into_iter().all(|file| {
+                arrived.into_iter().all(|file| {
                     holding = holding.with_file(file.clone());
                     detail.fill_file(&holding, file.id(), cx)
-                });
-                if filled {
-                    detail.observe_filled(cx);
-                }
-                filled
+                })
             });
             if filled {
                 return;
@@ -3410,10 +3405,6 @@ impl Proofread {
                     commands::CommandTarget::ConnectAccount(provider) => {
                         format!("proofread-command/connect-account/{provider}")
                     }
-                    commands::CommandTarget::ComparisonTool(selection) => format!(
-                        "proofread-command/show-as/{}",
-                        selection.contribution().unwrap_or("text")
-                    ),
                 };
                 let group = command_group(&choice);
                 PickerRow {
@@ -6427,7 +6418,6 @@ fn command_group(choice: &commands::CommandChoice) -> Option<&'static str> {
             _ => Some("View & window"),
         },
         commands::CommandTarget::Source(_) => Some("Repositories & reviews"),
-        commands::CommandTarget::ComparisonTool(_) => Some("Diff & navigation"),
         commands::CommandTarget::ConnectAccount(_)
         | commands::CommandTarget::Setting(_)
         | commands::CommandTarget::Plugin(_)

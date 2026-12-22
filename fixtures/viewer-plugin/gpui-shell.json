@@ -1,9 +1,0 @@
-{
-  "id": "dev.proofread.fixture.viewer",
-  "name": "Fixture viewer",
-  "version": "0.1.0",
-  "entry": "main.js",
-  "capabilities": {
-    "storage": true
-  }
-}

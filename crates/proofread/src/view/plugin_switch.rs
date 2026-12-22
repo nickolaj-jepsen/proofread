@@ -394,8 +394,6 @@ impl Proofread {
     /// what became of its provider.
     fn set_review_aside(&mut self, saved: Option<SavedReview>, cx: &mut Context<Self>) {
         self.cancel_update();
-        self.extensions
-            .update(cx, |host, cx| host.clear_comparison(cx));
         self.attach_destination(None, cx);
         self.detail.update(cx, |detail, cx| detail.detach(cx));
         self.selected = None;
@@ -469,9 +467,6 @@ impl Proofread {
         }
         for analyzer in self.review.analyzers.running_of((!closes).then_some(id)) {
             stops.push(format!("{analyzer} stops, and adds nothing."));
-        }
-        if host.comparing_plugin().as_deref() == Some(id) {
-            stops.push("The change is shown as text again.".to_owned());
         }
         if self.review.selected_group.is_some() && host.grouping_plugin().as_deref() == Some(id) {
             stops.push("The group of changes you are in closes.".to_owned());

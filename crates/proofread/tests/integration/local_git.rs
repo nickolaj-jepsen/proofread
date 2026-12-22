@@ -775,10 +775,6 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
             Some("File 1 of 3"),
             "the whole comparison was recomputed against the chosen parent"
         );
-        assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
-            "no other tool is offered: the chosen parent is presented by the same comparison pipeline"
-        );
         for (index, parent) in parents.iter().enumerate() {
             assert_eq!(
                 window.find(choice(parent)).checked(),

@@ -82,7 +82,7 @@ fn the_declarations_list_the_functions_the_host_registers() {
 fn the_bundled_plugins_import_only_declared_host_functions_and_elements() {
     let declared = declared_functions();
     let elements = constants("COMPONENT: &str");
-    assert_eq!(elements.len(), 7, "{elements:?}");
+    assert_eq!(elements.len(), 6, "{elements:?}");
     let bundled = repository().join("plugins");
     let mut checked = 0;
     for entry in fs::read_dir(&bundled).expect("plugins directory") {

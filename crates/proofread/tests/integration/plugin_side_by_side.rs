@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::plugins::{card_of, settle_until};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,12 +10,12 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 use proofread_sample::SampleReview;
 
-const VIEWER_ID: &str = "dev.proofread.fixture.viewer";
+const VIEWER_ID: &str = "dev.proofread.example.text-viewer";
 const GROUPING_ID: &str = "dev.proofread.fixture.grouping";
-const TOOL: &str = "size-view";
 
-/// The sample commit whose comparison carries only the structured record.
-const RECORD_COMMIT: usize = 6;
+/// The sample commit that changes `LIBRARY`, among others.
+const LIBRARY_COMMIT: usize = 1;
+const LIBRARY: &str = "crates/proofread/src/lib.rs";
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -94,20 +95,20 @@ fn render(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
 }
 
-fn record_comparison_id() -> String {
-    SampleReview::new().commits()[RECORD_COMMIT]
+fn library_comparison_id() -> String {
+    SampleReview::new().commits()[LIBRARY_COMMIT]
         .comparison()
         .id()
         .to_string()
 }
 
-fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &[&str]) {
+fn open_library_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &[&str]) {
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
         support::run_command(window, cx, "Open sample review");
         render(window, cx);
         window.click(
-            format!("proofread-commit-row/{}", record_comparison_id()),
+            format!("proofread-commit-row/{}", library_comparison_id()),
             cx,
         );
         render(window, cx);
@@ -120,35 +121,21 @@ fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &
     cx.run_until_parked();
 }
 
-fn select_viewer_tool(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{TOOL}"), cx);
-        render(window, cx);
-    })
-    .unwrap();
-}
-
-fn visible_summary(window: &gpui_kit::Window) -> Option<String> {
-    let summary = window.try_find("proofread-plugin-comparison-summary")?;
-    summary
-        .visible()
-        .then(|| summary.label().unwrap_or_default().to_string())
+fn wait_for_viewer(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    settle_until(cx, handle, |window| {
+        card_of(window, LIBRARY).is_some_and(|card| card.starts_with("Line statistics: "))
+    });
 }
 
 #[gpui_kit::test]
 fn a_viewer_and_a_grouping_package_work_in_the_same_review(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new(&["viewer-plugin", "grouping-plugin"]);
+    let fixtures = Fixtures::new(&["text-viewer-plugin", "grouping-plugin"]);
     let (handle, _view) = open(cx, &fixtures);
-    open_record_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
+    open_library_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
 
-    select_viewer_tool(cx, handle);
+    wait_for_viewer(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        let summary = visible_summary(window).expect("the viewer's result is shown");
-        assert!(
-            summary.contains("viewer revision 1") && summary.contains("bytes"),
-            "the viewer package computed the result: {summary}"
-        );
         assert!(
             window.find("proofread-groups").visible(),
             "the review outline is shown"
@@ -175,28 +162,17 @@ fn unload(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, asked: sup
 
 #[gpui_kit::test]
 fn disabling_the_viewer_leaves_the_grouping_package_usable(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new(&["viewer-plugin", "grouping-plugin"]);
+    let fixtures = Fixtures::new(&["text-viewer-plugin", "grouping-plugin"]);
     let (handle, _view) = open(cx, &fixtures);
-    open_record_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
-    select_viewer_tool(cx, handle);
-    unload(cx, handle, VIEWER_ID, support::Asked::Yes);
+    open_library_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
+    wait_for_viewer(cx, handle);
+    unload(cx, handle, VIEWER_ID, support::Asked::No);
 
     cx.update_window(handle, |_, window, cx| {
-        assert!(
-            visible_summary(window).is_none(),
-            "the viewer's output is gone with the viewer"
-        );
-        assert!(
-            window
-                .try_find(format!("proofread-comparison-tool/{TOOL}"))
-                .is_none(),
-            "its tool is no longer offered"
-        );
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "the built-in comparison is the only one left"
+        assert_eq!(
+            card_of(window, LIBRARY),
+            None,
+            "the viewer's card is gone with the viewer"
         );
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
@@ -242,10 +218,10 @@ fn disabling_the_viewer_leaves_the_grouping_package_usable(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn disabling_the_grouping_package_leaves_the_viewer_usable(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new(&["viewer-plugin", "grouping-plugin"]);
+    let fixtures = Fixtures::new(&["text-viewer-plugin", "grouping-plugin"]);
     let (handle, _view) = open(cx, &fixtures);
-    open_record_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
-    select_viewer_tool(cx, handle);
+    open_library_with(cx, handle, &[GROUPING_ID, VIEWER_ID]);
+    wait_for_viewer(cx, handle);
     unload(cx, handle, GROUPING_ID, support::Asked::No);
 
     cx.update_window(handle, |_, window, _| {
@@ -257,8 +233,7 @@ fn disabling_the_grouping_package_leaves_the_viewer_usable(cx: &mut TestAppConte
             window.try_find("proofread-groups").is_none(),
             "no outline claims groups nobody provides"
         );
-        let summary = visible_summary(window).expect("the viewer's result stays on screen");
-        assert!(summary.contains("viewer revision 1"), "{summary}");
+        assert!(card_of(window, LIBRARY).is_some(), "the card stays");
         assert!(
             window
                 .find(format!("proofread-plugin-view/{VIEWER_ID}"))
@@ -281,7 +256,7 @@ fn open_page(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
 fn a_manually_installed_plugin_carries_a_broad_access_trust_warning_before_it_runs(
     cx: &mut TestAppContext,
 ) {
-    let fixtures = Fixtures::new(&["viewer-plugin"]);
+    let fixtures = Fixtures::new(&["text-viewer-plugin"]);
     let (handle, view) = open(cx, &fixtures);
     open_page(cx, handle, VIEWER_ID);
 
@@ -324,7 +299,7 @@ fn a_manually_installed_plugin_carries_a_broad_access_trust_warning_before_it_ru
 
 #[gpui_kit::test]
 fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["viewer-plugin"]);
+    let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["text-viewer-plugin"]);
     let (handle, view) = open(cx, &fixtures);
 
     cx.update_window(handle, |_, window, cx| {
@@ -373,16 +348,15 @@ fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &m
         support::approve_plugin(window, cx, VIEWER_ID);
         render(window, cx);
         window.click(
-            format!("proofread-commit-row/{}", record_comparison_id()),
+            format!("proofread-commit-row/{}", library_comparison_id()),
             cx,
         );
         render(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
-    select_viewer_tool(cx, handle);
+    wait_for_viewer(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(visible_summary(window).is_some(), "the viewer computes");
         assert!(window.find("proofread-group-row/record").visible());
     })
     .unwrap();
@@ -427,12 +401,19 @@ fn a_plugin_that_wants_a_family_another_already_provides_fails_alone(cx: &mut Te
     // grouping package already owns: its load is refused, and the package that
     // was working keeps working.
     let fixtures = Fixtures::new(&["comparison-plugin", "grouping-plugin"]);
-    let (handle, _view) = open(cx, &fixtures);
-    open_record_with(
+    let (handle, view) = open(cx, &fixtures);
+    open_library_with(
         cx,
         handle,
         &[GROUPING_ID, "dev.proofread.fixture.comparison"],
     );
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert!(
+            host.file_viewers().is_empty(),
+            "nothing the refused plugin declared stays active"
+        );
+    });
 
     cx.update_window(handle, |_, window, _| {
         let alert = window
@@ -452,12 +433,6 @@ fn a_plugin_that_wants_a_family_another_already_provides_fails_alone(cx: &mut Te
             "the plugin that was already loaded stays"
         );
         assert!(window.find("proofread-group-row/record").visible());
-        assert!(
-            window
-                .try_find("proofread-comparison-tool/artifact-diff")
-                .is_none(),
-            "nothing the refused plugin declared stays active"
-        );
     })
     .unwrap();
 }

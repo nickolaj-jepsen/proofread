@@ -1,11 +1,11 @@
 // A separately supplied fixture plugin. Its script, not Proofread's binary,
-// declares one forge provider, one comparison tool, and one grouping provider,
-// and computes the reviews, the comparison, and the review groups.
+// declares one forge provider, one file viewer, and one grouping provider, and
+// computes the reviews and the review groups. viewer.js reads the records.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { ComparisonSurface, ForgeReviews, GroupingSurface } from "proofread-native";
+import { ForgeReviews, GroupingSurface } from "proofread-native";
 import {
-  register_comparison_tool,
+  register_file_viewer,
   register_forge_provider,
   register_grouping_provider,
 } from "proofread";
@@ -18,13 +18,11 @@ const PROVIDER = "fixture-forge";
 const PROVIDER_TITLE = "Fixture forge";
 
 const REVIEW_SET_SCHEMA = "proofread.forge-reviews/2";
-const CONTRIBUTION = "artifact-diff";
 
 const GROUP_PROVIDER = "fixture-groups";
 const GROUP_PROVIDER_TITLE = "Fixture review groups";
 const GROUP_SCHEMA = "proofread.review-groups/1";
 const GROUP_CONTRACT = 1;
-const COMPARISON_CONTRACT = 2;
 
 const GROUP_TOPICS = [
   {
@@ -36,7 +34,7 @@ const GROUP_TOPICS = [
   {
     id: "records",
     title: "Structured records",
-    explanation: "Records a specialized comparison parses.",
+    explanation: "Records a file viewer parses.",
     keep: (path) => path.endsWith(".record"),
   },
   {
@@ -56,11 +54,6 @@ const GROUP_TOPICS = [
 const MEDIA = "application/vnd.proofread.review-record";
 const SCHEMA = "proofread.review-record/1";
 
-// A repository supplies small binary content as opaque approved bytes under one
-// generic media type.
-const OPAQUE_MEDIA = "application/octet-stream";
-const OPAQUE_SCHEMA = "git/blob";
-
 const MAGIC = [0x50, 0x52, 0x52, 0x31]; // "PRR1"
 
 const ENCODING = "base64";
@@ -79,38 +72,6 @@ function base64Encode(bytes) {
     out += index + 2 < bytes.length ? BASE64[b2 & 0x3f] : "=";
   }
   return out;
-}
-
-// One table lookup per character keeps decoding a large side linear; the work
-// still runs on the render thread, inside the runtime's layout budget.
-const BASE64_VALUES = (() => {
-  const table = [];
-  for (let code = 0; code < 256; code += 1) table.push(-1);
-  for (let index = 0; index < BASE64.length; index += 1) {
-    table[BASE64.charCodeAt(index)] = index;
-  }
-  return table;
-})();
-
-function base64Decode(text) {
-  const bytes = [];
-  let buffer = 0;
-  let bits = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code === 61) break; // "="
-    const value = BASE64_VALUES[code];
-    if (value < 0) {
-      throw new Error(`invalid base64 character ${JSON.stringify(text[index])}`);
-    }
-    buffer = (buffer << 6) | value;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push((buffer >> bits) & 0xff);
-    }
-  }
-  return bytes;
 }
 
 function textBytes(text) {
@@ -269,141 +230,15 @@ function buildGroups(request, contract, source, comparisons) {
   return { schema: GROUP_SCHEMA, request, groups };
 }
 
-// FNV-1a over the supplied bytes.
-function digest(bytes) {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < bytes.length; index += 1) {
-    hash ^= bytes[index] & 0xff;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-}
-
-// Chunked so a long field stays linear: one character at a time is quadratic in
-// the interpreter and would spend the whole layout budget on a large side.
-function text(bytes, at, length) {
-  let value = "";
-  for (let offset = 0; offset < length; offset += 4096) {
-    const end = Math.min(offset + 4096, length);
-    const codes = [];
-    for (let index = offset; index < end; index += 1) {
-      codes.push(bytes[at + index] & 0xff);
-    }
-    value += String.fromCharCode.apply(null, codes);
-  }
-  return value;
-}
-
-function content(bytes, media, schema, encoding, side) {
-  if (encoding !== ENCODING) {
-    throw new Error(`${side}: unsupported content encoding ${encoding}`);
-  }
-  const decoded = base64Decode(bytes);
-  return { bytes: decoded, fields: parseRecord(decoded, media, schema, side) };
-}
-
-function parseRecord(bytes, media, schema, side) {
-  const native = media === MEDIA && schema === SCHEMA;
-  const opaque = media === OPAQUE_MEDIA && schema === OPAQUE_SCHEMA;
-  if (!native && !opaque) {
-    throw new Error(`${side}: unsupported artifact ${media} (${schema})`);
-  }
-  if (bytes.length < 7) throw new Error(`${side}: truncated record header`);
-  for (let index = 0; index < MAGIC.length; index += 1) {
-    if ((bytes[index] & 0xff) !== MAGIC[index]) {
-      throw new Error(`${side}: not a PRR1 record`);
-    }
-  }
-  if ((bytes[4] & 0xff) !== 1) {
-    throw new Error(`${side}: unsupported record version ${bytes[4] & 0xff}`);
-  }
-  const count = (bytes[5] & 0xff) | ((bytes[6] & 0xff) << 8);
-  let at = 7;
-  const fields = new Map();
-  for (let index = 0; index < count; index += 1) {
-    if (at >= bytes.length) throw new Error(`${side}: truncated field key`);
-    const keyLength = bytes[at] & 0xff;
-    at += 1;
-    if (at + keyLength + 2 > bytes.length) throw new Error(`${side}: truncated field`);
-    const key = text(bytes, at, keyLength);
-    at += keyLength;
-    const valueLength = (bytes[at] & 0xff) | ((bytes[at + 1] & 0xff) << 8);
-    at += 2;
-    if (at + valueLength > bytes.length) throw new Error(`${side}: truncated field value`);
-    fields.set(key, text(bytes, at, valueLength));
-    at += valueLength;
-  }
-  if (at !== bytes.length) throw new Error(`${side}: trailing record bytes`);
-  return fields;
-}
-
-function compare(
-  generation,
-  contract,
-  comparison,
-  _originalSnapshot,
-  _modifiedSnapshot,
-  path,
-  originalMedia,
-  originalSchema,
-  originalEncoding,
-  originalBytes,
-  modifiedMedia,
-  modifiedSchema,
-  modifiedEncoding,
-  modifiedBytes,
-) {
-  if (contract !== COMPARISON_CONTRACT) {
-    throw new Error(`unsupported comparison contract ${contract}`);
-  }
-  const before = content(
-    originalBytes,
-    originalMedia,
-    originalSchema,
-    originalEncoding,
-    "original",
-  );
-  const after = content(
-    modifiedBytes,
-    modifiedMedia,
-    modifiedSchema,
-    modifiedEncoding,
-    "modified",
-  );
-  const keys = new Set([...before.fields.keys(), ...after.fields.keys()]);
-  const rows = [];
-  let changed = 0;
-  for (const key of keys) {
-    const was = before.fields.get(key) ?? "";
-    const is = after.fields.get(key) ?? "";
-    if (was === is) continue;
-    changed += 1;
-    if (rows.length < 32) {
-      rows.push({ text: `${key}: ${was} → ${is}`.slice(0, 200), changed: true });
-    }
-  }
-  return {
-    schema: "proofread.comparison-result/1",
-    request: generation,
-    summary: `${path}: ${REVISION} · ${changed} changed fields · ${comparison}`,
-    original_digest: digest(before.bytes),
-    modified_digest: digest(after.bytes),
-    rows,
-  };
-}
-
 export default class FixtureComparison extends View {
   init(_props, _cx) {
     this.forgeToken = register_forge_provider(PROVIDER, PROVIDER_TITLE);
     this.groupToken = register_grouping_provider(GROUP_PROVIDER, GROUP_PROVIDER_TITLE);
     this.groups = buildGroups;
-    this.token = register_comparison_tool(
-      CONTRIBUTION,
-      "Fixture artifact comparison",
-      MEDIA,
-      [OPAQUE_MEDIA],
-    );
-    this.compute = compare;
+    register_file_viewer("records", "Fixture records", {
+      files: ["*.record"],
+      module: "viewer.js",
+    });
     this.provide = (generation, provider, _cx) => {
       if (provider !== PROVIDER) {
         throw new Error(`unknown forge provider ${provider}`);
@@ -425,9 +260,6 @@ export default class FixtureComparison extends View {
       .gap_1()
       .bg(colors.background)
       .text_color(colors.foreground)
-      // The grouping status shares the header row, so the comparison the
-      // plugin computes keeps the slot's remaining height even at the
-      // minimum window.
       .child(
         h_flex()
           .flex_shrink_0()
@@ -445,12 +277,6 @@ export default class FixtureComparison extends View {
               .child(new GroupingSurface(GROUP_PROVIDER, this.groupToken, this.groups)),
           ),
       )
-      .child(new ForgeReviews(PROVIDER, this.forgeToken, this.provide))
-      .child(
-        div()
-          .flex_1()
-          .min_h_0()
-          .child(new ComparisonSurface(CONTRIBUTION, this.token, this.compute)),
-      );
+      .child(new ForgeReviews(PROVIDER, this.forgeToken, this.provide));
   }
 }

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::plugins::{card_of, settle_until, wait_for_card};
 use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
@@ -6,12 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{fs, process};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
-const CONTRIBUTION: &str = "artifact-diff";
 
 /// The sample commit whose comparison carries a text file first and the
 /// structured record second.
@@ -19,6 +19,7 @@ const MIXED_COMMIT: usize = 5;
 
 /// The sample commit whose comparison carries only the structured record.
 const RECORD_COMMIT: usize = 6;
+const RECORD: &str = proofread_sample::REVIEW_RECORD_PATH;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -114,62 +115,6 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
-enum PluginOutcome {
-    Summary(String),
-    Failed(String),
-}
-
-/// The runtime's own per-item budget message, as the host reports it.
-/// `PluginComparisonError` carries only this message, so the runtime's sentence
-/// is what identifies a budget stop.
-const RUNTIME_BUDGET_SENTENCE: &str = "A list item ran for 2 s without returning and was stopped";
-
-fn is_runtime_budget_stop(message: &str) -> bool {
-    message.contains(RUNTIME_BUDGET_SENTENCE)
-}
-
-fn wait_for_plugin_outcome(
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-    view: &gpui_kit::Entity<proofread::Proofread>,
-) -> Option<PluginOutcome> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        window.render_frame(cx);
-        if let Some(element) = window.try_find("proofread-plugin-comparison-summary") {
-            return Some(PluginOutcome::Summary(
-                element.label().unwrap_or_default().to_string(),
-            ));
-        }
-        if let Some(error) = view.read(cx).extensions().read(cx).comparison_error() {
-            return Some(PluginOutcome::Failed(error.message().to_owned()));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    None
-}
-
-#[test]
-fn only_the_runtimes_budget_message_is_treated_as_retryable() {
-    let preserved = "The comparison tool failed: A list item ran for 2 s without returning and was stopped.\nCheck for a loop that never ends; prepare item data ahead of time so rendering one item stays cheap.\n    at digest (main.js:310:1)";
-    assert!(
-        is_runtime_budget_stop(preserved),
-        "the preserved failure is recognised as the runtime's budget"
-    );
-    for other in [
-        "The comparison tool failed: the result does not match the contract.",
-        "The comparison is no longer current; the request was refused.",
-        "the original side is 70000 bytes; this boundary carries at most 65536 bytes per side.",
-        "The plugin session ended before the result arrived.",
-        "",
-    ] {
-        assert!(
-            !is_runtime_budget_stop(other),
-            "only a budget stop may be retried, not: {other}"
-        );
-    }
-}
-
 fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usize) {
     let id = proofread_sample::SampleReview::new().commits()[index]
         .comparison()
@@ -182,11 +127,6 @@ fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usi
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     support::approve_plugin(window, cx, FIXTURE_ID);
     settle(window, cx);
-}
-
-fn select_tool(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-    render(window, cx);
 }
 
 fn commit_row(id: &str) -> gpui_kit::ElementId {
@@ -248,8 +188,9 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
              import { readFile } from \"fs/promises\";",
         );
         source.replace(
-            "  const before = content(",
-            "  const denials = [];\n\
+            "function forgeReviews() {\n",
+            "function forgeReviews() {\n\
+             const denials = [];\n\
              const attempt = (what, run) => {\n\
                try {\n\
                  run();\n\
@@ -263,8 +204,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
              attempt(\"repository\", () => readFile(\"/home/proofread/repository/.git/config\"));\n\
              attempt(\"subprocess\", () => process.run(\"git\", [\"status\"]));\n\
              attempt(\"exit\", () => process.exit(1));\n\
-             throw new Error(denials.join(\" | \"));\n\
-             const before = content(",
+             throw new Error(denials.join(\" | \"));\n",
         )
     });
     let (handle, view) = open(cx, &fixtures);
@@ -272,15 +212,15 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
         open_sample(window, cx);
-        open_commit(window, cx, RECORD_COMMIT);
         approve_fixture(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
 
     cx.update_window(handle, |_, window, cx| {
-        select_tool(window, cx);
-        let message = alert_label(window, "proofread-plugin-comparison-error");
+        support::run_command(window, cx, "Source: Fixture forge");
+        settle(window, cx);
+        let message = alert_label(window, "proofread-forge-error");
         for expected in [
             "network: HTTP request GET https://api.example.com/probe is not granted",
             "socket: network access to `api.example.com` is not granted",
@@ -307,14 +247,8 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
         support::close_settings(window, cx);
         render(window, cx);
 
-        window.click("proofread-comparison-tool-text", cx);
+        support::run_command(window, cx, "Open sample review");
         render(window, cx);
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-error")
-                .is_none(),
-            "the built-in tool clears the denied-capability failure"
-        );
         assert!(window.find("proofread-list-column").visible());
         assert!(window.find("proofread-file-indicator").visible());
     })
@@ -326,7 +260,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
             host.loaded().is_some(),
             "a denied capability is a plugin failure, not an unload"
         );
-        assert!(host.comparison_result().is_none());
+        assert!(host.forge_reviews().is_none());
         let entry = &host.entries()[0];
         let requests = entry.requests().expect("its requests");
         assert_eq!(requests.len(), 1, "{requests:?}");
@@ -417,7 +351,7 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
 const DOC_V2_LITERAL: &str = "# Fixture forge review\n\n- Supplied by the plugin's forge provider.\n- The plugin computed this review data.\n";
 
 #[gpui_kit::test]
-fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
+fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_viewer(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
@@ -430,7 +364,7 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
             &format!("recordSide([['note', 'y'.repeat({note})]])"),
         )
     });
-    let (handle, view) = open(cx, &fixtures);
+    let (handle, _view) = open(cx, &fixtures);
 
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
@@ -457,69 +391,20 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
         );
     })
     .unwrap();
-    cx.run_until_parked();
-
-    cx.update_window(handle, |_, window, cx| {
-        select_tool(window, cx);
-        // At most one retry, and only when the runtime reports that it stopped
-        // the item at its 2 s budget: the fixture computation is deterministic
-        // and cheap, and a machine busy with the rest of this binary can starve
-        // one item past that budget.
-        let mut outcome = wait_for_plugin_outcome(window, cx, &view);
-        let budget_stop = matches!(
-            &outcome,
-            Some(PluginOutcome::Failed(message)) if is_runtime_budget_stop(message)
+    let path = "fixtures/large.record";
+    wait_for_card(cx, handle, path, "Fixture records: 1 changed fields");
+    cx.update_window(handle, |_, window, _| {
+        let digests = format!(
+            "original {} \u{b7} modified {}",
+            fnv1a_hex(&large_record(b'x')),
+            fnv1a_hex(&large_record(b'y'))
         );
-        if budget_stop {
-            select_tool(window, cx);
-            outcome = wait_for_plugin_outcome(window, cx, &view);
-        }
-        let summary = match outcome {
-            Some(PluginOutcome::Summary(summary)) => summary,
-            Some(PluginOutcome::Failed(message)) => {
-                panic!("the plugin must compute on the 64 KiB artifact; host reported: {message}")
-            }
-            None => panic!(
-                "the plugin must compute on the 64 KiB artifact; host says {:?}",
-                view.read(cx).extensions().read(cx).comparison_error()
-            ),
-        };
         assert!(
-            summary.contains("fixtures/large.record") && summary.contains("1 changed fields"),
-            "the plugin parsed the artifact it was given: {summary}"
-        );
-        let digests = window
-            .find("proofread-plugin-comparison-digests")
-            .label()
-            .expect("the plugin's digests")
-            .to_string();
-        assert_eq!(
-            digests,
-            format!(
-                "original {} \u{b7} modified {}",
-                fnv1a_hex(&large_record(b'x')),
-                fnv1a_hex(&large_record(b'y'))
-            ),
-            "the plugin's digest covers the whole artifact"
+            !window.find_all_by_label(digests.as_str()).is_empty(),
+            "the digests cover the whole artifact"
         );
     })
     .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        let result = host.comparison_result().expect("the computed result");
-        assert_eq!(result.path(), "fixtures/large.record");
-        assert_eq!(result.original_digest(), fnv1a_hex(&large_record(b'x')));
-        assert_eq!(result.modified_digest(), fnv1a_hex(&large_record(b'y')));
-        let rows = result.rows();
-        assert_eq!(rows.len(), 1, "one changed field");
-        assert!(
-            rows[0].text().starts_with("note: xxx"),
-            "{}",
-            rows[0].text()
-        );
-        assert!(rows[0].is_changed());
-    });
 }
 
 #[gpui_kit::test]
@@ -607,82 +492,6 @@ fn a_side_that_is_not_canonical_base64_is_refused_with_the_encoding_named(cx: &m
 }
 
 #[gpui_kit::test]
-fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new();
-    let (handle, view) = open(cx, &fixtures);
-
-    cx.update_window(handle, |_, window, cx| {
-        render(window, cx);
-        open_sample(window, cx);
-        approve_fixture(window, cx);
-        support::run_command(window, cx, "Source: Fixture forge");
-        settle(window, cx);
-
-        // A real plugin result on a real artifact first, so the empty
-        // comparison below has something obsolete to invalidate.
-        window.click(
-            commit_row("forge/fixture-forge/comparison/review-12/v1"),
-            cx,
-        );
-        render(window, cx);
-        support::next_file(window, cx);
-        render(window, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        select_tool(window, cx);
-        assert!(window.find("proofread-plugin-comparison").visible());
-    })
-    .unwrap();
-
-    cx.update_window(handle, |_, window, cx| {
-        window.click(
-            commit_row("forge/fixture-forge/comparison/review-13/empty"),
-            cx,
-        );
-        settle(window, cx);
-
-        assert!(
-            window.try_find("proofread-plugin-comparison").is_none(),
-            "the previous comparison's result does not answer the empty one"
-        );
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-pending")
-                .is_none(),
-            "nothing is preparing, so the region must not claim it is"
-        );
-        let message = window.find("proofread-plugin-comparison-unavailable");
-        assert!(message.visible());
-        assert!(
-            message
-                .label()
-                .unwrap_or_default()
-                .contains("no artifact for the selected tool"),
-            "{:?}",
-            message.label()
-        );
-        assert!(window.find("proofread-list-column").visible());
-        support::run_command(window, cx, "Show as: Text");
-        render(window, cx);
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-unavailable")
-                .is_none(),
-            "the built-in tool does not claim a plugin artifact either"
-        );
-    })
-    .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        assert!(host.comparison_result().is_none());
-        assert!(host.comparison_error().is_none());
-    });
-}
-
-#[gpui_kit::test]
 fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
     let (handle, view) = open(cx, &fixtures);
@@ -694,33 +503,17 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
         approve_fixture(window, cx);
     })
     .unwrap();
-    cx.run_until_parked();
+    settle_until(cx, handle, |window| card_of(window, RECORD).is_some());
 
     cx.update_window(handle, |_, window, cx| {
-        select_tool(window, cx);
-        assert!(window.find("proofread-plugin-comparison").visible());
-
-        // Selecting another comparison invalidates that result and starts a
-        // fresh host preparation of the new artifact. The plugin is unloaded
-        // before that preparation is advanced at all.
+        // The record of another commit is read for its viewer, and the plugin
+        // is unloaded before that has come anywhere.
         open_commit(window, cx, MIXED_COMMIT);
-        assert!(
-            window.try_find("proofread-plugin-comparison").is_none(),
-            "the previous comparison's result does not answer the new one"
-        );
-        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::Yes);
+        support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::No);
         render(window, cx);
 
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert!(window.find("proofread-file-indicator").visible());
-        assert!(
-            view.read(cx)
-                .extensions()
-                .read(cx)
-                .comparison_result()
-                .is_none(),
-            "the unloaded plugin has no result, not even a pending one"
-        );
     })
     .unwrap();
 
@@ -731,22 +524,7 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             window.try_find("proofread-plugin-slot").is_none(),
             "no plugin view returns once its owner is unloaded"
         );
-        assert!(
-            window.try_find("proofread-plugin-comparison").is_none(),
-            "a completed preparation cannot resurrect a plugin result"
-        );
-        assert!(
-            window
-                .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
-                .is_none(),
-            "the contribution stays gone"
-        );
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "only the built-in tool is left, so there is nothing to choose"
-        );
+        assert_eq!(card_of(window, RECORD), None, "nor does its card");
         let selected = proofread_sample::SampleReview::new().commits()[MIXED_COMMIT]
             .comparison()
             .id()
@@ -764,23 +542,21 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert!(host.loaded().is_none());
-        assert!(host.comparison_tools().is_empty());
-        assert!(host.comparison_result().is_none());
-        assert!(host.comparison_error().is_none());
+        assert!(host.file_viewers().is_empty());
         assert!(host.forge_providers().is_empty());
         assert!(!host.grouping_state().is_available());
     });
 }
 
 #[gpui_kit::test]
-fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_recovers(
+fn an_answer_that_outlives_the_frame_budget_is_stopped_and_the_workspace_recovers(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new();
     fixtures.rewrite(|source| {
         source.replace(
-            "  const before = content(",
-            "  for (;;) {}\n  const before = content(",
+            "function forgeReviews() {\n",
+            "function forgeReviews() {\n  for (;;) {}\n",
         )
     });
     let (handle, view) = open(cx, &fixtures);
@@ -788,49 +564,27 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
         open_sample(window, cx);
-        open_commit(window, cx, RECORD_COMMIT);
         approve_fixture(window, cx);
-    })
-    .unwrap();
-    // The comparison's artifact is prepared on a background task; the request
-    // exists only once that preparation lands.
-    cx.run_until_parked();
-
-    cx.update_window(handle, |_, window, cx| {
         let started = Instant::now();
-        select_tool(window, cx);
+        support::run_command(window, cx, "Source: Fixture forge");
+        settle(window, cx);
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_secs(20),
             "the runtime stopped the call instead of hanging the window ({elapsed:?})"
         );
-
-        let message = alert_label(window, "proofread-plugin-comparison-error");
+        let message = alert_label(window, "proofread-forge-error");
         assert!(
             message.contains("ran for 2 s") && message.contains("was stopped"),
-            "the runtime's own deadline report reaches the region: {message}"
+            "the runtime's own deadline report reaches the reviewer: {message}"
         );
-
         assert!(window.find("proofread-list-column").visible());
-        assert!(window.find("proofread-file-indicator").visible());
-        window.click("proofread-comparison-tool-text", cx);
-        render(window, cx);
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-error")
-                .is_none(),
-            "choosing the built-in tool clears the plugin failure"
-        );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true)
-        );
     })
     .unwrap();
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
-        assert!(host.comparison_result().is_none());
+        assert!(host.forge_reviews().is_none());
         assert!(
             host.loaded().is_some(),
             "a stopped computation is a failure, not an unload"
@@ -838,34 +592,23 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     });
 
     cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "Open sample review");
+        render(window, cx);
         support::turn_off_from_band(window, cx, FIXTURE_ID, support::Asked::No);
         render(window, cx);
         fixtures.restore();
         approve_fixture(window, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        select_tool(window, cx);
-        render(window, cx);
-        let summary = window
-            .find("proofread-plugin-comparison-summary")
-            .label()
-            .expect("the recomputed summary")
-            .to_string();
-        assert!(
-            summary.contains("revision 1") && summary.contains("changed fields"),
-            "the plugin computes again after the interrupt: {summary}"
-        );
+        support::run_command(window, cx, "Source: Fixture forge");
+        settle(window, cx);
+        assert!(window.try_find("proofread-forge-error").is_none());
     })
     .unwrap();
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert!(
-            host.comparison_result().is_some(),
-            "the reloaded plugin's result is accepted"
+            host.forge_reviews().is_some(),
+            "the reloaded plugin's answer is accepted"
         );
-        assert!(host.comparison_error().is_none());
     });
 }

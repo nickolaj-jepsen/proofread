@@ -14,15 +14,12 @@ use proofread_forge_transport::accounts::{AccountStore, KeptAccount, Secret};
 use proofread_forge_transport::device::{self, Poll};
 use proofread_forge_transport::exchange;
 use proofread_preferences::{DeclaredPlugin, PluginSettings};
-use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
+use proofread_review::{Comparison, ComparisonId, FileId, ReviewSet};
 
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
 use crate::analyzer::{self, AnalysisEnd, AnalysisSubject, Analyzer};
 use crate::authority::{Request, RequestedAuthority};
-use crate::bridge::{
-    BridgeState, ComparisonBridge, ComparisonToolContribution, ComparisonToolSelection,
-    HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
-};
+use crate::bridge::{BridgeState, ComparisonBridge, HOST_MODULE};
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
     AccountNews, BranchPullRead, DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeAccount, ForgeBridge,
@@ -205,7 +202,6 @@ pub struct ExtensionHost {
     /// The plugins that are the folder declared for them.
     installed_there: BTreeSet<String>,
     settings_revision: u64,
-    preparation: Option<Task<()>>,
     fetch: Option<Task<()>>,
     /// The requests made for discussions and replies, by request generation.
     /// They live beside the review's own, since reading a discussion or sending
@@ -246,9 +242,7 @@ pub type SubmissionJournal =
 /// Tells the value of every setting of the plugins there are, by their ids.
 pub type SettingSource = Rc<dyn Fn(&[PluginEntry], &mut App) -> BTreeMap<String, SettingValues>>;
 
-pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_tool(id: string, title: string, \
-     mediaType: string, sourceMediaTypes?: string[]): number;\n\
-     export function register_forge_provider(id: string, title: string, \
+pub const HOST_MODULE_DECLARATIONS: &str = "export function register_forge_provider(id: string, title: string, \
      options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
      api?: string; token_note?: string; access_pages?: string[][] }): number;\n\
      export function declare_headless(): void;\n\
@@ -322,7 +316,6 @@ impl ExtensionHost {
             }
         };
 
-        let module_bridge = bridge.clone();
         let module_forge = forge.clone();
         let module_group = bridge.clone();
         let module_headless = forge.clone();
@@ -335,9 +328,6 @@ impl ExtensionHost {
         let module_claim = settings.clone();
         let module_read = settings.clone();
         let module = HostModule::new(HOST_MODULE)
-            .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
-                register_contribution(&module_bridge, arguments)
-            })
             .function(
                 REGISTER_PROVIDER_FUNCTION,
                 move |arguments: &HostArguments| register_forge_provider(&module_forge, arguments),
@@ -443,7 +433,6 @@ impl ExtensionHost {
             settings: Rc::default(),
             values: None,
             settings_revision: 0,
-            preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
             file_reads: BTreeMap::new(),
@@ -567,22 +556,6 @@ impl ExtensionHost {
         }
         self.refresh_loaded_view(cx);
         cx.notify();
-    }
-
-    pub fn comparison_tools(&self) -> Vec<ComparisonToolContribution> {
-        self.bridge.borrow().contributions().to_vec()
-    }
-
-    pub fn comparison_selection(&self) -> ComparisonToolSelection {
-        self.bridge.borrow().selection().clone()
-    }
-
-    pub fn comparison_result(&self) -> Option<PluginComparisonResult> {
-        self.bridge.borrow().result().cloned()
-    }
-
-    pub fn comparison_error(&self) -> Option<PluginComparisonError> {
-        self.bridge.borrow().error().cloned()
     }
 
     pub fn grouping_state(&self) -> GroupingState {
@@ -1567,73 +1540,6 @@ impl ExtensionHost {
         cx.notify();
     }
 
-    pub fn select_comparison_tool(
-        &mut self,
-        selection: ComparisonToolSelection,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.bridge.borrow_mut().select(selection) {
-            return;
-        }
-        self.refresh_loaded_view(cx);
-        cx.notify();
-    }
-
-    pub fn observe_comparison(
-        &mut self,
-        comparison: &Comparison,
-        file: Option<&proofread_review::FileId>,
-        cx: &mut Context<Self>,
-    ) {
-        let generation = self.bridge.borrow_mut().begin_comparison();
-        // The previous result no longer answers this comparison: invalidate it
-        // now, before any new preparation completes, so a stale result cannot
-        // stay on screen while the request is prepared.
-        self.refresh_loaded_view(cx);
-        cx.notify();
-        let Some(file) = file.cloned() else {
-            self.preparation = None;
-            return;
-        };
-        self.bridge.borrow_mut().mark_preparing(generation);
-        let comparison = comparison.clone();
-        let preparation = cx.spawn(async move |this, cx| {
-            let prepared = cx
-                .background_spawn(async move {
-                    ArtifactInput::for_file(&comparison, &file)
-                        .map_err(|problem| problem.summary().to_owned())
-                })
-                .await;
-            let _ = this.update(cx, |host, cx| {
-                host.apply_preparation(generation, prepared, cx);
-            });
-        });
-        self.preparation = Some(preparation);
-    }
-
-    pub fn clear_comparison(&mut self, cx: &mut Context<Self>) {
-        self.bridge.borrow_mut().begin_comparison();
-        self.preparation = None;
-        self.refresh_loaded_view(cx);
-        cx.notify();
-    }
-    fn apply_preparation(
-        &mut self,
-        generation: u64,
-        prepared: Result<ArtifactInput, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let applied = self
-            .bridge
-            .borrow_mut()
-            .apply_prepared(generation, prepared);
-        if !applied {
-            return;
-        }
-        self.refresh_loaded_view(cx);
-        cx.notify();
-    }
-
     fn refresh_loaded_view(&mut self, cx: &mut Context<Self>) {
         let views: Vec<_> = self
             .loaded
@@ -1704,51 +1610,6 @@ impl ExtensionHost {
         self.failures.insert(id.to_owned(), failure);
         self.told = Some(id.to_owned());
     }
-}
-
-fn register_contribution(
-    bridge: &Rc<RefCell<BridgeState>>,
-    arguments: &HostArguments,
-) -> HostResult {
-    let id = arguments.string(0)?;
-    let title = arguments.string(1)?;
-    let media_type = arguments.string(2)?;
-    let source_media_types = optional_strings(arguments, 3)?;
-    let session = bridge
-        .borrow_mut()
-        .register_contribution(id, title, media_type, &source_media_types)
-        .map_err(HostError::new)?;
-    Ok(HostValue::from(session))
-}
-
-/// The script runtime marshals a missing argument and JavaScript
-/// `undefined`/`null` alike as the host's null value, so all three mean "no
-/// additional source media": the signature is optional and the ABI cannot
-/// tell them apart.
-fn optional_strings(arguments: &HostArguments, index: usize) -> Result<Vec<String>, HostError> {
-    let Some(value) = arguments.get(index) else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(values) = value.as_array() else {
-        return Err(HostError::new(format!(
-            "argument {} must be an array of strings",
-            index + 1
-        )));
-    };
-    let mut strings = Vec::with_capacity(values.len());
-    for value in values {
-        let Some(text) = value.as_str() else {
-            return Err(HostError::new(format!(
-                "argument {} must be an array of strings",
-                index + 1
-            )));
-        };
-        strings.push(text.to_owned());
-    }
-    Ok(strings)
 }
 
 fn register_forge_provider(

@@ -1,4 +1,3 @@
-mod artifact;
 mod carry;
 mod draft;
 mod group;
@@ -8,7 +7,6 @@ mod review;
 mod run;
 mod submission;
 
-pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide};
 pub use carry::{
     Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry, carry_between, line_in_text,
     seen_in,

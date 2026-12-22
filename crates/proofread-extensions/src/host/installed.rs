@@ -820,13 +820,6 @@ impl ExtensionHost {
                 words.push(format!("{kind}: {}", titles.join(", ")));
             }
         };
-        if bridge.plugin() == Some(id) {
-            let titles = bridge.contributions().iter();
-            add(
-                "Comparisons",
-                titles.map(|it| it.title().to_owned()).collect(),
-            );
-        }
         if bridge.group_plugin() == Some(id) {
             let titles = bridge.group_provider().into_iter();
             add(
@@ -868,13 +861,6 @@ impl ExtensionHost {
     /// The plugin that provides this forge, or did before it was stopped.
     pub fn plugin_of_provider(&self, provider: &str) -> Option<&str> {
         self.provided_by.get(provider).map(String::as_str)
-    }
-
-    /// The plugin whose comparison is used for the file on screen.
-    pub fn comparing_plugin(&self) -> Option<String> {
-        let bridge = self.bridge.borrow();
-        bridge.selection().contribution()?;
-        bridge.plugin().map(str::to_owned)
     }
 
     pub fn grouping_plugin(&self) -> Option<String> {

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::plugins::wait_for_card;
 use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use proofread_review::GroupId;
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const FORGE_COMMAND: &str = "Source: Fixture forge";
 const FORGE_ROW: &str = "source/fixture-forge";
-const CONTRIBUTION: &str = "artifact-diff";
+const RECORD: &str = "fixtures/forge.record";
 
 const COMPARISON_12_V1: &str = "forge/fixture-forge/comparison/review-12/v1";
 const COMPARISON_12_V2: &str = "forge/fixture-forge/comparison/review-12/v2";
@@ -214,9 +215,7 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
 }
 
 #[gpui_kit::test]
-fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
-    cx: &mut TestAppContext,
-) {
+fn one_approval_supplies_forge_reviews_a_file_viewer_and_ordered_groups(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
     let (handle, view) = open(cx, &fixtures);
 
@@ -228,12 +227,6 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         assert!(
             support::command_label(window, cx, "Fixture forge", FORGE_ROW).is_some(),
             "the forge provider is offered as a source"
-        );
-        assert!(
-            window
-                .find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
-                .visible(),
-            "the comparison tool is offered"
         );
         assert!(
             window.find("proofread-groups").visible(),
@@ -349,57 +342,24 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         );
     });
 
-    // The artifact is prepared for the plugin on GPUI's background executor;
-    // let that work finish before asking the tool to compute it.
-    cx.run_until_parked();
-    // Give the plugin slot room for the whole computed result: its rows scroll
-    // in a bounded region, and this assertion is about the rows themselves.
-    cx.simulate_window_resize(
-        handle,
-        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(900.)),
-    );
-
-    act(cx, handle, |window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-    });
-    frames(cx, handle, 4);
-
+    wait_for_card(cx, handle, RECORD, "Fixture records: 3 changed fields");
     observe(cx, handle, |window| {
-        let digests = window
-            .find("proofread-plugin-comparison-digests")
-            .label()
-            .unwrap_or_default()
-            .to_string();
-        assert_eq!(
-            digests,
-            format!(
-                "original {} · modified {}",
-                fnv1a_hex(&record(RECORD_V1)),
-                fnv1a_hex(&record(RECORD_V2))
-            ),
-            "the artifact was computed from the supplied sides"
+        let digests = format!(
+            "original {} · modified {}",
+            fnv1a_hex(&record(RECORD_V1)),
+            fnv1a_hex(&record(RECORD_V2))
         );
-        assert!(
-            window
-                .find_all_by_label("status: draft → review")
-                .iter()
-                .any(|row| row.label().is_some()),
-            "the plugin parsed the supplied record"
-        );
-    });
-
-    let before = observe(cx, handle, strip_label);
-    act(cx, handle, |window, cx| {
-        window.click("proofread-comparison-tool-text", cx);
-    });
-    frames(cx, handle, 2);
-    observe(cx, handle, |window| {
+        for row in ["Changed: status: draft → review", digests.as_str()] {
+            assert!(
+                !window.find_all_by_label(row).is_empty(),
+                "the plugin read the supplied sides: {row}"
+            );
+        }
         assert_eq!(
             window.find(group_row("records")).selected(),
             Some(true),
-            "the selected group survives a tool switch"
+            "the selected group stays"
         );
-        assert_eq!(strip_label(window), before);
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(file_indicator(window), "File 2 of 2");
     });
@@ -438,7 +398,7 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert_eq!(host.forge_providers().len(), 1);
-        assert_eq!(host.comparison_tools().len(), 1);
+        assert_eq!(host.file_viewers().len(), 1);
         let state = host.grouping_state();
         assert_eq!(state.provider_id(), Some("fixture-groups"));
         let groups = state.groups().expect("the sample's groups");
@@ -483,20 +443,8 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
             "the forge source is no longer offered"
         );
         assert!(
-            window
-                .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
-                .is_none(),
-            "the comparison tool is no longer offered"
-        );
-        assert!(
             window.try_find("proofread-groups").is_none(),
             "the outline is no longer offered"
-        );
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "only the built-in tool is left, so there is nothing to choose"
         );
     });
 
@@ -524,7 +472,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert!(host.forge_providers().is_empty());
-        assert!(host.comparison_tools().is_empty());
+        assert!(host.file_viewers().is_empty());
         assert!(!host.grouping_state().is_available());
     });
 }

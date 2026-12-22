@@ -333,7 +333,7 @@ fn sample_commit_for(comparison: &Comparison) -> Comparison {
 }
 
 #[gpui_kit::test]
-fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
+fn the_grouping_plugin_says_what_it_contributed_and_its_group_stays_selected(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new(&["grouping-plugin"]);
@@ -344,12 +344,6 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "a grouping-only plugin does not offer a comparison tool, so none is chosen from"
-        );
         let status = window
             .find("proofread-plugin-groups")
             .label()
@@ -379,10 +373,6 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
         let host = view.read(cx).extensions().read(cx);
         assert_eq!(host.loaded().map(|(id, _)| id), Some(FIXTURE_ID));
         assert_eq!(host.grouping_state().provider_id(), Some(PROVIDER));
-        assert!(
-            host.comparison_tools().is_empty(),
-            "the fixture contributes no comparison tool"
-        );
     });
 }
 
@@ -687,12 +677,6 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
         assert!(
             window.try_find("proofread-groups").is_none(),
             "an unloaded plugin's outline is removed"
-        );
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "the built-in comparison route is the only one"
         );
         assert!(window.find("proofread-file-indicator").visible());
 
@@ -1072,4 +1056,102 @@ fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppCo
             assert!(member.resolves_against(&expected.comparison));
         }
     });
+}
+
+fn one_commit() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().expect("a temporary repository");
+    let repository = git2::Repository::init(directory.path()).expect("a repository");
+    fs::write(directory.path().join("notes.md"), "Ready for review.\n").expect("a file");
+    let mut index = repository.index().expect("an index");
+    index.add_path(Path::new("notes.md")).expect("staged");
+    let tree = index.write_tree().expect("a tree");
+    let tree = repository.find_tree(tree).expect("the tree");
+    let time = git2::Time::new(1_709_543_520, 0);
+    let by = git2::Signature::new("Ada", "ada@example.com", &time).expect("a signature");
+    repository
+        .commit(Some("HEAD"), &by, &by, "Add the notes", &tree, &[])
+        .expect("a commit");
+    directory
+}
+
+#[gpui_kit::test]
+fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["grouping-plugin"]);
+    let repository = one_commit();
+    let (handle, _view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::run_command(window, cx, "switch repository");
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(repository.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository dialog");
+    support::plugins::settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.contains(" → "))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-groups").is_none(),
+            "the outline is not offered for a source with no review to organize"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "no group task exists for a source that has no review to organize"
+        );
+        assert!(
+            window
+                .find_all_by_label("No review to organize yet.")
+                .iter()
+                .any(|element| element.visible()),
+            "the plugin's own region states the actual situation"
+        );
+
+        support::run_command(window, cx, "Open sample review");
+    })
+    .unwrap();
+    support::plugins::settle_until(cx, handle, |window| {
+        !window.find_all_by_role(Role::ListItem).is_empty()
+            && window.try_find("proofread-groups-list").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("proofread-groups").visible(),
+            "a source with a review gets its outline back"
+        );
+        assert!(
+            window.try_find("proofread-groups-suspended").is_none(),
+            "the sample's groups replace any suspended state"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "the sample's groups are not left pending"
+        );
+        assert!(
+            window.find("proofread-groups-list").visible(),
+            "the provider's groups are presented for the sample review"
+        );
+        assert!(
+            !window
+                .find_all_by_label("Application composition")
+                .is_empty(),
+            "a group the provider derived from the sample review is listed"
+        );
+    })
+    .unwrap();
 }

@@ -4,8 +4,6 @@ mod file_viewers;
 mod plugin_actions;
 #[path = "integration/plugin_analyzer.rs"]
 mod plugin_analyzer;
-#[path = "integration/plugin_comparison.rs"]
-mod plugin_comparison;
 #[path = "integration/plugin_composition.rs"]
 mod plugin_composition;
 #[path = "integration/plugin_families.rs"]

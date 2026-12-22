@@ -79,7 +79,6 @@ impl Proofread {
         }
         let view = left.takes(76.) || !narrow;
         if !narrow {
-            left.needs(self.detail.read(cx).tools_offered() as f32 * 72.);
             if update.is_some() {
                 left.needs(132.);
             }

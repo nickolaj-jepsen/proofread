@@ -3153,27 +3153,6 @@ fn a_rename_without_edits_leads_its_block_with_the_word_renamed_beside_the_path(
 }
 
 #[gpui_kit::test]
-fn the_comparison_tool_chooser_is_drawn_only_where_a_second_tool_is_offered(
-    cx: &mut TestAppContext,
-) {
-    let fixture = kinds();
-    let handle = review_topic(cx, &fixture);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window
-                .try_find("proofread-comparison-tool-selector")
-                .is_none(),
-            "a chooser of one tool is not drawn"
-        );
-        assert!(window.try_find("proofread-comparison-tool-text").is_none());
-        assert!(window.try_find("proofread-comparison-tool-label").is_none());
-        assert!(window.try_find("proofread-main-area-header").is_none());
-    })
-    .expect("read the bar");
-}
-
-#[gpui_kit::test]
 fn pressing_enter_after_typing_a_repository_path_opens_it(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = open_proofread(cx);

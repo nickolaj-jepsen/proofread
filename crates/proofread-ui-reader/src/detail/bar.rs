@@ -55,7 +55,6 @@ impl ReviewDetail {
                 .when(room.tools, |this| {
                     this.children(self.render_return_to_review(cx))
                         .children(self.render_editor_control(cx))
-                        .children(self.render_comparison_tools(cx))
                 })
                 .children(room.view.then(|| self.render_view_menu(cx)))
                 .children(self.finding_button(room.labels, cx))

@@ -6,12 +6,11 @@ use proofread_github_standin::{Discussion, GitHub, ReviewComment};
 use support::plugins::*;
 
 const VIEWER_ID: &str = "dev.proofread.example.text-viewer";
-const VIEWER_TOOL: &str = "line-stats";
 const FINDING: &str = "COMPOSED: why is there a second reader?";
 
-/// The viewer's answer for `src/lib.rs`, from the fixture's documented data
-/// (one line before, two after, one line gained).
-const VIEWER_SUMMARY: &str = "src/lib.rs: line statistics · 1 lines → 2 lines (+1 -0)";
+const LIBRARY: &str = "src/lib.rs";
+/// One line before, two after, one line gained.
+const VIEWER_SUMMARY: &str = "Line statistics: 1 lines → 2 lines (+1 -0)";
 
 /// Move to the library, which the file tree lists after the notes: the viewer's
 /// summary and the findings below are about it.
@@ -22,31 +21,13 @@ fn on_the_library(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
 fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     open_pull_request(cx, handle);
     on_the_library(cx, handle);
-    click(
-        cx,
-        handle,
-        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
-    );
-    settle_until(cx, handle, |window| {
-        visible(window, "proofread-plugin-comparison-summary")
-    });
+    assert_viewer_shows(cx, handle);
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
 }
 
 fn assert_viewer_shows(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-plugin-comparison-summary").as_deref(),
-            Some(VIEWER_SUMMARY)
-        );
-        assert_eq!(
-            label_of(window, "proofread-plugin-comparison-provider").as_deref(),
-            Some("Provided by the plugin Example text viewer"),
-            "the result says which package computed it"
-        );
-    })
-    .unwrap();
+    wait_for_card(cx, handle, LIBRARY, VIEWER_SUMMARY);
 }
 
 fn assert_handoff_exports(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
@@ -106,10 +87,6 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
             support::command_label(window, cx, "source: github", "source/github").as_deref(),
             Some("Source: GitHub")
         );
-        assert_eq!(
-            label_of(window, "proofread-plugin-comparison-provider").as_deref(),
-            Some("Provided by the plugin Example text viewer")
-        );
     })
     .unwrap();
     assert_eq!(ticks_of(cx, handle, "finding-1"), (Some(true), Some(true)));
@@ -163,19 +140,10 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     let before = environment.review_files();
     assert!(!before.is_empty());
 
-    turn_off_plugin(cx, handle, VIEWER_ID, support::Asked::Yes);
+    turn_off_plugin(cx, handle, VIEWER_ID, support::Asked::No);
 
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            !visible(window, "proofread-plugin-comparison-summary"),
-            "the viewer's result left with the viewer"
-        );
-        assert!(
-            window
-                .try_find(format!("proofread-comparison-tool/{VIEWER_TOOL}"))
-                .is_none(),
-            "its tool is no longer offered"
-        );
+        assert_eq!(card_of(window, LIBRARY), None, "it left with the viewer");
     })
     .unwrap();
     assert_review_readable(cx, handle);
@@ -195,14 +163,6 @@ fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut Te
     assert!(github.writes().is_empty());
 
     approve_plugin(cx, handle, VIEWER_ID);
-    click(
-        cx,
-        handle,
-        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
-    );
-    settle_until(cx, handle, |window| {
-        visible(window, "proofread-plugin-comparison-summary")
-    });
     assert_viewer_shows(cx, handle);
     assert_eq!(environment.review_files(), before);
 }
@@ -269,7 +229,7 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
             "{notice}"
         );
         assert!(!visible(window, "proofread-review-title"));
-        assert!(!visible(window, "proofread-plugin-comparison-summary"));
+        assert_eq!(card_of(window, LIBRARY), None);
         assert!(visible(
             window,
             &format!("proofread-plugin-view/{VIEWER_ID}")
@@ -287,14 +247,9 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
         visible(window, "proofread-review-title")
             && support::read_path(window).as_deref() == Some("src/lib.rs")
     });
-    click(
-        cx,
-        handle,
-        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
-    );
-    settle_until(cx, handle, |window| {
-        visible(window, "proofread-plugin-comparison-summary")
-    });
+    // It opened at the line that was read, which the card is above.
+    press(cx, handle, "[");
+    press(cx, handle, "]");
     assert_viewer_shows(cx, handle);
     show_draft(cx, handle);
     assert_eq!(ticks_of(cx, handle, "finding-1").1, Some(true));
@@ -306,14 +261,13 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
 #[gpui_kit::test]
 fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
-    // The fixture refuses a contract version other than the one it was written
-    // for, as a package written for another version of the contract would.
     let environment = Environment::new(github.url()).with_manual(&["text-viewer-plugin"]);
-    let environment = environment.with_manual_changed(
-        "text-viewer-plugin",
-        "const CONTRACT = 2;",
-        "const CONTRACT = 3;",
-    );
+    let viewer = "plugins/text-viewer-plugin/viewer.js";
+    std::fs::write(
+        environment.directory.path().join(viewer),
+        "export default () => { throw new Error('no idea') };",
+    )
+    .expect("another viewer");
     let (handle, _view) = open(cx, &environment);
     approve_plugin(cx, handle, VIEWER_ID);
     open_pull_request(cx, handle);
@@ -322,30 +276,12 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     show_draft(cx, handle);
     let before = environment.review_files();
 
-    click(
+    wait_for_card(
         cx,
         handle,
-        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
+        LIBRARY,
+        "Line statistics: The viewer failed: no idea.",
     );
-    settle_until(cx, handle, |window| {
-        visible(window, "proofread-plugin-comparison-error")
-    });
-    cx.update_window(handle, |_, window, _| {
-        let message = label_of(window, "proofread-plugin-comparison-error").unwrap();
-        assert!(
-            message.starts_with("The comparison tool failed:")
-                && message.contains("unsupported comparison contract 2"),
-            "{message}"
-        );
-        assert!(
-            !message.contains("\n") && !message.contains(".js"),
-            "no stack or local path: {message}"
-        );
-        assert!(!visible(window, "proofread-plugin-comparison-summary"));
-    })
-    .unwrap();
-
-    click(cx, handle, "proofread-comparison-tool-text");
     cx.update_window(handle, |_, window, _| {
         assert!(visible_label(window, "fn two_reader() {}"));
     })
@@ -763,11 +699,6 @@ fn registered(
             host.forge_providers()
                 .iter()
                 .map(|entry| format!("forge-provider:{}", entry.id())),
-        );
-        found.extend(
-            host.comparison_tools()
-                .iter()
-                .map(|entry| format!("comparison-tool:{}", entry.id())),
         );
         found.extend(
             host.grouping_state()

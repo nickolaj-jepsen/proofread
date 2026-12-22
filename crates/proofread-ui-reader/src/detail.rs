@@ -3,11 +3,10 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-    button::ButtonVariants as _, button::Toggle, button::ToggleGroup, button::ToggleVariants as _,
-    checkbox::Checkbox, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
-    diff::DiffGutterMarker, diff::DiffHunkSeparator, diff::DiffLinePosition, diff::DiffLineRange,
-    diff::DiffSide, diff::DiffState, menu::DropdownMenu as _, menu::PopupMenuItem,
-    scroll::ScrollableElement as _,
+    button::ButtonVariants as _, checkbox::Checkbox, diff::Diff, diff::DiffAnnotation,
+    diff::DiffEvent, diff::DiffFile, diff::DiffGutterMarker, diff::DiffHunkSeparator,
+    diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide, diff::DiffState,
+    menu::DropdownMenu as _, menu::PopupMenuItem, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -38,8 +37,7 @@ mod viewed;
 mod whitespace;
 
 pub use narrow::NarrowBar;
-use tool_controls::ToolChoices;
-pub use tool_controls::{EditorControl, FollowControl, ToolChoice};
+pub use tool_controls::{EditorControl, FollowControl};
 pub use viewed::{FileView, FileViews, ShownView};
 
 use crate::composer::{self, ComposerView, Scope, Site};
@@ -168,22 +166,6 @@ pub struct DetailAsk {
     pub review: Option<ReviewKey>,
     pub event: DetailEvent,
 }
-
-#[derive(Clone, Debug)]
-pub enum PluginIntent {
-    ToolSelected(Option<String>),
-    ComparisonObserved {
-        comparison: Comparison,
-        file: Option<FileId>,
-    },
-    ComparisonCleared,
-}
-
-/// The workspace applies each one before the call returns, not when effects
-/// are next flushed as for an emitted [`DetailEvent`]: plugin work for a
-/// comparison the detail has left must be gone by the frame that draws the
-/// next one, and a chosen tool must show in that frame.
-pub type PluginIntents = std::rc::Rc<dyn Fn(PluginIntent, &mut App)>;
 
 #[derive(Clone, Copy)]
 enum Leaving<'a> {
@@ -352,14 +334,11 @@ pub struct ReviewDetail {
     reached: Option<Reach>,
     /// Prepares the comparison again to reach further.
     widening: Option<Task<()>>,
-    tool_choices: ToolChoices,
-    plugin_intents: PluginIntents,
     file_notes: FileNotes,
     file_views: viewed::FileViews,
     /// The views the reviewer folded to one line (`true`) or opened.
     view_folds: std::collections::HashMap<FileId, bool>,
     comparison: Option<Comparison>,
-    observed_file: Option<FileId>,
     shown: Option<ShownComparison>,
     drawn: drawn::DrawnFiles,
     positions: PositionMemory,
@@ -437,11 +416,7 @@ enum Crossing {
 impl EventEmitter<DetailAsk> for ReviewDetail {}
 
 impl ReviewDetail {
-    pub fn new(
-        tools: Arc<ComparisonTools>,
-        plugin_intents: PluginIntents,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(tools: Arc<ComparisonTools>, cx: &mut Context<Self>) -> Self {
         let highlighter = crate::syntax::DiffHighlighter::default();
         let colours = cx
             .try_global::<gpui_kit::component::Theme>()
@@ -506,13 +481,10 @@ impl ReviewDetail {
             wrap: true,
             reached: None,
             widening: None,
-            tool_choices: ToolChoices::default(),
-            plugin_intents,
             file_notes: FileNotes::default(),
             file_views: viewed::FileViews::default(),
             view_folds: std::collections::HashMap::new(),
             comparison: None,
-            observed_file: None,
             shown: None,
             drawn: Default::default(),
             positions: PositionMemory::default(),
@@ -1161,18 +1133,6 @@ impl ReviewDetail {
         }
         self.pending = None;
         self.reset(Leaving::Replaced(comparison.id()), cx);
-        // Ownership starts at the comparison boundary: any request or result
-        // that belonged to the replaced comparison is invalidated before the
-        // fallible presentation work below, so a failure or an empty
-        // comparison cannot leave plugin work alive under new detail state.
-        (self.plugin_intents)(
-            PluginIntent::ComparisonObserved {
-                comparison: comparison.clone(),
-                file: None,
-            },
-            cx,
-        );
-
         match ComparisonPresentation::prepare(comparison, &self.tools) {
             Ok(presentation) => self.present(comparison, presentation, cx),
             Err(error) => self.fail(error, cx),
@@ -1236,18 +1196,10 @@ impl ReviewDetail {
         true
     }
 
-    /// Tells the plugins of the file on screen again, once its comparison holds
-    /// content it did not hold when they were first told.
-    pub fn observe_filled(&mut self, cx: &mut Context<Self>) {
-        self.observed_file = None;
-        self.observe_current_file(cx);
-    }
-
     pub fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
         claim_landing(&mut self.landing);
         self.reset(Leaving::Replaced(comparison), cx);
         self.pending = Some(comparison.clone());
-        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
     }
 
@@ -1265,8 +1217,7 @@ impl ReviewDetail {
         let was_pending = self.pending.take().is_some();
         // The same comparison with the same content is already on screen. A
         // repeated answer for it — a read that found nothing new, or a caller
-        // that asked again — must not reset the reviewer's file and change, and
-        // must not invalidate plugin work that still describes what is shown.
+        // that asked again — must not reset the reviewer's file and change.
         if self.landing.is_none() && self.comparison.as_ref() == Some(comparison) {
             if was_pending {
                 cx.notify();
@@ -1274,20 +1225,12 @@ impl ReviewDetail {
             return;
         }
         self.reset(Leaving::Replaced(comparison.id()), cx);
-        (self.plugin_intents)(
-            PluginIntent::ComparisonObserved {
-                comparison: comparison.clone(),
-                file: None,
-            },
-            cx,
-        );
         self.present(comparison, presentation, cx);
     }
 
     pub fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.pending = None;
         self.reset(Leaving::Failed, cx);
-        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         self.fail(message, cx);
     }
 
@@ -1302,7 +1245,6 @@ impl ReviewDetail {
         self.end_words = None;
         self.editor_notes.clear();
         self.view_folds.clear();
-        self.observed_file = None;
         self.error = None;
         self.scroll.clear(cx);
         self.near_view.clear();
@@ -1394,7 +1336,6 @@ impl ReviewDetail {
             }
             None => self.sync_diff(cx),
         }
-        self.observe_current_file(cx);
         self.settle_visit(Leaving::Selection, cx);
         self.restoring = true;
         // It was prepared without knowing what is on its lines, and the count
@@ -1439,7 +1380,6 @@ impl ReviewDetail {
         self.reset(Leaving::Cleared, cx);
         self.put_away.forget_review();
         self.positions.forget_all();
-        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
     }
 
@@ -1473,28 +1413,7 @@ impl ReviewDetail {
         self.landing = None;
         self.reset(Leaving::Cleared, cx);
         self.put_away.forget_review();
-        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
-    }
-
-    fn observe_current_file(&mut self, cx: &mut Context<Self>) {
-        let Some(comparison) = self.comparison.clone() else {
-            return;
-        };
-        let Some(file) = self.selected_file_id() else {
-            return;
-        };
-        if self.observed_file.as_ref() == Some(&file) {
-            return;
-        }
-        self.observed_file = Some(file.clone());
-        (self.plugin_intents)(
-            PluginIntent::ComparisonObserved {
-                comparison,
-                file: Some(file),
-            },
-            cx,
-        );
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -1723,7 +1642,6 @@ impl ReviewDetail {
         self.clear_line_selection(cx);
         self.sync_diff(cx);
         self.scroll.bring_to_top(cx);
-        self.observe_current_file(cx);
         cx.notify();
     }
 
@@ -1750,7 +1668,6 @@ impl ReviewDetail {
         self.settle_visit(Leaving::Selection, cx);
         self.sync_diff(cx);
         self.scroll.bring_to_top(cx);
-        self.observe_current_file(cx);
         cx.notify();
     }
 
@@ -3117,7 +3034,6 @@ impl ReviewDetail {
         self.scroll.select(top, 0, true);
         self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
-        self.observe_current_file(cx);
         cx.notify();
     }
 
@@ -3135,7 +3051,6 @@ impl ReviewDetail {
         if index != self.scroll.file() {
             self.scroll.select(index, 0, true);
             self.clear_line_selection(cx);
-            self.observe_current_file(cx);
             cx.notify();
         }
     }
@@ -3707,24 +3622,20 @@ mod tests {
     }
     struct Drawn {
         detail: Entity<ReviewDetail>,
-        intents: std::rc::Rc<std::cell::Cell<usize>>,
         asks: std::rc::Rc<std::cell::RefCell<Vec<DetailAsk>>>,
         _subscription: Subscription,
     }
 
     fn drawn_sample(cx: &mut gpui_kit::TestAppContext) -> Drawn {
-        use std::cell::{Cell, RefCell};
+        use std::cell::RefCell;
         use std::rc::Rc;
 
         let review = proofread_sample::SampleReview::new();
         let comparison = review.commits()[0].comparison().clone();
         let tools =
             Arc::new(ComparisonTools::new().with(proofread_text_diff::TextComparisonTool::new()));
-        let intents = Rc::new(Cell::new(0));
-        let counted = intents.clone();
-        let plugin_intents: PluginIntents = Rc::new(move |_, _| counted.set(counted.get() + 1));
         let asks: Rc<RefCell<Vec<DetailAsk>>> = Rc::default();
-        let detail = cx.update(|cx| cx.new(|cx| ReviewDetail::new(tools, plugin_intents, cx)));
+        let detail = cx.update(|cx| cx.new(|cx| ReviewDetail::new(tools, cx)));
         let seen = asks.clone();
         let subscription = cx.update(|cx| {
             cx.subscribe(&detail, move |_, event: &DetailAsk, _| {
@@ -3734,7 +3645,6 @@ mod tests {
         cx.update(|cx| detail.update(cx, |detail, cx| detail.show(&comparison, cx)));
         Drawn {
             detail,
-            intents,
             asks,
             _subscription: subscription,
         }
@@ -3866,11 +3776,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_stale_allow_changes_neither_the_position_nor_what_the_host_is_told(
+    fn a_stale_allow_changes_neither_the_position_nor_what_is_asked(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let drawn = drawn_sample(cx);
-        let (detail, intents, asks) = (&drawn.detail, &drawn.intents, &drawn.asks);
+        let (detail, asks) = (&drawn.detail, &drawn.asks);
         let (first, second) = two_paths(cx, detail);
         let (a, b) = two_reviews();
 
@@ -3880,7 +3790,6 @@ mod tests {
                 detail.choose_for_command(&first, cx);
             })
         });
-        let intents_before = intents.get();
 
         cx.update(|cx| {
             detail.update(cx, |detail, cx| {
@@ -3902,11 +3811,6 @@ mod tests {
         assert_eq!(
             at, first,
             "and it is still A's first file of the comparison"
-        );
-        assert_eq!(
-            intents.get(),
-            intents_before,
-            "the host was not told a file of B's is shown"
         );
         assert!(asks.borrow().is_empty(), "and nothing was asked about B");
 
