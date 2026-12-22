@@ -4667,7 +4667,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
         "an aborted navigation recorded no destination"
     );
 
-    let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
+    let commit = reading.topic_tip.to_string();
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
         window.render_frame(cx);
@@ -4675,8 +4675,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     .expect("open the commits");
     cx.run_until_parked();
     let before_commit = saved_state(&root);
-    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
-        .expect("open the feature's commit");
+    support::open_commit_in_history(cx, handle, &commit);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -4697,8 +4696,7 @@ fn a_dirty_editor_stops_the_navigation_to_a_saved_review_or_a_commit(cx: &mut Te
     );
 
     restore_drafts(&root, aside);
-    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
-        .expect("choose the commit again");
+    support::open_commit_in_history(cx, handle, &commit);
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")
@@ -4925,9 +4923,8 @@ fn leaving_a_review_for_a_commit_with_the_sidebar_shown_records_nothing_open(
     })
     .expect("open the commits");
     cx.run_until_parked();
-    let commit = format!("proofread-branch-commit/{}", reading.topic_tip);
-    cx.update_window(handle, |_, window, cx| window.click(commit.clone(), cx))
-        .expect("open the review's commit");
+    let commit = reading.topic_tip.to_string();
+    support::open_commit_in_history(cx, handle, &commit);
     settle_until(cx, handle, |window| {
         window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose changes")

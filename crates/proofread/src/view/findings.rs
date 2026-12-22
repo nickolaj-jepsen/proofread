@@ -1,4 +1,4 @@
-use proofread_review::{ComparisonContext, FindingId, ReviewKey};
+use proofread_review::{Comparison, ComparisonContext, Finding, FindingId, ReviewKey, seen_in};
 use proofread_review_id::branch_draft_key;
 
 use super::*;
@@ -59,11 +59,23 @@ impl Proofread {
     }
 
     pub(super) fn push_findings(&mut self, cx: &mut Context<Self>) {
-        let shown = self
-            .review
-            .findings
-            .draft()
-            .map(|draft| draft.findings().to_vec());
+        if let Some(branch) = &self.review.branch
+            && let Some((part, whole)) = branch.part_and_whole()
+        {
+            let whole = whole.comparison();
+            let request = branch.request();
+            let against = ComparisonContext::new(whole, request.base().id(), request.head().id());
+            self.review
+                .findings
+                .carry_out_of(part.comparison(), whole, &against);
+        }
+        let shown = self.review.findings.draft().map(|draft| {
+            draft
+                .findings()
+                .iter()
+                .filter_map(|finding| self.on_screen(finding))
+                .collect::<Vec<_>>()
+        });
         let stands = self.review.findings.stands(self.reviewing_uncommitted());
         let owner = self.review.findings.key().cloned();
         self.detail.update(cx, |detail, cx| {
@@ -75,6 +87,19 @@ impl Proofread {
         self.push_waiting(cx);
         self.keep_review_record(cx);
         cx.notify();
+    }
+
+    /// `finding` where it stands on the comparison shown, if that is there.
+    pub(super) fn on_screen(&self, finding: &Finding) -> Option<Finding> {
+        match self
+            .review
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.part_and_whole())
+        {
+            Some((part, whole)) => seen_in(finding, whole.comparison(), part.comparison()),
+            None => Some(finding.clone()),
+        }
     }
 
     pub(super) fn findings_are_stale(&self, cx: &App) -> bool {
@@ -190,11 +215,7 @@ impl Proofread {
             cx.notify();
             return None;
         };
-        Some(ComparisonContext::new(
-            &comparison,
-            scope.base_revision,
-            scope.head_revision,
-        ))
+        Some(self.context_on(&comparison, &scope))
     }
 
     pub(super) fn write_on_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,6 +236,18 @@ impl Proofread {
     }
 
     pub(super) fn place_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if self
+            .review
+            .branch
+            .as_ref()
+            .is_some_and(|branch| branch.commits().is_some())
+        {
+            self.review.findings.say(
+                "A finding is placed on a line of the whole review. Choose All changes first.",
+            );
+            cx.notify();
+            return;
+        }
         let Some(against) = self.current_context(cx) else {
             return;
         };
@@ -278,11 +311,25 @@ impl Proofread {
     pub(super) fn current_context(&self, cx: &App) -> Option<ComparisonContext> {
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison()?;
-        Some(ComparisonContext::new(
-            comparison,
-            scope.base_revision,
-            scope.head_revision,
-        ))
+        Some(self.context_on(comparison, &scope))
+    }
+
+    /// What a finding written now is written against: the review's revisions,
+    /// or those of the commits it is narrowed to.
+    pub(super) fn context_on(
+        &self,
+        comparison: &Comparison,
+        scope: &ReviewScope,
+    ) -> ComparisonContext {
+        let commits = self
+            .review
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.commits());
+        match commits {
+            Some(commits) => ComparisonContext::new(comparison, &commits.base, &commits.newest),
+            None => ComparisonContext::new(comparison, &scope.base_revision, &scope.head_revision),
+        }
     }
 
     pub(super) fn remove_finding(&mut self, id: &FindingId, cx: &mut Context<Self>) {

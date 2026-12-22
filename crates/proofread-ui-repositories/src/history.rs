@@ -949,6 +949,7 @@ pub fn uncommitted_row(
 }
 
 /// The row over a list of commits that stands for all of them.
+#[allow(clippy::too_many_arguments)]
 pub fn every_commit_row(
     title: &str,
     meta: &str,

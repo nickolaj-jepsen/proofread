@@ -23,6 +23,8 @@ pub(super) struct OpenReview {
     pub(super) findings: Findings,
     pub(super) narrow_list: bool,
     pub(super) coverage: Coverage,
+    /// Whose marks the commits had that the review was last narrowed to.
+    pub(super) part_key: Option<proofread_review::ReviewKey>,
     pub(super) composer: Option<Composer>,
     pub(super) discussion: DiscussionState,
     pub(super) reply_focus: FocusHandle,
@@ -60,6 +62,7 @@ impl OpenReview {
             findings,
             narrow_list: false,
             coverage: Coverage::default(),
+            part_key: None,
             composer: None,
             discussion: DiscussionState::default(),
             reply_focus: cx.focus_handle().tab_stop(true),

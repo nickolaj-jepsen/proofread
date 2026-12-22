@@ -368,7 +368,10 @@ impl Proofread {
                 Scope::Change => Some(Site::Change),
             },
             Purpose::Rewrite { id, .. } => {
-                let finding = self.review.findings.draft()?.finding(id)?;
+                let finding = self.on_screen(self.review.findings.draft()?.finding(id)?);
+                let Some(finding) = finding else {
+                    return Some(Site::Change);
+                };
                 Some(match finding.shown() {
                     Shown::Line(file, line) if in_review(file.path()) => Site::Line(LinePick {
                         path: file.path().to_owned(),

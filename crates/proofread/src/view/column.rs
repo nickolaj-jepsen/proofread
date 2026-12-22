@@ -56,6 +56,11 @@ impl ColumnTab {
 pub(super) struct ColumnState {
     pub(super) tab: ColumnTab,
     pub(super) findings: super::findings_tab::FindingsTabState,
+    pub(super) commits_scroll: VirtualListScrollHandle,
+    /// Where a run of commits chosen with Shift starts.
+    pub(super) commit_anchor: Option<String>,
+    /// Why the commits asked for are not shown.
+    pub(super) commits_note: Option<String>,
 }
 
 impl Default for ColumnState {
@@ -63,6 +68,9 @@ impl Default for ColumnState {
         Self {
             tab: ColumnTab::Files,
             findings: Default::default(),
+            commits_scroll: VirtualListScrollHandle::new(),
+            commit_anchor: None,
+            commits_note: None,
         }
     }
 }
@@ -131,8 +139,8 @@ impl Proofread {
                 .review
                 .branch
                 .as_ref()
-                .and_then(|branch| branch.ready_comparison())
-                .map(|ready| ready.commits().len()),
+                .and_then(|branch| branch.own_comparison())
+                .map(|own| own.commits().len()),
             ColumnTab::PluginRuns => None,
         }
     }
@@ -376,7 +384,7 @@ impl Proofread {
                     ColumnTab::Findings => self.findings_tab(window, cx),
                     ColumnTab::Threads => self.threads_tab(cx),
                     ColumnTab::PluginRuns => self.plugin_runs_tab(cx),
-                    _ => self.commits_tab(cx),
+                    _ => self.commits_tab(window, cx),
                 };
                 div()
                     .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
@@ -416,7 +424,40 @@ impl Proofread {
             .into_any_element()
     }
 
-    fn commits_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn commits_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let entry = self.selected_entry(cx);
+        if let Some(branch) = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|_| matches!(entry, Some(SelectedEntry::Branch)))
+        {
+            let unsupported = self.revision_check_unsupported_by(cx);
+            let list = self.review_commit_list(window, cx).unwrap_or_else(|| {
+                super::loading::busy_line(
+                    "proofread-commits-reading",
+                    "Reading the feature's commits",
+                    cx,
+                )
+                .px(proofread_theme::INSET)
+                .py_2()
+                .into_any_element()
+            });
+            return div()
+                .id("proofread-commits-tab")
+                .test_support()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(div().flex_shrink_0().child(branch::comparison_facts(
+                    branch,
+                    unsupported,
+                    cx,
+                )))
+                .child(list)
+                .into_any_element();
+        }
         let mut body = div()
             .id("proofread-commits-tab")
             .test_support()
@@ -425,30 +466,7 @@ impl Proofread {
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar();
-        match self.selected_entry(cx) {
-            Some(SelectedEntry::Branch) => {
-                if let Some(branch) = self.review.branch.as_ref() {
-                    let unsupported = self.revision_check_unsupported_by(cx);
-                    body = body.child(branch::comparison_facts(branch, unsupported, cx));
-                }
-                body = match self
-                    .review
-                    .branch
-                    .as_ref()
-                    .and_then(|branch| branch.ready_comparison())
-                {
-                    Some(ready) => body.child(branch::commit_list(ready, cx)),
-                    None => body.child(
-                        super::loading::busy_line(
-                            "proofread-commits-reading",
-                            "Reading the feature's commits",
-                            cx,
-                        )
-                        .px(proofread_theme::INSET)
-                        .py_2(),
-                    ),
-                };
-            }
+        match entry {
             Some(SelectedEntry::Forge { review, .. }) => {
                 body = body.child(super::review_header::forge_review_details(&review, cx));
                 let theme = cx.theme();

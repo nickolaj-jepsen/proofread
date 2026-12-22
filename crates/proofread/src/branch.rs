@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -15,10 +17,11 @@ use proofread_comparison::BranchComparisonMode;
 use proofread_comparison::PinnedRevision;
 use proofread_comparison::ReviewFacts;
 use proofread_git::BranchRequest;
-use proofread_workspace_store::SavedSince;
+use proofread_workspace_store::{SavedCommits, SavedSince};
 
 use crate::review_name::{self, ReviewKind};
 use crate::view::Proofread;
+use crate::view::review_commits::ListedCommits;
 
 fn review_kind(request: &BranchRequest) -> ReviewKind<'_> {
     ReviewKind::of(
@@ -38,7 +41,9 @@ pub(crate) enum BranchState {
 pub(crate) struct BranchReview {
     request: BranchRequest,
     since: Option<SavedSince>,
+    commits: Option<SavedCommits>,
     own: Option<Box<BranchComparison>>,
+    listed: Option<Rc<ListedCommits>>,
     state: BranchState,
 }
 
@@ -47,16 +52,48 @@ impl BranchReview {
         Self {
             request,
             since,
+            commits: None,
             own: None,
+            listed: None,
             state: BranchState::Preparing,
         }
     }
 
-    pub(crate) fn scoped(&self) -> bool {
+    /// Narrows the review to `commits`, unless what is new is what it shows.
+    #[must_use]
+    pub(crate) fn with_commits(mut self, commits: Option<SavedCommits>) -> Self {
+        self.commits = commits.filter(|_| !self.shows_since());
+        self
+    }
+
+    /// The commits the review is narrowed to.
+    pub(crate) fn commits(&self) -> Option<&SavedCommits> {
+        self.commits.as_ref()
+    }
+
+    /// The commits of the whole review, whatever part of it is shown.
+    pub(crate) fn listed(&self) -> Option<&Rc<ListedCommits>> {
+        self.listed.as_ref()
+    }
+
+    pub(crate) fn shows_since(&self) -> bool {
         self.since.as_ref().is_some_and(|since| since.shown)
     }
 
+    /// Whether only a part of the review is shown.
+    pub(crate) fn scoped(&self) -> bool {
+        self.shows_since() || self.commits.is_some()
+    }
+
+    /// The comparison on screen and the whole review's, while the review is
+    /// narrowed to some of its commits.
+    pub(crate) fn part_and_whole(&self) -> Option<(&BranchComparison, &BranchComparison)> {
+        self.commits.as_ref()?;
+        Some((self.ready_comparison()?, self.own.as_deref()?))
+    }
+
     pub(crate) fn keep_own(&mut self, own: BranchComparison) {
+        self.listed = Some(Rc::new(ListedCommits::of(&own)));
         self.own = Some(Box::new(own));
     }
 
@@ -98,6 +135,14 @@ impl BranchReview {
     }
 
     pub(crate) fn shown_request(&self) -> BranchRequest {
+        if let Some(commits) = &self.commits {
+            let pin = |id: &str| PinnedRevision::new(id, id);
+            return BranchRequest::new(
+                pin(&commits.base),
+                pin(&commits.newest),
+                BranchComparisonMode::MergeBase,
+            );
+        }
         match self.since.as_ref().filter(|since| since.shown) {
             Some(since) => BranchRequest::new(
                 PinnedRevision::new(since.from.clone(), since.from.clone()),
@@ -117,6 +162,9 @@ impl BranchReview {
     }
 
     pub(crate) fn ready(&mut self, review: BranchComparison) {
+        if !self.scoped() {
+            self.listed = Some(Rc::new(ListedCommits::of(&review)));
+        }
         self.state = BranchState::Ready(Box::new(review));
     }
 
@@ -132,11 +180,43 @@ impl BranchReview {
     }
 }
 
-fn scope_choices(
-    since: &SavedSince,
-    of_uncommitted: bool,
+/// The parts of the review to choose from. `commits` names the ones it is
+/// narrowed to.
+pub(crate) fn scope_choices(
+    review: &BranchReview,
+    commits: Option<String>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let all = Button::new("proofread-review-scope/all")
+        .small()
+        .label("All changes")
+        .selected(!review.scoped())
+        .tooltip("The whole review")
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.show_part(false, None, cx);
+        }));
+    let new = review
+        .since()
+        .map(|since| since_choice(since, review.of_uncommitted(), cx));
+    let commits = commits.map(|label| {
+        Button::new("proofread-review-scope/commits")
+            .small()
+            .label(label)
+            .selected(true)
+            .tooltip("Only the commits chosen in the Commits tab")
+    });
+    let choices = ButtonGroup::new("proofread-review-scope")
+        .compact()
+        .outline()
+        .child(all);
+    [new, commits]
+        .into_iter()
+        .flatten()
+        .fold(choices, ButtonGroup::child)
+        .into_any_element()
+}
+
+fn since_choice(since: &SavedSince, of_uncommitted: bool, cx: &mut Context<Proofread>) -> Button {
     let new_label = if of_uncommitted {
         "Changed since your last read".to_owned()
     } else if since.rewritten {
@@ -153,100 +233,14 @@ fn scope_choices(
     } else {
         "Only the commits added since the head you last read"
     };
-    ButtonGroup::new("proofread-review-scope")
-        .compact()
-        .outline()
-        .child(
-            Button::new("proofread-review-scope/all")
-                .small()
-                .label("All changes")
-                .selected(!since.shown)
-                .tooltip("The whole review")
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_review_scope(false, cx)),
-                ),
-        )
-        .child(
-            Button::new("proofread-review-scope/new")
-                .small()
-                .label(new_label)
-                .selected(since.shown)
-                .tooltip(new_tooltip)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_review_scope(true, cx)),
-                ),
-        )
-        .into_any_element()
-}
-
-pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElement {
-    let theme = cx.theme();
-    let mut rows = div().flex().flex_col();
-    if ready.commits().is_empty() {
-        rows = rows.child(
-            div()
-                .id("proofread-branch-commits-empty")
-                .role(Role::Status)
-                .test_support()
-                .aria_label("The feature has no commits of its own.")
-                .py_1()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child("The feature has no commits of its own."),
-        );
-    }
-    for commit in ready.commits() {
-        let id = commit.id().to_owned();
-        let label = format!(
-            "{} · {} · {}",
-            commit.short_id(),
-            commit.subject(),
-            commit.author()
-        );
-        rows = rows.child(
-            div()
-                .id(format!("proofread-branch-commit/{id}"))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(label.clone())
-                .flex_shrink_0()
-                .py_1()
-                .px_1()
-                .min_w_0()
-                .truncate()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.list_hover))
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Open this commit on its own")
-                        .build(window, cx)
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_branch_commit(&id, cx);
-                })),
-        );
-    }
-    if ready.commits_truncated() {
-        rows = rows.child(
-            div()
-                .id("proofread-branch-commits-truncated")
-                .role(Role::Status)
-                .test_support()
-                .aria_label("Older commits are not listed.")
-                .py_1()
-                .text_size(proofread_theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child("Older commits are not listed."),
-        );
-    }
-    div()
-        .id("proofread-branch-commits")
-        .role(Role::List)
-        .test_support()
-        .aria_label("Commits of the feature")
-        .child(rows)
-        .into_any_element()
+    Button::new("proofread-review-scope/new")
+        .small()
+        .label(new_label)
+        .selected(since.shown)
+        .tooltip(new_tooltip)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.show_part(true, None, cx);
+        }))
 }
 
 pub(crate) fn title(review: &BranchReview) -> String {
@@ -327,24 +321,6 @@ pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
     ]
 }
 
-pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
-    let Some(since) = review.since() else {
-        return div().into_any_element();
-    };
-    div()
-        .id("proofread-branch-scope")
-        .test_support()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .px(proofread_theme::INSET)
-        .py_1()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(scope_choices(since, review.of_uncommitted(), cx))
-        .into_any_element()
-}
-
 fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
     let mode = review.request().mode();
     let BranchState::Ready(ready) = &review.state else {
@@ -364,14 +340,19 @@ fn shown_sides(review: &BranchReview) -> (String, Option<String>) {
         }
         BranchComparisonMode::TipToTip => format!("the tip {}", shown.base().id()),
     };
-    (
-        format!(
+    let sides = match review.commits() {
+        Some(_) => format!(
+            "Shown {} → {}",
+            shown.base().short_id(),
+            shown.head().short_id()
+        ),
+        None => format!(
             "{} → {}",
             ready.comparison().original().label(),
             ready.comparison().modified().label()
         ),
-        Some(format!("From {from} to {}", shown.head().id())),
-    )
+    };
+    (sides, Some(format!("From {from} to {}", shown.head().id())))
 }
 
 /// The pinned sides in words, the way the review's row names them.

@@ -273,9 +273,15 @@ impl Proofread {
         };
         self.review.column.findings.chosen = Some(id.clone());
         self.review.column.findings.reveal(id);
-        let shown = self
-            .detail
-            .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
+        let shown = self.on_screen(&finding).is_some_and(|finding| {
+            self.detail
+                .update(cx, |detail, cx| detail.reveal_finding(&finding, cx))
+        });
+        if !shown && self.show_commits_of_finding(&finding, cx) {
+            self.review.reveal_after_read = Some(id.clone());
+            self.review.findings.clear_notice();
+            return true;
+        }
         if !shown
             && self
                 .review
@@ -283,9 +289,10 @@ impl Proofread {
                 .as_ref()
                 .is_some_and(crate::branch::BranchReview::scoped)
         {
-            self.review.reveal_after_read = Some(id.clone());
-            self.review.findings.clear_notice();
-            self.set_review_scope(false, cx);
+            if self.show_part(false, None, cx) {
+                self.review.reveal_after_read = Some(id.clone());
+                self.review.findings.clear_notice();
+            }
             return true;
         }
         if shown {
@@ -315,8 +322,10 @@ impl Proofread {
             return;
         };
         self.review.column.findings.reveal(&id);
-        self.detail
-            .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
+        if let Some(finding) = self.on_screen(&finding) {
+            self.detail
+                .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
+        }
     }
 
     pub(super) fn step_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {

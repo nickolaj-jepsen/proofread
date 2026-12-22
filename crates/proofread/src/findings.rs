@@ -812,6 +812,21 @@ impl Findings {
         Some(report)
     }
 
+    pub(crate) fn carry_out_of(
+        &mut self,
+        part: &Comparison,
+        whole: &Comparison,
+        against: &ComparisonContext,
+    ) {
+        let carried = self
+            .draft
+            .as_mut()
+            .is_some_and(|draft| draft.carry_out_of(part, whole, against));
+        if carried {
+            self.keep();
+        }
+    }
+
     pub(crate) fn keep_unmatched(&mut self, id: &FindingId) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.keep_unmatched(id)?;

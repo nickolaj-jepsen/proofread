@@ -210,7 +210,7 @@ impl Proofread {
             || self
                 .review
                 .coverage
-                .record()
+                .whole_record()
                 .is_some_and(|record| !record.marks().is_empty());
         let unsent = self
             .review
@@ -226,11 +226,15 @@ impl Proofread {
             .records()
             .iter()
             .any(|record| record.is_sent());
-        let covered = self.review.coverage.progress().map(|progress| Covered {
-            reviewed: progress.reviewed,
-            files: progress.files,
-            phrase: progress.phrase(),
-        });
+        let covered = self
+            .review
+            .coverage
+            .whole_progress()
+            .map(|progress| Covered {
+                reviewed: progress.reviewed,
+                files: progress.files,
+                phrase: progress.phrase(),
+            });
         let mut known = KnownReview {
             review: saved,
             worktree,

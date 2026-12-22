@@ -826,7 +826,7 @@ fn the_commit_returned_to_carries_none_of_the_branch_review_s_marks(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
+fn opening_a_commit_in_the_history_leaves_the_branch_review(cx: &mut TestAppContext) {
     let fixture = diverged();
     let handle = open_and_settle(cx, &fixture);
     compare(cx, handle, "main", "topic");
@@ -834,13 +834,11 @@ fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
 
-    let commit = format!("proofread-branch-commit/{}", fixture.topic_tip);
     cx.update_window(handle, |_, window, cx| {
         support::show_commits(window, cx);
-        window.render_frame(cx);
-        window.click(commit.clone(), cx);
     })
-    .expect("open the feature's commit");
+    .expect("open the commits");
+    support::open_commit_in_history(cx, handle, &fixture.topic_tip.to_string());
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-title").is_none()
             && label_of(window, "proofread-commit-subject").as_deref()
@@ -3004,6 +3002,289 @@ fn new_since_scopes_the_branch_review_and_keeps_its_finding(cx: &mut TestAppCont
         );
     })
     .expect("the finding's place");
+}
+
+/// `topic` with four commits: `t1`, `t2`, one that changes `t2.txt` again, and
+/// one that adds `t4.txt`. Its review is open on the Commits tab.
+fn four_commits(
+    cx: &mut TestAppContext,
+    root: &Path,
+) -> (Branched, [git2::Oid; 2], AnyWindowHandle) {
+    let fixture = branched();
+    let topic = "refs/heads/topic";
+    let t3 = push_commit(&fixture, topic, fixture.t2, "t2.txt", "Topic three");
+    let t4 = push_commit(&fixture, topic, t3, "t4.txt", "Topic four");
+    let handle = open_branched_with_state(cx, &fixture, root);
+    open_menu_listing(
+        cx,
+        handle,
+        &t4,
+        "Topic four",
+        "proofread-review-preset/branch",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/branch", cx);
+    })
+    .expect("choose the whole branch");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some("topic into main")
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| support::show_commits(window, cx))
+        .expect("open the Commits tab");
+    render_settled(cx, handle);
+    (fixture, [t3, t4], handle)
+}
+
+fn part_shown(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, "proofread-review-scope/commits")
+}
+
+fn settle_on_part(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    part: Option<&str>,
+    files: &str,
+) {
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).as_deref() == part
+            && label_of(window, "proofread-file-indicator").as_deref() == Some(files)
+    });
+    render_settled(cx, handle);
+}
+
+fn choose_commit(cx: &mut TestAppContext, handle: AnyWindowHandle, oid: &git2::Oid) {
+    let row = commit_row(oid);
+    cx.update_window(handle, |_, window, cx| window.click(row, cx))
+        .expect("choose the commit");
+}
+
+#[gpui_kit::test]
+fn a_commit_of_the_commits_tab_narrows_the_review_and_all_changes_widens_it(
+    cx: &mut TestAppContext,
+) {
+    let root = state_root();
+    let (fixture, [t3, t4], handle) = four_commits(cx, root.path());
+    let selected = |window: &gpui_kit::Window, row: String| window.find(row).selected();
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(part_shown(window), None);
+        assert_eq!(
+            selected(window, "proofread-every-commit-row".to_owned()),
+            Some(true),
+            "the whole review is what the list has selected"
+        );
+    })
+    .expect("the whole review");
+
+    choose_commit(cx, handle, &t3);
+    settle_on_part(cx, handle, Some("Commit 3 of 4"), "File 1 of 1");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-title").as_deref(),
+            Some("topic into main"),
+            "it is the same review"
+        );
+        assert_eq!(selected(window, commit_row(&t3)), Some(true));
+        assert_eq!(selected(window, commit_row(&t4)), Some(false));
+        assert!(
+            visible_label(window, "Commits · 4"),
+            "the list keeps every commit of the review"
+        );
+    })
+    .expect("one commit");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-scope/newer", cx);
+    })
+    .expect("step to the newer commit");
+    settle_on_part(cx, handle, Some("Commit 4 of 4"), "File 1 of 1");
+    press_key(cx, handle, "shift-down");
+    settle_on_part(cx, handle, Some("2 commits"), "File 1 of 2");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(selected(window, commit_row(&t3)), Some(true));
+        assert_eq!(selected(window, commit_row(&t4)), Some(true));
+        assert_eq!(selected(window, commit_row(&fixture.t2)), Some(false));
+    })
+    .expect("two commits");
+
+    press_key(cx, handle, "escape");
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).is_none() && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            selected(window, "proofread-every-commit-row".to_owned()),
+            Some(true)
+        );
+        assert!(
+            window.try_find("proofread-review-scope/all").is_none(),
+            "nothing to choose between is left over the diff"
+        );
+    })
+    .expect("the whole review again");
+}
+
+#[gpui_kit::test]
+fn a_review_narrowed_to_a_commit_reopens_narrowed_after_a_restart(cx: &mut TestAppContext) {
+    let root = state_root();
+    let (_fixture, [t3, _], handle) = four_commits(cx, root.path());
+    choose_commit(cx, handle, &t3);
+    settle_on_part(cx, handle, Some("Commit 3 of 4"), "File 1 of 1");
+    cx.run_until_parked();
+
+    let mut again = cx.new_app();
+    let handle = open_with_state(&mut again, root.path());
+    settle_on_part(&mut again, handle, Some("Commit 3 of 4"), "File 1 of 1");
+    again
+        .update_window(handle, |_, window, _| {
+            assert!(visible_label(window, "Commits · 4"));
+        })
+        .expect("the commits of the whole review");
+}
+
+#[gpui_kit::test]
+fn an_update_keeps_the_commit_shown_while_the_review_still_has_it(cx: &mut TestAppContext) {
+    let root = state_root();
+    let (fixture, [t3, t4], handle) = four_commits(cx, root.path());
+    let topic = "refs/heads/topic";
+    let update = |cx: &mut TestAppContext| {
+        support::refocus(cx, handle);
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-revision-update").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-revision-update", cx);
+        })
+        .expect("update the review");
+    };
+    choose_commit(cx, handle, &t3);
+    settle_on_part(cx, handle, Some("Commit 3 of 4"), "File 1 of 1");
+
+    push_commit(&fixture, topic, t4, "t5.txt", "Topic five");
+    update(cx);
+    settle_on_part(cx, handle, Some("Commit 3 of 5"), "File 1 of 1");
+
+    push_commit(
+        &fixture,
+        topic,
+        fixture.t2,
+        "t3.txt",
+        "Topic three, rewritten",
+    );
+    update(cx);
+    settle_until(cx, handle, |window, _| {
+        visible_label(window, "Commits · 3")
+            && part_shown(window).is_none()
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn a_mark_on_a_commit_counts_for_the_review_where_no_other_commit_changes_the_file(
+    cx: &mut TestAppContext,
+) {
+    let root = state_root();
+    let (_fixture, [t3, t4], handle) = four_commits(cx, root.path());
+    let mark = |cx: &mut TestAppContext, path: &str| {
+        let control = format!("proofread-file-reviewed/{path}");
+        cx.update_window(handle, |_, window, cx| {
+            window.click(control, cx);
+            window.render_frame(cx);
+        })
+        .expect("mark the file");
+        cx.run_until_parked();
+    };
+    let marked = |cx: &mut TestAppContext, path: &str| {
+        let control = format!("proofread-file-reviewed/{path}");
+        cx.update_window(handle, |_, window, _| window.find(control).checked())
+            .expect("the file's control")
+    };
+    choose_commit(cx, handle, &t4);
+    settle_on_part(cx, handle, Some("Commit 4 of 4"), "File 1 of 1");
+    mark(cx, "t4.txt");
+    choose_commit(cx, handle, &t3);
+    settle_on_part(cx, handle, Some("Commit 3 of 4"), "File 1 of 1");
+    mark(cx, "t2.txt");
+
+    press_key(cx, handle, "escape");
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).is_none()
+            && window.try_find("proofread-file-reviewed/t4.txt").is_some()
+            && window.try_find("proofread-file-reviewed/t2.txt").is_some()
+    });
+    render_settled(cx, handle);
+    assert_eq!(marked(cx, "t4.txt"), Some(true), "only that commit adds it");
+    assert_eq!(
+        marked(cx, "t2.txt"),
+        Some(false),
+        "an earlier commit changes it too, and was not read"
+    );
+
+    mark(cx, "t4.txt");
+    choose_commit(cx, handle, &t4);
+    settle_on_part(cx, handle, Some("Commit 4 of 4"), "File 1 of 1");
+    choose_commit(cx, handle, &t3);
+    settle_on_part(cx, handle, Some("Commit 3 of 4"), "File 1 of 1");
+    assert_eq!(marked(cx, "t2.txt"), Some(true), "the commit keeps its own");
+}
+
+#[gpui_kit::test]
+fn a_finding_on_a_line_that_only_its_commit_has_leads_back_to_its_commit(cx: &mut TestAppContext) {
+    let root = state_root();
+    let (fixture, _, handle) = four_commits(cx, root.path());
+    choose_commit(cx, handle, &fixture.t2);
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).as_deref() == Some("Commit 2 of 4")
+            && window.try_find("proofread-file-reviewed/t2.txt").is_some()
+    });
+    support::write_finding_on(cx, handle, 0);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Why two?", cx);
+    })
+    .expect("write");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-scope/newer", cx);
+        window.render_frame(cx);
+        assert!(
+            label_of(window, "proofread-review-scope-note")
+                .is_some_and(|note| note.starts_with("Close the finding you are writing")),
+            "the line being written on stays on screen"
+        );
+        window.press("ctrl-enter", cx);
+    })
+    .expect("save the finding");
+    settle_until(cx, handle, |window, _| {
+        visible_label(window, "Findings · 1")
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-scope/all", cx);
+    })
+    .expect("all changes");
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).is_none() && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
+        .expect("open the Findings tab");
+    render_settled(cx, handle);
+    let row = cx
+        .update_window(handle, |_, window, _| {
+            let rows = support::finding_rows(window);
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert!(rows[0].1.contains("in this review"), "{rows:?}");
+            rows[0].0.clone()
+        })
+        .expect("the finding");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-finding-row/{row}"), cx);
+    })
+    .expect("choose the finding");
+    settle_until(cx, handle, |window, _| {
+        part_shown(window).as_deref() == Some("Commit 2 of 4")
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
 }
 
 #[gpui_kit::test]

@@ -248,6 +248,7 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Enter, Shift-Enter / Tab, Shift-Tab | In a text field on a list item: continue the list / a plain line; indent / outdent the item |
 | `f` / `t` | Next finding / next thread that is not resolved |
 | Ctrl-Shift-H | Show or hide the commits of the review |
+| Up / Down, Shift-Up / Shift-Down, Esc | In the commits of the review: show one commit, extend it to a run of them, show all changes again |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
 | Ctrl-Shift-U | Update the review to the announced revision |
 | Ctrl-Shift-N | Review what is new on the branch whose review you touched last |

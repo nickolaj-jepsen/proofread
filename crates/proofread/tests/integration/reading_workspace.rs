@@ -407,13 +407,11 @@ fn the_selected_file_row_has_no_bar_beside_it_in_either_state(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_features_commits_are_a_tab_and_open_on_their_own(cx: &mut TestAppContext) {
+fn the_features_commits_are_a_tab_and_open_in_the_history(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
-    let commit_row = format!(
-        "{} · Propose every kind of change · Ada Lovelace",
-        &fixture.topic_tip.to_string()[..7]
-    );
+    let oid = fixture.topic_tip.to_string();
+    let commit_row = support::commit_row_id(&oid);
 
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -436,9 +434,8 @@ fn the_features_commits_are_a_tab_and_open_on_their_own(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, cx| {
         assert!(
             window
-                .find_all_by_label(&commit_row)
-                .iter()
-                .any(|row| row.visible()),
+                .try_find(commit_row.clone())
+                .is_some_and(|row| row.visible()),
             "the feature's own commit is listed in the column"
         );
         assert!(
@@ -459,15 +456,9 @@ fn the_features_commits_are_a_tab_and_open_on_their_own(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-branch-commits").is_some());
-
-        let row = window
-            .find_all_by_label(&commit_row)
-            .into_iter()
-            .find(|row| row.visible())
-            .expect("the commit row");
-        click_element(window, &row, cx);
     })
     .expect("open the commits");
+    support::open_commit_in_history(cx, handle, &oid);
 
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-title").is_none()

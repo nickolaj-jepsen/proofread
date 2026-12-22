@@ -1,13 +1,16 @@
 use proofread_coverage::{ChangeIdentity, CoverageError, CoverageMode, CoverageSource};
 use proofread_review::FileId;
 
+use proofread_review_id::branch_draft_key;
+
 use super::*;
+use crate::scope::ReviewScope;
 use proofread_ui_reader::coverage::FileMark;
 
 impl Proofread {
     #[cfg(test)]
     pub(super) fn coverage_is_stale(&self, cx: &App) -> bool {
-        self.review.coverage.scope() != self.review_scope(cx).as_ref()
+        self.review.coverage.scope() != self.coverage_scope(cx).as_ref()
             || self.review.coverage.comparison()
                 != self.covered_comparison(cx).as_ref().map(|c| c.id())
     }
@@ -18,13 +21,60 @@ impl Proofread {
         self.detail.read(cx).comparison().cloned()
     }
 
+    /// The review whose marks are shown. Some of a review's commits have the
+    /// marks of the review of those commits alone: a file marked in one commit
+    /// is not read in the others.
+    fn coverage_scope(&self, cx: &App) -> Option<ReviewScope> {
+        let scope = self.review_scope(cx)?;
+        let part = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|branch| branch.part_and_whole().is_some())
+            .and_then(|branch| branch.commits());
+        let Some(commits) = part else {
+            return Some(scope);
+        };
+        let repository = self.local.read(cx).summary()?.id().as_str();
+        Some(ReviewScope {
+            key: branch_draft_key(repository, &commits.base, &commits.newest),
+            base_revision: commits.base.clone(),
+            head_revision: commits.newest.clone(),
+        })
+    }
+
     pub(super) fn sync_coverage(&mut self, cx: &mut Context<Self>) {
-        let scope = self.review_scope(cx);
+        let own = self.review_scope(cx);
+        let scope = self.coverage_scope(cx);
+        let part = scope.as_ref().map(|scope| scope.key.clone());
         self.review.coverage.follow(scope);
         let shown = self.shown_scope(cx).is_some();
         let comparison = self.detail.read(cx).comparison();
         self.review.coverage.learn(comparison.filter(|_| shown));
+        let whole = self
+            .review
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.part_and_whole())
+            .map(|(_, whole)| whole.comparison());
+        self.review
+            .coverage
+            .within(own.as_ref().map(|own| &own.key).zip(whole));
+        if whole.is_some() {
+            self.review.part_key = part;
+        }
         self.push_coverage(cx);
+    }
+
+    /// The branch review's own key, also while it is being read.
+    fn own_key(&self, cx: &App) -> Option<ReviewKey> {
+        let request = self.review.branch.as_ref()?.request();
+        let repository = self.local.read(cx).summary()?.id().as_str();
+        Some(branch_draft_key(
+            repository,
+            request.base().name(),
+            request.head().name(),
+        ))
     }
 
     fn push_coverage(&mut self, cx: &mut Context<Self>) {
@@ -45,11 +95,30 @@ impl Proofread {
         if self.review.coverage.mode() != CoverageMode::Automatic {
             return;
         }
-        if self
+        // The commits left are not on screen any more, so what they share with
+        // the whole review is marked there by its name.
+        let whole = self
             .review
-            .coverage
-            .mark_in(review, file, change, CoverageSource::Automatic)
-        {
+            .branch
+            .as_ref()
+            .filter(|branch| {
+                self.review.part_key.as_ref() == Some(review) && branch.part_and_whole().is_none()
+            })
+            .and_then(|branch| branch.own_comparison())
+            .and_then(|own| own.comparison().file(file))
+            .is_some_and(|own| change.covers(&ChangeIdentity::of(own)))
+            .then(|| self.own_key(cx))
+            .flatten();
+        let mut marked = false;
+        for review in whole.as_ref().into_iter().chain([review]) {
+            marked |= self.review.coverage.mark_in(
+                review,
+                file,
+                change.clone(),
+                CoverageSource::Automatic,
+            );
+        }
+        if marked {
             self.push_coverage(cx);
         }
     }

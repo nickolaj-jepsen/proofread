@@ -163,6 +163,7 @@ impl Proofread {
                     .with_update(self.saved_update())
                     .with_tab(Some(self.review.column.tab.token()))
                     .with_since(branch.since().cloned())
+                    .with_commits(branch.commits().cloned())
             });
         }
         if matches!(self.active, Some(ActiveSource::Forge { .. })) {
@@ -315,6 +316,7 @@ impl Proofread {
         };
         let place = resume.review.place().clone();
         let since = resume.review.since().cloned();
+        let commits = resume.review.commits().cloned();
         enum Repository {
             Waiting,
             Gone(String),
@@ -353,7 +355,7 @@ impl Proofread {
                     resume.phase = Phase::Reading;
                 }
                 self.land_on_saved_place(&place, cx);
-                self.show_branch_since(request, since, cx);
+                self.show_branch_part(request, since, commits, cx);
             }
         }
     }

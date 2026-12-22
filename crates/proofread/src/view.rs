@@ -101,6 +101,7 @@ mod reader_plugins;
 mod reading;
 mod remote_sides;
 mod resume;
+pub(crate) mod review_commits;
 mod review_header;
 mod review_menu;
 mod review_since;
@@ -1706,13 +1707,14 @@ impl Proofread {
                 // re-enter the source (and drop the reviewer's own scope).
                 self.observed_repository = identity;
                 self.pending_ref_tip = None;
-                if let Some((request, since)) = self
-                    .review
-                    .branch
-                    .as_ref()
-                    .map(|branch| (branch.request().clone(), branch.since().cloned()))
-                {
-                    self.start_branch(request, since, cx);
+                if let Some((request, since, commits)) = self.review.branch.as_ref().map(|branch| {
+                    (
+                        branch.request().clone(),
+                        branch.since().cloned(),
+                        branch.commits().cloned(),
+                    )
+                }) {
+                    self.start_branch(request, since, commits, cx);
                 } else if self.shown_uncommitted().is_some() {
                     self.read_uncommitted(cx);
                 } else if let Some(selected) = self.selected.clone() {
@@ -1975,11 +1977,24 @@ impl Proofread {
         since: Option<proofread_workspace_store::SavedSince>,
         cx: &mut Context<Self>,
     ) {
+        self.show_branch_part(request, since, None, cx);
+    }
+
+    pub(crate) fn show_branch_part(
+        &mut self,
+        request: BranchRequest,
+        since: Option<proofread_workspace_store::SavedSince>,
+        commits: Option<proofread_workspace_store::SavedCommits>,
+        cx: &mut Context<Self>,
+    ) {
         if self.active != Some(ActiveSource::Local) {
             return;
         }
         if self.review.branch.as_ref().is_some_and(|branch| {
-            branch.request() == &request && branch.since() == since.as_ref() && branch.is_current()
+            branch.request() == &request
+                && branch.since() == since.as_ref()
+                && branch.commits() == commits.as_ref()
+                && branch.is_current()
         }) {
             return;
         }
@@ -1992,17 +2007,18 @@ impl Proofread {
         self.local_description = None;
         self.local_outcome = None;
         self.local.update(cx, |local, _| local.cancel_commit());
-        self.start_branch(request, since, cx);
+        self.start_branch(request, since, commits, cx);
     }
 
     fn start_branch(
         &mut self,
         request: BranchRequest,
         since: Option<proofread_workspace_store::SavedSince>,
+        commits: Option<proofread_workspace_store::SavedCommits>,
         cx: &mut Context<Self>,
     ) {
         self.cancel_update();
-        let mut review = BranchReview::preparing(request, since);
+        let mut review = BranchReview::preparing(request, since).with_commits(commits);
         if let Some(own) = self
             .review
             .branch
@@ -2054,24 +2070,6 @@ impl Proofread {
                 ..since
             });
         self.show_branch_since(request, since, cx);
-    }
-
-    pub(crate) fn set_review_scope(&mut self, new_only: bool, cx: &mut Context<Self>) {
-        let Some(branch) = self.review.branch.as_ref() else {
-            return;
-        };
-        let Some(since) = branch.since() else {
-            return;
-        };
-        if since.shown == new_only {
-            return;
-        }
-        let since = proofread_workspace_store::SavedSince {
-            shown: new_only,
-            ..since.clone()
-        };
-        let request = branch.request().clone();
-        self.show_branch_since(request, Some(since), cx);
     }
 
     fn toggle_branch_mode(&mut self, cx: &mut Context<Self>) {
@@ -4867,7 +4865,7 @@ impl Proofread {
                 header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
-                key_context: if files {
+                key_context: if files && !self.lists_review_commits(cx) {
                     FILES_KEY_CONTEXT
                 } else {
                     HISTORY_KEY_CONTEXT
@@ -4897,21 +4895,69 @@ impl Proofread {
             cx.listener(|this, _: &SelectPreviousRefTip, _, cx| this.select_ref_tip(false, cx)),
         )
         .on_action(cx.listener(|this, _: &SelectNextRefTip, _, cx| this.select_ref_tip(true, cx)))
-        .on_action(
-            cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.select_previous_commit(cx)),
-        )
-        .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.select_next_commit(cx)))
-        .on_action(
-            cx.listener(|this, _: &OpenReviewMenu, window, cx| this.open_review_menu(window, cx)),
-        )
-        .on_action(cx.listener(|this, _: &ReviewSelection, window, cx| {
-            this.review_range_or_open_menu(window, cx)
+        .on_action(cx.listener(|this, _: &SelectPreviousCommit, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.step_review_commit(false, cx);
+            } else {
+                this.select_previous_commit(cx);
+            }
         }))
-        .on_action(cx.listener(|this, _: &ExtendRangeUp, _, cx| this.extend_range(false, cx)))
-        .on_action(cx.listener(|this, _: &ExtendRangeDown, _, cx| this.extend_range(true, cx)))
-        .on_action(cx.listener(|this, _: &ClearRange, _, cx| this.clear_range(cx)))
-        .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| this.select_first_commit(cx)))
-        .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
+        .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.step_review_commit(true, cx);
+            } else {
+                this.select_next_commit(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &OpenReviewMenu, window, cx| {
+            if !this.lists_review_commits(cx) {
+                this.open_review_menu(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ReviewSelection, window, cx| {
+            if this.lists_review_commits(cx) {
+                this.close_narrow_list(window, cx);
+                this.detail
+                    .update(cx, |detail, cx| detail.focus_diff(window, cx));
+            } else {
+                this.review_range_or_open_menu(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ExtendRangeUp, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.extend_review_commits(false, cx);
+            } else {
+                this.extend_range(false, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ExtendRangeDown, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.extend_review_commits(true, cx);
+            } else {
+                this.extend_range(true, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ClearRange, _, cx| {
+            if !this.lists_review_commits(cx) {
+                this.clear_range(cx);
+            } else if !this.leave_commits(cx) {
+                cx.propagate();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.show_edge_commit(false, cx);
+            } else {
+                this.select_first_commit(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| {
+            if this.lists_review_commits(cx) {
+                this.show_edge_commit(true, cx);
+            } else {
+                this.select_last_commit(cx);
+            }
+        }))
         .on_action(
             cx.listener(|this, _: &SelectPreviousGroup, window, cx| {
                 this.step_group(-1, window, cx)
@@ -5168,7 +5214,7 @@ impl Proofread {
             }
             SelectedEntry::Uncommitted => self.render_uncommitted_header(cx),
             SelectedEntry::Branch => match &self.review.branch {
-                Some(branch) => branch::render_branch_band(branch, cx),
+                Some(branch) => self.render_part_band(branch, cx),
                 None => div().into_any_element(),
             },
         }

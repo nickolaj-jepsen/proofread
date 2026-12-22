@@ -198,7 +198,7 @@ impl Proofread {
             if self.review.revisions.behind().is_some() {
                 self.update_review(cx);
             } else {
-                self.set_review_scope(true, cx);
+                self.show_part(true, None, cx);
             }
             self.review.new_since = false;
         }
@@ -305,7 +305,7 @@ impl Proofread {
         )
         .with_on(current.on().map(str::to_owned))
         .with_shape(current.shape().cloned());
-        let shown = self.review.new_since || branch.scoped();
+        let shown = self.review.new_since || branch.shows_since();
         let since = behind
             .moves
             .iter()
@@ -402,7 +402,19 @@ impl Proofread {
             .and_then(|branch| branch.own_comparison())
             .map(|own| own.comparison().clone());
 
-        let mut next = BranchReview::preparing(request.clone(), since);
+        // The commits shown stay on screen while the updated review has them.
+        let commits = self
+            .review
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.commits())
+            .filter(|commits| {
+                [&commits.oldest, &commits.newest]
+                    .into_iter()
+                    .all(|id| review.commits().iter().any(|held| held.id() == id))
+            })
+            .cloned();
+        let mut next = BranchReview::preparing(request.clone(), since).with_commits(commits);
         let scoped = next.scoped();
         if scoped {
             next.keep_own(review);

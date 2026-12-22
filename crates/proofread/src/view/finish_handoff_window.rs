@@ -556,8 +556,8 @@ impl Proofread {
                 .review
                 .branch
                 .as_ref()
-                .is_some_and(|branch| branch.scoped()),
-            covered: self.review.coverage.progress(),
+                .is_some_and(|branch| branch.shows_since()),
+            covered: self.review.coverage.whole_progress(),
             back_to_repository: self.local.read(cx).summary().is_some(),
         }
     }

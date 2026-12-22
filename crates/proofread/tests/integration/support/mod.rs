@@ -501,6 +501,41 @@ pub fn show_commits(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 2);
 }
 
+/// The row of a commit in the history, and in the Commits tab of a review.
+#[allow(dead_code)]
+pub fn commit_row_id(oid: &str) -> String {
+    format!(
+        "proofread-commit-row/{}",
+        proofread_git::commit_comparison_id(oid)
+    )
+}
+
+/// Leaves the branch review for one of its commits, by the menu of its row in
+/// the Commits tab, which is open.
+#[allow(dead_code)]
+pub fn open_commit_in_history(cx: &mut TestAppContext, handle: AnyWindowHandle, oid: &str) {
+    let row = commit_row_id(oid);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row, cx);
+    })
+    .expect("open the commit's menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Open in the history"))
+            .expect("the commit's menu");
+        let at = item.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("choose the history");
+}
+
 #[allow(dead_code)]
 pub fn show_files_tab(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 0);

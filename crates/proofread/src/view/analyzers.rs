@@ -4,7 +4,7 @@ use proofread_coverage::CoverageSource;
 use proofread_extensions::{
     AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer, AnalyzerResult,
 };
-use proofread_review::{ComparisonContext, RunOutcome, RunRecord};
+use proofread_review::{RunOutcome, RunRecord};
 
 use super::*;
 use crate::analyzers::{self, Applied, Started};
@@ -355,9 +355,11 @@ impl Proofread {
             at,
         };
         let scope: &ReviewScope = &active.started.scope;
-        let against = self.detail.read(cx).comparison().map(|comparison| {
-            ComparisonContext::new(comparison, &scope.base_revision, &scope.head_revision)
-        });
+        let against = self
+            .detail
+            .read(cx)
+            .comparison()
+            .map(|comparison| self.context_on(comparison, scope));
         let mut findings = match against {
             Some(against) => self.review.findings.contribute(
                 &result.findings,

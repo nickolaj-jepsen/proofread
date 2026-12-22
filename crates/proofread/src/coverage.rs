@@ -52,6 +52,32 @@ pub(crate) struct Coverage {
     comparison: Option<ComparisonId>,
     changes: Vec<(FileId, ChangeIdentity)>,
     notice: Option<CoverageNotice>,
+    whole: Option<Whole>,
+}
+
+/// The marks of the review that the comparison on screen is a part of. The
+/// part has marks of its own, and a file whose change is the same in both has
+/// the same mark in both.
+struct Whole {
+    comparison: ComparisonId,
+    record: ReviewCoverage,
+    changes: Vec<(FileId, ChangeIdentity)>,
+}
+
+impl Whole {
+    fn has(&self, file: &FileId, change: &ChangeIdentity) -> bool {
+        self.changes
+            .iter()
+            .any(|(held, own)| held == file && own.covers(change))
+    }
+}
+
+fn changes_of(comparison: &proofread_review::Comparison) -> Vec<(FileId, ChangeIdentity)> {
+    comparison
+        .files()
+        .iter()
+        .map(|file| (file.id().clone(), ChangeIdentity::of(file)))
+        .collect()
 }
 
 impl Default for Coverage {
@@ -74,6 +100,7 @@ impl Coverage {
             comparison: None,
             changes: Vec::new(),
             notice: None,
+            whole: None,
         }
     }
 
@@ -126,6 +153,7 @@ impl Coverage {
         self.notice = None;
         self.comparison = None;
         self.changes.clear();
+        self.whole = None;
         self.record = scope.as_ref().map(|scope| match &self.store {
             Some(store) => store.load(&scope.key),
             None => ReviewCoverage::new(scope.key.source().clone(), scope.key.review().clone()),
@@ -139,17 +167,104 @@ impl Coverage {
         if self.comparison == id {
             return false;
         }
-        self.changes = comparison
-            .map(|comparison| {
-                comparison
-                    .files()
-                    .iter()
-                    .map(|file| (file.id().clone(), ChangeIdentity::of(file)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        self.changes = comparison.map(changes_of).unwrap_or_default();
         self.comparison = id;
+        self.whole = None;
         true
+    }
+
+    /// Names the review the comparison on screen is a part of, once that is
+    /// learned, and takes over the marks of the changes they share. A mark that
+    /// was taken off the whole review since is taken off the part as well.
+    pub(crate) fn within(&mut self, whole: Option<(&ReviewKey, &proofread_review::Comparison)>) {
+        let Some((key, comparison)) = whole else {
+            self.whole = None;
+            return;
+        };
+        if self
+            .whole
+            .as_ref()
+            .is_some_and(|held| held.record.key() == *key && held.comparison == *comparison.id())
+        {
+            return;
+        }
+        let record = match &self.store {
+            Some(store) => store.load(key),
+            None => ReviewCoverage::new(key.source().clone(), key.review().clone()),
+        };
+        let whole = Whole {
+            comparison: comparison.id().clone(),
+            record,
+            changes: changes_of(comparison),
+        };
+        if let Some(part) = self.record.as_mut() {
+            for (file, change) in &self.changes {
+                if !whole.has(file, change) {
+                    continue;
+                }
+                if let FileCoverage::Reviewed(mark) = whole.record.coverage_of(file, change) {
+                    part.allow(file, change);
+                    let _ = part.mark(
+                        self.mode,
+                        file.clone(),
+                        change.clone(),
+                        mark.source().clone(),
+                        mark.at(),
+                    );
+                } else if let Some(hold) = whole.record.hold_of(file, change)
+                    && let FileCoverage::Reviewed(mark) = part.coverage_of(file, change)
+                    && mark.at() <= hold.at()
+                {
+                    let _ = part.unmark(self.mode, file, change);
+                    part.hold(file.clone(), change.clone(), hold.at());
+                }
+            }
+        }
+        self.whole = Some(whole);
+    }
+
+    /// Gives the whole review the marks `part` has on the changes they share,
+    /// and takes off the ones it no longer has.
+    fn pass_on(&mut self, part: &ReviewCoverage) {
+        let Some(whole) = self.whole.as_mut() else {
+            return;
+        };
+        let mut next = whole.record.clone();
+        for (file, change) in &self.changes {
+            if !whole.has(file, change) {
+                continue;
+            }
+            let marked = matches!(next.coverage_of(file, change), FileCoverage::Reviewed(_));
+            match part.coverage_of(file, change) {
+                FileCoverage::Reviewed(mark) if !marked => {
+                    let _ = next.mark(
+                        self.mode,
+                        file.clone(),
+                        change.clone(),
+                        mark.source().clone(),
+                        mark.at(),
+                    );
+                }
+                FileCoverage::Reviewed(_) => {}
+                _ if marked => {
+                    let _ = next.unmark(self.mode, file, change);
+                    if let Some(hold) = part.hold_of(file, change) {
+                        next.hold(file.clone(), change.clone(), hold.at());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if next == whole.record {
+            return;
+        }
+        if self
+            .store
+            .as_ref()
+            .is_none_or(|store| store.save(&next).is_ok())
+        {
+            whole.record = next;
+        }
     }
 
     pub(crate) fn has_review(&self) -> bool {
@@ -238,20 +353,32 @@ impl Coverage {
     }
 
     pub(crate) fn progress(&self) -> Option<Progress> {
-        if !self.mode.is_shown() {
+        self.progress_of(self.record.as_ref()?, &self.changes)
+    }
+
+    /// The progress of the whole review, whatever part of it is on screen.
+    pub(crate) fn whole_progress(&self) -> Option<Progress> {
+        match &self.whole {
+            Some(whole) => self.progress_of(&whole.record, &whole.changes),
+            None => self.progress(),
+        }
+    }
+
+    fn progress_of(
+        &self,
+        record: &ReviewCoverage,
+        changes: &[(FileId, ChangeIdentity)],
+    ) -> Option<Progress> {
+        if !self.mode.is_shown() || changes.is_empty() {
             return None;
         }
-        let record = self.record.as_ref()?;
-        if self.changes.is_empty() {
-            return None;
-        }
-        let (reviewed, by) = record.total(self.changes.iter().map(|(file, change)| (file, change)));
+        let changes = || changes.iter().map(|(file, change)| (file, change));
+        let (reviewed, by) = record.total(changes());
         Some(Progress {
             reviewed,
-            files: self.changes.len(),
+            files: changes().count(),
             by,
-            needs_look: record
-                .needing_another_look(self.changes.iter().map(|(file, change)| (file, change))),
+            needs_look: record.needing_another_look(changes()),
         })
     }
 
@@ -464,6 +591,13 @@ impl Coverage {
         self.record.as_ref()
     }
 
+    pub(crate) fn whole_record(&self) -> Option<&ReviewCoverage> {
+        match &self.whole {
+            Some(whole) => Some(&whole.record),
+            None => self.record(),
+        }
+    }
+
     pub(crate) fn change_on_screen(&self, file: &FileId) -> Option<&ChangeIdentity> {
         self.change_of(file)
     }
@@ -493,11 +627,15 @@ impl Coverage {
 
     fn keep(&mut self, record: &ReviewCoverage) -> bool {
         self.notice = None;
-        let Some(store) = &self.store else {
-            return true;
+        let saved = match &self.store {
+            Some(store) => store.save(record),
+            None => Ok(()),
         };
-        match store.save(record) {
-            Ok(()) => true,
+        match saved {
+            Ok(()) => {
+                self.pass_on(record);
+                true
+            }
             Err(_) => {
                 self.notice = Some(CoverageNotice::Review(
                     "Coverage could not be saved on this device, so nothing was changed. \
@@ -569,6 +707,55 @@ mod tests {
         }));
         coverage.learn(Some(comparison));
         coverage
+    }
+
+    #[test]
+    fn a_part_and_the_whole_review_share_the_marks_of_the_changes_they_share() {
+        let dir = TempDir::new().unwrap();
+        let (whole, part) = (shown(3), shown(2));
+        let key = |review: &str| {
+            ReviewKey::new(
+                proofread_review::ReviewSourceId::new("git/repo"),
+                proofread_review::ReviewId::new(review),
+            )
+        };
+        let own = key("main..topic");
+        let file = |number: usize| FileId::new(format!("{number}.txt"));
+        let narrowed = || {
+            let mut coverage = reading(&dir, &whole);
+            coverage.follow(Some(ReviewScope {
+                key: key("one..two"),
+                base_revision: "one".to_owned(),
+                head_revision: "two".to_owned(),
+            }));
+            coverage.learn(Some(&part));
+            coverage.within(Some((&own, &whole)));
+            coverage
+        };
+        let marked = |coverage: &Coverage, number| {
+            matches!(
+                coverage.mark_of(&file(number)),
+                Some(FileMark::Reviewed { .. })
+            )
+        };
+
+        let mut on_part = narrowed();
+        on_part.mark(&file(0), CoverageSource::Reviewer).unwrap();
+        let progress = on_part.whole_progress().unwrap();
+        assert_eq!((progress.reviewed, progress.files), (1, 3));
+
+        let mut on_whole = reading(&dir, &whole);
+        assert!(marked(&on_whole, 0), "marked on the part");
+        on_whole.unmark(&file(0)).unwrap();
+        on_whole.mark(&file(1), CoverageSource::Reviewer).unwrap();
+
+        let mut on_part = narrowed();
+        assert!(!marked(&on_part, 0), "taken off the whole review since");
+        assert!(marked(&on_part, 1));
+        on_part.unmark(&file(1)).unwrap();
+        on_part.mark(&file(1), CoverageSource::Reviewer).unwrap();
+        let on_whole = reading(&dir, &whole);
+        assert_eq!((marked(&on_whole, 0), marked(&on_whole, 1)), (false, true));
     }
 
     /// What a record says, without the second each thing was said in.
