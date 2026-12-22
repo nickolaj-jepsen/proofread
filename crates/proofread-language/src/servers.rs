@@ -9,9 +9,18 @@ use serde_json::Value;
 
 use crate::{Failure, Language};
 
+use self::environment::project_environment;
+
+mod environment;
+mod files;
+mod go;
+mod programs;
+mod python;
+mod rust;
+mod typescript;
+
 /// A program to run to its end while a server is prepared. It runs isolated as
 /// the server will be.
-#[allow(dead_code)]
 pub(crate) struct Tool {
     pub(crate) program: PathBuf,
     pub(crate) arguments: Vec<OsString>,
@@ -24,7 +33,6 @@ pub(crate) struct Tool {
 }
 
 /// What a server is prepared from.
-#[allow(dead_code)]
 pub(crate) struct Workshop<'a> {
     /// The copy of the revision, with no link in its path.
     pub(crate) tree: &'a Path,
@@ -41,7 +49,6 @@ pub(crate) struct Workshop<'a> {
 }
 
 /// How a server says that it has read the whole tree.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Readiness {
     /// `experimental/serverStatus` with `quiescent`.
@@ -52,7 +59,6 @@ pub(crate) enum Readiness {
     Answers,
 }
 
-#[allow(dead_code)]
 pub(crate) struct Launch {
     pub(crate) program: PathBuf,
     pub(crate) arguments: Vec<OsString>,
@@ -77,10 +83,50 @@ pub(crate) struct Launch {
     pub(crate) notes: Vec<String>,
 }
 
-#[allow(dead_code)]
-pub(crate) fn prepare(language: Language, _workshop: &Workshop<'_>) -> Result<Launch, Failure> {
-    Err(Failure::NoServer {
-        language,
-        sought: String::new(),
-    })
+/// Says what to start for a language, once what it needs has been written to
+/// the scratch folder. It may take seconds: it runs programs to their end.
+pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Launch, Failure> {
+    let (environment, note) = match workshop.checkout {
+        Some(checkout) => project_environment(checkout, workshop.environment),
+        None => (workshop.environment.clone(), None),
+    };
+    let workshop = &Workshop {
+        environment: &environment,
+        ..*workshop
+    };
+    let launch = match language {
+        Language::Rust => rust::prepare(workshop),
+        Language::TypeScript => typescript::prepare(workshop),
+        Language::Python => python::prepare(workshop),
+        Language::Go => go::prepare(workshop),
+    };
+    match (launch, note) {
+        (Ok(mut launch), Some(note)) => {
+            launch.notes.push(note);
+            Ok(launch)
+        }
+        // Then it is why nothing was found.
+        (Err(Failure::NoServer { sought, .. }), Some(note)) => {
+            Err(Failure::Other(format!("{sought} was not found. {note}")))
+        }
+        (launch, _) => launch,
+    }
+}
+
+/// The first few, where the empty name is the root, and how many more there are.
+fn listed(names: &[String]) -> String {
+    let shown = names.len().min(3);
+    let named = |name: &String| match name.as_str() {
+        "" => "the one at the root".to_owned(),
+        name => name.to_owned(),
+    };
+    let mut text = names[..shown]
+        .iter()
+        .map(named)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > shown {
+        text.push_str(&format!(" and {} more", names.len() - shown));
+    }
+    text
 }
