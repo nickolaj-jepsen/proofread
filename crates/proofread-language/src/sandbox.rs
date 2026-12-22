@@ -1,0 +1,335 @@
+//! What a program is given besides its arguments. In a sandbox it has no
+//! network and sees the system's own folders and those it is meant to read, and
+//! writes only to those it is meant to write. It can still use up memory and
+//! processor time, and it is only as well kept in as the kernel is without
+//! faults.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::process::{Halt, run_to_end};
+
+pub(crate) type Environment = BTreeMap<OsString, OsString>;
+
+pub(crate) struct Confined {
+    pub(crate) program: PathBuf,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) folder: PathBuf,
+    pub(crate) environment: Environment,
+    pub(crate) readable: Vec<PathBuf>,
+    pub(crate) writable: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Sandbox {
+    bwrap: PathBuf,
+}
+
+/// What is seen of the system. Everything else is left out rather than named:
+/// people's own files are in more places than can be listed, and so are the
+/// sockets of programs that would do things for whoever reaches them, such as
+/// the Nix daemon's under `/nix/var` and those under `/run` and `/var`.
+const SYSTEM: [&str; 12] = [
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/opt",
+    "/nix/store",
+    "/gnu/store",
+    "/home/linuxbrew/.linuxbrew",
+];
+
+/// NixOS finds its programs through it, and it leads into the store.
+const CURRENT_SYSTEM: &str = "/run/current-system";
+
+/// Never shown whole, whoever names them: they hold homes, or sockets.
+const TOO_MUCH: [&str; 12] = [
+    "/",
+    "/home",
+    "/root",
+    "/run",
+    "/run/user",
+    "/tmp",
+    "/var",
+    "/var/lib",
+    "/var/run",
+    "/nix",
+    "/nix/var",
+    "/mnt",
+];
+
+impl Sandbox {
+    /// The one that is installed, if it works here: a container or a hardened
+    /// kernel may forbid what it needs.
+    pub(crate) fn find(environment: &Environment) -> Option<Self> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let bwrap = path_entries(environment)
+            .map(|folder| folder.join("bwrap"))
+            .find(|program| program.is_file())?;
+        let sandbox = Self { bwrap };
+        let probe = Confined {
+            program: "/bin/sh".into(),
+            arguments: vec!["-c".into(), "exit 42".into()],
+            folder: "/".into(),
+            environment: Environment::new(),
+            readable: Vec::new(),
+            writable: Vec::new(),
+        };
+        let mut command = sandbox.command(&probe);
+        let ended = run_to_end(
+            "bwrap",
+            &mut command,
+            Duration::from_secs(30),
+            &Halt::default(),
+        );
+        ended
+            .is_ok_and(|output| output.status.code() == Some(42))
+            .then_some(sandbox)
+    }
+
+    fn command(&self, confined: &Confined) -> Command {
+        let home = confined.environment.get(OsStr::new("HOME")).map(Path::new);
+        let mut command = Command::new(&self.bwrap);
+        command.args([
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-pid",
+            "--unshare-net",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+            "--die-with-parent",
+            "--new-session",
+        ]);
+        for folder in SYSTEM.map(Path::new) {
+            show_system(&mut command, folder);
+        }
+        command.args(["--proc", "/proc", "--dev", "/dev"]);
+        for folder in ["/tmp", "/var/tmp", "/run"] {
+            command.args(["--tmpfs", folder]);
+        }
+        if let Ok(target) = std::fs::read_link(CURRENT_SYSTEM) {
+            command.arg("--symlink").arg(target).arg(CURRENT_SYSTEM);
+        }
+        if let Some(home) = home.filter(|home| home.is_absolute() && *home != Path::new("/")) {
+            command.arg("--tmpfs").arg(home);
+        }
+        for shown in shown(confined, home) {
+            command
+                .arg(if shown.is_writable {
+                    "--bind"
+                } else {
+                    "--ro-bind"
+                })
+                .arg(&shown.from)
+                .arg(&shown.at);
+        }
+        command.arg("--chdir").arg(&confined.folder);
+        // Not as arguments, which every user of the computer can read.
+        command.env_clear().envs(&confined.environment);
+        if !confined
+            .environment
+            .get(OsStr::new("TMPDIR"))
+            .is_some_and(|folder| confined.writable.iter().any(|it| it == Path::new(folder)))
+        {
+            command.env("TMPDIR", "/tmp");
+        }
+        command
+            .arg("--")
+            .arg(&confined.program)
+            .args(&confined.arguments);
+        command
+    }
+}
+
+/// How the program is started, in the sandbox when there is one.
+pub(crate) fn command(sandbox: Option<&Sandbox>, confined: &Confined) -> Result<Command, String> {
+    // A name alone would be looked for in places that nobody chose.
+    if !confined.program.is_absolute() {
+        return Err(format!("{} has no full path.", confined.program.display()));
+    }
+    if let Some(sandbox) = sandbox {
+        return Ok(sandbox.command(confined));
+    }
+    let mut command = Command::new(&confined.program);
+    command
+        .args(&confined.arguments)
+        .current_dir(&confined.folder)
+        .env_clear()
+        .envs(&confined.environment);
+    Ok(command)
+}
+
+/// What a program is told of the environment: nothing that could be a secret,
+/// but for what was named for it.
+pub(crate) fn environment_for(all: &Environment, named: &Environment) -> Environment {
+    let mut given: Environment = all
+        .iter()
+        .filter(|(name, _)| name.to_str().is_some_and(is_harmless))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    given.extend(
+        named
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    // An entry that is not a full path is one in whatever folder a program
+    // happens to be in, and that may be the code under review.
+    let name = given.keys().find(|name| is_path(name)).cloned();
+    if let Some(name) = name
+        && let Ok(path) = std::env::join_paths(path_entries(&given))
+    {
+        given.insert(name, path);
+    }
+    given
+}
+
+fn is_harmless(name: &str) -> bool {
+    const EVERYWHERE: [&str; 5] = ["PATH", "HOME", "LANG", "TERM", "TMPDIR"];
+    /// Where NixOS has the libraries of programs that were not built for it.
+    const NIX: [&str; 3] = ["NIX_LD", "NIX_LD_LIBRARY_PATH", "LOCALE_ARCHIVE"];
+    /// Without these hardly any program starts there.
+    const WINDOWS: [&str; 15] = [
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMFILES",
+        "PROGRAMDATA",
+    ];
+    EVERYWHERE.contains(&name)
+        || NIX.contains(&name)
+        || name.starts_with("LC_")
+        || cfg!(windows) && WINDOWS.contains(&name.to_ascii_uppercase().as_str())
+}
+
+fn is_path(name: &OsStr) -> bool {
+    name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
+}
+
+fn path_entries(environment: &Environment) -> impl Iterator<Item = PathBuf> + '_ {
+    environment
+        .iter()
+        .filter(|(name, _)| is_path(name))
+        .flat_map(|(_, value)| std::env::split_paths(value))
+        .filter(|entry| entry.is_absolute())
+}
+
+fn show_system(command: &mut Command, folder: &Path) {
+    match std::fs::symlink_metadata(folder) {
+        Ok(found) if found.is_symlink() => {
+            if let Ok(target) = std::fs::read_link(folder) {
+                command.arg("--symlink").arg(target).arg(folder);
+            }
+        }
+        // It may be closed to this user, and is of no use then.
+        Ok(_) => {
+            command.arg("--ro-bind-try").arg(folder).arg(folder);
+        }
+        Err(_) => {}
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    from: PathBuf,
+    at: PathBuf,
+    is_writable: bool,
+}
+
+/// What is there beyond the system, a folder before what is in it.
+fn shown(confined: &Confined, home: Option<&Path>) -> Vec<Shown> {
+    let mut all: BTreeMap<(usize, PathBuf), Shown> = BTreeMap::new();
+    let mut show = |path: &Path, is_writable: bool| {
+        let Ok(from) = std::fs::canonicalize(path) else {
+            return;
+        };
+        // Programs look a link up and go on with what it leads to.
+        for at in [path, from.as_path()] {
+            let is_seen = !is_writable && is_of_the_system(at);
+            if !at.is_absolute() || is_seen || is_too_much(at, home) || is_too_much(&from, home) {
+                continue;
+            }
+            all.insert(
+                (at.components().count(), at.to_owned()),
+                Shown {
+                    from: from.clone(),
+                    at: at.to_owned(),
+                    is_writable,
+                },
+            );
+        }
+    };
+    for entry in path_entries(&confined.environment) {
+        show(&entry, false);
+    }
+    for path in needed_by(&confined.program) {
+        show(&path, false);
+    }
+    show(&confined.folder, false);
+    for path in &confined.readable {
+        show(path, false);
+    }
+    for path in &confined.writable {
+        show(path, true);
+    }
+    // What is inside a folder that is shown is seen already, and a path that goes
+    // through a link in it is no place that something can be put at.
+    let mut shown: Vec<Shown> = Vec::new();
+    for next in all.into_values() {
+        let around = shown.iter().rfind(|it| next.at.starts_with(&it.at));
+        if around
+            .is_none_or(|around| next.at == next.from && next.is_writable != around.is_writable)
+        {
+            shown.push(next);
+        }
+    }
+    shown
+}
+
+/// The program, what stands beside it, and for one of npm's the packages it
+/// came with.
+fn needed_by(program: &Path) -> Vec<PathBuf> {
+    let mut needed = vec![program.to_owned()];
+    needed.extend(program.parent().map(Path::to_owned));
+    if let Ok(real) = std::fs::canonicalize(program) {
+        let packages = real
+            .ancestors()
+            .filter(|folder| folder.file_name() == Some(OsStr::new("node_modules")))
+            .last();
+        needed.extend(packages.map(Path::to_owned));
+        needed.extend(real.parent().map(Path::to_owned));
+        needed.push(real);
+    }
+    needed
+}
+
+fn is_of_the_system(path: &Path) -> bool {
+    path.starts_with(CURRENT_SYSTEM) || SYSTEM.iter().any(|folder| path.starts_with(folder))
+}
+
+fn is_too_much(path: &Path, home: Option<&Path>) -> bool {
+    let real = home.and_then(|home| std::fs::canonicalize(home).ok());
+    TOO_MUCH.iter().any(|folder| path == Path::new(folder))
+        || path.parent() == Some(Path::new("/run/user"))
+        || home.is_some_and(|home| home.starts_with(path))
+        || real.is_some_and(|home| home.starts_with(path))
+}

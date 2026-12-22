@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Failure, Language, Progress, Question, Source};
+use crate::servers::prepare;
+use crate::session::{Prepare, Sessions, Times};
+use crate::{Language, Progress, Question, Source};
 
 /// One revision of one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,38 +38,61 @@ pub struct Ask {
 }
 
 /// The servers that are running, shared by all its clones. Each is stopped a
-/// while after its last question, and all of them with the last clone.
+/// while after its last question, and all of them with the last clone, which
+/// waits a moment for them to be gone.
 #[derive(Clone)]
-pub struct Languages {
-    _cache: Arc<PathBuf>,
+pub struct Languages(Arc<Owner>);
+
+/// The threads of the servers hold the sessions too, but not this.
+struct Owner(Arc<Sessions>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 impl Languages {
     /// Keeps the copies of revisions under `cache`, and starts programs in this
     /// environment.
-    pub fn new(cache: PathBuf, _environment: BTreeMap<OsString, OsString>) -> Self {
-        Self {
-            _cache: Arc::new(cache),
-        }
+    pub fn new(cache: PathBuf, environment: BTreeMap<OsString, OsString>) -> Self {
+        Self::with(cache, environment, Box::new(prepare), Times::default())
+    }
+
+    pub(crate) fn with(
+        cache: PathBuf,
+        environment: BTreeMap<OsString, OsString>,
+        prepare: Prepare,
+        times: Times,
+    ) -> Self {
+        Self(Arc::new(Owner(Sessions::new(
+            cache,
+            environment,
+            prepare,
+            times,
+        ))))
     }
 
     /// Asks, or says how far an earlier ask for the same has come. It returns
     /// at once, so it is called again until it is done. `write` puts the tree's
     /// files into an empty folder; it is called on another thread, and only
-    /// when no server has them yet.
+    /// when no server has them yet. A failure is given once: asking again after
+    /// it tries again.
     pub fn ask(
         &self,
-        _ask: &Ask,
-        _write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        ask: &Ask,
+        write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
     ) -> Progress {
-        Progress::Failed(Failure::Other("Not built yet.".to_owned()))
+        self.0.0.ask(ask, Box::new(write))
     }
 
     /// The text of a file that an answer named outside the tree.
-    pub fn read_outside(&self, _source: &Source) -> Result<String, String> {
-        Err("Not built yet.".to_owned())
+    pub fn read_outside(&self, source: &Source) -> Result<String, String> {
+        self.0.0.read_outside(source)
     }
 
     /// Stops the servers of this repository.
-    pub fn stop(&self, _repository: &str) {}
+    pub fn stop(&self, repository: &str) {
+        self.0.0.stop(repository);
+    }
 }
