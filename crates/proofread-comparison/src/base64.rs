@@ -32,6 +32,21 @@ pub fn encode(bytes: &[u8]) -> String {
 /// `budget` is the aggregate bound shared by every side of one answer; it is
 /// reduced by the decoded length only once the value has passed every check.
 pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, String> {
+    decode_bounded(value, at, MAX_ARTIFACT_SIDE_BYTES, budget)
+}
+
+/// For what is not an artifact's side, and has a bound of its own.
+pub fn decode_within(value: &str, at: &str, most: usize) -> Result<Vec<u8>, String> {
+    let mut budget = most;
+    decode_bounded(value, at, most, &mut budget)
+}
+
+fn decode_bounded(
+    value: &str,
+    at: &str,
+    most: usize,
+    budget: &mut usize,
+) -> Result<Vec<u8>, String> {
     if !value.len().is_multiple_of(4) {
         return Err(format!(
             "{at} is not canonical base64: {} characters is not a whole four-character \
@@ -39,9 +54,9 @@ pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, Stri
             value.len()
         ));
     }
-    if value.len() > max_encoded_len(MAX_ARTIFACT_SIDE_BYTES) {
+    if value.len() > max_encoded_len(most) {
         return Err(format!(
-            "{at} is {} encoded characters; at most {MAX_ARTIFACT_SIDE_BYTES} bytes per side \
+            "{at} is {} encoded characters; at most {most} bytes per side \
              are carried",
             value.len()
         ));
@@ -54,9 +69,9 @@ pub fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8>, Stri
         0
     };
     let bytes_len = value.len() / 4 * 3 - padding;
-    if bytes_len > MAX_ARTIFACT_SIDE_BYTES {
+    if bytes_len > most {
         return Err(format!(
-            "{at} carries {bytes_len} bytes; at most {MAX_ARTIFACT_SIDE_BYTES} bytes per side \
+            "{at} carries {bytes_len} bytes; at most {most} bytes per side \
              are carried"
         ));
     }

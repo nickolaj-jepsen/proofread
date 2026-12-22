@@ -6966,6 +6966,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofread-viewer"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "proofread-comparison",
+ "resvg",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "proofread-workspace-store"
 version = "0.1.0"
 dependencies = [
