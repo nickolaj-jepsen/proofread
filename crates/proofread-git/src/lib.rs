@@ -10,6 +10,7 @@ mod nearby;
 mod open;
 mod problem;
 mod remotes;
+mod revision;
 mod search;
 mod snapshot;
 mod time;
@@ -43,6 +44,7 @@ pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
 pub use open::{HeadState, MAX_PEER_PATH_BYTES, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
+pub use revision::{WrittenTree, read_tree_file, tree_in, tree_of, write_tree};
 pub use search::{
     HISTORY_SEARCH_LIMIT, HistoryMatch, HistorySearch, HistorySearchPage, MAX_QUERY_BYTES,
     MAX_REVIEWS, search_history,
