@@ -3,15 +3,18 @@ use std::sync::Arc;
 use proofread_comparison::base64;
 use serde::Deserialize;
 
-use crate::{MAX_ANSWER_BYTES, PicturePair};
+use crate::{MAX_ANSWER_BYTES, PicturePair, TextDiff};
 
-const MAX_PARTS: usize = 16;
+const MAX_PARTS: usize = 64;
 const MAX_ROWS: usize = 500;
 const MAX_COLUMNS: usize = 8;
 const MAX_DEPTH: usize = 12;
 const MAX_PAIRS: usize = 8;
 const MAX_TEXT: usize = 400;
 const MAX_SUMMARY: usize = 200;
+
+/// Of compared text, in all the parts. What is over it is counted, not refused.
+const MAX_LINES: usize = 1000;
 
 /// What a plugin's viewer says of a changed file, checked and bounded.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +43,11 @@ pub enum Part {
     Pictures {
         title: Option<String>,
         pair: Arc<PicturePair>,
+    },
+    /// What the plugin made readable of both sides, compared here.
+    Text {
+        title: Option<String>,
+        diff: TextDiff,
     },
 }
 
@@ -116,8 +124,16 @@ enum GivenPart {
         title: Option<String>,
         nodes: Vec<Node>,
     },
-    /// Each side as base64.
+    /// Each side as base64, or an SVG as it is.
     Pictures {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        original: Option<String>,
+        #[serde(default)]
+        modified: Option<String>,
+    },
+    Text {
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
@@ -145,6 +161,7 @@ impl ViewerAnswer {
         let mut room = Room {
             rows: MAX_ROWS,
             pairs: MAX_PAIRS,
+            lines: MAX_LINES,
         };
         let parts = given
             .parts
@@ -163,6 +180,7 @@ impl ViewerAnswer {
 struct Room {
     rows: usize,
     pairs: usize,
+    lines: usize,
 }
 
 impl Room {
@@ -253,8 +271,11 @@ impl Room {
                     return Err("`pictures` needs `original` or `modified`".to_owned());
                 }
                 let decode = |side: Option<String>, name: &str| {
-                    side.map(|side| base64::decode_within(&side, name, MAX_ANSWER_BYTES))
-                        .transpose()
+                    side.map(|side| match side.trim_start().starts_with('<') {
+                        true => Ok(side.into_bytes()),
+                        false => base64::decode_within(&side, name, MAX_ANSWER_BYTES),
+                    })
+                    .transpose()
                 };
                 let original = decode(original, "`original`")?;
                 let modified = decode(modified, "`modified`")?;
@@ -264,6 +285,21 @@ impl Room {
                         picture_side(original.as_deref()),
                         picture_side(modified.as_deref()),
                     )),
+                }
+            }
+            GivenPart::Text {
+                title,
+                original,
+                modified,
+            } => {
+                if original.is_none() && modified.is_none() {
+                    return Err("`text` needs `original` or `modified`".to_owned());
+                }
+                let diff = TextDiff::between(original.as_deref(), modified.as_deref(), self.lines);
+                self.lines -= diff.lines().len();
+                Part::Text {
+                    title: optional(title, "`title`")?,
+                    diff,
                 }
             }
         })
@@ -380,6 +416,10 @@ mod tests {
                 "needs `original` or `modified`",
             ),
             (part(r#"{"kind": "pictures", "original": "?"}"#), "base64"),
+            (
+                part(r#"{"kind": "text"}"#),
+                "needs `original` or `modified`",
+            ),
         ] {
             assert!(said.contains(wanted), "{said:?} should say {wanted:?}");
         }
@@ -397,5 +437,38 @@ mod tests {
         };
         assert!(answer([MAX_ROWS - 1, 1]).is_ok());
         assert!(answer([MAX_ROWS - 1, 2]).is_err());
+    }
+
+    #[test]
+    fn compared_text_shares_a_bound_that_cuts_it_short() {
+        let text = "a\\n".repeat(MAX_LINES - 1);
+        let part = format!(r#"{{"kind": "text", "title": "Cell", "modified": "{text}"}}"#);
+        let answer = ViewerAnswer::from_json(&format!(
+            r#"{{"summary": "x", "parts": [{part}, {part}, {part}]}}"#
+        ))
+        .expect("long text is not refused");
+        let held: Vec<_> = answer
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Text { diff, .. } => (diff.lines().len(), diff.left_out()),
+                other => panic!("text: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [(MAX_LINES - 1, 0), (1, MAX_LINES - 2), (0, MAX_LINES - 1)]
+        );
+    }
+
+    #[test]
+    fn a_drawing_may_be_given_as_it_is() {
+        let answer = ViewerAnswer::from_json(
+            r#"{"summary": "x", "parts": [{"kind": "pictures", "modified":
+                "\n<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'/>"}]}"#,
+        )
+        .expect("an answer");
+        assert!(matches!(&answer.parts[0], Part::Pictures { pair, .. }
+            if pair.modified().picture().is_some()));
     }
 }

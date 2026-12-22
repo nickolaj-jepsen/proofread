@@ -189,6 +189,19 @@ impl Reading {
         })
     }
 
+    /// The lines of compared text on the cards.
+    fn lines(&mut self) -> Vec<String> {
+        self.act(|window, _| {
+            let rows = window.find_all_by_role(Role::ListItem).into_iter();
+            rows.filter(|row| {
+                let mut path = row.path().iter().map(ToString::to_string);
+                path.any(|id| id.starts_with("proofread-viewer-line"))
+            })
+            .filter_map(|row| row.label().map(str::to_owned))
+            .collect()
+        })
+    }
+
     fn read_single(&mut self) {
         self.act(support::read_single_file);
     }
@@ -320,6 +333,70 @@ fn a_lockfile_says_its_packages_while_its_text_is_put_away(cx: &mut TestAppConte
             "Added: Package new, After 0.1.0",
         ]
     );
+}
+
+fn notebook(cells: &[(&str, &str)], drawn: &[u8]) -> Vec<u8> {
+    let cells = cells.iter().map(|(source, said)| {
+        format!(
+            r#"{{"cell_type": "code", "execution_count": {}, "metadata": {{}},
+            "source": "{source}", "outputs": [{{"output_type": "stream", "text": "{said}"}}]}}"#,
+            drawn.len() + source.len()
+        )
+    });
+    let plot = format!(
+        r#"{{"cell_type": "code", "source": "plot()", "outputs": [{{"output_type": "display_data",
+        "data": {{"image/png": "{}", "text/plain": "<Figure>"}}}}]}}"#,
+        base64::encode(drawn)
+    );
+    let cells: Vec<_> = cells.chain([plot]).collect();
+    format!(r#"{{"cells": [{}], "nbformat": 4}}"#, cells.join(",\n")).into_bytes()
+}
+
+#[gpui_kit::test]
+fn a_notebook_shows_its_changed_cells_and_what_they_drew(cx: &mut TestAppContext) {
+    let long: String = (0..60).map(|at| format!("{at}\\n")).collect();
+    let before = vec![(
+        "study.ipynb",
+        notebook(
+            &[("n = 1\\nprint(n)", "1"), ("loop()", "")],
+            &picture(20, 0),
+        ),
+    )];
+    let after = vec![(
+        "study.ipynb",
+        notebook(
+            &[("n = 2\\nprint(n)", "2"), ("loop()", &long)],
+            &picture(20, 5),
+        ),
+    )];
+    let mut reading = Reading::of(cx, &before, &after);
+    let tall = gpui_kit::size(gpui_kit::px(1300.), gpui_kit::px(3000.));
+    reading.cx.simulate_window_resize(reading.handle, tall);
+    reading.card(
+        "study.ipynb",
+        "Notebook: 1 cell changed, 2 with other output",
+    );
+    let lines = reading.lines();
+    assert_eq!(
+        lines[..5],
+        [
+            "Removed: n = 1",
+            "Added: n = 2",
+            "print(n)",
+            "Removed: 1",
+            "Added: 2"
+        ]
+    );
+    assert_eq!(lines.len(), 5 + 40, "a long output is not drawn whole");
+    reading.act(|window, cx| {
+        let all = window.find_all_by_label("Show all 60");
+        assert_eq!(all.len(), 1);
+        window.click("proofread-viewer-all/2", cx);
+    });
+    assert_eq!(reading.lines().len(), 5 + 60);
+    reading.click("proofread-viewer-all/2");
+    let drawn = reading.act(|window, _| plugins::labels_of(window, Role::Image));
+    assert_eq!(drawn.len(), 2, "the old plot and the new one: {drawn:?}");
 }
 
 fn settings(count: usize, icon: &[u8]) -> Vec<u8> {

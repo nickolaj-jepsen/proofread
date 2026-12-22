@@ -5,17 +5,21 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
 };
-use proofread_viewer::{Change, Node, Part, Row, TableRow, ViewerAnswer};
+use proofread_viewer::{Change, Node, Part, Row, TableRow, TextLine, ViewerAnswer};
 
 use crate::picture::{PictureView, PreparedPictures};
 
 /// Rows of a part that are drawn before the reviewer asks for the rest.
 const FIRST_ROWS: usize = 20;
+
+/// Lines of compared text stand closer, and say less each.
+const FIRST_LINES: usize = 40;
 
 /// An answer whose pictures are ready to be drawn.
 pub struct PreparedAnswer {
@@ -72,14 +76,15 @@ impl AnswerView {
         &self,
         part: usize,
         rows: &[T],
+        first: usize,
         draw: impl Fn(usize, &T) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_whole = self.whole.contains(&part);
-        let shown = if is_whole { rows.len() } else { FIRST_ROWS };
-        let more = (rows.len() > FIRST_ROWS).then(|| {
+        let shown = if is_whole { rows.len() } else { first };
+        let more = (rows.len() > first).then(|| {
             let label = if is_whole {
-                format!("Show the first {FIRST_ROWS}")
+                format!("Show the first {first}")
             } else {
                 format!("Show all {}", rows.len())
             };
@@ -101,7 +106,13 @@ impl AnswerView {
             .flex()
             .flex_col()
             .gap_1()
-            .children(rows.map(|(at, row)| draw(at, row)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(first == FIRST_ROWS, |rows| rows.gap_1())
+                    .children(rows.map(|(at, row)| draw(at, row))),
+            )
             .children(more)
             .into_any_element()
     }
@@ -116,7 +127,7 @@ impl AnswerView {
                         .chain(note(row.note.as_deref(), look));
                     line((at, index), row.change, said_row(row), look, cells)
                 };
-                (title.clone(), self.rows(at, rows, draw, cx))
+                (title.clone(), self.rows(at, rows, FIRST_ROWS, draw, cx))
             }
             Part::Table {
                 title,
@@ -149,7 +160,7 @@ impl AnswerView {
                     let said = said_cells(columns, row);
                     line((at, index), row.change, said, look, cells.chain(note))
                 };
-                let rows = self.rows(at, rows, draw, cx);
+                let rows = self.rows(at, rows, FIRST_ROWS, draw, cx);
                 let table = div().flex().flex_col().gap_1().child(heading).child(rows);
                 (title.clone(), table.into_any_element())
             }
@@ -162,7 +173,7 @@ impl AnswerView {
                     ];
                     line((at, index), node.change, said_node(node), look, cells)
                 };
-                (title.clone(), self.rows(at, nodes, draw, cx))
+                (title.clone(), self.rows(at, nodes, FIRST_ROWS, draw, cx))
             }
             Part::Pictures { title, .. } => {
                 let before = self.answer.parts[..at].iter();
@@ -171,6 +182,25 @@ impl AnswerView {
                     .count();
                 let view = self.pictures.get(index).cloned();
                 (title.clone(), div().children(view).into_any_element())
+            }
+            Part::Text { title, diff } => {
+                let look = Look::of(cx);
+                let draw = |index: usize, line: &TextLine| text_line((at, index), line, look);
+                let lines = self.rows(at, diff.lines(), FIRST_LINES, draw, cx);
+                let left_out = (diff.left_out() > 0).then(|| {
+                    div()
+                        .text_color(look.quiet)
+                        .child(format!("{} more lines are not shown", diff.left_out()))
+                });
+                let text = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(proofread_theme::SMALL)
+                    .child(lines)
+                    .children(left_out);
+                (title.clone(), text.into_any_element())
             }
         }
     }
@@ -244,6 +274,51 @@ fn line(
         .child(div().w(SIGN).flex_shrink_0().text_color(colour).child(sign))
         .children(cells)
         .into_any_element()
+}
+
+fn text_line((part, index): (usize, usize), line: &TextLine, look: Look) -> AnyElement {
+    let (change, text, said) = match line {
+        TextLine::Unchanged(count) => {
+            let said = unchanged(*count);
+            (None, said.clone(), said)
+        }
+        TextLine::Held { change, text } => {
+            let said = format!("{}{text}", change_word(*change));
+            (Some(*change), text.clone(), said)
+        }
+    };
+    let (sign, colour) = look.sign(change.unwrap_or_default());
+    div()
+        .id(SharedString::from(format!(
+            "proofread-viewer-line/{part}/{index}"
+        )))
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label(said)
+        .flex()
+        .items_start()
+        .gap_2()
+        .px_1()
+        .when(change.is_none(), |line| line.py_1().text_color(look.quiet))
+        .when(
+            matches!(change, Some(Change::Added | Change::Removed)),
+            |line| line.bg(colour.opacity(0.12)),
+        )
+        .child(div().w(SIGN).flex_shrink_0().text_color(colour).child(sign))
+        .child(cell(1.).child(if text.is_empty() {
+            // Keeps the height of a line.
+            " ".to_owned()
+        } else {
+            text
+        }))
+        .into_any_element()
+}
+
+fn unchanged(count: usize) -> String {
+    match count {
+        1 => "1 unchanged line".to_owned(),
+        count => format!("{count} unchanged lines"),
+    }
 }
 
 fn note(note: Option<&str>, look: Look) -> Option<Div> {

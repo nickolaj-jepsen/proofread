@@ -267,7 +267,7 @@ A search of the commits is at most 4096 bytes long, and a word, phrase, pattern 
 
 ## Plugins
 
-A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the three bundled ones (GitHub, the Markdown handoff, the lockfile viewer) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`. What can be set for it is in a `proofread-plugin.json` beside its manifest; `crates/proofread-preferences/src/declaration.rs` describes the file: at most 64 KB and 32 settings.
+A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the bundled ones (GitHub, the Markdown handoff, and the viewers for lockfiles, notebooks and translations) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`. What can be set for it is in a `proofread-plugin.json` beside its manifest; `crates/proofread-preferences/src/declaration.rs` describes the file: at most 64 KB and 32 settings.
 
 A plugin is trusted with the review data it is given: the contracts are not a sandbox. To try one without touching your own data, inside `nix develop`:
 

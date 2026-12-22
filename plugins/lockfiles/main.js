@@ -15,6 +15,11 @@ export default class Lockfiles extends View {
         "package-lock.json",
         "npm-shrinkwrap.json",
         "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "go.sum",
+        "composer.lock",
+        "Gemfile.lock",
       ],
       module: "viewer.js",
     });

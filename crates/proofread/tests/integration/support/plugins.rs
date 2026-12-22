@@ -77,6 +77,8 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
     ("fixtures/analyzer-plugin", &["analyzer:example-analyzer"]),
     ("plugins/markdown-handoff", &["handoff-format:markdown"]),
     ("plugins/lockfiles", &["file-viewer:packages"]),
+    ("plugins/notebooks", &["file-viewer:cells"]),
+    ("plugins/translations", &["file-viewer:strings"]),
     (
         "fixtures/file-viewer-plugin",
         &["file-viewer:settings-keys"],

@@ -340,6 +340,7 @@ pub(crate) fn register_viewer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_viewer::{Change, Part, TextLine};
 
     fn viewer(source: &str) -> FileViewer {
         FileViewer {
@@ -461,12 +462,20 @@ mod tests {
 
     fn packages(path: &str, original: &str, modified: &str) -> (String, Vec<String>) {
         let source = include_str!("../../../plugins/lockfiles/viewer.js");
-        let (original, modified) = (original.as_bytes(), modified.as_bytes());
+        table(source, path, original, modified)
+    }
+
+    fn table(source: &str, path: &str, before: &str, after: &str) -> (String, Vec<String>) {
         let answer = viewer(source)
-            .compare(path, Some(original), Some(modified), &Arc::default())
-            .expect("the lockfile viewer answers");
+            .compare(
+                path,
+                Some(before.as_bytes()),
+                Some(after.as_bytes()),
+                &Arc::default(),
+            )
+            .expect("the viewer answers");
         let rows = answer.parts.iter().flat_map(|part| match part {
-            proofread_viewer::Part::Table { rows, .. } => rows.as_slice(),
+            Part::Table { rows, .. } => rows.as_slice(),
             _ => &[],
         });
         let rows = rows
@@ -595,6 +604,383 @@ mod tests {
             began.elapsed() < VIEWER_TIMEOUT / 2,
             "{:?}",
             began.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_lockfile_viewer_reads_yarn_bun_go_composer_and_bundler() {
+        let yarn = |version: &str| {
+            format!(
+                "# yarn lockfile v1\n\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\":\n  \
+                 version \"{version}\"\n  resolved \"https://registry.yarnpkg.com/core-{version}.tgz#a\"\n  \
+                 dependencies:\n    version \"^9.0.0\"\n\nleft-pad@1:\n  version \"1.0.0\"\n"
+            )
+        };
+        let berry = |version: &str, from: &str| {
+            format!(
+                "__metadata:\n  version: 8\n\n\"@babel/core@npm:^7.0.0, @babel/core@npm:^7.1.0\":\n  \
+                 version: {version}\n  resolution: \"@babel/core@{from}{version}\"\n  \
+                 dependencies:\n    left-pad: \"npm:^1\"\n  linkType: hard\n\n\
+                 \"app@workspace:.\":\n  version: 0.0.0-use.{version}\n  \
+                 resolution: \"app@workspace:.\"\n  linkType: soft\n"
+            )
+        };
+        let bun = |version: &str| {
+            format!(
+                r#"{{"lockfileVersion": 1, "workspaces": {{"": {{"name": "app",}},}},
+                "packages": {{
+                    "app": ["app@workspace:."],
+                    "@types/a": ["@types/a@{version}", "", {{ "bin": "a,}}" }}, "sha512-x"],
+                }}
+                }}"#
+            )
+        };
+        let go = |version: &str| {
+            format!(
+                "golang.org/x/net {version} h1:a=\ngolang.org/x/net {version}/go.mod h1:b=\n\
+                 golang.org/x/old v0.1.0/go.mod h1:c=\n"
+            )
+        };
+        let composer = |version: &str, commit: &str| {
+            format!(
+                r#"{{"packages": [{{"name": "a/b", "version": "{version}", "source":
+                {{"url": "https://github.com/a/b.git", "reference": "{commit}"}}}}],
+                "packages-dev": []}}"#
+            )
+        };
+        let gems = |version: &str| {
+            format!(
+                "GIT\n  remote: https://example.com/own.git\n  revision: {version}aaaa\n  specs:\n    \
+                 own (0.1.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    \
+                 nokogiri ({version}-arm64-darwin)\n      racc (~> 1.4)\n    \
+                 nokogiri ({version}-x86_64-linux)\n\nPLATFORMS\n  arm64-darwin\n\n\
+                 DEPENDENCIES\n  nokogiri\n"
+            )
+        };
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        for (path, before, after, wanted) in [
+            (
+                "yarn.lock",
+                yarn("7.1.0"),
+                yarn("7.2.0"),
+                &["@babel/core | 7.1.0 | 7.2.0"][..],
+            ),
+            (
+                "yarn.lock",
+                berry("7.1.0", "npm:"),
+                berry("7.2.0", "npm:"),
+                &["@babel/core | 7.1.0 | 7.2.0"],
+            ),
+            (
+                "yarn.lock",
+                berry("7.1.0", "npm:"),
+                berry("7.1.0", "https://example.com/core.git#commit="),
+                &["@babel/core | 7.1.0 | 7.1.0 [new source]"],
+            ),
+            (
+                "bun.lock",
+                bun("1.0.0"),
+                bun("2.0.0"),
+                &["@types/a | 1.0.0 | 2.0.0 [breaking version]"],
+            ),
+            (
+                "go.sum",
+                go("v0.20.0"),
+                go("v0.20.1"),
+                &["golang.org/x/net | v0.20.0 | v0.20.1"],
+            ),
+            (
+                "composer.lock",
+                composer("v1.2.0", &old),
+                composer("v1.3.0", &new),
+                &["a/b | v1.2.0 | v1.3.0"],
+            ),
+            (
+                "composer.lock",
+                composer("dev-main", &old),
+                composer("dev-main", &new),
+                &["a/b | dev-main aaaaaaaa | dev-main bbbbbbbb"],
+            ),
+            (
+                "Gemfile.lock",
+                gems("1.15.0"),
+                gems("1.16.0"),
+                &[
+                    "own | 0.1.0 | 0.1.0 [new source]",
+                    "nokogiri | 1.15.0 | 1.16.0",
+                ],
+            ),
+        ] {
+            let (_, rows) = packages(path, &before, &after);
+            assert_eq!(rows, wanted, "{path}");
+        }
+    }
+
+    const NOTEBOOK: &str = include_str!("../../../plugins/notebooks/viewer.js");
+
+    fn code(id: &str, source: &str, outputs: &str) -> String {
+        let id = match id {
+            "" => String::new(),
+            id => format!(r#""id": "{id}","#),
+        };
+        format!(
+            r#"{{"cell_type": "code", {id} "source": ["{source}"], "outputs": [{outputs}],
+            "execution_count": {}, "metadata": {{}}}}"#,
+            source.len()
+        )
+    }
+
+    fn printed(text: &str) -> String {
+        format!(r#"{{"output_type": "stream", "name": "stdout", "text": ["{text}"]}}"#)
+    }
+
+    fn notebook(cells: &[String]) -> String {
+        format!(r#"{{"cells": [{}], "nbformat": 4}}"#, cells.join(","))
+    }
+
+    fn cells(before: &str, after: &str) -> (String, Vec<String>) {
+        let answer = viewer(NOTEBOOK)
+            .compare(
+                "a.ipynb",
+                Some(before.as_bytes()),
+                Some(after.as_bytes()),
+                &Arc::default(),
+            )
+            .expect("the notebook viewer answers");
+        let said = |part: &Part| match part {
+            Part::Text { title, diff } => {
+                let lines = diff.lines().iter().map(|line| match line {
+                    TextLine::Unchanged(count) => format!(" ({count})"),
+                    TextLine::Held { change, text } => match change {
+                        Change::Added => format!(" +{text}"),
+                        Change::Removed => format!(" -{text}"),
+                        _ => format!(" {text}"),
+                    },
+                });
+                format!(
+                    "{}:{}",
+                    title.as_deref().unwrap_or_default(),
+                    lines.collect::<String>()
+                )
+            }
+            Part::Rows { title, rows } => {
+                let rows: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+                format!(
+                    "{}= {}",
+                    title.as_deref().unwrap_or_default(),
+                    rows.join("; ")
+                )
+            }
+            Part::Pictures { title, pair } => format!(
+                "{}# {}",
+                title.as_deref().unwrap_or_default(),
+                [pair.original(), pair.modified()]
+                    .map(|side| if side.picture().is_some() {
+                        "seen"
+                    } else {
+                        "none"
+                    })
+                    .join(", ")
+            ),
+            other => panic!("not of a notebook: {other:?}"),
+        };
+        let parts = answer.parts.iter().map(said).collect();
+        (answer.summary, parts)
+    }
+
+    #[test]
+    fn the_notebook_viewer_shows_changed_cells_without_the_noise() {
+        let before = notebook(&[
+            code("a", "import x", ""),
+            code("b", "total = 1", &printed("1\\n")),
+            code("c", "gone_with_the_wind()", ""),
+            code("d", "same", &printed("<X at 0x7f01>")),
+        ]);
+        let after = notebook(&[
+            code("a", "import x", ""),
+            code("b", "total = 2", &printed("50%\\r2\\n")),
+            code("d", "same", &printed("\\u001b[31m<X at 0x9900>\\u001b[0m")),
+            code("e", "new", ""),
+        ])
+        .replace(r#""execution_count": "#, r#""execution_count": 1"#);
+        let (summary, parts) = cells(&before, &after);
+        assert_eq!(summary, "1 cell changed, 1 added, 1 removed");
+        assert_eq!(
+            parts,
+            [
+                "Cell 2: -total = 1 +total = 2",
+                "Cell 2 · output: -1 +2",
+                "Cell 3 before · removed: -gone_with_the_wind()",
+                "Cell 4 · added: +new",
+            ]
+        );
+        let touched = before.replace("\"metadata\": {}", "\"metadata\": {\"x\": 1}");
+        assert_eq!(
+            cells(&before, &touched),
+            (
+                "No cell changed, only run counts or metadata".to_owned(),
+                Vec::new()
+            )
+        );
+    }
+
+    #[test]
+    fn cells_without_ids_are_found_by_what_is_in_them() {
+        let of = |sources: &[&str]| {
+            let cells: Vec<_> = sources.iter().map(|source| code("", source, "")).collect();
+            notebook(&cells)
+        };
+        let before = of(&["one = load(1)", "two = load(2)", "plot(one, two)"]);
+        let after = of(&[
+            "setup()",
+            "one = load(1)",
+            "two = load(22)",
+            "plot(one, two)",
+        ]);
+        let (summary, parts) = cells(&before, &after);
+        assert_eq!(summary, "1 cell changed, 1 added");
+        assert_eq!(
+            parts,
+            [
+                "Cell 1 · added: +setup()",
+                "Cell 3: -two = load(2) +two = load(22)"
+            ]
+        );
+        let moved = of(&["plot(one, two)", "one = load(1)", "two = load(2)"]);
+        assert_eq!(
+            cells(&before, &moved),
+            (
+                "1 cell moved".to_owned(),
+                vec!["Cell 1 · moved from 3= plot(one, two)".to_owned()]
+            )
+        );
+        let told = before.replacen("\"code\"", "\"markdown\"", 1);
+        assert_eq!(
+            cells(&before, &told).0,
+            "1 cell changed",
+            "a cell that is no longer run"
+        );
+    }
+
+    #[test]
+    fn the_pictures_a_notebook_puts_out_are_compared() {
+        let shown = |kind: &str, data: &str| {
+            let data = format!(r#"{{"{kind}": "{data}", "text/plain": "<Figure size 640x480>"}}"#);
+            code(
+                "p",
+                "plot()",
+                &format!(r#"{{"output_type": "display_data", "data": {data}}}"#),
+            )
+        };
+        let svg = |width: usize| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='2'/>")
+        };
+        let of = |cell: String| notebook(&[cell]);
+        let (summary, parts) = cells(
+            &of(shown("image/svg+xml", &svg(2))),
+            &of(shown("image/svg+xml", &svg(3))),
+        );
+        assert_eq!(summary, "1 cell with other output");
+        assert_eq!(parts, ["Cell 1 · output# seen, seen"]);
+        let broken = cells(&of(code("p", "plot()", "")), &of(shown("image/png", "no?")));
+        assert_eq!(
+            broken.1,
+            ["Cell 1 · output: +<Figure size 640x480>"],
+            "what is no picture is not given as one"
+        );
+        let many = |seed: usize| {
+            let all: Vec<_> = (0..70)
+                .map(|at| {
+                    shown("image/svg+xml", &svg(at + seed)).replace("\"p\"", &format!("\"p{at}\""))
+                })
+                .collect();
+            notebook(&all)
+        };
+        let (_, parts) = cells(&many(1), &many(2));
+        assert_eq!(parts.len(), 9, "{parts:?}");
+        assert_eq!(parts[8], "= and 62 more pictures");
+    }
+
+    #[test]
+    fn the_notebook_viewer_reads_large_notebooks_in_time() {
+        let many = |seed: usize| {
+            let cells: Vec<_> = (0..900)
+                .map(|at| code("", &format!("value_{at} = {}", at * seed), ""))
+                .collect();
+            notebook(&cells)
+        };
+        let picture = "iVBOR".repeat(400_000);
+        let large = |letter: &str| {
+            let data = format!(
+                r#"{{"output_type": "display_data", "data": {{"image/png": "{picture}{letter}AAA"}}}}"#
+            );
+            notebook(&[code("p", "plot()", &data)])
+        };
+        let began = Instant::now();
+        assert!(cells(&many(1), &many(3)).0.contains("cells changed"));
+        assert_eq!(
+            cells(&large("A"), &large("B")).0,
+            "1 cell with other output"
+        );
+        assert!(
+            began.elapsed() < VIEWER_TIMEOUT / 2,
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_notebook_that_cannot_be_read_says_why() {
+        for (text, wanted) in [
+            (r#"{"worksheets": []}"#, "it has no list of cells"),
+            ("<<<<<<< ours", "The viewer failed: "),
+        ] {
+            let refused = compare(NOTEBOOK, Some(text.as_bytes()), None).unwrap_err();
+            assert!(refused.contains(wanted), "{refused}");
+        }
+        assert_eq!(compare(NOTEBOOK, None, Some(b"")).unwrap().parts.len(), 0);
+    }
+
+    #[test]
+    fn the_translation_viewer_says_which_strings_changed() {
+        let source = include_str!("../../../plugins/translations/viewer.js");
+        let header = "msgid \"\"\nmsgstr \"\"\n\"Language: da\\n\"\n\n";
+        let before = format!(
+            "{header}#: a.c:1\nmsgid \"Open\"\nmsgstr \"Åbn\"\n\n#: a.c:2\nmsgid \"Close\"\n\
+             msgstr \"Luk\"\n\nmsgctxt \"menu\"\nmsgid \"Close\"\nmsgstr \"Luk\"\n\n\
+             msgid \"Gone\"\nmsgstr \"Væk\"\n\nmsgid \"%d file\"\nmsgid_plural \"%d files\"\n\
+             msgstr[0] \"%d fil\"\nmsgstr[1] \"%d filer\"\n"
+        );
+        // No empty lines, a stray quote and a string over several lines.
+        let after = format!(
+            "{header}#: a.c:90\nmsgid \"Open\"\nmsgstr \"Åbn\"\n\"\n#: b.c:2\n#, fuzzy, c-format\n\
+             msgid \"Close\"\nmsgstr \"Luk nu\"\nmsgctxt \"menu\"\nmsgid \"Close\"\nmsgstr \"\"\n\
+             \"Luk \\\"\"\n\"alt\\\"\"\nmsgid \"%d file\"\nmsgid_plural \"%d files\"\n\
+             msgstr[0] \"%d fil\"\nmsgstr[1] \"\"\n#~ msgid \"Gone\"\n#~ msgstr \"Væk\"\n"
+        );
+        let (summary, rows) = table(source, "da.po", &before, &after);
+        assert_eq!(summary, "3 changed, 1 removed, 1 not translated, 1 fuzzy");
+        assert_eq!(
+            rows,
+            [
+                "Close | Luk | Luk nu [fuzzy]",
+                "%d file | %d files | %d fil | %d filer | %d fil | [not translated]",
+                "Close (menu) | Luk | Luk \"alt\"",
+                "Gone | Væk | ",
+            ]
+        );
+        let moved = before.replace("a.c:1", "z.c:7");
+        assert_eq!(
+            table(source, "da.po", &before, &moved).0,
+            "No string changed"
+        );
+        let template = |text: &str| format!("{header}msgid \"{text}\"\nmsgstr \"\"\n");
+        let (summary, rows) = table(source, "app.pot", &template("a"), &template("b"));
+        assert_eq!(summary, "1 added, 1 removed");
+        assert_eq!(
+            rows,
+            ["b", "a"],
+            "a template is not there to be translated in"
         );
     }
 

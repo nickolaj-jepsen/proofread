@@ -1,15 +1,17 @@
 //! What a changed file can be shown as beside its text.
 //!
-//! Both kinds take bytes nobody has vetted: a picture out of a repository, and
-//! the answer of a plugin. Everything here is bounded, and runs on whichever
+//! All of it takes bytes nobody has vetted: a picture out of a
+//! repository, and the answer of a plugin. Everything here is bounded, and runs on whichever
 //! thread the caller gives it.
 
 mod answer;
 mod picture;
+mod text;
 
 pub use answer::{Change, Node, Part, Row, TableRow, ViewerAnswer};
 pub use image::Frame;
 pub use picture::{Difference, Picture, PicturePair, PictureSide, is_picture};
+pub use text::{TextDiff, TextLine};
 
 /// A picture file larger than this is not read.
 pub const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;

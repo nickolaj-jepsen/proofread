@@ -102,10 +102,91 @@ function pnpmPackages(text) {
   return packages;
 }
 
+// One block for each version, under the ranges that led to it. Yarn 1 writes
+// `version "1.2.0"`, later ones `version: 1.2.0` and a `resolution`.
+function yarnPackages(text) {
+  const packages = [];
+  let current = null;
+  for (const line of text.split("\n")) {
+    if (/^\S.*:\s*$/.test(line) && !line.startsWith("#")) {
+      const found = /^"?(@?[^@"\s,]+)@/.exec(line);
+      current = found && { name: found[1], version: "", source: "" };
+      if (current) packages.push(current);
+      continue;
+    }
+    const found = current && /^ {2}(version|resolved|resolution):? (.+?)\s*$/.exec(line);
+    if (!found) continue;
+    const value = unquoted(found[2]);
+    if (found[1] === "version") current.version = value;
+    else if (found[1] === "resolved") current.source = origin(value);
+    // `name@npm:1.2.0`, `name@https://example.com/x.git#commit=…`
+    else current.source = /^@?[^@]+@(\w+:(?:\/\/[^/]+)?)/.exec(value)?.[1] ?? "";
+  }
+  return packages.filter((it) => it.source !== "workspace:");
+}
+
+// JSON, but for the commas after the last of a list.
+function bunPackages(text) {
+  const strict = text.replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, (one) => (one === "," ? "" : one));
+  return Object.values(JSON.parse(strict).packages ?? {}).flatMap(([held, registry]) => {
+    const [, name, version] = /^(@?[^@]+)@(.*)$/.exec(held) ?? [];
+    if (!name || version.startsWith("workspace:")) return [];
+    return [{ name, version, source: typeof registry === "string" ? origin(registry) : "" }];
+  });
+}
+
+// A module that is only looked up, and not built from, has just its go.mod.
+function goModules(text) {
+  return text.split("\n").flatMap((line) => {
+    const [name, version] = line.trim().split(/\s+/);
+    if (!version || version.endsWith("/go.mod")) return [];
+    return [{ name, version, source: "" }];
+  });
+}
+
+function composerPackages(text) {
+  const lock = JSON.parse(text);
+  return [...(lock.packages ?? []), ...(lock["packages-dev"] ?? [])].map((it) => {
+    const version = String(it.version ?? "");
+    const reference = String(it.source?.reference ?? it.dist?.reference ?? "");
+    const source = it.source?.url ?? origin(it.dist?.url);
+    // A branch keeps its name when it moves to another commit.
+    if (!/^dev-|-dev$/.test(version) || !reference) return { name: it.name, version, source };
+    const shown = `${version} ${reference.slice(0, 8)}`;
+    return { name: it.name, version: shown, exact: reference, source };
+  });
+}
+
+// Under GEM, GIT and PATH: `remote:`, then each gem at four spaces and what it
+// needs at six. A gem built for several platforms is there once for each.
+function gemPackages(text) {
+  const gems = [];
+  let source = "";
+  for (const line of text.split("\n")) {
+    if (/^\S/.test(line)) source = "";
+    const remote = /^ {2}(remote|revision): (.+?)\s*$/.exec(line);
+    if (remote) source = source ? `${remote[2]}#${source}` : remote[2];
+    const found = source && /^ {4}([^\s(]+) \(([^)]+)\)/.exec(line);
+    if (!found) continue;
+    const version = found[2].replace(/-(?:x86|x64|aarch64|arm|java|jruby|universal|m[si]).*$/, "");
+    gems.push({ name: found[1], version, source });
+  }
+  return gems;
+}
+
+const BY_NAME = {
+  "flake.lock": flakeInputs,
+  "pnpm-lock.yaml": pnpmPackages,
+  "yarn.lock": yarnPackages,
+  "bun.lock": bunPackages,
+  "go.sum": goModules,
+  "composer.lock": composerPackages,
+  "Gemfile.lock": gemPackages,
+};
+
 function readerFor(path) {
   const name = path.split("/").pop();
-  if (name === "flake.lock") return flakeInputs;
-  if (name === "pnpm-lock.yaml") return pnpmPackages;
+  if (BY_NAME[name]) return BY_NAME[name];
   if (name.endsWith(".json")) return npmPackages;
   return tomlPackages;
 }

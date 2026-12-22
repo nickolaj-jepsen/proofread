@@ -387,7 +387,7 @@ fn a_loaded_plugin_whose_manifest_breaks_says_why_and_can_be_removed(cx: &mut Te
     session.close();
     session.plugins();
     session.click("proofread-plugins-look-again");
-    session.press_on("open", VIEWER);
+    session.reach(&format!("proofread-plugin-open/{VIEWER}"));
     let said = session.says("broken", VIEWER).expect("why");
     assert!(
         said.contains("not valid JSON") && said.ends_with("close Proofread."),
@@ -633,7 +633,7 @@ fn looking_again_finds_new_lost_and_changed_plugins_and_runs_none(cx: &mut TestA
         session.label(found).as_deref(),
         Some("Changed: Example text viewer.")
     );
-    session.press_on("open", VIEWER);
+    session.reach(&format!("proofread-plugin-open/{VIEWER}"));
     assert_eq!(
         session.says("changed", VIEWER).as_deref(),
         Some(

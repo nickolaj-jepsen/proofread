@@ -256,7 +256,9 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_forge_provi
      export function register_finding_action(id: string, title: string): number;\n\
      /** Shows changed files whose paths match `files` (`Cargo.lock`, `*.ipynb`, `docs/**`) \
      with the function `module` exports as its default: ({ path, original, modified }) => \
-     { summary, parts? }. A side is { text }, { bytes } when it is not UTF-8, or null. The \
+     { summary, parts? }. A part is one of `rows`, `table`, `tree`, `pictures` and `text`, by its \
+     `kind`; of `text` you give what is readable of `original` and `modified`, and Proofread \
+     compares it. A side is { text }, { bytes } when it is not UTF-8, or null. The \
      module stands alone in the plugin's folder: it imports nothing and runs outside the \
      view. */\n\
      export function register_file_viewer(id: string, title: string, \
