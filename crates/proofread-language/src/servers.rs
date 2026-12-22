@@ -26,13 +26,15 @@ pub(crate) struct Tool {
 /// What a server is prepared from.
 #[allow(dead_code)]
 pub(crate) struct Workshop<'a> {
-    /// The copy of the revision.
+    /// The copy of the revision, with no link in its path.
     pub(crate) tree: &'a Path,
     /// An empty folder that goes with the server.
     pub(crate) scratch: &'a Path,
     /// A folder that stays, for this repository and language.
     pub(crate) kept: &'a Path,
     pub(crate) environment: &'a BTreeMap<OsString, OsString>,
+    /// The checkout whose environment has the project's tools.
+    pub(crate) checkout: Option<&'a Path>,
     /// What the reviewer chose.
     pub(crate) program: Option<&'a Path>,
     pub(crate) run: &'a dyn Fn(Tool) -> Result<Output, String>,
@@ -66,6 +68,11 @@ pub(crate) struct Launch {
     /// Folders that hold dependencies, each with what goes before the rest of a
     /// path in it in the name shown.
     pub(crate) outside: Vec<(PathBuf, String)>,
+    /// Files of the tree, by their paths in it, to open before the first
+    /// question and to leave open. A TypeScript server reads only the projects
+    /// that open files belong to, and leaves the uses in others out without
+    /// saying so.
+    pub(crate) open: Vec<String>,
     /// What its answers may miss, a sentence each.
     pub(crate) notes: Vec<String>,
 }
