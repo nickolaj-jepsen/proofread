@@ -243,6 +243,7 @@ pub(crate) struct BridgeState {
     analyzers: AnalyzerFamily,
     filters: FilterFamily,
     actions: ActionFamily,
+    viewers: crate::viewer::ViewerFamily,
 }
 
 impl BridgeState {
@@ -298,6 +299,7 @@ impl BridgeState {
         self.analyzers.unload(plugin);
         self.filters.unload(plugin);
         self.actions.unload(plugin);
+        self.viewers.unload(plugin);
     }
 
     fn clear_comparison_owner(&mut self) {
@@ -672,6 +674,29 @@ impl BridgeState {
 
     pub(crate) fn filters_mut(&mut self) -> &mut FilterFamily {
         &mut self.filters
+    }
+
+    pub(crate) fn register_file_viewer(
+        &mut self,
+        id: &str,
+        title: &str,
+        options: &crate::viewer::ViewerOptions,
+    ) -> Result<u64, String> {
+        let Some((plugin, session)) = self.loading.clone() else {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::viewer::VIEWER_HOST_FUNCTION
+            ));
+        };
+        self.viewers.register(&plugin, session, id, title, options)
+    }
+
+    pub(crate) fn viewers(&self) -> &crate::viewer::ViewerFamily {
+        &self.viewers
+    }
+
+    pub(crate) fn viewers_mut(&mut self) -> &mut crate::viewer::ViewerFamily {
+        &mut self.viewers
     }
 
     pub(crate) fn register_analyzer(&mut self, id: &str, title: &str) -> Result<u64, String> {

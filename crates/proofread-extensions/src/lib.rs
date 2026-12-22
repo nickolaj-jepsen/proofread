@@ -27,6 +27,7 @@ mod slot;
 mod sources;
 mod surface;
 mod unseen;
+mod viewer;
 
 pub use action::{
     ACTION_COMPONENT, ACTION_CONTRACT_VERSION, ACTION_EFFECTS, ACTION_HOST_FUNCTION,
@@ -84,6 +85,7 @@ pub use settings::SettingValues;
 pub use slot::{PluginCommand, PluginSlot};
 pub use sources::ExtensionSources;
 pub use unseen::UnseenChecks;
+pub use viewer::{FileViewer, VIEWER_HOST_FUNCTION};
 
 use gpui_kit::{App, Rems, rems};
 

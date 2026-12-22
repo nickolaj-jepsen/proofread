@@ -116,5 +116,5 @@ fn the_bundled_plugins_import_only_declared_host_functions_and_elements() {
             }
         }
     }
-    assert_eq!(checked, 2, "both bundled plugins were checked");
+    assert_eq!(checked, 3, "every bundled plugin was checked");
 }

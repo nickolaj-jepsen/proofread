@@ -733,6 +733,10 @@ impl ExtensionHost {
             .begin_load(id, settings.unwrap_or_default(), values, secrets);
         self.bridge.borrow_mut().name_plugin(id, &name);
         self.bridge.borrow_mut().begin_load(id);
+        self.bridge
+            .borrow_mut()
+            .viewers_mut()
+            .begin_load(&running.root);
         self.forge.borrow_mut().begin_load(id);
         let result = self.manager.load(
             &runtime,
@@ -837,6 +841,12 @@ impl ExtensionHost {
         add(
             "Handoff formats",
             titles(&bridge.handoff_formats(), id, |it| {
+                (it.plugin(), it.title())
+            }),
+        );
+        add(
+            "File viewers",
+            titles(bridge.viewers().viewers(), id, |it| {
                 (it.plugin(), it.title())
             }),
         );

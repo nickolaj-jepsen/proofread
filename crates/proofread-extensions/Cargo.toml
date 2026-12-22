@@ -16,10 +16,15 @@ proofread-atomic-file = { path = "../proofread-atomic-file" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
 proofread-forge-transport = { path = "../proofread-forge-transport" }
+proofread-generated = { path = "../proofread-generated" }
 proofread-preferences = { path = "../proofread-preferences" }
 proofread-review = { path = "../proofread-review" }
 proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }
+proofread-viewer = { path = "../proofread-viewer" }
+# The engine the script runtime is built on, for the file viewers: they run on
+# threads of their own. The version the lock already holds through gpui-shell.
+rquickjs = { package = "quickjs-jit", version = "=0.14.1" }
 serde_json = "1"
 url = "2.5"
 

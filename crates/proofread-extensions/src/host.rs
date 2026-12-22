@@ -40,6 +40,7 @@ use crate::settings::{self, SettingValues, SettingsState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 use crate::unseen::UnseenChecks;
+use crate::viewer::{self, FileViewer};
 
 mod declared;
 mod installed;
@@ -259,6 +260,13 @@ pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_
      export function register_analyzer(id: string, title: string): number;\n\
      export function register_file_filter(id: string, title: string): number;\n\
      export function register_finding_action(id: string, title: string): number;\n\
+     /** Shows changed files whose paths match `files` (`Cargo.lock`, `*.ipynb`, `docs/**`) \
+     with the function `module` exports as its default: ({ path, original, modified }) => \
+     { summary, parts? }. A side is { text }, { bytes } when it is not UTF-8, or null. The \
+     module stands alone in the plugin's folder: it imports nothing and runs outside the \
+     view. */\n\
+     export function register_file_viewer(id: string, title: string, \
+     options: { files: string[]; module: string }): number;\n\
      /** Returns the handle read_setting takes. Call it once, while the plugin loads, and \
      give it to nobody: whoever has it reads this plugin's settings. It ends when the plugin is \
      unloaded. */\n\
@@ -322,6 +330,7 @@ impl ExtensionHost {
         let module_analyzer = bridge.clone();
         let module_filter = bridge.clone();
         let module_action = bridge.clone();
+        let module_viewer = bridge.clone();
         let module_switches = settings.clone();
         let module_claim = settings.clone();
         let module_read = settings.clone();
@@ -363,6 +372,10 @@ impl ExtensionHost {
             .function(
                 action::ACTION_HOST_FUNCTION,
                 move |arguments: &HostArguments| action::register_action(&module_action, arguments),
+            )
+            .function(
+                viewer::VIEWER_HOST_FUNCTION,
+                move |arguments: &HostArguments| viewer::register_viewer(&module_viewer, arguments),
             )
             .function(
                 settings::CLAIM_SETTINGS_FUNCTION,
@@ -675,6 +688,27 @@ impl ExtensionHost {
         if self.bridge.borrow_mut().filters_mut().forget() {
             cx.notify();
         }
+    }
+
+    pub fn file_viewers(&self) -> Vec<FileViewer> {
+        self.bridge.borrow().viewers().viewers().to_vec()
+    }
+
+    /// The viewer that shows this file. One a person installed goes before one
+    /// that comes with Proofread.
+    pub fn file_viewer(&self, path: &str) -> Option<FileViewer> {
+        let bridge = self.bridge.borrow();
+        let showing = || {
+            let viewers = bridge.viewers().viewers().iter();
+            viewers.filter(|viewer| viewer.shows(path))
+        };
+        showing()
+            .find(|viewer| {
+                self.entry(viewer.plugin())
+                    .is_some_and(|entry| entry.origin != PluginOrigin::Bundled)
+            })
+            .or_else(|| showing().next())
+            .cloned()
     }
 
     pub fn finding_actions(&self) -> Vec<FindingAction> {
