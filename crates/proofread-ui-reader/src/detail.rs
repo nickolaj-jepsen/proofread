@@ -2948,7 +2948,7 @@ impl ReviewDetail {
         };
         if near != self.near_view {
             self.near_view = near;
-            cx.notify();
+            Self::notify_after_the_draw(cx);
         }
         if self.follows_scroll()
             && let Some(top) = settled.scrolled_to
@@ -3027,6 +3027,13 @@ impl ReviewDetail {
         }
     }
 
+    /// A notification during a draw reaches the views, not who observes them,
+    /// and what the window reads depends on the files in view.
+    fn notify_after_the_draw(cx: &mut Context<Self>) {
+        let detail = cx.entity();
+        cx.defer(move |cx| detail.update(cx, |_, cx| cx.notify()));
+    }
+
     fn follow_scroll(&mut self, top: usize, cx: &mut Context<Self>) {
         if self.shown.is_none() || top == self.scroll.file() {
             return;
@@ -3034,7 +3041,7 @@ impl ReviewDetail {
         self.scroll.select(top, 0, true);
         self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
-        cx.notify();
+        Self::notify_after_the_draw(cx);
     }
 
     /// The workspace judges the ask it is given the same way; this keeps the

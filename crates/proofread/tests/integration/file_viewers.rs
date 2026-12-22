@@ -232,6 +232,18 @@ fn a_changed_picture_is_shown_and_compared_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_picture_on_screen_below_the_file_being_read_is_shown(cx: &mut TestAppContext) {
+    let files = |text: &str, red| {
+        vec![
+            ("a.txt", text.as_bytes().to_vec()),
+            ("logo.bmp", picture(20, red)),
+        ]
+    };
+    let mut reading = Reading::of(cx, &files("a\n", 0), &files("b\n", 5));
+    reading.card("logo.bmp", "Picture: 25.0% of the pixels differ");
+}
+
+#[gpui_kit::test]
 fn a_picture_too_large_to_load_with_the_review_is_read_for_its_view(cx: &mut TestAppContext) {
     let large = picture(500, 0);
     assert!(large.len() > 512 * 1024, "no side of a comparison holds it");
