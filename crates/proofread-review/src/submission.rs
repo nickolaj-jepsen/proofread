@@ -54,7 +54,10 @@ pub enum SubmittedPlace {
     Line {
         path: String,
         side: Side,
+        /// The first of a run of lines, or `line` itself.
+        first: usize,
         line: usize,
+        /// Where `line` was.
         moved_from: Option<usize>,
     },
 }
@@ -194,6 +197,7 @@ fn submitted(finding: &Finding) -> Result<SubmittedFinding, String> {
         Shown::Line(file, line) => SubmittedPlace::Line {
             path: file.path().to_owned(),
             side: line.side(),
+            first: line.first(),
             line: line.line(),
             moved_from: match finding.carried().map(Carried::place) {
                 Some(CarriedPlace::Line { moved_from, .. }) => *moved_from,

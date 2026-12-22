@@ -150,18 +150,26 @@ impl ReviewDetail {
         }
     }
 
+    /// The findings whose card is under the selected line, or else those on a
+    /// run that it is one of.
     pub fn findings_at_selected_line(&self, cx: &App) -> Vec<Finding> {
         let Some(pick) = self.selected_line(cx) else {
             return Vec::new();
         };
-        self.line_findings()
-            .into_iter()
-            .filter(|finding| match finding.shown() {
-                Shown::Line(file, line) => {
-                    file.path() == pick.path && line.side() == pick.side && line.line() == pick.line
-                }
-                _ => false,
-            })
-            .collect()
+        let mut here = self.line_findings();
+        here.retain(|finding| match finding.shown() {
+            Shown::Line(file, line) => {
+                file.path() == pick.path
+                    && line.side() == pick.side
+                    && line.first() <= pick.line
+                    && pick.first <= line.line()
+            }
+            _ => false,
+        });
+        let under = |finding: &Finding| matches!(finding.shown(), Shown::Line(_, line) if line.line() == pick.line);
+        if here.iter().any(under) {
+            here.retain(under);
+        }
+        here
     }
 }

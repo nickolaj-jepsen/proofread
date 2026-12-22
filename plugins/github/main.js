@@ -1145,7 +1145,10 @@ function linesOutsideTheDiff(findings, compared) {
   for (const found of findings) {
     if (found.kind !== "line") continue;
     const file = files.get(found.path);
-    const place = `${found.path} line ${found.line} (${found.side} side, “${shorten(found.text, 40)}”)`;
+    const first = found.start ?? found.line;
+    const run = first < found.line;
+    const where = run ? `lines ${first}–${found.line}` : `line ${found.line}`;
+    const place = `${found.path} ${where} (${found.side} side, “${shorten(found.text, 40)}”)`;
     if (!file) {
       if (complete) outside.push(`${place}: the pull request does not change this file`);
       continue;
@@ -1153,11 +1156,18 @@ function linesOutsideTheDiff(findings, compared) {
     if (typeof file.patch !== "string") continue;
     const lines = diffLines(file.patch);
     const known = found.side === "original" ? lines.left : lines.right;
-    if (!known.has(found.line)) {
-      outside.push(`${place}: that line is not in GitHub's diff of this pull request`);
+    let missing = false;
+    for (let line = first; line <= found.line; line += 1) missing ||= !known.has(line);
+    if (missing) {
+      const which = run ? "not all of those lines are" : "that line is not";
+      outside.push(`${place}: ${which} in GitHub's diff of this pull request`);
     }
   }
   return outside;
+}
+
+function sideOf(found) {
+  return found.side === "original" ? "LEFT" : "RIGHT";
 }
 
 function prepareSubmission(generation, provider, url, operation, responses) {
@@ -1222,8 +1232,9 @@ function prepareSubmission(generation, provider, url, operation, responses) {
   const body = parts.join("\n\n");
   const comments = lines.map((found) => ({
     path: found.path,
+    ...(found.start ? { start_line: found.start, start_side: sideOf(found) } : {}),
     line: found.line,
-    side: found.side === "original" ? "LEFT" : "RIGHT",
+    side: sideOf(found),
     body: found.text,
   }));
   const events = { comment: "COMMENT", approve: "APPROVE", "request-changes": "REQUEST_CHANGES" };

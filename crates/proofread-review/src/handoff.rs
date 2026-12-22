@@ -93,6 +93,9 @@ pub struct HandoffSnippet {
     /// The one-based number of the first line shown.
     pub first_line: usize,
     pub lines: Vec<String>,
+    /// The index of the first line written on.
+    pub focus_start: usize,
+    /// The index of the last line written on.
     pub focus: usize,
 }
 
@@ -100,12 +103,13 @@ impl HandoffSnippet {
     fn of(line: &LineContext) -> Self {
         let before = line.before().len();
         let mut lines = line.before().to_vec();
-        lines.push(line.text().to_owned());
+        lines.extend(line.run().map(str::to_owned));
         lines.extend(line.after().iter().cloned());
         Self {
-            first_line: line.line().saturating_sub(before).max(1),
+            first_line: line.first().saturating_sub(before).max(1),
             lines,
-            focus: before,
+            focus_start: before,
+            focus: before + line.above().len(),
         }
     }
 }
@@ -121,6 +125,8 @@ pub enum HandoffPlace {
         path: String,
         old_path: Option<String>,
         side: Side,
+        /// The first of a run of lines, or `line` itself.
+        first: usize,
         /// The one-based line number.
         line: usize,
         snippet: HandoffSnippet,
@@ -275,6 +281,7 @@ pub fn handoff_finding(
                     path: file.path().to_owned(),
                     old_path: file.old_path().map(str::to_owned),
                     side: line.side(),
+                    first: line.first(),
                     line: line.line(),
                     snippet: HandoffSnippet::of(line),
                 },
@@ -291,6 +298,7 @@ pub fn handoff_finding(
                     path: file.path().to_owned(),
                     old_path: file.old_path().map(str::to_owned),
                     side: line.side(),
+                    first: line.first(),
                     line: line.line(),
                     snippet: HandoffSnippet::of(line),
                 },
@@ -414,8 +422,25 @@ mod tests {
             ("src/a.rs", Some("src/old.rs"), 10)
         );
         assert_eq!(snippet.first_line, 9);
-        assert_eq!(snippet.focus, 1);
+        assert_eq!((snippet.focus_start, snippet.focus), (1, 1));
         assert_eq!(snippet.lines, ["fn a() {", "let x = 1;", "}", ""]);
+    }
+
+    #[test]
+    fn a_run_is_handed_off_with_every_line_of_it_in_focus() {
+        let line = LineContext::new(
+            Side::Modified,
+            12,
+            "}",
+            vec!["// a".to_owned()],
+            vec!["// b".to_owned()],
+        )
+        .with_above(vec!["fn a() {".to_owned(), "    b()".to_owned()])
+        .unwrap();
+        let snippet = HandoffSnippet::of(&line);
+        assert_eq!(snippet.first_line, 9);
+        assert_eq!((snippet.focus_start, snippet.focus), (1, 3));
+        assert_eq!(snippet.lines, ["// a", "fn a() {", "    b()", "}", "// b"]);
     }
 
     #[test]

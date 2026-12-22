@@ -4,24 +4,66 @@ use gpui_kit::component::WindowExt as _;
 
 pub(super) const CURSOR: &str = "proofread-cursor";
 
-/// Both ends are numbered on their own side, so a run from a removed line to an
-/// added one has no one pair of numbers to read as a range.
-pub(super) fn words(range: &DiffLineRange) -> String {
-    if range.side() != range.end_side() {
-        return "selected lines".to_owned();
-    }
-    let (first, last) = (
-        range.start().min(range.end()),
-        range.start().max(range.end()),
-    );
-    if first == last {
-        format!("line {first}")
-    } else {
-        format!("lines {first}\u{2013}{last}")
+/// The lines of the file a finding on this selection is about. The diff numbers
+/// each end on its own side, and a finding is on one.
+pub(super) fn run_of(range: &DiffLineRange, lines: &[lines::PatchLine]) -> LinePick {
+    let start = Spot {
+        side: side_of(range.side()),
+        line: range.start(),
+    };
+    let end = Spot {
+        side: side_of(range.end_side()),
+        line: range.end(),
+    };
+    let (first, last) = lines::run_between(lines, start, end).unwrap_or((end, end));
+    LinePick {
+        path: range.path().to_string(),
+        side: last.side,
+        first: first.line,
+        line: last.line,
     }
 }
 
 impl ReviewDetail {
+    pub(super) fn run_selected(&self, range: &DiffLineRange) -> LinePick {
+        let file = self
+            .scroll
+            .index_of(range.path())
+            .and_then(|index| self.shown.as_ref()?.files.get(index));
+        run_of(range, file.map_or(&[], |file| &file.lines))
+    }
+
+    /// What waits to be written on where a finding on these lines goes. On one
+    /// line that is also a run that ends there, whose marker is on that line.
+    pub fn waiting_at(&self, pick: &LinePick) -> Option<LinePick> {
+        if self.waiting.contains(&pick.place()) {
+            return Some(pick.clone());
+        }
+        self.waiting
+            .iter()
+            .filter(|_| !pick.is_run())
+            .filter_map(LinePick::of_place)
+            .find(|run| (&run.path, run.side, run.line) == (&pick.path, pick.side, pick.line))
+    }
+
+    /// Selects what a finding is being written on, so that a selection across
+    /// both sides shows which of its lines that is. Words that are selected in
+    /// place of their line stay so.
+    pub fn show_run(&mut self, pick: &LinePick, cx: &mut Context<Self>) {
+        if !pick.is_run() && self.diff.read(cx).selected_lines().is_none() {
+            return;
+        }
+        let range = DiffLineRange::new(
+            pick.path.clone(),
+            diff_side(pick.side),
+            pick.first,
+            pick.line,
+        );
+        self.picked = Some(pick.clone());
+        self.diff
+            .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+    }
+
     pub fn move_selected_line(
         &mut self,
         delta: isize,
@@ -108,15 +150,10 @@ impl ReviewDetail {
                 .with_end_side(side),
             None => DiffLineRange::new(path.clone(), side, spot.line, spot.line),
         };
+        self.picked = Some(self.run_selected(&range));
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
-        let pick = LinePick {
-            path,
-            side: spot.side,
-            line: spot.line,
-        };
-        self.picked = Some(pick.clone());
-        self.reveal_selection(&pick, cx);
+        self.reveal_selection(&LinePick::one(path, spot.side, spot.line), cx);
     }
 
     /// With `words` the click is the second or third of a run, which selected
@@ -130,11 +167,7 @@ impl ReviewDetail {
     ) {
         let path = position.path().clone();
         let (side, line) = (position.side(), position.line());
-        self.picked = Some(LinePick {
-            path: path.to_string(),
-            side: side_of(side),
-            line,
-        });
+        self.picked = Some(LinePick::one(path.to_string(), side_of(side), line));
         self.let_go_at = Some(self.scroll.top_lines(cx));
         let range = (!words).then(|| DiffLineRange::new(path, side, line, line));
         self.diff
@@ -179,12 +212,7 @@ impl ReviewDetail {
                 range.path()
             )
         };
-        let waiting = self.waiting_on(&ComposerPlace::Line {
-            path: range.path().to_string(),
-            side: side_of(range.end_side()),
-            line: range.end(),
-        });
-        let words = if waiting {
+        let words = if self.waiting_at(&self.run_selected(&range)).is_some() {
             format!("{words}. A draft finding is waiting here")
         } else {
             words

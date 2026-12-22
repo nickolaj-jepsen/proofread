@@ -191,17 +191,26 @@ function heading(index, finding, level) {
   if (finding.scope === "comparison") return `${level} ${index}. The whole comparison`;
   if (finding.scope === "file") return `${level} ${index}. File ${inline(finding.path)}${earlier}`;
   return (
-    `${level} ${index}. Line ${Number(finding.line)} of ${inline(finding.path)}, ` +
+    `${level} ${index}. ${linesOf(finding, finding.line, "Line")} of ${inline(finding.path)}, ` +
     (finding.side === "original" ? "original side" : "modified side") +
     earlier
   );
 }
 
-// `around` lines on each side of the one written on, or as many as there are.
+// The lines written on where the last of them is `last`: one, or a run.
+function linesOf(finding, last, word) {
+  const above = finding.start ? Number(finding.line) - Number(finding.start) : 0;
+  const end = Number(last);
+  return above > 0 ? `${word}s ${end - above} to ${end}` : `${word} ${end}`;
+}
+
+// `around` lines on each side of those written on, or as many as there are.
 function cut(snippet, around) {
-  const from = Math.max(0, snippet.focus - around);
+  const start = snippet.focus_start ?? snippet.focus;
+  const from = Math.max(0, start - around);
   return {
     first_line: snippet.first_line + from,
+    focus_start: start - from,
     focus: snippet.focus - from,
     lines: snippet.lines.slice(from, snippet.focus + around + 1),
   };
@@ -213,7 +222,7 @@ function snippetBlock(finding, around) {
   const width = String(last).length;
   const lines = snippet.lines.map((text, at) => {
     const number = String(snippet.first_line + at).padStart(width, " ");
-    const mark = at === snippet.focus ? ">" : " ";
+    const mark = at >= snippet.focus_start && at <= snippet.focus ? ">" : " ";
     return `${mark} ${number} | ${clean(text).replace(/\n/g, " ")}`.replace(/\s+$/, "");
   });
   const shown =
@@ -222,7 +231,7 @@ function snippetBlock(finding, around) {
       : `Lines ${snippet.first_line} to ${last}`;
   return [
     `${shown} of ${inline(finding.path)} on ${sideWords(finding.side, finding)}; ` +
-      `\`>\` marks line ${Number(finding.line)}:`,
+      `\`>\` marks ${linesOf(finding, finding.line, "line")}:`,
     "",
     block(lines, "text"),
   ].join("\n");
@@ -242,18 +251,24 @@ function describeFinding(index, finding, uncommitted, around, level) {
     : null;
   if (finding.standing === "moved") {
     notes.push(
-      `This was ${earlierWords ?? "written before the review was updated"}; the line was found ` +
-        `again in the revisions described above, at line ${Number(finding.line)} ` +
-        `(it was line ${Number(finding.moved_from)}).`,
+      `This was ${earlierWords ?? "written before the review was updated"}; the ` +
+        `${finding.start ? "lines were" : "line was"} found again in the revisions described ` +
+        `above, at ${linesOf(finding, finding.line, "line")} ` +
+        `(${finding.start ? "they were" : "it was"} ` +
+        `${linesOf(finding, finding.moved_from, "line")}).`,
     );
   } else if (finding.standing === "unmatched") {
     notes.push(
       `This was ${earlierWords ?? "written before the review was updated"} and its ` +
-        `${finding.scope === "line" ? "line" : "place"} was not found in the revisions ` +
+        `${finding.scope === "line" ? (finding.start ? "lines were" : "line was") : "place was"} ` +
+        `not found in the revisions ` +
         `described above. ${clean(finding.reason ?? "")} ` +
         (finding.scope === "line"
-          ? "What follows is the line as it was when this was written; its number and side " +
-            "belong to the earlier revisions."
+          ? finding.start
+            ? "What follows is the lines as they were when this was written; their numbers and " +
+              "side belong to the earlier revisions."
+            : "What follows is the line as it was when this was written; its number and side " +
+              "belong to the earlier revisions."
           : "The place named is the one it was written on."),
     );
   } else if (earlierWords) {

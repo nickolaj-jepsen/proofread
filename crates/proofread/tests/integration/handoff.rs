@@ -1745,6 +1745,32 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     assert!(text.contains("Second note.") && !text.contains("First note."));
 }
 
+#[gpui_kit::test]
+fn a_finding_on_several_lines_is_handed_off_with_each_of_them_marked(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github: _github,
+        handle,
+        environment: _environment,
+        view: _view,
+    } = reviewer(cx, github, None);
+    press(cx, handle, "]");
+    press(cx, handle, "enter");
+    press(cx, handle, "down");
+    press(cx, handle, "shift-up");
+    write_line(cx, handle, FIRST);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    let text = preview(cx, handle);
+    for wanted in [
+        "1. Lines 1 to 2 of `src/lib.rs`, modified side",
+        "`>` marks lines 1 to 2:",
+        "> 1 | fn one() {}\n> 2 | fn two_reader() {}",
+    ] {
+        assert!(text.contains(wanted), "{wanted:?} in:\n{text}");
+    }
+}
+
 fn rewritten_pull_request() -> PullRequest {
     let mut pull = pull_request();
     pull.head_sha = NEWER_HEAD_SHA;

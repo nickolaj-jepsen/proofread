@@ -516,10 +516,12 @@ mod tests {
                     path: "src/lib.rs".to_owned(),
                     old_path: None,
                     side: Side::Modified,
+                    first: 2,
                     line: 2,
                     snippet: HandoffSnippet {
                         first_line: 1,
                         lines: vec!["a".into(), "b".into(), "c".into()],
+                        focus_start: 1,
                         focus: 1,
                     },
                 },

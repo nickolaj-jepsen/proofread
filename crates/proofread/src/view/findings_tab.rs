@@ -72,8 +72,14 @@ impl Row {
             RowKind::Writing(place) => match place {
                 ComposerPlace::Change => "change".to_owned(),
                 ComposerPlace::File { path } => format!("file:{path}"),
-                ComposerPlace::Line { path, side, line } => {
-                    format!("line:{path}:{}:{line}", finding_words::side_word(*side))
+                ComposerPlace::Line {
+                    path,
+                    side,
+                    first,
+                    line,
+                } => {
+                    let side = finding_words::side_word(*side);
+                    format!("line:{path}:{side}:{}", numbers(*first, *line))
                 }
                 ComposerPlace::Finding(id) => id.as_str().to_owned(),
             },
@@ -84,6 +90,14 @@ impl Row {
 struct Place {
     name: String,
     tag: Option<&'static str>,
+}
+
+fn numbers(first: usize, line: usize) -> String {
+    if first < line {
+        format!("{first}\u{2013}{line}")
+    } else {
+        line.to_string()
+    }
 }
 
 fn place_of(finding: &Finding) -> Place {
@@ -97,12 +111,12 @@ fn place_of(finding: &Finding) -> Place {
             tag: Some("file"),
         },
         Shown::Line(file, line) => Place {
-            name: format!("{}:{}", file.path(), line.line()),
+            name: format!("{}:{}", file.path(), numbers(line.first(), line.line())),
             tag: None,
         },
         Shown::Unmatched(_) => match finding.target() {
             FindingTarget::Line(file, line) => Place {
-                name: format!("{}:{}", file.path(), line.line()),
+                name: format!("{}:{}", file.path(), numbers(line.first(), line.line())),
                 tag: Some("not found in this review"),
             },
             FindingTarget::File(file) => Place {
@@ -127,8 +141,10 @@ fn writing_place(place: &ComposerPlace) -> Place {
             name: path.clone(),
             tag: Some("file"),
         },
-        ComposerPlace::Line { path, line, .. } => Place {
-            name: format!("{path}:{line}"),
+        ComposerPlace::Line {
+            path, first, line, ..
+        } => Place {
+            name: format!("{path}:{}", numbers(*first, *line)),
             tag: None,
         },
     }
@@ -400,12 +416,8 @@ impl Proofread {
                     .update(cx, |detail, cx| detail.select_file(&file, cx));
                 self.write_on_file(window, cx);
             }
-            ComposerPlace::Line { path, side, line } => self.write_on_line(
-                Some(proofread_ui_reader::pick::LinePick {
-                    path: path.clone(),
-                    side: *side,
-                    line: *line,
-                }),
+            ComposerPlace::Line { .. } => self.write_on_line(
+                proofread_ui_reader::pick::LinePick::of_place(place),
                 window,
                 cx,
             ),

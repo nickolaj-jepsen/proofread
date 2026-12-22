@@ -444,6 +444,7 @@ pub(crate) fn finding_json(finding: &HandoffFinding) -> Value {
             path,
             old_path,
             side,
+            first,
             line,
             snippet,
         } => {
@@ -458,14 +459,16 @@ pub(crate) fn finding_json(finding: &HandoffFinding) -> Value {
                 }),
             );
             object.insert("line".to_owned(), json!(line));
-            object.insert(
-                "snippet".to_owned(),
-                json!({
-                    "first_line": snippet.first_line,
-                    "focus": snippet.focus,
-                    "lines": snippet.lines,
-                }),
-            );
+            let mut quoted = json!({
+                "first_line": snippet.first_line,
+                "focus": snippet.focus,
+                "lines": snippet.lines,
+            });
+            if first < line {
+                object.insert("start".to_owned(), json!(first));
+                quoted["focus_start"] = json!(snippet.focus_start);
+            }
+            object.insert("snippet".to_owned(), quoted);
         }
     }
     match &finding.standing {

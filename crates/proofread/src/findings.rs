@@ -834,17 +834,17 @@ impl Findings {
         Ok(())
     }
 
-    pub(crate) fn place_on_line(
+    pub(crate) fn place_on_lines(
         &mut self,
         id: &FindingId,
         comparison: &Comparison,
         against: &ComparisonContext,
         file: &FileId,
         side: Side,
-        line: usize,
+        lines: std::ops::RangeInclusive<usize>,
     ) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
-        draft.place_on_line(id, comparison, against, file, side, line)?;
+        draft.place_on_lines(id, comparison, against, file, side, lines)?;
         self.keep();
         Ok(())
     }
@@ -882,8 +882,8 @@ fn target_place(target: &FindingTarget) -> String {
         FindingTarget::Comparison => "the whole comparison".to_owned(),
         FindingTarget::File(file) => format!("file {}", file.path()),
         FindingTarget::Line(file, line) => format!(
-            "line {} of {} ({} side)",
-            line.line(),
+            "{} of {} ({} side)",
+            proofread_review::lines_words(line.first(), line.line()),
             file.path(),
             side_word(line.side())
         ),
@@ -904,7 +904,12 @@ pub(crate) fn written_against(finding: &Finding, of_files: bool) -> String {
         )
     };
     if let FindingTarget::Line(_, line) = finding.target() {
-        text.push_str(&format!(" · the line said: {}", line.text()));
+        let which = if line.above().is_empty() {
+            "line"
+        } else {
+            "lines"
+        };
+        text.push_str(&format!(" · the {which} said: {}", line.said()));
     }
     text
 }

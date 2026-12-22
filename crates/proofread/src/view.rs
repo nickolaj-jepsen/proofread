@@ -7243,11 +7243,7 @@ mod stale_reads {
                         review: Some(a_key_drawn.clone()),
                         event,
                     };
-                    let line = LinePick {
-                        path: a_path_drawn.clone(),
-                        side: Side::Modified,
-                        line: b_line,
-                    };
+                    let line = LinePick::one(a_path_drawn.clone(), Side::Modified, b_line);
                     view.on_detail_event(
                         &from_a(DetailEvent::Remove(a_id_drawn.clone())),
                         window,

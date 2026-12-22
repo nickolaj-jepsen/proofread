@@ -59,6 +59,8 @@ pub enum Place {
     Line {
         path: String,
         side: Side,
+        /// The first of a run of lines, or `line` itself.
+        first: usize,
         line: usize,
     },
 }
@@ -358,6 +360,9 @@ enum WirePlace {
     Line {
         path: String,
         side: String,
+        /// The first line of a run; absent for one line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<usize>,
         line: usize,
     },
 }
@@ -396,13 +401,19 @@ impl Wire {
                     place: match &copy.place {
                         Place::Comparison => WirePlace::Comparison,
                         Place::File { path } => WirePlace::File { path: path.clone() },
-                        Place::Line { path, side, line } => WirePlace::Line {
+                        Place::Line {
+                            path,
+                            side,
+                            first,
+                            line,
+                        } => WirePlace::Line {
                             path: path.clone(),
                             side: match side {
                                 Side::Original => "original",
                                 _ => "modified",
                             }
                             .to_owned(),
+                            start: (first < line).then_some(*first),
                             line: *line,
                         },
                     },
@@ -442,13 +453,19 @@ impl Wire {
             let place = match copy.place {
                 WirePlace::Comparison => Place::Comparison,
                 WirePlace::File { path } => Place::File { path },
-                WirePlace::Line { path, side, line } => Place::Line {
+                WirePlace::Line {
+                    path,
+                    side,
+                    start,
+                    line,
+                } => Place::Line {
                     path,
                     side: match side.as_str() {
                         "original" => Side::Original,
                         "modified" => Side::Modified,
                         other => return Err(format!("a record has the unknown side {other:?}")),
                     },
+                    first: start.filter(|start| *start < line).unwrap_or(line),
                     line,
                 },
             };
@@ -514,6 +531,7 @@ mod tests {
                 place: Place::Line {
                     path: "src/lib.rs".to_owned(),
                     side: Side::Modified,
+                    first: 1,
                     line: 2,
                 },
             }],
@@ -757,6 +775,7 @@ mod tests {
                         Place::Line {
                             path: "src/lib.rs".to_owned(),
                             side: Side::Modified,
+                            first: 2,
                             line: 2,
                         },
                     ),
@@ -766,6 +785,7 @@ mod tests {
                         Place::Line {
                             path: "a.rs".to_owned(),
                             side: Side::Original,
+                            first: 9,
                             line: 9,
                         },
                     ),

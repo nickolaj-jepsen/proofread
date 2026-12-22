@@ -1,5 +1,5 @@
 use proofread_comparison::Side;
-use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
+use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict, lines_words};
 
 pub(crate) fn event_of(verdict: Verdict) -> &'static str {
     match verdict {
@@ -20,6 +20,7 @@ pub struct WrittenComment {
     finding: FindingId,
     path: String,
     side: Side,
+    first: usize,
     line: usize,
     body: String,
     moved_from: Option<usize>,
@@ -36,6 +37,11 @@ impl WrittenComment {
 
     pub fn side(&self) -> Side {
         self.side
+    }
+
+    /// The first of a run of lines, or [`Self::line`] itself.
+    pub fn first(&self) -> usize {
+        self.first
     }
 
     pub fn line(&self) -> usize {
@@ -121,16 +127,18 @@ impl ReviewWrite {
             Some(serde_json::Value::Array(items)) => items.as_slice(),
             Some(_) => return Err("the prepared review's comments are not a list".to_owned()),
         };
-        let mut unmatched: Vec<(String, Side, usize, String)> = Vec::new();
+        let mut unmatched: Vec<(String, Side, usize, usize, String)> = Vec::new();
         for (index, raw) in raw_comments.iter().enumerate() {
             let at = format!("comment {}", index + 1);
             let fields = raw
                 .as_object()
                 .ok_or_else(|| format!("{at} of the prepared review is not an object"))?;
-            if let Some(extra) = fields
-                .keys()
-                .find(|key| !matches!(key.as_str(), "path" | "line" | "side" | "body"))
-            {
+            if let Some(extra) = fields.keys().find(|key| {
+                !matches!(
+                    key.as_str(),
+                    "path" | "start_line" | "start_side" | "line" | "side" | "body"
+                )
+            }) {
                 return Err(format!(
                     "{at} of the prepared review carries `{extra}`, which a comment does not"
                 ));
@@ -149,11 +157,32 @@ impl ReviewWrite {
                 Some("RIGHT") => Side::Modified,
                 _ => return Err(format!("{at} of the prepared review names no side")),
             };
+            let first = match (fields.get("start_line"), fields.get("start_side")) {
+                (None, None) => line,
+                (Some(start), start_side) => start
+                    .as_u64()
+                    .filter(|start| (1..line).contains(start))
+                    .filter(|_| start_side.is_none() || start_side == fields.get("side"))
+                    .ok_or_else(|| {
+                        format!("{at} of the prepared review starts at no line above its last")
+                    })?,
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{at} of the prepared review names a side to start on and no line"
+                    ));
+                }
+            };
             let words = fields
                 .get("body")
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| format!("{at} of the prepared review has no text"))?;
-            unmatched.push((path.to_owned(), side, line as usize, words.to_owned()));
+            unmatched.push((
+                path.to_owned(),
+                side,
+                first as usize,
+                line as usize,
+                words.to_owned(),
+            ));
         }
 
         let mut comments = Vec::new();
@@ -175,22 +204,25 @@ impl ReviewWrite {
                 SubmittedPlace::Line {
                     path,
                     side,
+                    first,
                     line,
                     moved_from,
                 } => {
-                    let Some(at) = unmatched.iter().position(|(p, s, l, words)| {
-                        p == path && s == side && l == line && words == found.text()
+                    let Some(at) = unmatched.iter().position(|(p, s, f, l, words)| {
+                        p == path && s == side && f == first && l == line && words == found.text()
                     }) else {
                         return Err(format!(
-                            "the prepared review does not carry the finding on line {line} of \
-                             {path} unchanged"
+                            "the prepared review does not carry the finding on {} of {path} \
+                             unchanged",
+                            lines_words(*first, *line)
                         ));
                     };
-                    let (path, side, line, body) = unmatched.remove(at);
+                    let (path, side, first, line, body) = unmatched.remove(at);
                     comments.push(WrittenComment {
                         finding: found.id().clone(),
                         path,
                         side,
+                        first,
                         line,
                         body,
                         moved_from: *moved_from,
@@ -198,10 +230,11 @@ impl ReviewWrite {
                 }
             }
         }
-        if let Some((path, _, line, _)) = unmatched.first() {
+        if let Some((path, _, first, line, _)) = unmatched.first() {
             return Err(format!(
-                "the prepared review carries a comment on line {line} of {path} that no \
-                 selected finding wrote"
+                "the prepared review carries a comment on {} of {path} that no selected finding \
+                 wrote",
+                lines_words(*first, *line)
             ));
         }
         for text in general {
@@ -536,6 +569,70 @@ mod tests {
             comments[1]["side"] = "RIGHT".into();
         });
         assert!(problem.contains("does not carry the finding"), "{problem}");
+    }
+
+    #[test]
+    fn a_comment_covers_exactly_the_lines_of_its_finding() {
+        let comparison = comparison();
+        let mut draft = ReviewDraft::new(ReviewSourceId::new("s"), ReviewId::new("r"));
+        draft
+            .add(
+                "Both of these.",
+                ComparisonContext::new(&comparison, BASE, HEAD),
+                FindingTarget::lines(
+                    &comparison,
+                    &FileId::new("src/lib.rs"),
+                    Side::Modified,
+                    2..=3,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let submission = Submission::of_draft(
+            &draft,
+            Destination::Forge,
+            &proofread_review::Delivered::none(),
+            Verdict::Comment,
+            BASE,
+            HEAD,
+        )
+        .unwrap();
+        let prepared = |change: serde_json::Value| {
+            let mut comment = serde_json::json!({
+                "path": "src/lib.rs", "start_line": 2, "start_side": "RIGHT",
+                "line": 3, "side": "RIGHT", "body": "Both of these.",
+            });
+            for (name, value) in change.as_object().unwrap() {
+                match value {
+                    serde_json::Value::Null => comment.as_object_mut().unwrap().remove(name),
+                    value => comment
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(name.clone(), value.clone()),
+                };
+            }
+            translate(
+                &submission,
+                &written(serde_json::json!({
+                    "commit_id": HEAD, "event": "COMMENT", "comments": [comment],
+                })),
+            )
+        };
+        let write = prepared(serde_json::json!({})).unwrap();
+        let comment = &write.review().unwrap().comments()[0];
+        assert_eq!((comment.first(), comment.line()), (2, 3));
+        assert!(prepared(serde_json::json!({"start_side": null})).is_ok());
+        for change in [
+            serde_json::json!({"start_line": null, "start_side": null}),
+            serde_json::json!({"start_line": null}),
+            serde_json::json!({"start_line": 1}),
+            serde_json::json!({"start_line": 3}),
+            serde_json::json!({"start_line": "2"}),
+            serde_json::json!({"start_side": "LEFT"}),
+        ] {
+            let problem = prepared(change.clone()).unwrap_err();
+            assert!(problem.contains("prepared review"), "{change}: {problem}");
+        }
     }
 
     #[test]

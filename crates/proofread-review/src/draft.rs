@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use crate::carry::Carried;
 use crate::id::{
@@ -11,6 +12,10 @@ use proofread_comparison::Side;
 pub const MAX_FINDING_CHARS: usize = 8_000;
 
 pub const MAX_FINDINGS: usize = 200;
+
+/// The most lines one finding is on. Their text is kept with it, and the draft
+/// file is bounded.
+pub const MAX_RUN_LINES: usize = 200;
 
 pub const MAX_UNSAVED_PLACES: usize = 50;
 
@@ -93,6 +98,8 @@ pub enum ComposerPlace {
     Line {
         path: String,
         side: Side,
+        /// The first of a run of lines, or `line` itself.
+        first: usize,
         line: usize,
     },
     File {
@@ -202,10 +209,23 @@ impl FileContext {
     }
 }
 
+/// The lines `first` to `line`, or the one line when they are the same.
+pub fn lines_words(first: usize, line: usize) -> String {
+    if first < line {
+        format!("lines {first}\u{2013}{line}")
+    } else {
+        format!("line {line}")
+    }
+}
+
+/// A line, or a run of them that is placed by its last.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineContext {
     side: Side,
     line: usize,
+    /// The lines of the run before its last. `before` is what stands above
+    /// these.
+    above: Vec<String>,
     text: String,
     before: Vec<String>,
     after: Vec<String>,
@@ -222,23 +242,60 @@ impl LineContext {
         Self {
             side,
             line,
+            above: Vec::new(),
             text: text.into(),
             before,
             after,
         }
     }
 
+    /// Makes the line the last of a run, of which `above` are the others.
+    /// `None` when that many lines do not fit above it, or are too many.
+    pub fn with_above(mut self, above: Vec<String>) -> Option<Self> {
+        if above.len() >= self.line || above.len() >= MAX_RUN_LINES {
+            return None;
+        }
+        self.above = above;
+        Some(self)
+    }
+
     pub fn side(&self) -> Side {
         self.side
     }
 
-    /// The one-based line number at the time of writing.
+    /// The one-based line number at the time of writing; of a run, the last.
     pub fn line(&self) -> usize {
         self.line
     }
 
+    /// The first line of the run, which is [`Self::line`] for one line.
+    pub fn first(&self) -> usize {
+        self.line - self.above.len()
+    }
+
+    /// The text of the line; of a run, the last.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn above(&self) -> &[String] {
+        &self.above
+    }
+
+    /// The text of every line, in order.
+    pub fn run(&self) -> impl Iterator<Item = &str> {
+        self.above
+            .iter()
+            .map(String::as_str)
+            .chain([self.text.as_str()])
+    }
+
+    /// What it said, in one line: of a run, its first and its last line.
+    pub fn said(&self) -> String {
+        match self.above.first() {
+            Some(first) => format!("{} \u{2026} {}", first.trim_end(), self.text.trim_start()),
+            None => self.text.clone(),
+        }
     }
 
     pub fn before(&self) -> &[String] {
@@ -266,6 +323,18 @@ impl FindingTarget {
     }
 
     pub fn line(comparison: &Comparison, file: &FileId, side: Side, line: usize) -> Option<Self> {
+        Self::lines(comparison, file, side, line..=line)
+    }
+
+    /// `None` for lines the side does not have, and for more than
+    /// [`MAX_RUN_LINES`].
+    pub fn lines(
+        comparison: &Comparison,
+        file: &FileId,
+        side: Side,
+        run: RangeInclusive<usize>,
+    ) -> Option<Self> {
+        let (first, line) = run.into_inner();
         let changed = comparison.file(file)?;
         let content = match side {
             Side::Original => changed.original(),
@@ -273,18 +342,23 @@ impl FindingTarget {
         };
         let lines = text_lines(content)?;
         let index = line.checked_sub(1).filter(|index| *index < lines.len())?;
+        let start = first.checked_sub(1).filter(|start| *start <= index)?;
+        if index - start >= MAX_RUN_LINES {
+            return None;
+        }
         let clip = |text: &str| text.chars().take(MAX_LINE_CHARS).collect::<String>();
-        let before = lines[index.saturating_sub(CONTEXT_LINES)..index]
+        let before = lines[start.saturating_sub(CONTEXT_LINES)..start]
             .iter()
             .map(|text| clip(text))
             .collect();
+        let above = lines[start..index].iter().map(|text| clip(text)).collect();
         let after = lines[index + 1..(index + 1 + CONTEXT_LINES).min(lines.len())]
             .iter()
             .map(|text| clip(text))
             .collect();
         Some(Self::Line(
             FileContext::of(changed),
-            LineContext::new(side, line, clip(lines[index]), before, after),
+            LineContext::new(side, line, clip(lines[index]), before, after).with_above(above)?,
         ))
     }
 
@@ -1078,6 +1152,50 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_placed_by_its_last_line_and_keeps_the_text_of_every_line() {
+        let run = |lines| {
+            FindingTarget::lines(
+                &comparison(),
+                &FileId::new("src/a.txt"),
+                Side::Modified,
+                lines,
+            )
+        };
+        let Some(FindingTarget::Line(_, line)) = run(3..=5) else {
+            panic!("a line target");
+        };
+        assert_eq!((line.first(), line.line()), (3, 5));
+        assert_eq!(line.run().collect::<Vec<_>>(), ["THREE", "four", "five"]);
+        assert_eq!(line.before(), ["one", "two"]);
+        assert_eq!(line.after(), ["six", "seven"]);
+        assert_eq!(line.said(), "THREE \u{2026} five");
+        assert!(run(0..=2).is_none());
+        assert!(run(6..=8).is_none(), "the file has seven lines");
+        #[allow(clippy::reversed_empty_ranges)]
+        let backwards = run(5..=3);
+        assert!(backwards.is_none());
+    }
+
+    #[test]
+    fn a_run_is_bounded() {
+        let text = "x\n".repeat(MAX_RUN_LINES + 1);
+        let long = Comparison::new(
+            ComparisonId::new("long"),
+            Snapshot::new(SnapshotId::new("o"), "base"),
+            Snapshot::new(SnapshotId::new("m"), "head"),
+            [ChangedFile::new(
+                FileId::new("f"),
+                FileSide::Missing,
+                FileSide::present("f", Content::text(text)),
+            )],
+        );
+        let run =
+            |lines| FindingTarget::lines(&long, &FileId::new("f"), Side::Modified, lines).is_some();
+        assert!(run(2..=MAX_RUN_LINES + 1));
+        assert!(!run(1..=MAX_RUN_LINES + 1));
+    }
+
+    #[test]
     fn a_line_that_does_not_exist_cannot_be_anchored() {
         let c = comparison();
         let file = FileId::new("src/a.txt");
@@ -1601,6 +1719,7 @@ mod tests {
         let line = ComposerPlace::Line {
             path: "src/a.txt".into(),
             side: Side::Modified,
+            first: 3,
             line: 3,
         };
         let file = ComposerPlace::File {
@@ -1648,6 +1767,7 @@ mod tests {
                     ComposerPlace::Line {
                         path: "f".into(),
                         side: Side::Modified,
+                        first: line,
                         line,
                     },
                     "w",
@@ -1663,6 +1783,7 @@ mod tests {
                 ComposerPlace::Line {
                     path: "f".into(),
                     side: Side::Modified,
+                    first: 1,
                     line: 1,
                 },
                 "again",

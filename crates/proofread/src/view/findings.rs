@@ -272,20 +272,25 @@ impl Proofread {
             cx.notify();
             return;
         };
-        match self.review.findings.place_on_line(
+        if let Some(words) = super::composer::too_many_lines(&pick) {
+            self.review.findings.say(words);
+            cx.notify();
+            return;
+        }
+        match self.review.findings.place_on_lines(
             id,
             &comparison,
             &against,
             &file,
             pick.side,
-            pick.line,
+            pick.first..=pick.line,
         ) {
             Ok(()) => {
                 if self.review.findings.notice().is_none() {
                     self.review.findings.say(format!(
-                        "The finding is now on line {} of {}. What it was written on is \
-                         kept with it.",
-                        pick.line, pick.path
+                        "The finding is now on {} of {}. What it was written on is kept with it.",
+                        pick.words(),
+                        pick.path
                     ));
                 }
             }

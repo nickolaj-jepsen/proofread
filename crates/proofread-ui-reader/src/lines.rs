@@ -214,6 +214,33 @@ pub(crate) fn step(lines: &[PatchLine], shown: &[bool], from: Spot, delta: isize
     lines.get(index)?.spot()
 }
 
+/// The first and the last line of what lies between two lines of the patch, on
+/// the one side that has every line of it. When neither side does, only the
+/// lines that are on the side of the lower of the two.
+pub(crate) fn run_between(lines: &[PatchLine], one: Spot, other: Spot) -> Option<(Spot, Spot)> {
+    if one.side == other.side {
+        let (first, last) = (one.line.min(other.line), one.line.max(other.line));
+        let on = |line| Spot {
+            side: one.side,
+            line,
+        };
+        return Some((on(first), on(last)));
+    }
+    let (from, to) = (index_of(lines, one)?, index_of(lines, other)?);
+    let lower = if from <= to { other } else { one };
+    let between = &lines[from.min(to)..=from.max(to)];
+    let side = [Side::Modified, Side::Original]
+        .into_iter()
+        .find(|side| between.iter().all(|line| line.on(*side).is_some()))
+        .unwrap_or(lower.side);
+    let mut held = between
+        .iter()
+        .filter_map(|line| line.on(side))
+        .map(|line| Spot { side, line });
+    let first = held.next()?;
+    Some((first, held.next_back().unwrap_or(first)))
+}
+
 pub(crate) fn first(lines: &[PatchLine], shown: &[bool]) -> Option<Spot> {
     let index = (0..lines.len()).find(|&ix| shown.get(ix).copied().unwrap_or(true))?;
     lines[index].spot()
@@ -366,6 +393,29 @@ mod tests {
             change_from(&gone, &rows(&gone, false), 0),
             Some(spot(Side::Original, 1))
         );
+    }
+
+    #[test]
+    fn a_run_is_on_the_one_side_that_has_all_of_it() {
+        // a, -b, -c, +C, d, -e
+        let lines = patch_lines("@@ -1,5 +1,3 @@\n a\n-b\n-c\n+C\n d\n-e\n");
+        let old = |line| spot(Side::Original, line);
+        let new = |line| spot(Side::Modified, line);
+        for (one, other, expected) in [
+            (new(3), new(1), Some((new(1), new(3)))),
+            (new(1), old(3), Some((old(1), old(3)))),
+            (old(3), new(2), Some((new(2), new(2)))),
+            (new(2), old(2), Some((new(2), new(2)))),
+            (old(2), new(3), Some((new(2), new(3)))),
+            (new(1), old(5), Some((old(1), old(5)))),
+            (new(9), old(5), None),
+        ] {
+            assert_eq!(
+                run_between(&lines, one, other),
+                expected,
+                "{one:?} {other:?}"
+            );
+        }
     }
 
     #[test]

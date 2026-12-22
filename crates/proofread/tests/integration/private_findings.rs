@@ -2208,7 +2208,7 @@ mod composer {
     }
 
     #[gpui_kit::test]
-    fn a_run_is_written_on_at_its_last_line_and_clicking_a_line_number_selects_either_side(
+    fn a_finding_on_a_run_names_its_lines_and_clicking_a_line_number_selects_either_side(
         cx: &mut TestAppContext,
     ) {
         let data = Data::new();
@@ -2250,18 +2250,138 @@ mod composer {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 label_of(window, "proofread-composer-scope-line").as_deref(),
-                Some("Line 5")
+                Some("Lines 3\u{2013}5")
             );
         })
-        .expect("the composer names the run's last line");
+        .expect("the composer names the run");
         write(cx, handle, "About the run");
         press(cx, handle, "ctrl-enter");
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Your finding on line 5 of src/lib.rs (modified side): About the run",
+                "Your finding on lines 3\u{2013}5 of src/lib.rs (modified side): About the run",
             )
         });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                sees(window, "Your finding on lines 3\u{2013}5"),
+                "the card says which lines it is about: {:?}",
+                visible_labels(window)
+            );
+        })
+        .expect("read the card");
+        press(cx, handle, "up");
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-composer-place").as_deref(),
+                Some("lines 3\u{2013}5 of src/lib.rs (modified side)"),
+                "it is edited from any of its lines"
+            );
+        })
+        .expect("the finding is edited");
+    }
+
+    fn drag_numbers(cx: &mut TestAppContext, handle: AnyWindowHandle, from: &str, to: &str) {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let [from, to] = [from, to].map(|label| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|number| number.visible())
+                    .unwrap_or_else(|| panic!("{label} is on screen"))
+                    .bounds()
+                    .center()
+            });
+            window.drag(from, to, cx);
+        })
+        .expect("drag over the line numbers");
+        cx.run_until_parked();
+    }
+
+    fn scope_line(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            label_of(window, "proofread-composer-scope-line")
+        })
+        .expect("read the composer")
+    }
+
+    #[gpui_kit::test]
+    fn lines_dragged_over_are_written_on_together_and_their_words_wait_for_them(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        // Upwards, so that the drag ends on the first of them.
+        drag_numbers(
+            cx,
+            handle,
+            "Select Modified line 5",
+            "Select Modified line 3",
+        );
+        press(cx, handle, "c");
+        assert_eq!(scope_line(cx, handle).as_deref(), Some("Lines 3\u{2013}5"));
+        write(cx, handle, "half a thought");
+        press(cx, handle, "escape");
+
+        click_label(cx, handle, "Select Modified line 4");
+        press(cx, handle, "c");
+        assert_eq!(scope_line(cx, handle).as_deref(), Some("Line 4"));
+        press(cx, handle, "escape");
+
+        // The marker of what waits is on the last line of the run.
+        click_label(cx, handle, "Select Modified line 5");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 5 of src/lib.rs (modified side). A draft finding is waiting here")
+        );
+        press(cx, handle, "c");
+        assert_eq!(scope_line(cx, handle).as_deref(), Some("Lines 3\u{2013}5"));
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some("half a thought".to_owned())
+            );
+        })
+        .expect("read the field");
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_across_both_sides_is_written_on_the_side_that_has_the_lines(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        // Two unchanged lines and the removed one: all are on the original side.
+        drag_numbers(
+            cx,
+            handle,
+            "Select Modified line 1",
+            "Select Original line 3",
+        );
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: from line 1 (original side) to line 3 (original side) of src/lib.rs")
+        );
+        press(cx, handle, "escape");
+
+        // The removed line and the added ones have no side in common.
+        drag_numbers(
+            cx,
+            handle,
+            "Select Original line 3",
+            "Select Modified line 4",
+        );
+        press(cx, handle, "c");
+        assert_eq!(scope_line(cx, handle).as_deref(), Some("Lines 3\u{2013}4"));
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: from line 3 (modified side) to line 4 (modified side) of src/lib.rs"),
+            "the selection shows which of the lines the finding is on"
+        );
     }
 
     #[gpui_kit::test]
@@ -2293,7 +2413,7 @@ mod composer {
     }
 
     #[gpui_kit::test]
-    fn the_suggest_change_command_copies_only_the_line_the_finding_is_posted_on(
+    fn the_suggest_change_command_copies_every_line_the_finding_is_posted_on(
         cx: &mut TestAppContext,
     ) {
         let data = Data::new();
@@ -2308,8 +2428,8 @@ mod composer {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-                Some(fenced("fn four() {}")),
-                "only the anchored line of the run is copied"
+                Some(fenced("fn three() -> u8 { 3 }\nfn four() {}")),
+                "the whole run is copied"
             );
         })
         .expect("read the field");
@@ -2317,8 +2437,8 @@ mod composer {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
                 finding_input(window).and_then(|input| input.value().map(str::to_owned)),
-                Some(fenced("fn four() {} ")),
-                "the cursor stands at the end of the copied line"
+                Some(fenced("fn three() -> u8 { 3 }\nfn four() {} ")),
+                "the cursor stands at the end of the copied lines"
             );
         })
         .expect("read the field");

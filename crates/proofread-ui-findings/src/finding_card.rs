@@ -12,11 +12,11 @@ use gpui_kit::{
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window, div, prelude::FluentBuilder as _,
 };
-use proofread_review::{Carried, CarriedPlace, Finding, FindingId, FindingTarget, Shown};
+use proofread_review::{Finding, FindingId, FindingTarget, Shown, lines_words};
 use proofread_ui_text::comment_with_suggestions;
 
 use crate::EditFinding;
-use crate::words::{edited_note, place, provided, update_note, written_on_note};
+use crate::words::{edited_note, moved_from, place, provided, update_note, written_on_note};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stand {
@@ -75,6 +75,10 @@ fn title(finding: &Finding) -> String {
         Shown::Comparison => words.push_str(" on the whole change"),
         Shown::File(_) => words.push_str(" on the file"),
         Shown::Unmatched(_) => words.push_str(" · not found in this review"),
+        // The card hangs under the last line, which names the only one.
+        Shown::Line(_, line) if line.first() < line.line() => {
+            words.push_str(&format!(" on {}", lines_words(line.first(), line.line())));
+        }
         Shown::Line(..) => {}
     }
     words
@@ -94,13 +98,7 @@ pub fn name(finding: &Finding) -> String {
 }
 
 fn moved_note(finding: &Finding) -> Option<String> {
-    match finding.carried().map(Carried::place) {
-        Some(CarriedPlace::Line {
-            moved_from: Some(from),
-            ..
-        }) => Some(format!("Moved from line {from} by the update.")),
-        _ => None,
-    }
+    moved_from(finding).map(|from| format!("Moved from {from} by the update."))
 }
 
 pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App) -> AnyElement {
@@ -139,7 +137,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         None => stand.words.clone(),
     };
     let replaced = match finding.target() {
-        FindingTarget::Line(_, line) => Some(vec![line.text().to_owned()]),
+        FindingTarget::Line(_, line) => Some(line.run().map(str::to_owned).collect::<Vec<_>>()),
         _ => None,
     };
     let heading_words = title(finding);

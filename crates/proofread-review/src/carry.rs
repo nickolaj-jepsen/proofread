@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use crate::draft::{
     ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
     ReviewDraft, text_lines,
@@ -170,15 +172,16 @@ fn side_lines(file: &ChangedFile, side: Side) -> Option<Vec<&str>> {
     text_lines(side)
 }
 
-/// The one-based number `line` has in `to`, where everything above it or
-/// everything below it is the same in both texts.
-fn same_line(from: &[&str], to: &[&str], line: usize) -> Option<usize> {
-    let above = from.get(..line)?;
-    if to.get(..line) == Some(above) {
-        return Some(line);
+/// The one-based number the last line of `was` has in `to`, where everything
+/// above it or everything below its first line is the same in both texts.
+fn same_line(from: &[&str], to: &[&str], was: &LineContext) -> Option<usize> {
+    let above = from.get(..was.line())?;
+    if to.get(..was.line()) == Some(above) {
+        return Some(was.line());
     }
-    let below = from.get(line.checked_sub(1)?..)?;
-    to.ends_with(below).then(|| to.len() - below.len() + 1)
+    let below = from.get(was.first().checked_sub(1)?..)?;
+    to.ends_with(below)
+        .then(|| to.len() - below.len() + 1 + was.above().len())
 }
 
 /// Like [`carry`], for a finding written on `from`, which is at hand: a line
@@ -198,11 +201,11 @@ pub fn carry_between(
         let number = same_line(
             &side_lines(before, line.side())?,
             &side_lines(file, line.side())?,
-            line.line(),
+            line,
         )?;
         Some(CarriedPlace::Line {
             file: FileContext::of(file),
-            line: anchor_at(to, file, line.side(), number)?,
+            line: anchor_at(to, file, line, number)?,
             moved_from: (number != line.line()).then_some(line.line()),
             placed: false,
         })
@@ -239,11 +242,13 @@ fn find_among<'a>(lines: impl IntoIterator<Item = &'a str>, anchor: &LineContext
     };
     let lines: Vec<String> = lines.into_iter().map(clip).collect();
     let before = anchor.before();
+    let above = anchor.above();
     let after = anchor.after();
     let mut hits = lines.iter().enumerate().filter(|(index, text)| {
         text.as_str() == anchor.text()
-            && *index >= before.len()
-            && lines[*index - before.len()..*index] == *before
+            && *index >= before.len() + above.len()
+            && lines[*index - above.len()..*index] == *above
+            && lines[*index - above.len() - before.len()..*index - above.len()] == *before
             && lines.len() >= *index + 1 + after.len()
             && lines[*index + 1..*index + 1 + after.len()] == *after
     });
@@ -254,7 +259,7 @@ fn find_among<'a>(lines: impl IntoIterator<Item = &'a str>, anchor: &LineContext
     }
 }
 
-/// The one-based number of the line in another text of the file, where it and
+/// The one-based number of the line, or of the last of a run, in another text of the file, where it and
 /// the lines around it are found at exactly one place.
 pub fn line_in_text(text: &str, anchor: &LineContext) -> Option<usize> {
     match find_among(text.lines(), anchor) {
@@ -263,13 +268,15 @@ pub fn line_in_text(text: &str, anchor: &LineContext) -> Option<usize> {
     }
 }
 
+/// As many lines as `was` has, of which `line` is the last.
 fn anchor_at(
     comparison: &Comparison,
     file: &ChangedFile,
-    side: Side,
+    was: &LineContext,
     line: usize,
 ) -> Option<LineContext> {
-    match FindingTarget::line(comparison, file.id(), side, line)? {
+    let first = line.checked_sub(was.above().len())?;
+    match FindingTarget::lines(comparison, file.id(), was.side(), first..=line)? {
         FindingTarget::Line(_, context) => Some(context),
         _ => None,
     }
@@ -307,7 +314,7 @@ pub fn carry(finding: &Finding, comparison: &Comparison, against: ComparisonCont
                         Found::Several => unmatched(UnmatchedReason::Ambiguous),
                         Found::One(index) => {
                             let number = index + 1;
-                            match anchor_at(comparison, file, line.side(), number) {
+                            match anchor_at(comparison, file, line, number) {
                                 Some(found) => CarriedPlace::Line {
                                     file: context.clone(),
                                     line: found,
@@ -441,17 +448,17 @@ impl ReviewDraft {
         }
     }
 
-    pub fn place_on_line(
+    pub fn place_on_lines(
         &mut self,
         id: &FindingId,
         comparison: &Comparison,
         against: &ComparisonContext,
         file: &crate::id::FileId,
         side: Side,
-        line: usize,
+        lines: RangeInclusive<usize>,
     ) -> Result<(), DraftError> {
         let Some(FindingTarget::Line(file_context, anchor)) =
-            FindingTarget::line(comparison, file, side, line)
+            FindingTarget::lines(comparison, file, side, lines)
         else {
             return Err(DraftError::Missing);
         };
@@ -525,7 +532,12 @@ mod tests {
     #[test]
     fn a_line_is_found_in_another_text_only_at_exactly_one_place() {
         let first = first();
-        let anchor = anchor_at(&first, &first.files()[0], Side::Modified, 4).expect("the line");
+        let FindingTarget::Line(_, anchor) =
+            FindingTarget::line(&first, first.files()[0].id(), Side::Modified, 4)
+                .expect("the line")
+        else {
+            panic!("a line target");
+        };
         assert_eq!((anchor.text(), anchor.line()), ("d", 4));
         for (text, place) in [
             (BEFORE.to_owned(), Some(4)),
@@ -549,6 +561,49 @@ mod tests {
                 Some(("src/x.txt", BEFORE)),
             )],
         )
+    }
+
+    #[test]
+    fn a_run_is_followed_only_while_every_line_of_it_is_the_same() {
+        let from = first();
+        let target =
+            FindingTarget::lines(&from, &FileId::new("src/x.txt"), Side::Modified, 3..=5).unwrap();
+        let mut draft = ReviewDraft::new(ReviewSourceId::new("s"), ReviewId::new("r"));
+        let id = draft.add("c to e", context(&from, "1"), target).unwrap();
+        let finding = draft.finding(&id).unwrap();
+        let to = |text: &str| comparison("2", vec![file_of("src/x.txt", text)]);
+        let place = |carried: Carried| match carried.place() {
+            CarriedPlace::Line {
+                line, moved_from, ..
+            } => Some((line.first(), line.line(), *moved_from)),
+            _ => None,
+        };
+        for (text, expected) in [
+            (BEFORE.to_owned(), Some((3, 5, None))),
+            (format!("new\n{BEFORE}"), Some((4, 6, Some(5)))),
+            (BEFORE.replace('c', "C"), None),
+            (BEFORE.replace('d', "D"), None),
+            (BEFORE.replace("d\n", ""), None),
+            (format!("{BEFORE}{BEFORE}"), None),
+        ] {
+            let next = to(&text);
+            assert_eq!(
+                place(carry(finding, &next, context(&next, "2"))),
+                expected,
+                "{text:?}"
+            );
+        }
+        // With the text it was written on at hand, a repeated run is its own.
+        let next = to(&format!("a\nb\nc\nd\ne\nf\ng\n{BEFORE}"));
+        assert_eq!(
+            place(carry_between(finding, &from, &next, context(&next, "2"))),
+            Some((3, 5, None))
+        );
+        let next = to(&format!("{BEFORE}{BEFORE}").replacen('a', "A", 1));
+        assert_eq!(
+            place(carry_between(finding, &from, &next, context(&next, "2"))),
+            Some((10, 12, Some(5)))
+        );
     }
 
     /// A draft with a comparison, a file, and a line finding on `d` (line 4).
@@ -811,13 +866,13 @@ mod tests {
 
         let against = context(&next, "2");
         draft
-            .place_on_line(
+            .place_on_lines(
                 &line,
                 &next,
                 &against,
                 &FileId::new("src/x.txt"),
                 Side::Modified,
-                4,
+                4..=4,
             )
             .unwrap();
         let finding = draft.finding(&line).unwrap();
@@ -915,13 +970,13 @@ mod tests {
             vec![file_of("src/x.txt", "a\nb\nc\nD changed\ne\nf\ng\n")],
         );
         draft
-            .place_on_line(
+            .place_on_lines(
                 &line,
                 &next,
                 &context(&next, "2"),
                 &FileId::new("src/x.txt"),
                 Side::Modified,
-                4,
+                4..=4,
             )
             .unwrap();
         let placed = Submission::of_draft(
@@ -987,6 +1042,7 @@ mod tests {
             &SubmittedPlace::Line {
                 path: "src/x.txt".to_owned(),
                 side: Side::Modified,
+                first: 5,
                 line: 5,
                 moved_from: Some(4),
             }

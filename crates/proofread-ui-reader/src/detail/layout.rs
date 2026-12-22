@@ -111,7 +111,9 @@ impl ReviewDetail {
                 }),
         );
         lines.extend(self.waiting.iter().filter_map(|place| match place {
-            ComposerPlace::Line { path, side, line } => Some((path.clone(), *side, *line)),
+            ComposerPlace::Line {
+                path, side, line, ..
+            } => Some((path.clone(), *side, *line)),
             _ => None,
         }));
         if let Some(Site::Line(pick)) = self.composer.as_ref().map(|view| &view.site) {

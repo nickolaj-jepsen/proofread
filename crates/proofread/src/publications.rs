@@ -16,10 +16,18 @@ pub(crate) fn place_words(place: &Place) -> String {
     match place {
         Place::Comparison => "the whole comparison, in the summary".to_owned(),
         Place::File { path } => format!("file {path}, in the summary"),
-        Place::Line { path, side, line } => match side {
-            Side::Modified => format!("{path}, line {line}"),
-            Side::Original => format!("{path}, line {line}, original side"),
-        },
+        Place::Line {
+            path,
+            side,
+            first,
+            line,
+        } => {
+            let lines = proofread_review::lines_words(*first, *line);
+            match side {
+                Side::Modified => format!("{path}, {lines}"),
+                Side::Original => format!("{path}, {lines}, original side"),
+            }
+        }
     }
 }
 
@@ -145,10 +153,15 @@ impl Journal {
                             Place::File { path: path.clone() }
                         }
                         proofread_review::SubmittedPlace::Line {
-                            path, side, line, ..
+                            path,
+                            side,
+                            first,
+                            line,
+                            ..
                         } => Place::Line {
                             path: path.clone(),
                             side: *side,
+                            first: *first,
                             line: *line,
                         },
                     },
@@ -340,6 +353,7 @@ pub(crate) mod tests {
                 place: Place::Line {
                     path: "src/lib.rs".to_owned(),
                     side: Side::Modified,
+                    first: 2,
                     line: 2,
                 },
             }],

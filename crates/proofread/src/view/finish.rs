@@ -6,7 +6,7 @@ use proofread_extensions::{ForgeSubmission, PreparedSubmission, SubmitRefusal};
 use proofread_preferences::{FINISH_ON, FinishOn};
 use proofread_review::{
     Delivery, Destination, FindingId, Inclusion, Shown, Submission, SubmissionProblem,
-    SubmittedPlace, Verdict,
+    SubmittedPlace, Verdict, lines_words,
 };
 
 use super::accounts::{AccountTask, account_advice, needs_an_account};
@@ -1021,13 +1021,17 @@ impl Proofread {
                             .find(|comment| comment.finding() == &id)
                         {
                             let mut place = format!(
-                                "{} · line {} · {}",
+                                "{} · {} · {}",
                                 comment.path(),
-                                comment.line(),
+                                lines_words(comment.first(), comment.line()),
                                 side_words(comment.side())
                             );
                             if let Some(from) = comment.moved_from() {
-                                place.push_str(&format!(" · moved from line {from}"));
+                                let above = comment.line() - comment.first();
+                                place.push_str(&format!(
+                                    " · moved from {}",
+                                    lines_words(from.saturating_sub(above), from)
+                                ));
                             }
                             groups.lines.push(Row {
                                 id: id.clone(),

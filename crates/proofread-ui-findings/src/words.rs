@@ -1,5 +1,5 @@
 use proofread_comparison::Side;
-use proofread_review::{Carried, CarriedPlace, Finding, FindingTarget, Shown};
+use proofread_review::{Carried, CarriedPlace, Finding, FindingTarget, Shown, lines_words};
 
 pub fn place(finding: &Finding) -> String {
     match finding.shown() {
@@ -7,24 +7,20 @@ pub fn place(finding: &Finding) -> String {
         Shown::File(file) => format!("file {}", file.path()),
         Shown::Line(file, line) => {
             let mut text = format!(
-                "line {} of {} ({} side)",
-                line.line(),
+                "{} of {} ({} side)",
+                lines_words(line.first(), line.line()),
                 file.path(),
                 side_word(line.side())
             );
-            if let Some(CarriedPlace::Line {
-                moved_from: Some(from),
-                ..
-            }) = finding.carried().map(Carried::place)
-            {
-                text.push_str(&format!(", moved from line {from}"));
+            if let Some(from) = moved_from(finding) {
+                text.push_str(&format!(", moved from {from}"));
             }
             text
         }
         Shown::Unmatched(_) => match finding.target() {
             FindingTarget::Line(file, line) => format!(
-                "line {} of {} ({} side), not found in this review",
-                line.line(),
+                "{} of {} ({} side), not found in this review",
+                lines_words(line.first(), line.line()),
                 file.path(),
                 side_word(line.side())
             ),
@@ -36,11 +32,23 @@ pub fn place(finding: &Finding) -> String {
     }
 }
 
+/// The line or lines the finding was on before an update moved it.
+pub(crate) fn moved_from(finding: &Finding) -> Option<String> {
+    match finding.carried().map(Carried::place) {
+        Some(CarriedPlace::Line {
+            line,
+            moved_from: Some(from),
+            ..
+        }) => Some(lines_words(from.saturating_sub(line.above().len()), *from)),
+        _ => None,
+    }
+}
+
 pub fn update_note(finding: &Finding) -> Option<String> {
     let reason = finding.unmatched_reason()?;
     let mut text = reason.explanation().to_owned();
     if let FindingTarget::Line(_, line) = finding.target() {
-        text.push_str(&format!(" It said: {}", line.text()));
+        text.push_str(&format!(" It said: {}", line.said()));
     }
     if finding.is_kept_unmatched() {
         text.push_str(" You kept it as it is.");
@@ -147,6 +155,39 @@ mod tests {
         assert_eq!(
             place(&moved),
             "line 5 of src/lib.rs (modified side), moved from line 3"
+        );
+    }
+
+    #[test]
+    fn a_run_is_named_by_its_first_and_last_line_and_so_is_where_it_was() {
+        let run = |last| {
+            line(last)
+                .with_above(vec!["{".to_owned(), "a".to_owned()])
+                .expect("lines above")
+        };
+        let finding = Finding::restore(
+            FindingId::new("f"),
+            "Why?",
+            against("bbbbbbbbbb"),
+            FindingTarget::Line(file(), run(5)),
+        )
+        .expect("a finding");
+        assert_eq!(
+            place(&finding),
+            "lines 3\u{2013}5 of src/lib.rs (modified side)"
+        );
+        let moved = finding.with_carried(Carried::new(
+            against("cccccccccc"),
+            CarriedPlace::Line {
+                file: file(),
+                line: run(9),
+                moved_from: Some(5),
+                placed: false,
+            },
+        ));
+        assert_eq!(
+            place(&moved),
+            "lines 7\u{2013}9 of src/lib.rs (modified side), moved from lines 3\u{2013}5"
         );
     }
 

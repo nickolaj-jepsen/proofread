@@ -1745,6 +1745,73 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
 }
 
 #[gpui_kit::test]
+fn a_finding_on_several_lines_is_sent_as_one_comment_on_all_of_them_where_they_moved_to(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    press(cx, handle, "]");
+    press(cx, handle, "enter");
+    press(cx, handle, "down");
+    press(cx, handle, "shift-up");
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+
+    github.advance(pushed_pull_request());
+    update_review(cx, handle);
+    // GitHub's diff that holds only the last of the lines is not enough.
+    github.set_patch("src/lib.rs", Some("@@ -1,0 +3 @@\n+fn two_reader() {}"));
+    prepare(cx, handle, "comment", Some("About the reader."));
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
+        for part in [
+            "src/lib.rs lines 2\u{2013}3 (modified side",
+            "not all of those lines are in GitHub's diff",
+        ] {
+            assert!(outcome.contains(part), "{part}: {outcome}");
+        }
+    })
+    .unwrap();
+    assert!(github.writes().is_empty(), "nothing is sent");
+    close_dialog(cx, handle);
+
+    github.set_patch("src/lib.rs", None);
+    prepare_again(cx, handle);
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-finding/finding-1").unwrap(),
+            format!(
+                "src/lib.rs · lines 2\u{2013}3 · modified side · moved from lines 1\u{2013}2: {FIRST}"
+            )
+        );
+    })
+    .unwrap();
+    confirm(cx, handle);
+    assert_eq!(
+        posted(&github)[0]["comments"],
+        serde_json::json!([{
+            "path": "src/lib.rs", "start_line": 2, "start_side": "RIGHT",
+            "line": 3, "side": "RIGHT", "body": FIRST,
+        }])
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            says(window, "src/lib.rs, lines 2\u{2013}3"),
+            "the history says what it was sent on: {:?}",
+            all_labels(window)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_pull_request_that_moves_while_the_preview_is_open_pauses_at_the_confirmation(
     cx: &mut TestAppContext,
 ) {

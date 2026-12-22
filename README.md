@@ -186,13 +186,14 @@ Limits:
 | Files read in full when a pull request opens | 40. Above that, a file is read when you open it |
 | Commits listed for a pull request | 250 |
 | A file side shown as text | 512 KiB. A line over 1000 bytes is not coloured |
+| Lines one finding is on | 200, on one side of the file |
 | Findings in one review | 100, with 256 KiB of your words, in a request of at most 512 KiB |
 
 A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` at the head you are reading. If the pull request has moved, nothing is sent until you update the review.
 
 | Finding | Sent as |
 | --- | --- |
-| On a line | An inline comment at its current line. A line outside GitHub's diff stops the request; it is never moved |
+| On a line or a run of lines | An inline comment on its current lines. A line outside GitHub's diff stops the request; it is never moved |
 | On a file | Part of the review body, under the file's path. GitHub reviews have no file-level comments |
 | On the whole change | Part of the review body, after the summary |
 | On a line that an update could not find | Not sent. Place it on a line, or hand it off to an agent, which quotes it as written |
@@ -206,7 +207,7 @@ A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` at the head you a
 
 A review stays at the revisions you opened it at until you press **Update review…**.
 
-- A line finding moves to its new line only when its text and its two lines of context are found at exactly one place in the same side of the same file. Otherwise it is listed as unmatched, and you keep it, place it or remove it.
+- A line finding moves to its new line only when the text of all its lines and two lines of context on each side are found at exactly one place in the same side of the same file. Otherwise it is listed as unmatched, and you keep it, place it or remove it.
 - A Reviewed mark carries over only for a file whose change is identical: the same paths, contents and modes before and after. A marked file whose change differs needs another look.
 - An update waits while a finding or a reply is open in its editor.
 
@@ -241,9 +242,9 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `o` / `v` | One scroll or one file at a time / unified or split |
 | `w` | Show or hide whitespace changes |
 | Enter / Esc | File list to diff / diff back to the list |
-| Up, Down / Shift-Up, Shift-Down | Move the selected line in the diff / extend it to a run of lines |
+| Up, Down / Shift-Up, Shift-Down | Move the selected line in the diff / extend it to a run of lines. With the mouse: drag over the line numbers, or Shift-click one |
 | `r` / `u` | Mark the file Reviewed and go to the next unreviewed one / remove the mark |
-| `c` / Shift-`C` | Write a finding on the selected line / on the file |
+| `c` / Shift-`C` | Write a finding on the selected lines / on the file |
 | `e` | Edit the finding under the selected line |
 | Ctrl-Enter / Esc | In the finding editor: save / close and keep the text |
 | Ctrl-B / Ctrl-I / Ctrl-E | In a text field: bold, italic or code on the selection or the word at the cursor |

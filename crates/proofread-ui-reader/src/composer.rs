@@ -45,7 +45,8 @@ pub struct ComposerView {
     pub switch: Option<Switch>,
     pub place: Option<String>,
     pub suggestion: Option<String>,
-    pub can_suggest: bool,
+    /// How many lines a suggestion would replace.
+    pub suggestable: usize,
     pub problem: Option<String>,
     pub waiting: Vec<Scope>,
 }
@@ -122,7 +123,7 @@ pub fn render(
                     )),
             )
     });
-    let can_suggest = view.can_suggest;
+    let suggestable = view.suggestable;
     let footer = format!(
         "Markdown · {} keeps your text",
         proofread_keys::escape_text(cx)
@@ -150,14 +151,18 @@ pub fn render(
                 .text_color(look.finding)
                 .child(view.heading.clone()),
         )
-        .when(can_suggest, |band| {
+        .when(suggestable > 0, |band| {
             band.child(
                 Button::new("proofread-composer-suggest-change")
                     .small()
                     .ghost()
                     .label("Suggest change")
                     .accessibility_label("Suggest change")
-                    .tooltip("Copy the line into a suggestion block to edit")
+                    .tooltip(if suggestable > 1 {
+                        "Copy the lines into a suggestion block to edit"
+                    } else {
+                        "Copy the line into a suggestion block to edit"
+                    })
                     .on_click(move |_: &ClickEvent, window, cx| suggest(window, cx)),
             )
         })

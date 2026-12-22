@@ -471,11 +471,7 @@ impl ReviewDetail {
         });
         let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
             DiffEvent::SelectionEnded(range) => {
-                this.picked = Some(LinePick {
-                    path: range.path().to_string(),
-                    side: side_of(range.end_side()),
-                    line: range.end(),
-                });
+                this.picked = Some(this.run_selected(range));
             }
             DiffEvent::SelectionChanged(None) => {
                 this.let_go_at = Some(this.scroll.top_lines(cx));
@@ -1038,11 +1034,7 @@ impl ReviewDetail {
         } else {
             return None;
         };
-        let pick = LinePick {
-            path: file.path.clone(),
-            side,
-            line,
-        };
+        let pick = LinePick::one(file.path.clone(), side, line);
         let range = DiffLineRange::new(pick.path.clone(), diff_side(side), line, line);
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
@@ -1051,16 +1043,13 @@ impl ReviewDetail {
         Some(pick)
     }
 
+    /// The selected line, or the run of them.
     pub fn selected_line(&self, cx: &App) -> Option<LinePick> {
         // The diff clears its selection when the files it holds change, and the
         // detail clears it when the reviewer moves to another file by a command,
         // so what it reports is a selection still on show.
         match self.diff.read(cx).selected_lines() {
-            Some(range) => Some(LinePick {
-                path: range.path().to_string(),
-                side: side_of(range.end_side()),
-                line: range.end(),
-            }),
+            Some(range) => Some(self.run_selected(&range)),
             None => self.picked.clone(),
         }
     }
@@ -1072,10 +1061,16 @@ impl ReviewDetail {
         let file = self.selected()?;
         let diff = self.diff.read(cx);
         let is_where_it_was = || self.let_go_at.as_ref() == Some(&self.scroll.top_lines(cx));
-        let selected = (diff.selected_lines().is_some() || is_where_it_was())
-            .then(|| self.selected_line(cx))
-            .flatten()
-            .filter(|selected| selected.path == file.path);
+        // Of a run that is still selected, the line it was extended to.
+        let selected = match diff.selected_lines() {
+            Some(range) => Some(LinePick::one(
+                range.path().to_string(),
+                side_of(range.end_side()),
+                range.end(),
+            )),
+            None => self.picked.clone().filter(|_| is_where_it_was()),
+        }
+        .filter(|selected| selected.path == file.path);
         let found = match selected {
             Some(LinePick { side, line, .. }) => lines::newest_of(&file.lines, Spot { side, line }),
             None => {
@@ -1100,30 +1095,6 @@ impl ReviewDetail {
             }
         };
         found.map(|spot| (spot.side, spot.line))
-    }
-
-    /// The lines of the selected run in order, on the side the run ends on. A
-    /// run that starts on the other side is just its last line.
-    pub fn selected_run(&self, cx: &App) -> Vec<LinePick> {
-        let Some(range) = self.diff.read(cx).selected_lines() else {
-            return self.picked.iter().cloned().collect();
-        };
-        let side = side_of(range.end_side());
-        let (from, to) = if range.side() == range.end_side() {
-            (
-                range.start().min(range.end()),
-                range.start().max(range.end()),
-            )
-        } else {
-            (range.end(), range.end())
-        };
-        (from..=to)
-            .map(|line| LinePick {
-                path: range.path().to_string(),
-                side,
-                line,
-            })
-            .collect()
     }
 
     fn clear_line_selection(&mut self, cx: &mut Context<Self>) {
@@ -2835,13 +2806,9 @@ impl ReviewDetail {
             choosing.update(cx, |this, cx| this.click_line(position, words, cx));
         });
         diff.on_add_annotation(move |range, _, cx| {
-            let pick = LinePick {
-                path: range.path().to_string(),
-                side: side_of(range.end_side()),
-                line: range.end(),
-            };
             let owner = adding_owner.clone();
-            adding.update(cx, |_, cx| {
+            adding.update(cx, |this, cx| {
+                let pick = this.run_selected(range);
                 cx.emit(DetailAsk {
                     review: owner,
                     event: DetailEvent::WriteOnLine(Some(pick)),
@@ -2944,7 +2911,7 @@ impl ReviewDetail {
             whitespace: whitespace::hidden_words(file.whitespace_hidden),
             selection: selection
                 .filter(|range| range.path().as_ref() == file.path)
-                .map(selection::words),
+                .map(|range| selection::run_of(range, &file.lines).words()),
             reading: file
                 .unsupported
                 .is_some()
@@ -3246,22 +3213,29 @@ impl ReviewDetail {
         self.waiting
             .iter()
             .filter_map(|place| match place {
-                ComposerPlace::Line { path, side, line } => {
-                    let here = LinePick {
-                        path: path.clone(),
-                        side: *side,
-                        line: *line,
-                    };
+                ComposerPlace::Line {
+                    path,
+                    side,
+                    first,
+                    line,
+                } => {
+                    let here = LinePick::of_place(place)?;
                     (open.as_ref() != Some(&here)).then(|| {
                         let side_word = finding_words::side_word(*side);
                         DiffGutterMarker::new(
                             ElementId::Name(
-                                format!("{DRAFT_WAITING}{path}/{side_word}/{line}").into(),
+                                if here.is_run() {
+                                    format!("{DRAFT_WAITING}{path}/{side_word}/{first}-{line}")
+                                } else {
+                                    format!("{DRAFT_WAITING}{path}/{side_word}/{line}")
+                                }
+                                .into(),
                             ),
                             DiffLinePosition::new(path.clone(), diff_side(*side), *line),
                         )
                         .with_label(format!(
-                            "A draft finding is waiting on line {line} of {path} ({side_word} side)"
+                            "A draft finding is waiting on {} of {path} ({side_word} side)",
+                            here.words()
                         ))
                     })
                 }
@@ -3445,7 +3419,7 @@ impl ReviewDetail {
             .when(labelled, |button| button.label("Finding"))
             .accessibility_label("Finding")
             .tooltip(
-                "Write a finding on the selected line (c). The editor can move it to the file or \
+                "Write a finding on the selected lines (c). The editor can move it to the file or \
                  the whole change",
             )
             .on_click(move |_, _, cx| {

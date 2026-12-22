@@ -43,7 +43,7 @@ impl Proofread {
         match &self.review.composer.as_ref()?.purpose {
             Purpose::Rewrite { id, .. } => Some(ComposerPlace::Finding(id.clone())),
             Purpose::New { scope, line, file } => match scope {
-                Scope::Line => line.as_ref().map(line_place),
+                Scope::Line => line.as_ref().map(LinePick::place),
                 Scope::File => file
                     .as_ref()
                     .map(|(_, path)| ComposerPlace::File { path: path.clone() }),
@@ -87,6 +87,12 @@ impl Proofread {
                     }
                     None => None,
                 };
+                let chosen = match chosen {
+                    Some(pick) if scope == Scope::Line => {
+                        Some(self.detail.read(cx).waiting_at(&pick).unwrap_or(pick))
+                    }
+                    chosen => chosen,
+                };
                 let file = self.file_of(scope, chosen.as_ref(), cx);
                 if scope == Scope::File && file.is_none() {
                     self.review.findings.say("Choose a file first.");
@@ -102,11 +108,19 @@ impl Proofread {
                 .and_then(|pick| self.line_target(pick, cx))
                 .is_none()
         {
-            self.review
-                .findings
-                .say("That line has no text to write a finding on. Write one on the file instead.");
+            let words = line.as_ref().and_then(too_many_lines).unwrap_or_else(|| {
+                "That line has no text to write a finding on. Write one on the file instead."
+                    .to_owned()
+            });
+            self.review.findings.say(words);
             cx.notify();
             return;
+        }
+        if scope == Scope::Line
+            && let Some(pick) = &line
+        {
+            self.detail
+                .update(cx, |detail, cx| detail.show_run(pick, cx));
         }
         let purpose = Purpose::New { scope, line, file };
         self.open_composer(purpose, None, window, cx);
@@ -124,7 +138,12 @@ impl Proofread {
     fn line_target(&self, pick: &LinePick, cx: &App) -> Option<FindingTarget> {
         let detail = self.detail.read(cx);
         let file = detail.file_at_path(&pick.path)?;
-        FindingTarget::line(detail.comparison()?, &file, pick.side, pick.line)
+        FindingTarget::lines(
+            detail.comparison()?,
+            &file,
+            pick.side,
+            pick.first..=pick.line,
+        )
     }
 
     pub(super) fn edit_finding(
@@ -214,24 +233,23 @@ impl Proofread {
         );
     }
 
-    /// The code a suggestion replaces: only the composer's own line, since a
-    /// finding posts as a one-line comment. Empty when the composer is not on a
-    /// line of this review, or is on a removed one.
+    /// The code a suggestion replaces: every line the finding is on, as its
+    /// comment is posted on. Empty when the composer is not on a line of this
+    /// review, or is on a removed one.
     pub(super) fn suggestion_lines(&self, cx: &App) -> Vec<String> {
         let Some(Site::Line(pick)) = self.composer_site(cx) else {
             return Vec::new();
         };
-        Some(pick)
-            .filter(|pick| pick.side == Side::Modified)
-            .and_then(|pick| match self.line_target(&pick, cx)? {
-                FindingTarget::Line(_, context) => Some(context.text().to_owned()),
-                _ => None,
-            })
-            .into_iter()
-            .collect()
+        if pick.side != Side::Modified {
+            return Vec::new();
+        }
+        match self.line_target(&pick, cx) {
+            Some(FindingTarget::Line(_, context)) => context.run().map(str::to_owned).collect(),
+            _ => Vec::new(),
+        }
     }
 
-    /// Put a `suggestion` block holding the code of the line into the finding,
+    /// Put a `suggestion` block holding the code of the lines into the finding,
     /// with the cursor at the end of it so the reviewer edits the code in place.
     pub(super) fn suggest_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.suggestion_lines(cx);
@@ -376,6 +394,7 @@ impl Proofread {
                     Shown::Line(file, line) if in_review(file.path()) => Site::Line(LinePick {
                         path: file.path().to_owned(),
                         side: line.side(),
+                        first: line.first(),
                         line: line.line(),
                     }),
                     Shown::File(file) | Shown::Unmatched(Some(file)) if in_review(file.path()) => {
@@ -404,7 +423,7 @@ impl Proofread {
             Purpose::New { scope, line, file } => {
                 let mut waiting = Vec::new();
                 if let Some(pick) = line
-                    && waiting_at(line_place(pick))
+                    && waiting_at(pick.place())
                 {
                     waiting.push(Scope::Line);
                 }
@@ -418,7 +437,7 @@ impl Proofread {
                 }
                 let line_name = self
                     .line_choice(line.as_ref(), cx)
-                    .map(|pick| format!("Line {}", pick.line));
+                    .map(|pick| pick.words().replacen('l', "L", 1));
                 (
                     "New finding".to_owned(),
                     Some((
@@ -453,7 +472,7 @@ impl Proofread {
             switch,
             place,
             suggestion,
-            can_suggest: !self.suggestion_lines(cx).is_empty(),
+            suggestable: self.suggestion_lines(cx).len(),
             problem: composer.problem.clone(),
             waiting,
         })
@@ -512,9 +531,12 @@ impl Proofread {
         let (line, file) = match to {
             Scope::Change => (line, file),
             Scope::Line => {
+                let too_many = chosen.as_ref().and_then(too_many_lines);
                 let Some(pick) = chosen.filter(|pick| self.line_target(pick, cx).is_some()) else {
                     self.problem_in_composer(
-                        "There is no line to write on: select one in the diff first.",
+                        too_many.as_deref().unwrap_or(
+                            "There is no line to write on: select one in the diff first.",
+                        ),
                         cx,
                     );
                     return;
@@ -750,12 +772,11 @@ impl Proofread {
     }
 }
 
-fn line_place(pick: &LinePick) -> ComposerPlace {
-    ComposerPlace::Line {
-        path: pick.path.clone(),
-        side: pick.side,
-        line: pick.line,
-    }
+/// Said of a run that is longer than a finding can be on.
+pub(super) fn too_many_lines(pick: &LinePick) -> Option<String> {
+    let most = proofread_review::MAX_RUN_LINES;
+    (pick.line - pick.first >= most)
+        .then(|| format!("A finding is on at most {most} lines. Select fewer."))
 }
 
 fn put_words(

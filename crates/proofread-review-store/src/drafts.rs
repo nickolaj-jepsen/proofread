@@ -430,6 +430,9 @@ struct UnsavedField {
     path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side: Option<String>,
+    /// The first line of a run; absent for one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     line: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,15 +446,22 @@ impl UnsavedField {
             place: String::new(),
             path: None,
             side: None,
+            start: None,
             line: None,
             finding: None,
             text: text.to_owned(),
         };
         match place {
-            ComposerPlace::Line { path, side, line } => {
+            ComposerPlace::Line {
+                path,
+                side,
+                first,
+                line,
+            } => {
                 field.place = "line".to_owned();
                 field.path = Some(path.clone());
                 field.side = Some(side.token().to_owned());
+                field.start = (first < line).then_some(*first);
                 field.line = Some(*line);
             }
             ComposerPlace::File { path } => {
@@ -470,11 +480,18 @@ impl UnsavedField {
     fn into_entry(self) -> Option<(ComposerPlace, String)> {
         let path = |path: Option<String>| path.filter(|path| bounded_field(path));
         let place = match self.place.as_str() {
-            "line" => ComposerPlace::Line {
-                path: path(self.path)?,
-                side: Side::from_token(self.side.as_deref()?)?,
-                line: self.line.filter(|line| *line > 0)?,
-            },
+            "line" => {
+                let line = self.line.filter(|line| *line > 0)?;
+                ComposerPlace::Line {
+                    path: path(self.path)?,
+                    side: Side::from_token(self.side.as_deref()?)?,
+                    first: self
+                        .start
+                        .filter(|start| (1..line).contains(start))
+                        .unwrap_or(line),
+                    line,
+                }
+            }
             "file" => ComposerPlace::File {
                 path: path(self.path)?,
             },
@@ -940,6 +957,7 @@ fn line_field(line: &LineContext) -> LineField {
     LineField {
         side: line.side().token().to_owned(),
         line: line.line(),
+        above: line.above().to_vec(),
         text: line.text().to_owned(),
         before: line.before().to_vec(),
         after: line.after().to_vec(),
@@ -977,6 +995,7 @@ fn read_line(field: &LineField) -> Option<LineContext> {
         && field
             .before
             .iter()
+            .chain(&field.above)
             .chain(&field.after)
             .all(|text| text.len() <= MAX_FIELD))
     .then(|| {
@@ -987,7 +1006,8 @@ fn read_line(field: &LineField) -> Option<LineContext> {
             field.before.clone(),
             field.after.clone(),
         )
-    })
+        .with_above(field.above.clone())
+    })?
 }
 
 fn read_against(field: &AgainstField) -> Option<ComparisonContext> {
@@ -1093,6 +1113,9 @@ struct FileField {
 struct LineField {
     side: String,
     line: usize,
+    /// The lines of a run before its last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    above: Vec<String>,
     text: String,
     before: Vec<String>,
     after: Vec<String>,
@@ -1141,13 +1164,7 @@ impl FindingField {
                 },
                 FindingTarget::Line(context, line) => TargetField::Line {
                     file: file(context),
-                    line: LineField {
-                        side: line.side().token().to_owned(),
-                        line: line.line(),
-                        text: line.text().to_owned(),
-                        before: line.before().to_vec(),
-                        after: line.after().to_vec(),
-                    },
+                    line: line_field(line),
                 },
                 // A target this build does not know is the whole comparison:
                 // the words are kept, and nothing is invented about where.
@@ -1180,21 +1197,7 @@ impl FindingField {
             TargetField::Comparison => FindingTarget::Comparison,
             TargetField::File { file: field } => FindingTarget::File(file(field)?),
             TargetField::Line { file: field, line } => {
-                let side = Side::from_token(&line.side)?;
-                if line.line == 0
-                    || line.text.len() > MAX_FIELD
-                    || line
-                        .before
-                        .iter()
-                        .chain(&line.after)
-                        .any(|text| text.len() > MAX_FIELD)
-                {
-                    return None;
-                }
-                FindingTarget::Line(
-                    file(field)?,
-                    LineContext::new(side, line.line, line.text, line.before, line.after),
-                )
+                FindingTarget::Line(file(field)?, read_line(&line)?)
             }
         };
         let origin = match self.origin {
@@ -1464,6 +1467,26 @@ mod tests {
         store(&dir).save(&saved).expect("saved");
         let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
+    }
+
+    #[test]
+    fn a_finding_on_a_run_reads_back_and_one_on_a_line_is_written_as_before() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let text = std::fs::read_to_string(store.file(&saved.key())).unwrap();
+        assert!(!text.contains("\"above\""), "{text}");
+
+        let c = comparison();
+        let run = FindingTarget::lines(&c, &FileId::new("new.txt"), Side::Modified, 1..=2).unwrap();
+        saved
+            .add("run", ComparisonContext::new(&c, "a", "b"), run.clone())
+            .unwrap();
+        store.save(&saved).unwrap();
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved);
+        assert_eq!(loaded.findings().last().unwrap().target(), &run);
     }
 
     #[test]
@@ -2098,9 +2121,17 @@ mod tests {
         let line = ComposerPlace::Line {
             path: "new.txt".into(),
             side: Side::Original,
+            first: 2,
             line: 2,
         };
         saved.keep_unsaved(line.clone(), "half a\nthought").unwrap();
+        let run = ComposerPlace::Line {
+            path: "new.txt".into(),
+            side: Side::Original,
+            first: 1,
+            line: 2,
+        };
+        saved.keep_unsaved(run.clone(), "about both").unwrap();
         saved
             .keep_unsaved(
                 ComposerPlace::File {
@@ -2121,6 +2152,7 @@ mod tests {
         let loaded = store.load(&saved.key());
         assert_eq!(loaded, saved);
         assert_eq!(loaded.unsaved(&line), Some("half a\nthought"));
+        assert_eq!(loaded.unsaved(&run), Some("about both"));
         assert_eq!(
             loaded.unsaved(&ComposerPlace::Change),
             Some("whole change words")
@@ -2155,7 +2187,7 @@ mod tests {
             .push(serde_json::json!({"place": "finding", "finding": "finding-99", "text": "gone"}));
         std::fs::write(&path, value.to_string()).unwrap();
         let tolerant = store.load(&saved.key());
-        assert_eq!(tolerant.unsaved_places().count(), 4);
+        assert_eq!(tolerant.unsaved_places().count(), 5);
     }
 
     #[test]

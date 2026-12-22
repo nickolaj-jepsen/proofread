@@ -24,15 +24,25 @@ pub(super) fn operation_json(url: &str, submission: &Submission) -> serde_json::
                 "text": found.text(),
             }),
             SubmittedPlace::Line {
-                path, side, line, ..
-            } => json!({
-                "id": found.id().as_str(),
-                "kind": "line",
-                "path": path,
-                "side": side.token(),
-                "line": line,
-                "text": found.text(),
-            }),
+                path,
+                side,
+                first,
+                line,
+                ..
+            } => {
+                let mut finding = json!({
+                    "id": found.id().as_str(),
+                    "kind": "line",
+                    "path": path,
+                    "side": side.token(),
+                    "line": line,
+                    "text": found.text(),
+                });
+                if first < line {
+                    finding["start"] = json!(first);
+                }
+                finding
+            }
         })
         .collect();
     json!({
