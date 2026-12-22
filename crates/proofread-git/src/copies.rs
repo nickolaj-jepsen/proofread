@@ -121,7 +121,7 @@ pub(crate) fn lock(repository: &git2::Repository) -> io::Result<File> {
 
 /// It is never written, but a lock on some file systems needs it to be open for
 /// that.
-fn open_to_lock(path: &Path) -> io::Result<File> {
+pub(crate) fn open_to_lock(path: &Path) -> io::Result<File> {
     if fs::symlink_metadata(path).is_ok_and(|found| !found.is_file()) {
         return Err(io::Error::other("it is not a file"));
     }

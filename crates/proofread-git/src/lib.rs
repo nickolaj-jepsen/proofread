@@ -3,6 +3,7 @@ mod checkout;
 mod commit;
 mod copies;
 mod fetch;
+mod fetch_revisions;
 mod file_history;
 mod history;
 mod navigation;
@@ -28,6 +29,7 @@ pub use commit::{
 };
 pub use copies::{Cleared, Copies, CopyInUse, OldCopies, clear_copies, read_copies, use_copy};
 pub use fetch::{FetchOutcome, FetchSummary, fetch_repository, fetch_repository_checked};
+pub use fetch_revisions::fetch_revisions;
 pub use file_history::{
     FILE_HISTORY_LIMIT, FileHistoryChange, FileHistoryChangeKind, FileHistoryEntry,
     FileHistoryPage, FileHistoryPath, MAX_FILE_HISTORY_LIMIT, read_file_history,

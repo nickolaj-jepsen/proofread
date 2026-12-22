@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -144,10 +144,13 @@ pub(crate) fn fetch_repository_within(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> FetchOutcome {
-    let program = std::env::var_os("PROOFREAD_GIT")
+    fetch_with_program(&git_program(), path, expected, remote, cancel, timeout)
+}
+
+pub(crate) fn git_program() -> OsString {
+    std::env::var_os("PROOFREAD_GIT")
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "git".into());
-    fetch_with_program(&program, path, expected, remote, cancel, timeout)
+        .unwrap_or_else(|| "git".into())
 }
 
 fn fetch_with_program(
@@ -207,23 +210,14 @@ fn fetch_with_program(
     drop(repository);
 
     let mut command = Command::new(program);
-    command
-        .arg("-C")
-        .arg(path)
-        .args([
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "credential.interactive=never",
-            "fetch",
-            "--no-recurse-submodules",
-        ])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    command.arg("-C").arg(path).args([
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "credential.interactive=never",
+        "fetch",
+        "--no-recurse-submodules",
+    ]);
     match remote {
         Some(name) => {
             command.arg("--").arg(name);
@@ -233,14 +227,45 @@ fn fetch_with_program(
         }
     }
 
+    let ran = run_git(&mut command, cancel, timeout);
+    let summary = open_repository(path)
+        .ok()
+        .map(|repo| summarize_refs(target_remotes, &before, &remote_refs(&repo, remote)));
+    match ran {
+        GitRun::Done => FetchOutcome::Fetched(summary.unwrap_or(FetchSummary {
+            remotes: Vec::new(),
+            updated: 0,
+            added: 0,
+            removed: 0,
+        })),
+        GitRun::Failed(reason) => FetchOutcome::Failed {
+            reason,
+            summary: summary.filter(FetchSummary::changed),
+        },
+        GitRun::Cancelled => FetchOutcome::Cancelled {
+            summary: summary.filter(FetchSummary::changed),
+        },
+    }
+}
+
+pub(crate) enum GitRun {
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+/// Runs a fetch, which asks nothing in a terminal.
+pub(crate) fn run_git(command: &mut Command, cancel: &AtomicBool, timeout: Duration) -> GitRun {
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => {
-            return FetchOutcome::Failed {
-                reason: format!("`git` could not be started: {error}."),
-                summary: None,
-            };
-        }
+        Err(error) => return GitRun::Failed(format!("`git` could not be started: {error}.")),
     };
     let stderr = Arc::new(Mutex::new(String::new()));
     let stderr_reader = child.stderr.take().map(|mut pipe| {
@@ -273,37 +298,17 @@ fn fetch_with_program(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
 
-    let summary = open_repository(path)
-        .ok()
-        .map(|repo| summarize_refs(target_remotes, &before, &remote_refs(&repo, remote)));
-
     match wait_result {
-        WaitResult::Exited(status) if status.success() => {
-            FetchOutcome::Fetched(summary.unwrap_or(FetchSummary {
-                remotes: Vec::new(),
-                updated: 0,
-                added: 0,
-                removed: 0,
-            }))
+        WaitResult::Exited(status) if status.success() => GitRun::Done,
+        WaitResult::Exited(status) => GitRun::Failed(classify_failure(&said, status.code())),
+        WaitResult::Cancelled => GitRun::Cancelled,
+        WaitResult::TimedOut => GitRun::Failed(format!(
+            "Fetch timed out after {} seconds.",
+            timeout.as_secs_f32().ceil()
+        )),
+        WaitResult::Error(error) => {
+            GitRun::Failed(format!("Fetch failed while waiting for git: {error}."))
         }
-        WaitResult::Exited(status) => FetchOutcome::Failed {
-            reason: classify_failure(&said, status.code()),
-            summary: summary.filter(FetchSummary::changed),
-        },
-        WaitResult::Cancelled => FetchOutcome::Cancelled {
-            summary: summary.filter(FetchSummary::changed),
-        },
-        WaitResult::TimedOut => FetchOutcome::Failed {
-            reason: format!(
-                "Fetch timed out after {} seconds.",
-                timeout.as_secs_f32().ceil()
-            ),
-            summary: summary.filter(FetchSummary::changed),
-        },
-        WaitResult::Error(error) => FetchOutcome::Failed {
-            reason: format!("Fetch failed while waiting for git: {error}."),
-            summary: summary.filter(FetchSummary::changed),
-        },
     }
 }
 
