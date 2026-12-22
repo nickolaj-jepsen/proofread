@@ -294,6 +294,7 @@ fn make_link(root: &Path, name: &str, folder: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn write(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

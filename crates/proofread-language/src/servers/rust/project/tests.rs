@@ -399,10 +399,11 @@ fn a_manifest_that_leads_out_of_the_tree_is_not_followed() {
 
     assert_eq!(crates(&project), ["app"]);
     let app = find(&project, "app");
-    assert_eq!(app["root_module"], "/tree/shared/lib.rs");
+    let shared = files::plain(Path::new("/tree/shared"));
+    assert_eq!(app["root_module"], json!(shared.join("lib.rs")));
     assert_eq!(
         app["source"]["include_dirs"],
-        json!(["/tree/app", "/tree/shared"])
+        json!([files::plain(Path::new("/tree/app")), shared])
     );
     assert_eq!(app["edition"], "2024");
     assert_eq!(app["cfg"], json!(["unix", "test", "feature=\"plain\""]));

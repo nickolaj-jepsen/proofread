@@ -120,7 +120,11 @@ fn server(workshop: &Workshop<'_>, program: &Path, environment: &Variables) -> O
                 "javascript": language,
                 "vtsls": { "autoUseWorkspaceTsdk": false },
             }),
-            library: installed_near(&real),
+            library: installed_near(&real).or_else(|| {
+                real.ancestors()
+                    .map(|folder| folder.join("node_modules/@vtsls/language-service"))
+                    .find_map(|service| installed_near(&service.canonicalize().ok()?))
+            }),
         });
     }
     if name.contains("typescript-language-server") {

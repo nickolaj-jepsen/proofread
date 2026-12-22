@@ -101,7 +101,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     let shared = packages.shared();
     if !shared.is_empty() {
         notes.push(format!(
-            "Uses of what several test programs share are only found in one of them: {}.",
+            "Uses of what several programs share are only found in one of them: {}.",
             listed(&shared)
         ));
     }

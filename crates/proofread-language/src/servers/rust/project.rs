@@ -274,7 +274,10 @@ impl Packages {
                 let roots = package.targets.iter().map(|it| it.src_path.as_path());
                 shared::modules(roots)
             })
-            .filter_map(|path| Some(path.strip_prefix(&self.tree).ok()?.to_str()?.to_owned()))
+            .filter_map(|path| {
+                let path = path.strip_prefix(&self.tree).ok()?.to_str()?;
+                Some(path.replace(std::path::MAIN_SEPARATOR, "/"))
+            })
             .collect();
         shared.sort();
         shared
