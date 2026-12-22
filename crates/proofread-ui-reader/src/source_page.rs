@@ -224,6 +224,14 @@ impl SourcePage {
     /// Which files have names that can be asked about, by path. Without one,
     /// names are plain text.
     pub fn set_names(&mut self, has_language: Option<fn(&str) -> bool>, cx: &mut Context<Self>) {
+        let is_same = match (self.has_language, has_language) {
+            (Some(held), Some(new)) => std::ptr::fn_addr_eq(held, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if is_same {
+            return;
+        }
         self.has_language = has_language;
         self.names = NameChoice::default();
         cx.notify();
