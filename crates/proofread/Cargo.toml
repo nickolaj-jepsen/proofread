@@ -57,6 +57,7 @@ proofread-ui-findings = { path = "../proofread-ui-findings" }
 proofread-ui-reader = { path = "../proofread-ui-reader" }
 proofread-ui-repositories = { path = "../proofread-ui-repositories" }
 proofread-ui-text = { path = "../proofread-ui-text" }
+proofread-viewer = { path = "../proofread-viewer" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
 
 [dev-dependencies]

@@ -187,6 +187,8 @@ Limits:
 | Commits listed for a pull request | 250 |
 | A file side shown as text | 512 KiB. A line over 1000 bytes is not coloured |
 | Lines one finding is on | 200, on one side of the file |
+| A picture | 16 MiB, 2 MiB from GitHub, 64 KiB over SSH, and 16384 pixels a side |
+| A file side given to a plugin's file viewer | 4 MiB, 256 KiB from GitHub, 512 KiB over SSH. It has 10 s and 256 MiB of memory to answer |
 | Findings in one review | 100, with 256 KiB of your words, in a request of at most 512 KiB |
 
 A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` at the head you are reading. If the pull request has moved, nothing is sent until you update the review.
@@ -265,7 +267,7 @@ A search of the commits is at most 4096 bytes long, and a word, phrase, pattern 
 
 ## Plugins
 
-A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the two bundled ones (GitHub, the Markdown handoff) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`. What can be set for it is in a `proofread-plugin.json` beside its manifest; `crates/proofread-preferences/src/declaration.rs` describes the file: at most 64 KB and 32 settings.
+A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry module. `plugins/` holds the three bundled ones (GitHub, the Markdown handoff, the lockfile viewer) and `fixtures/` a runnable example of every kind of contribution; `EXAMPLES` in `crates/proofread/tests/integration/support/plugins.rs` lists them. The functions a plugin may import are `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`. What can be set for it is in a `proofread-plugin.json` beside its manifest; `crates/proofread-preferences/src/declaration.rs` describes the file: at most 64 KB and 32 settings.
 
 A plugin is trusted with the review data it is given: the contracts are not a sandbox. To try one without touching your own data, inside `nix develop`:
 

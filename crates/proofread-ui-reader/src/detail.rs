@@ -34,11 +34,13 @@ mod narrow;
 mod selection;
 pub mod threads;
 mod tool_controls;
+mod viewed;
 mod whitespace;
 
 pub use narrow::NarrowBar;
 use tool_controls::ToolChoices;
 pub use tool_controls::{EditorControl, FollowControl, ToolChoice};
+pub use viewed::{FileView, FileViews, ShownView};
 
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
@@ -353,6 +355,9 @@ pub struct ReviewDetail {
     tool_choices: ToolChoices,
     plugin_intents: PluginIntents,
     file_notes: FileNotes,
+    file_views: viewed::FileViews,
+    /// The views the reviewer folded to one line (`true`) or opened.
+    view_folds: std::collections::HashMap<FileId, bool>,
     comparison: Option<Comparison>,
     observed_file: Option<FileId>,
     shown: Option<ShownComparison>,
@@ -504,6 +509,8 @@ impl ReviewDetail {
             tool_choices: ToolChoices::default(),
             plugin_intents,
             file_notes: FileNotes::default(),
+            file_views: viewed::FileViews::default(),
+            view_folds: std::collections::HashMap::new(),
             comparison: None,
             observed_file: None,
             shown: None,
@@ -1294,6 +1301,7 @@ impl ReviewDetail {
         self.comparison = None;
         self.end_words = None;
         self.editor_notes.clear();
+        self.view_folds.clear();
         self.observed_file = None;
         self.error = None;
         self.scroll.clear(cx);
@@ -1897,8 +1905,10 @@ impl Render for ReviewDetail {
                 })
                 .children(no_text.map(|notice| {
                     div()
+                        .id("proofread-no-text-scroll")
                         .absolute()
                         .inset_0()
+                        .overflow_y_scroll()
                         .occlude()
                         .bg(background)
                         .child(notice)
@@ -2680,7 +2690,11 @@ impl ReviewDetail {
             })
             .cloned()
             .collect();
-        let mut annotations: Vec<DiffAnnotation> = self.finding_annotations();
+        // Over the cards about the file, which speak of what it shows.
+        let views = std::rc::Rc::new(self.views_in_the_diff());
+        let mut annotations: Vec<DiffAnnotation> =
+            views.iter().map(viewed::ViewCard::annotation).collect();
+        annotations.extend(self.finding_annotations());
         let shown_threads = self.threads_in_the_diff();
         annotations.extend(self.thread_annotations(&shown_threads));
         // A collapsed file has no last line on show: its end is not drawn, and
@@ -2728,6 +2742,7 @@ impl ReviewDetail {
         });
         let end_sentinels = self.scroll.sentinels();
         let detail = cx.entity();
+        let views_detail = detail.clone();
         let adding = detail.clone();
         let adding_owner = owner.clone();
         let focusing = detail.clone();
@@ -2759,6 +2774,9 @@ impl ReviewDetail {
                             composer_sentinels.composer_sentinel(),
                             cx,
                         );
+                    }
+                    if let Some(card) = views.iter().find(|card| &card.id() == annotation.id()) {
+                        return card.render_in_diff(&views_detail, cx);
                     }
                     if let Some(path) = scroll::end_path(annotation.id()) {
                         let room = (last_file.as_deref() == Some(path.as_str()))
@@ -3483,6 +3501,7 @@ impl ReviewDetail {
                     .children(self.follow_button(&file.path, &cx.entity()))
             }))
             .child(div().text_color(theme.foreground).child(summary))
+            .children(self.notice_view(cx))
             .child(format!(
                 "There is no text diff for this file. {} next file · {} previous file · {} go to a file",
                 key_text(&ShowNextFile, cx).unwrap_or_default(),

@@ -75,6 +75,7 @@ mod discussion;
 mod editor;
 mod file_counts;
 mod file_filters;
+mod file_views;
 mod finding_actions;
 mod findings;
 mod findings_tab;
@@ -479,6 +480,7 @@ pub struct Proofread {
     search_place: Option<history_search::SearchPlace>,
     local_outcome: Option<LocalOutcome>,
     remote_sides: remote_sides::RemoteSides,
+    file_views: file_views::Views,
     observed_repository: Option<String>,
     _local_subscription: Subscription,
     /// The zoom last seen, to tell a zoom from a change between light and dark.
@@ -591,6 +593,7 @@ impl Proofread {
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
             this.read_shown_remote_sides(cx);
+            this.sync_file_views(cx);
             this.look_for_file(false, cx);
             if this.follow_control(cx) != this.detail.read(cx).follow() {
                 cx.notify();
@@ -650,6 +653,7 @@ impl Proofread {
         let subscription = cx.observe(&extensions, |this, _, cx| {
             this.follow_plugin_settings(cx);
             this.push_reader_plugin_inputs(cx);
+            this.sync_file_views(cx);
             this.detail.update(cx, |_, cx| cx.notify());
             this.review.group_problem = None;
             this.set_aside_review_without_provider(cx);
@@ -816,6 +820,7 @@ impl Proofread {
             copies_in_use: Default::default(),
             local_outcome: None,
             remote_sides: remote_sides::RemoteSides::default(),
+            file_views: file_views::Views::default(),
             observed_repository: None,
             follow: None,
             follow_request: 0,

@@ -1,3 +1,4 @@
+pub mod answer;
 mod changed_words;
 pub mod chosen;
 pub mod composer;
@@ -7,6 +8,7 @@ pub mod files;
 mod identity;
 pub mod lines;
 pub mod pick;
+pub mod picture;
 pub mod presentation;
 mod scope;
 pub mod scroll;

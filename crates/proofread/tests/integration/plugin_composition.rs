@@ -794,6 +794,11 @@ fn registered(
                 .iter()
                 .map(|entry| format!("handoff-format:{}", entry.id())),
         );
+        found.extend(
+            host.file_viewers()
+                .iter()
+                .map(|entry| format!("file-viewer:{}", entry.id())),
+        );
         found.sort();
         found
     })

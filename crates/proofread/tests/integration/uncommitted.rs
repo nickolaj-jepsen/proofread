@@ -724,3 +724,46 @@ mod review {
         });
     }
 }
+
+/// Too large to be held by the comparison: only the file itself says that it
+/// changed.
+#[gpui_kit::test]
+fn a_large_drawing_on_disk_is_shown_again_when_it_is_updated(cx: &mut TestAppContext) {
+    let drawing = |colour: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">\
+             <!--{}--><rect width=\"8\" height=\"4\" fill=\"{colour}\"/></svg>\n",
+            "x".repeat(600 * 1024)
+        )
+    };
+    let fixture = Fixture::new();
+    fixture.write("a.svg", &drawing("red"));
+    fixture.stage("a.svg");
+    fixture.commit("Draw");
+    fixture.write("a.svg", &drawing("tan"));
+    let card = |window: &Window| {
+        let card = window.try_find("proofread-file-view/a.svg")?;
+        card.label().map(str::to_owned)
+    };
+    let handle = open(cx, fixture.path());
+    settle_until(cx, handle, "the row", |window| rows(window).len() == 4);
+    click_row(cx, handle, "Uncommitted changes");
+    settle_until(cx, handle, "the drawing", |window| {
+        card(window).as_deref() == Some("Picture: 50.0% of the pixels differ")
+    });
+
+    // As many bytes as before, and drawn as it was committed.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fixture.write(
+        "a.svg",
+        &drawing("red").replace("height=\"4\"", "height=\"5\""),
+    );
+    tick(cx);
+    settle_until(cx, handle, "the notice", |window| {
+        window.try_find(UPDATE).is_some()
+    });
+    click(cx, handle, UPDATE);
+    settle_until(cx, handle, "the new drawing", |window| {
+        card(window).as_deref() == Some("Picture: 12.5% of the pixels differ")
+    });
+}

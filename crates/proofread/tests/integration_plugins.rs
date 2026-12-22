@@ -1,3 +1,5 @@
+#[path = "integration/file_viewers.rs"]
+mod file_viewers;
 #[path = "integration/plugin_actions.rs"]
 mod plugin_actions;
 #[path = "integration/plugin_analyzer.rs"]
