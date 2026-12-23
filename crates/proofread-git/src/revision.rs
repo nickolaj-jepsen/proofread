@@ -437,12 +437,35 @@ fn safe_path(folder: &str, name: &[u8]) -> Option<String> {
     let is_plain = !matches!(name, "" | "." | "..")
         && name.len() <= MAX_NAME_BYTES
         && !name.contains(['/', '\0'])
-        && !is_git_folder(name);
+        && !is_git_folder(name)
+        && (!cfg!(windows) || windows_can_name(name));
     let path = match folder {
         "" => name.to_owned(),
         folder => format!("{folder}/{name}"),
     };
     (is_plain && path.len() <= MAX_PATH_BYTES).then_some(path)
+}
+
+/// Whether Windows makes a file of this name and of no other, by the rules of
+/// Git's `core.protectNTFS`: `\` and `:` are parts of a path there, dots and
+/// spaces at the end are left out, and names such as `CON` are its devices.
+fn windows_can_name(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let numbered = |prefix: &str| {
+        stem.len() == 4
+            && stem.is_ascii()
+            && stem[..3].eq_ignore_ascii_case(prefix)
+            && stem[3..].chars().all(|digit| digit.is_ascii_digit())
+    };
+    !name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !name.chars().any(char::is_control)
+        && !name.ends_with(['.', ' '])
+        && !DEVICES
+            .iter()
+            .any(|device| stem.eq_ignore_ascii_case(device))
+        && !numbered("COM")
+        && !numbered("LPT")
 }
 
 /// Whether some file system takes this name for `.git`. The rules are those of
@@ -639,6 +662,41 @@ mod tests {
                 skipped: 1
             }
         );
+    }
+
+    #[test]
+    fn windows_names_only_what_is_one_name_of_its_own() {
+        for name in [
+            "a",
+            "...a",
+            "console",
+            "COM",
+            "COM10",
+            "LPT1x",
+            ".gitignore",
+        ] {
+            assert!(windows_can_name(name), "{name}");
+        }
+        for name in [
+            "..\\out",
+            "a\\b",
+            "a:b",
+            "C:",
+            "...",
+            "a.",
+            "a ",
+            "a?",
+            "a\u{1}",
+            "CON",
+            "con.txt",
+            "con.txt.x",
+            "Nul ",
+            "COM1",
+            "lpt9.log",
+            "CONOUT$",
+        ] {
+            assert!(!windows_can_name(name), "{name}");
+        }
     }
 
     #[cfg(unix)]
