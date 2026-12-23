@@ -109,11 +109,8 @@ const PLACES: [(&str, &[Entry]); 7] = [
             Act("Look up the chosen name", || Box::new(crate::ChooseName)),
             Act("Stop choosing a name", || Box::new(crate::LeaveNames)),
             Act("Close the definition", || Box::new(crate::CloseCodeCard)),
-            Act("Go back from a file that covers the diff", || {
+            Act("Close the definitions and uses", || {
                 Box::new(crate::LeaveSource)
-            }),
-            Act("Go from the uses to the code", || {
-                Box::new(crate::LeaveUses)
             }),
         ],
     ),
@@ -548,13 +545,13 @@ mod tests {
         "proofread::SelectNextGroup",
         "proofread::SelectFirstGroup",
         "proofread::SelectLastGroup",
-        "proofread::PreviousUse",
-        "proofread::NextUse",
-        "proofread::FirstUse",
-        "proofread::LastUse",
-        "proofread::OpenUse",
-        "proofread::OpenUsesGroup",
-        "proofread::CloseUsesGroup",
+        "proofread::PreviousFound",
+        "proofread::NextFound",
+        "proofread::FirstFound",
+        "proofread::LastFound",
+        "proofread::OpenFound",
+        "proofread::OpenFoundGroup",
+        "proofread::CloseFoundGroup",
     ];
 
     /// Keys of the kit that do something of Proofread's own in a text field.

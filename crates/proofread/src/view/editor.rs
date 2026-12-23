@@ -184,9 +184,6 @@ impl Proofread {
     }
 
     pub(super) fn editor_unavailable(&self, cx: &App) -> Option<String> {
-        if self.code.page.shown().is_some() {
-            return Some("Go back to the diff to open its file in your editor.".to_owned());
-        }
         match self.sought_file(cx) {
             Err(why) => Some(why),
             Ok(sought) => {

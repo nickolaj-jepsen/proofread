@@ -90,6 +90,8 @@ mod finish_history;
 mod finish_panel;
 mod history_search;
 mod loading;
+mod lookup;
+mod lookup_list;
 mod main_button;
 mod narrow;
 mod notices;
@@ -129,7 +131,6 @@ mod settings_secrets;
 mod sidebar;
 mod switcher;
 mod uncommitted;
-mod uses_tab;
 mod visits;
 mod waiting;
 use crate::{
@@ -1428,7 +1429,7 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
-        self.show_history(cx);
+        self.commit_files_open = false;
         self.review.leave_source();
         self.inspected_ref = None;
         self.revealed_ref = None;
@@ -1480,7 +1481,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.leave_follow_scope();
         let target = tip.as_ref().map(|tip| tip.name().to_owned());
-        self.show_history(cx);
+        self.commit_files_open = false;
         self.revealed_ref = tip.clone();
         self.inspected_ref = tip;
         match self
@@ -2221,9 +2222,6 @@ impl Proofread {
         {
             return;
         }
-        if self.code.page.shown().is_some() {
-            return self.say_of_code(commands::FOLLOW_FROM_THE_DIFF, cx);
-        }
         let Some(repository) = self
             .local
             .read(cx)
@@ -2264,7 +2262,7 @@ impl Proofread {
             position,
         };
         self.history_notice = None;
-        self.show_history(cx);
+        self.commit_files_open = false;
         self.follow = Some(FollowScope::reading(file.clone(), origin));
         self.follow_scroll = VirtualListScrollHandle::new();
         self.pending_follow = None;
@@ -2702,7 +2700,6 @@ impl Proofread {
             }
         };
         self.review.group_problem = None;
-        self.leave_page(window, cx);
         self.select_comparison(resolved.comparison, cx);
         self.review.selected_group = Some(group.id().clone());
         self.review.group_member = index;
@@ -3004,7 +3001,7 @@ impl Proofread {
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
             // The selection above is an ordinary one and clears the intent, so
             // the requested ref is recorded after it.
-            self.show_history(cx);
+            self.commit_files_open = false;
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
@@ -3050,7 +3047,7 @@ impl Proofread {
             self.pending_ref_tip = None;
             self.history_notice = None;
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
-            self.show_history(cx);
+            self.commit_files_open = false;
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
@@ -3133,6 +3130,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.close_settings(window, cx);
+        self.leave_lookup(window, cx);
         if self.picker.take().is_some() {
             window.close_dialog(cx);
         }
@@ -4183,9 +4181,6 @@ impl Proofread {
         if self.files_navigator(cx) {
             return self.column_body(window, cx);
         }
-        if self.lists_uses(cx) {
-            return Self::with_controls(self.uses_tab(window, cx));
-        }
         if self.lists_commit_files(cx) {
             return self.commit_files_body(window, cx);
         }
@@ -4869,11 +4864,8 @@ impl Proofread {
         let review = self.files_navigator(cx);
         let files = review || self.lists_commit_files(cx);
         let body = self.history_body(window, cx);
-        let uses = self.lists_uses(cx);
         let title = if review {
             "Review"
-        } else if uses {
-            ColumnTab::Uses.name()
         } else if files {
             ColumnTab::Files.name()
         } else if self.follow.is_some() {
@@ -4887,9 +4879,7 @@ impl Proofread {
                 header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
-                key_context: if uses {
-                    crate::USES_KEY_CONTEXT
-                } else if files && !self.lists_review_commits(cx) {
+                key_context: if files && !self.lists_review_commits(cx) {
                     FILES_KEY_CONTEXT
                 } else {
                     HISTORY_KEY_CONTEXT
@@ -4900,20 +4890,16 @@ impl Proofread {
             body,
             cx,
         )
-        .map(|pane| Self::bind_uses_keys(pane, cx))
-        .on_action(cx.listener(|this, _: &ShowFirstFile, window, cx| {
-            this.leave_page(window, cx);
+        .on_action(cx.listener(|this, _: &ShowFirstFile, _, cx| {
             this.detail
                 .update(cx, |detail, cx| detail.show_first_file(cx))
         }))
-        .on_action(cx.listener(|this, _: &ShowLastFile, window, cx| {
-            this.leave_page(window, cx);
+        .on_action(cx.listener(|this, _: &ShowLastFile, _, cx| {
             this.detail
                 .update(cx, |detail, cx| detail.show_last_file(cx))
         }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
             this.close_narrow_list(window, cx);
-            this.leave_page(window, cx);
             // The diff's own body, not the pane around it: the arrow, page and
             // Home/End keys scroll the body only while it holds the focus.
             this.detail
@@ -4945,7 +4931,8 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &ReviewSelection, window, cx| {
             if this.lists_review_commits(cx) {
                 this.close_narrow_list(window, cx);
-                this.focus_reading(window, cx);
+                this.detail
+                    .update(cx, |detail, cx| detail.focus_diff(window, cx));
             } else {
                 this.review_range_or_open_menu(window, cx);
             }
@@ -5030,24 +5017,7 @@ impl Proofread {
             detail.set_follow(follow, cx);
             detail.set_editor(editor, cx);
         });
-        let page = self.code.page.shown().cloned();
-        let key_context = if page.is_some() {
-            crate::PAGE_KEY_CONTEXT
-        } else {
-            DETAIL_KEY_CONTEXT
-        };
-        let body = if let Some(page) = page {
-            div()
-                .id("proofread-detail-body")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(page)
-                .child(self.plugin_slot.clone())
-                .into_any_element()
-        } else if let Some((choice, item)) = self.range_menu_item(cx) {
+        let body = if let Some((choice, item)) = self.range_menu_item(cx) {
             div()
                 .id("proofread-detail-body")
                 .flex()
@@ -5123,7 +5093,7 @@ impl Proofread {
                 header_id: "proofread-main-area-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
-                key_context,
+                key_context: DETAIL_KEY_CONTEXT,
                 heading_band: !self.has_row(),
                 surface: None,
             },
@@ -5622,8 +5592,7 @@ impl Render for Proofread {
             .map(|branch| branch.request().mode());
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.lists_open_over_the_diff(window, cx);
-        let is_covered = (self.finish_is_open(cx) && !self.finish_fits(window))
-            || self.code.page.shown().is_some();
+        let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
         let names: Option<fn(&str) -> bool> = match self.code_unavailable(cx) {
             Some(_) => None,
             None => Some(code::has_language),
@@ -5674,7 +5643,12 @@ impl Render for Proofread {
             .children(self.render_row(window, cx))
             .children(self.render_fetch_status(cx))
             .children(self.render_editor_note(cx))
-            .children(self.render_code_note(cx))
+            .children(
+                self.lookup()
+                    .is_none()
+                    .then(|| self.render_code_note(cx))
+                    .flatten(),
+            )
             .child(self.render_workspace(window, cx))
     }
 }
@@ -6024,11 +5998,11 @@ struct PaneSpec<'a> {
     surface: Option<gpui_kit::Hsla>,
 }
 
-fn render_pane<B: IntoElement>(
+fn render_pane(
     spec: PaneSpec<'_>,
-    body: B,
+    body: impl IntoElement,
     cx: &App,
-) -> impl gpui_kit::StatefulInteractiveElement + IntoElement + use<B> {
+) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
     div()
         .id(spec.pane_id)

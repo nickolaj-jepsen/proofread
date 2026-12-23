@@ -67,7 +67,9 @@ impl Proofread {
         let wrap = preferences.get(&WRAP_LINES);
         let lines = preferences.get(&UNCHANGED_LINES).count();
         let generated = Generated::with(&preferences.get(&GENERATED_FILES));
-        self.code.page.set_wrap(wrap, cx);
+        if let Some(page) = self.page() {
+            page.update(cx, |page, cx| page.set_wrap(wrap, cx));
+        }
         self.detail.update(cx, |detail, cx| {
             detail.set_wrap(wrap, cx);
             detail.set_context_lines(lines, cx);

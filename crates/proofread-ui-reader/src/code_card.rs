@@ -442,7 +442,7 @@ impl Parts<'_> {
                 Button::new("proofread-code-card-go")
                     .small()
                     .outline()
-                    .label("Go to definition")
+                    .label("Open definition")
                     .when_some(
                         proofread_keys::key_cap(&ShowDefinition, cx),
                         |button, key| button.child(div().ml_1().child(key)),

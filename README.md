@@ -275,11 +275,11 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Enter, Shift-Enter / Tab, Shift-Tab | In a text field on a list item: continue the list / a plain line; indent / outdent the item |
 | `d` or F12 / Shift-`D` or Shift-F12 | On a line of code: look up where a name is defined / used. With the mouse: Ctrl-click the name |
 | Left, Right, Enter, Esc | While a name on the line is being chosen: the one before or after it, look it up, stop |
-| `d` or F12 / Shift-`D` / Esc | In the definition under a line: go to it / show its uses / close it |
+| `d` or F12 / Shift-`D` / Esc | In the definition under a line: open the definitions / show the uses / close it |
 | Up, Down / Enter | In a list of several definitions: move / show the one it is on |
-| Up, Down, Home, End / Left, Right / Enter / Esc | In the uses of a name: move / fold and unfold a group / go to the use / back to the code |
-| Esc | In a file opened over the diff: back to where you were reading |
-| Alt-Left / Alt-Right | Back to where you were reading / forward again |
+| Up, Down, Home, End / Left, Right / Enter / Esc | In the list of definitions or uses: move / fold and unfold a group / show it in the diff, or go to its file beside the list if the diff does not have it / close |
+| `d` or F12 / Shift-`D` or Shift-F12 | In that list: the definitions / the uses |
+| Alt-Left / Alt-Right | Back to the line or the list you came from / forward again |
 | `f` / `t` | Next finding / next thread that is not resolved |
 | Ctrl-Shift-H | Show or hide the commits of the review |
 | Up / Down, Shift-Up / Shift-Down, Esc | In the commits of the review: show one commit, extend it to a run of them, show all changes again |

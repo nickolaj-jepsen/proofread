@@ -59,7 +59,6 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_page(window, cx);
         if self.composer_open() {
             self.focus_composer(window, cx);
             return;
@@ -207,7 +206,6 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_page(window, cx);
         if self.composer_open() {
             self.focus_composer(window, cx);
             return;

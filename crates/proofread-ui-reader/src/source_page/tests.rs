@@ -72,7 +72,6 @@ fn text(lines: usize) -> Arc<str> {
 fn source(line: usize) -> SourceText {
     SourceText {
         path: "src/sums.rs".to_owned(),
-        revision: "at a1b2c3d".to_owned(),
         text: text(400),
         line,
         standing: SourceStanding::Unchanged,
@@ -179,10 +178,6 @@ fn a_file_is_shown_with_its_line_in_the_upper_third(cx: &mut TestAppContext) {
         Some("src/sums.rs")
     );
     assert_eq!(
-        stage.label("proofread-source-revision").as_deref(),
-        Some("at a1b2c3d")
-    );
-    assert_eq!(
         stage.label("proofread-source-standing").as_deref(),
         Some("Not changed in this review")
     );
@@ -204,7 +199,6 @@ fn a_file_of_a_dependency_is_said_to_be_outside(cx: &mut TestAppContext) {
         page.show(
             SourceText {
                 standing: SourceStanding::Outside,
-                revision: "of serde 1.0.219".to_owned(),
                 ..source(3)
             },
             cx,
@@ -217,9 +211,9 @@ fn a_file_of_a_dependency_is_said_to_be_outside(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_text_on_its_way_and_one_that_failed_keep_the_path_and_the_way_back(cx: &mut TestAppContext) {
+fn a_text_on_its_way_and_one_that_failed_keep_the_path(cx: &mut TestAppContext) {
     let mut stage = stage(cx);
-    stage.page(|page, cx| page.show_loading("src/sums.rs", "at a1b2c3d", cx));
+    stage.page(|page, cx| page.show_loading("src/sums.rs", cx));
     assert_eq!(
         stage.label("proofread-source-loading").as_deref(),
         Some("Reading the file…")
@@ -235,11 +229,20 @@ fn a_text_on_its_way_and_one_that_failed_keep_the_path_and_the_way_back(cx: &mut
         Some("The commit is no longer in the repository.")
     );
     stage.click("proofread-source-retry");
-    stage.click("proofread-source-back");
-    assert_eq!(
-        stage.heard(),
-        [SourceEvent::Back, SourceEvent::Retry, SourceEvent::Back]
-    );
+    assert_eq!(stage.heard(), [SourceEvent::Leave, SourceEvent::Retry]);
+}
+
+#[gpui_kit::test]
+fn a_line_that_is_in_the_diff_is_offered_to_be_shown_there(cx: &mut TestAppContext) {
+    let mut stage = stage(cx);
+    let button = "proofread-source-to-diff";
+    stage.page(|page, cx| page.show(source(3), cx));
+    assert_eq!(stage.label(button), None);
+    stage.page(|page, cx| page.set_to_diff(Some(&LeaveSource), cx));
+    stage.click(button);
+    assert_eq!(stage.heard(), [SourceEvent::ShowInDiff]);
+    stage.page(SourcePage::clear);
+    assert_eq!(stage.label(button), None, "there is no line");
 }
 
 #[gpui_kit::test]
@@ -286,7 +289,7 @@ fn a_name_is_chosen_on_the_line_with_the_keyboard(cx: &mut TestAppContext) {
         "{events:?}"
     );
     stage.press("escape");
-    assert_eq!(stage.heard(), [SourceEvent::Back]);
+    assert_eq!(stage.heard(), [SourceEvent::Leave]);
 }
 
 #[gpui_kit::test]
@@ -344,7 +347,7 @@ fn the_card_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     assert_eq!(stage.heard(), [SourceEvent::Name(NameAsk::CloseCard)]);
     stage.page(|page, cx| page.set_code_card(None, cx));
     stage.press("escape");
-    assert_eq!(stage.heard(), [SourceEvent::Back]);
+    assert_eq!(stage.heard(), [SourceEvent::Leave]);
 }
 
 #[gpui_kit::test]
@@ -399,10 +402,10 @@ fn long_paths_and_lines_do_not_widen_the_page(cx: &mut TestAppContext) {
     for wrap in [true, false] {
         stage.page(|page, cx| {
             page.set_wrap(wrap, cx);
+            page.set_to_diff(Some(&LeaveSource), cx);
             page.show(
                 SourceText {
                     path: format!("{}sums.rs", "folder/".repeat(60)),
-                    revision: "of a-crate-with-a-long-name 1.0.219".repeat(4),
                     text: long.clone(),
                     line: 2,
                     standing: SourceStanding::Unchanged,
@@ -416,9 +419,8 @@ fn long_paths_and_lines_do_not_widen_the_page(cx: &mut TestAppContext) {
         assert_eq!(page.size.width, at(420.));
         for id in [
             "proofread-source-header",
-            "proofread-source-back",
+            "proofread-source-to-diff",
             "proofread-source-path",
-            "proofread-source-revision",
             "proofread-source-standing",
         ] {
             let part = stage.cx.update(|window, _| window.find(id).bounds());

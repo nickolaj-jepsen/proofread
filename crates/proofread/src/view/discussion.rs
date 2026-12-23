@@ -768,7 +768,6 @@ impl Proofread {
         if self.review.discussion.editor.is_some() {
             self.close_reply_editor(window, cx);
         }
-        self.leave_page(window, cx);
         self.review.discussion.notice = None;
         self.review.discussion.cursor = Some(id.clone());
         self.review.discussion.outcomes.remove(&id);
@@ -1213,7 +1212,6 @@ impl Proofread {
     }
 
     fn show_thread(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_page(window, cx);
         self.detail
             .update(cx, |detail, cx| detail.fold_thread(id, false, cx));
         self.review.discussion.cursor = Some(id.clone());

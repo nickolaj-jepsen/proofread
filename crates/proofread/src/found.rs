@@ -1,5 +1,5 @@
-//! The uses of a name as a list: what stands before what, and what of a line
-//! is shown.
+//! What was found of a name as a list: what stands before what, and what of a
+//! line is shown.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -38,12 +38,12 @@ impl Group {
 pub(crate) struct InReview {
     /// Where its file stands in the review, when that changes it.
     pub(crate) file: Option<usize>,
-    /// The use is on a changed line.
+    /// It is on a changed line.
     pub(crate) is_changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Use {
+pub(crate) struct Listed {
     pub(crate) found: Found,
     pub(crate) group: Group,
     /// As the review shows a path.
@@ -63,16 +63,16 @@ pub(crate) enum Row {
         path: String,
     },
     /// By its place in the list.
-    Use(usize),
+    Line(usize),
 }
 
 /// By group, then by file as the review orders them, then by line.
 pub(crate) fn in_order(
-    uses: Vec<Found>,
+    found: Vec<Found>,
     shown: impl Fn(&str) -> String,
     in_review: impl Fn(&Found) -> InReview,
-) -> Vec<Use> {
-    let mut listed: Vec<_> = uses
+) -> Vec<Listed> {
+    let mut listed: Vec<_> = found
         .into_iter()
         .map(|found| {
             let standing = in_review(&found);
@@ -96,26 +96,31 @@ pub(crate) fn in_order(
                 found.name.start,
             );
             let is_changed = standing.is_changed;
-            let used = Use {
+            let listed = Listed {
                 found,
                 group,
                 file,
                 is_changed,
             };
-            ((group, place), used)
+            ((group, place), listed)
         })
         .collect();
     listed.sort_by(|(a, _), (b, _)| a.cmp(b));
-    listed.into_iter().map(|(_, used)| used).collect()
+    listed.into_iter().map(|(_, listed)| listed).collect()
 }
 
-pub(crate) fn rows(uses: &[Use], closed: &BTreeSet<Group>) -> Vec<Row> {
+/// The lines under their files, for a list too short for groups.
+pub(crate) fn plain_rows(listed: &[Listed]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    add_lines(&mut rows, listed.iter().enumerate());
+    rows
+}
+
+pub(crate) fn rows(listed: &[Listed], closed: &BTreeSet<Group>) -> Vec<Row> {
     let mut rows = Vec::new();
     for group in Group::ALL {
-        let of_group: Vec<(usize, &Use)> = uses
-            .iter()
-            .enumerate()
-            .filter(|(_, used)| used.group == group)
+        let of_group: Vec<_> = { listed.iter().enumerate() }
+            .filter(|(_, listed)| listed.group == group)
             .collect();
         if of_group.is_empty() {
             continue;
@@ -126,19 +131,25 @@ pub(crate) fn rows(uses: &[Use], closed: &BTreeSet<Group>) -> Vec<Row> {
             count: of_group.len(),
             is_open,
         });
-        let mut file = None;
-        for (at, used) in of_group.into_iter().filter(|_| is_open) {
-            if file != Some(&used.file) {
-                file = Some(&used.file);
-                rows.push(Row::File {
-                    group,
-                    path: used.file.clone(),
-                });
-            }
-            rows.push(Row::Use(at));
+        if is_open {
+            add_lines(&mut rows, of_group);
         }
     }
     rows
+}
+
+fn add_lines<'a>(rows: &mut Vec<Row>, lines: impl IntoIterator<Item = (usize, &'a Listed)>) {
+    let mut file = None;
+    for (at, listed) in lines {
+        if file != Some((listed.group, &listed.file)) {
+            file = Some((listed.group, &listed.file));
+            rows.push(Row::File {
+                group: listed.group,
+                path: listed.file.clone(),
+            });
+        }
+        rows.push(Row::Line(at));
+    }
 }
 
 /// How much of a line stands before its name, in characters.
@@ -201,7 +212,7 @@ mod tests {
         }
     }
 
-    fn listed(uses: Vec<Found>) -> Vec<Use> {
+    fn listed(uses: Vec<Found>) -> Vec<Listed> {
         in_order(
             uses,
             |path| path.to_owned(),
@@ -219,12 +230,12 @@ mod tests {
         )
     }
 
-    fn words(rows: &[Row], uses: &[Use]) -> Vec<String> {
+    fn words(rows: &[Row], uses: &[Listed]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
                 Row::Group { group, count, .. } => format!("{} {count}", group.name()),
                 Row::File { path, .. } => format!("  {path}"),
-                Row::Use(at) => format!("    {}", uses[*at].found.line),
+                Row::Line(at) => format!("    {}", uses[*at].found.line),
             })
             .collect()
     }
@@ -275,6 +286,10 @@ mod tests {
             ["In this review 1", "Elsewhere 1", "  b.rs", "    2"]
         );
         assert!(rows(&[], &closed).is_empty());
+        assert_eq!(
+            words(&plain_rows(&uses), &uses),
+            ["  a.rs", "    1", "  b.rs", "    2"]
+        );
     }
 
     #[test]

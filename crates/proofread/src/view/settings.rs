@@ -32,6 +32,40 @@ fn room(window: &Window, cx: &App) -> gpui_kit::Size<Pixels> {
     )
 }
 
+/// A dialog of this size, less where the window is smaller, and what is under
+/// its title, up to the dialog's edges. With the width it takes.
+pub(super) fn framed(
+    dialog: Dialog,
+    size: gpui_kit::Size<Rems>,
+    window: &Window,
+    cx: &App,
+) -> (Dialog, gpui_kit::Div, Pixels) {
+    let rem = window.rem_size();
+    let room = room(window, cx);
+    // The title's middle level with the close button's.
+    let top = CLOSE_TOP + HALF_CLOSE.to_pixels(rem) - HALF_TITLE.to_pixels(rem);
+    let border = window.pixel_snap(gpui_kit::px(1.)) * 2.; // house-lint: allow raw-px the dialog's border
+    let above = top + (HALF_TITLE.to_pixels(rem) * 2.) + UNDER_TITLE.to_pixels(rem);
+    // No more than there is, or the dialog scrolls what is in it as one.
+    let height = size.height.to_pixels(rem).min(room.height) - above - border;
+    let width = size.width.to_pixels(rem);
+    let padding = PADDING.to_pixels(rem);
+    let dialog = dialog
+        .w(width)
+        .centered()
+        // At once, as the palette, which can take its place.
+        .entrance(DialogEntrance::None)
+        .pt(top)
+        .px(padding)
+        .pb_0();
+    let body = div()
+        .h(height.max(Pixels::ZERO))
+        .mx(-padding)
+        .border_t_1()
+        .border_color(cx.theme().border);
+    (dialog, body, width.min(room.width))
+}
+
 pub(super) fn width(window: &Window, cx: &App) -> Pixels {
     WIDTH
         .to_pixels(window.rem_size())
@@ -58,6 +92,7 @@ impl Proofread {
                 .update(cx, |pages, cx| pages.show(at, window, cx));
             return;
         }
+        let aside = self.put_lookup_aside(window, cx);
         if self.picker.take().is_some() {
             window.close_dialog(cx);
         }
@@ -81,34 +116,13 @@ impl Proofread {
         let this = cx.entity();
         let shown = pages.clone();
         let dialog = window.open_dialog(cx, move |dialog, window, cx| {
-            let rem = window.rem_size();
-            // The title's middle level with the close button's.
-            let top = CLOSE_TOP + HALF_CLOSE.to_pixels(rem) - HALF_TITLE.to_pixels(rem);
-            let border = window.pixel_snap(gpui_kit::px(1.)) * 2.; // house-lint: allow raw-px the dialog's border
-            let above = top + (HALF_TITLE.to_pixels(rem) * 2.) + UNDER_TITLE.to_pixels(rem);
-            // No more than there is, or the dialog scrolls the pages and their
-            // list as one.
-            let height = HEIGHT.to_pixels(rem).min(room(window, cx).height) - above - border;
-            let height = height.max(Pixels::ZERO);
-            let padding = PADDING.to_pixels(rem);
             let this = this.clone();
             let closed = shown.entity_id();
+            let (dialog, body, _) = framed(dialog, gpui_kit::size(WIDTH, HEIGHT), window, cx);
             dialog
                 .title("Settings")
-                .w(WIDTH.to_pixels(rem))
-                .centered()
-                // At once, as the palette, which can take its place.
-                .entrance(DialogEntrance::None)
-                .pt(top)
-                .px(padding)
-                .pb_0()
                 .child(
-                    div()
-                        .key_context(crate::SETTINGS_KEY_CONTEXT)
-                        .h(height)
-                        .mx(-padding)
-                        .border_t_1()
-                        .border_color(cx.theme().border)
+                    body.key_context(crate::SETTINGS_KEY_CONTEXT)
                         .child(shown.clone()),
                 )
                 // Enter in a field enters what is typed there.
@@ -122,6 +136,11 @@ impl Proofread {
             pages: pages.clone(),
         });
         pages.update(cx, |pages, cx| pages.show(at, window, cx));
+        if let Some(aside) = aside {
+            self.after_settings(window, cx, |this, window, cx| {
+                this.take_lookup_back(aside, window, cx);
+            });
+        }
         cx.notify();
     }
 

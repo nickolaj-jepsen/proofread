@@ -1,9 +1,8 @@
-//! A whole file that the review does not change, to be read beside it.
+//! A whole file as it is in one revision, to be read at a line.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, StyledExt as _};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffEvent, DiffFile,
@@ -11,15 +10,12 @@ use gpui_kit::component::diff::{
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, button::Button};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, ElementId, Entity,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use proofread_comparison::Side;
 
@@ -43,19 +39,16 @@ const COLOURED_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub struct SourceText {
     /// The path in the repository, or the name of a dependency's file.
     pub path: String,
-    /// `at a1b2c3d`, or `of serde 1.0.219`.
-    pub revision: String,
     pub text: Arc<str>,
     /// The one-based line to be at.
     pub line: usize,
     pub standing: SourceStanding,
 }
 
-/// What the file is to the review that it is read beside.
+/// What the file is to the review.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceStanding {
     Unchanged,
-    /// The review changes it, but its diff does not show the line.
     Changed,
     Outside,
 }
@@ -75,22 +68,17 @@ pub enum SourceEvent {
     /// The picks in it are on [`proofread_comparison::Side::Modified`], and
     /// their path is the page's.
     Name(NameAsk),
-    Back,
+    /// Escape, with nothing on the page left to close.
+    Leave,
+    ShowInDiff,
     /// The text is to be read again.
     Retry,
 }
 
 enum Stage {
     Empty,
-    Loading {
-        path: String,
-        revision: String,
-    },
-    Failed {
-        path: String,
-        revision: String,
-        problem: String,
-    },
+    Loading { path: String },
+    Failed { path: String, problem: String },
     Shown(SourceText),
 }
 
@@ -106,6 +94,8 @@ pub struct SourcePage {
     diff: Entity<DiffState>,
     stage: Stage,
     has_language: Option<fn(&str) -> bool>,
+    /// What goes to the line in the diff, when that has it.
+    to_diff: Option<&'static dyn Action>,
     names: NameChoice,
     card: Option<CodeCard>,
     card_focus: FocusHandle,
@@ -169,6 +159,7 @@ impl SourcePage {
             diff,
             stage: Stage::Empty,
             has_language: None,
+            to_diff: None,
             names: NameChoice::default(),
             card: None,
             card_focus: cx.focus_handle().tab_stop(true),
@@ -209,27 +200,23 @@ impl SourcePage {
     }
 
     /// The text of this file is on its way.
-    pub fn show_loading(
-        &mut self,
-        path: impl Into<String>,
-        revision: impl Into<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn show_loading(&mut self, path: impl Into<String>, cx: &mut Context<Self>) {
         self.forget();
-        self.stage = Stage::Loading {
-            path: path.into(),
-            revision: revision.into(),
-        };
+        self.stage = Stage::Loading { path: path.into() };
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.forget();
+        self.stage = Stage::Empty;
         cx.notify();
     }
 
     /// The text of the file on show or on its way could not be read, for this
     /// reason, in a sentence.
     pub fn show_problem(&mut self, problem: impl Into<String>, cx: &mut Context<Self>) {
-        let (path, revision) = self.file();
         self.stage = Stage::Failed {
-            path: path.to_owned(),
-            revision: revision.to_owned(),
+            path: self.path().to_owned(),
             problem: problem.into(),
         };
         self.forget();
@@ -259,6 +246,14 @@ impl SourcePage {
         cx.notify();
     }
 
+    /// Offers to go to the line in the diff, with the key of this action.
+    pub fn set_to_diff(&mut self, action: Option<&'static dyn Action>, cx: &mut Context<Self>) {
+        if self.to_diff.is_some() != action.is_some() {
+            cx.notify();
+        }
+        self.to_diff = action;
+    }
+
     /// Whether a long line takes several rows instead of scrolling sideways.
     pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
         if self.wrap != wrap {
@@ -279,11 +274,6 @@ impl SourcePage {
         };
         self.card = card;
         cx.notify();
-    }
-
-    /// The line the reviewer is at, to come back to.
-    pub fn line_at_hand(&self, window: &Window, cx: &App) -> Option<usize> {
-        self.current_line(window, cx)
     }
 
     /// Asks where a name is defined, or for its uses: the one being chosen, or
@@ -345,13 +335,11 @@ impl SourcePage {
         self.landing = None;
     }
 
-    fn file(&self) -> (&str, &str) {
+    fn path(&self) -> &str {
         match &self.stage {
-            Stage::Empty => ("", ""),
-            Stage::Loading { path, revision } | Stage::Failed { path, revision, .. } => {
-                (path, revision)
-            }
-            Stage::Shown(source) => (&source.path, &source.revision),
+            Stage::Empty => "",
+            Stage::Loading { path } | Stage::Failed { path, .. } => path,
+            Stage::Shown(source) => &source.path,
         }
     }
 
@@ -372,12 +360,12 @@ impl SourcePage {
     }
 
     fn position(&self, line: usize) -> DiffLinePosition {
-        DiffLinePosition::new(self.file().0.to_owned(), DiffSide::Modified, line)
+        DiffLinePosition::new(self.path().to_owned(), DiffSide::Modified, line)
     }
 
     fn select(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
         self.names.leave_line_for(Some(&self.position(end)));
-        let range = DiffLineRange::new(self.file().0.to_owned(), DiffSide::Modified, start, end);
+        let range = DiffLineRange::new(self.path().to_owned(), DiffSide::Modified, start, end);
         self.diff
             .update(cx, |diff, cx| diff.set_selected_lines(Some(range), cx));
         cx.notify();
@@ -570,13 +558,13 @@ impl SourcePage {
         } else if self.card_here().is_some() {
             cx.emit(SourceEvent::Name(NameAsk::CloseCard));
         } else {
-            cx.emit(SourceEvent::Back);
+            cx.emit(SourceEvent::Leave);
         }
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (path, revision) = self.file();
+        let path = self.path();
         let full = path.to_owned();
         let quiet = |id: &'static str, words: String| {
             div()
@@ -600,24 +588,11 @@ impl SourcePage {
             .gap_x_2()
             .min_w_0()
             .min_h(proofread_theme::BAND)
-            .px(proofread_theme::INSET_WITHIN)
+            .px(proofread_theme::INSET)
             .bg(proofread_theme::look(cx).panel)
             .border_b_1()
             .border_color(theme.border)
             .text_size(proofread_theme::BODY)
-            .child(
-                Button::new("proofread-source-back")
-                    .small()
-                    .ghost()
-                    .flex_shrink_0()
-                    .icon(Icon::new(IconName::ChevronLeft))
-                    .label("Back")
-                    .accessibility_label("Back to where you were")
-                    .when_some(proofread_keys::key_cap(&LeaveSource, cx), |button, key| {
-                        button.child(div().ml_1().child(key))
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceEvent::Back))),
-            )
             .child(
                 div()
                     .flex()
@@ -642,18 +617,22 @@ impl SourcePage {
                                 })
                                 .child(path.to_owned()),
                         )
-                    })
-                    .when(!revision.is_empty(), |file| {
-                        file.child(
-                            quiet("proofread-source-revision", revision.to_owned())
-                                .flex_shrink_0()
-                                .max_w(relative(0.5)),
-                        )
                     }),
             )
             .children(self.source().map(|source| {
                 let words = source.standing.words().to_owned();
                 quiet("proofread-source-standing", words).flex_shrink_0()
+            }))
+            .children(self.to_diff.filter(|_| !path.is_empty()).map(|action| {
+                Button::new("proofread-source-to-diff")
+                    .small()
+                    .outline()
+                    .flex_shrink_0()
+                    .label("Show in diff")
+                    .when_some(proofread_keys::key_cap(action, cx), |button, key| {
+                        button.child(div().ml_1().child(key))
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceEvent::ShowInDiff)))
             }))
     }
 
@@ -837,8 +816,7 @@ impl Render for SourcePage {
         if self.names.is_choosing() && !self.diff.read(cx).focus_handle(cx).is_focused(window) {
             self.names.leave();
         }
-        let (path, revision) = self.file();
-        let name = format!("{path} {revision}");
+        let name = self.path().to_owned();
         let page = cx.entity();
         let body = div()
             .relative()
@@ -861,7 +839,7 @@ impl Render for SourcePage {
             .id("proofread-source")
             .role(Role::Group)
             .test_support()
-            .aria_label(name.trim_end().to_owned())
+            .aria_label(name)
             .key_context(SOURCE_KEY_CONTEXT)
             .track_focus(&self.focus)
             // Where there is no name to ask about, the owner says why.

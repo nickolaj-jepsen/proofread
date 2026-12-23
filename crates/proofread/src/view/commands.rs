@@ -245,9 +245,6 @@ fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "The sample review is already open.".to_owned())
 }
 
-pub(super) const FOLLOW_FROM_THE_DIFF: &str =
-    "Go back to the diff to follow its file through history.";
-
 pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     if this.active != Some(ActiveSource::Local) {
         return Some("Choose a commit of an open repository first.".to_owned());
@@ -260,9 +257,6 @@ pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     }
     if this.shown_uncommitted().is_some() {
         return Some("Uncommitted changes have no commit to follow a file from.".to_owned());
-    }
-    if this.code.page.shown().is_some() {
-        return Some(FOLLOW_FROM_THE_DIFF.to_owned());
     }
     this.detail
         .read(cx)
@@ -280,19 +274,11 @@ fn a_name_to_look_up(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn a_place_behind(this: &Proofread, _: &App) -> Option<String> {
-    (!this.code.trail.has_behind() && this.code.page.shown().is_none())
-        .then(|| "There is no earlier place to go back to.".to_owned())
+    (!this.code.trail.has_behind()).then(|| "There is no earlier place to go back to.".to_owned())
 }
 
 fn a_place_ahead(this: &Proofread, _: &App) -> Option<String> {
     (!this.code.trail.has_ahead()).then(|| "There is no later place to go forward to.".to_owned())
-}
-
-fn uses_are_shown(this: &Proofread, _: &App) -> Option<String> {
-    this.code
-        .uses
-        .is_none()
-        .then(|| "No uses are listed.".to_owned())
 }
 
 fn history_to_leave(this: &Proofread, _: &App) -> Option<String> {
@@ -541,13 +527,13 @@ commands! {
     "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_commits_to_list,
         |this, window, cx| this.toggle_review_context(window, cx);
     "select-previous-line", "Select the previous line", [SelectPreviousLine], needs_a_comparison,
-        |this, window, cx| this.move_selected_line(-1, false, window, cx);
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, false, window, cx));
     "select-next-line", "Select the next line", [SelectNextLine], needs_a_comparison,
-        |this, window, cx| this.move_selected_line(1, false, window, cx);
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, false, window, cx));
     "extend-selection-up", "Extend the selected lines up", [ExtendSelectionUp], needs_a_comparison,
-        |this, window, cx| this.move_selected_line(-1, true, window, cx);
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, true, window, cx));
     "extend-selection-down", "Extend the selected lines down", [ExtendSelectionDown], needs_a_comparison,
-        |this, window, cx| this.move_selected_line(1, true, window, cx);
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, true, window, cx));
     "go-to-definition", "Go to definition", [ShowDefinition], a_name_to_look_up,
         |this, window, cx| this.ask_at_hand(false, window, cx);
     "show-uses", "Show uses", [ShowUses], a_name_to_look_up,
@@ -556,8 +542,6 @@ commands! {
         |this, window, cx| this.go_back(window, cx);
     "go-forward", "Go forward", [GoForward], a_place_ahead,
         |this, window, cx| this.go_forward(window, cx);
-    "close-uses", "Close uses", [], uses_are_shown,
-        |this, window, cx| this.close_uses_and_read(window, cx);
     "write-line-finding", "Write a finding on the selected line", [WriteLineFinding], needs_a_draft,
         |this, window, cx| this.write_on_line(None, window, cx);
     "write-file-finding", "Write a finding on the file", [WriteFileFinding], needs_a_draft,
@@ -634,24 +618,6 @@ const IN_A_REVIEW: [&str; 8] = [
     "update-review",
 ];
 
-/// They act on the diff, so a page that covers it is closed first.
-const ON_THE_DIFF: [&str; 14] = [
-    "next-file",
-    "previous-file",
-    "next-change",
-    "previous-change",
-    "switch-files-view",
-    "switch-diff-layout",
-    "switch-whitespace",
-    "mark-reviewed",
-    "unreview",
-    "write-line-finding",
-    "write-file-finding",
-    "edit-finding",
-    "next-finding",
-    "next-thread",
-];
-
 #[derive(Default)]
 struct OpenViews(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
 
@@ -712,9 +678,6 @@ impl Proofread {
         let command = COMMANDS.iter().find(|command| command.id == id);
         debug_assert!(command.is_some(), "no command is registered as {id:?}");
         if let Some(command) = command {
-            if ON_THE_DIFF.contains(&id) {
-                self.leave_page(window, cx);
-            }
             (command.run)(self, window, cx);
         }
     }
@@ -954,8 +917,8 @@ mod tests {
     }
 
     #[test]
-    fn what_the_palette_lists_first_and_what_closes_a_page_is_registered() {
-        for id in IN_A_REVIEW.into_iter().chain(ON_THE_DIFF) {
+    fn what_the_palette_lists_first_in_a_review_is_registered() {
+        for id in IN_A_REVIEW {
             assert!(COMMANDS.iter().any(|command| command.id == id), "{id}");
         }
     }

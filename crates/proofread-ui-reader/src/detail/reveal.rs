@@ -21,19 +21,10 @@ impl ReviewDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(file) = self.shown_at(path) else {
+        let Some((file, is_held)) = self.line_in_diff(path, side, line) else {
             return false;
         };
-        let has_text = file.unsupported.is_none() && !file.lines.is_empty();
-        let is_held = file.lines.iter().any(|held| held.on(side) == Some(line));
-        let file = file.file.clone();
-        let is_there = || {
-            line > 0
-                && self
-                    .text_of(&file, side)
-                    .is_some_and(|text| text.lines().nth(line - 1).is_some())
-        };
-        if !has_text || !(is_held || is_there()) || !self.select_file(&file, cx) {
+        if !self.select_file(&file, cx) {
             return false;
         }
         self.open_file(path, cx);
@@ -48,6 +39,25 @@ impl ReviewDetail {
             self.going_to = Some(GoingTo { line, top: None });
         }
         true
+    }
+
+    /// Whether [`Self::reveal_line`] can go to it.
+    pub fn has_line(&self, path: &str, side: Side, line: usize) -> bool {
+        self.line_in_diff(path, side, line).is_some()
+    }
+
+    /// The file, and whether the diff holds the line already.
+    fn line_in_diff(&self, path: &str, side: Side, line: usize) -> Option<(FileId, bool)> {
+        let shown = self.shown_at(path)?;
+        if shown.unsupported.is_some() || shown.lines.is_empty() {
+            return None;
+        }
+        let is_held = shown.lines.iter().any(|held| held.on(side) == Some(line));
+        let is_there = || {
+            let text = self.text_of(&shown.file, side);
+            line > 0 && text.is_some_and(|text| text.lines().nth(line - 1).is_some())
+        };
+        (is_held || is_there()).then(|| (shown.file.clone(), is_held))
     }
 
     /// Whether the diff has this line of a file as a changed one.

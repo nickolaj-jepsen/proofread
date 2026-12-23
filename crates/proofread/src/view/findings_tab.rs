@@ -275,7 +275,7 @@ impl Proofread {
     pub(super) fn choose_finding(
         &mut self,
         id: &FindingId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(finding) = self
@@ -287,7 +287,6 @@ impl Proofread {
         else {
             return false;
         };
-        self.leave_page(window, cx);
         self.review.column.findings.chosen = Some(id.clone());
         self.review.column.findings.reveal(id);
         let shown = self.on_screen(&finding).is_some_and(|finding| {
@@ -392,7 +391,6 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_page(window, cx);
         if let Some(open) = self.composer_place() {
             if &open == place || !self.composer_words_are_kept(cx) {
                 self.focus_composer(window, cx);

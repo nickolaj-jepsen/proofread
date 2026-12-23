@@ -389,6 +389,7 @@ impl Proofread {
     pub(super) fn end_review_surfaces_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
         self.close_settings(window, cx);
+        self.leave_lookup(window, cx);
         self.close_narrow_list(window, cx);
         window.close_all_dialogs(cx);
         self.cancel_update();

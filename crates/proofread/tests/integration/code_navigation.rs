@@ -24,7 +24,8 @@ const CARD: &str = "proofread-code-card";
 const HEADING: &str = "proofread-code-card-heading";
 const NOTE: &str = "proofread-code-note";
 const PAGE: &str = "proofread-source";
-const USES: &str = "proofread-uses-tab";
+const LOOKUP: &str = "proofread-lookup";
+const TO_DIFF: &str = "proofread-source-to-diff";
 const PROBLEM: &str = "proofread-code-card-problem";
 
 const MISSING: &str = "Names from installed packages are missing.";
@@ -343,7 +344,7 @@ fn label(window: &Window, id: &str) -> Option<String> {
     found.label().map(str::to_owned)
 }
 
-/// The rows of the list of uses, from the top, by what they are called.
+/// The rows of the overlay's list, from the top, by what they are called.
 fn rows(window: &Window) -> Vec<String> {
     let mut rows: Vec<_> = window
         .elements()
@@ -352,9 +353,9 @@ fn rows(window: &Window) -> Vec<String> {
             let id = element.path().last().map(ToString::to_string);
             id.is_some_and(|id| {
                 [
-                    "proofread-uses-group/",
-                    "proofread-uses-file/",
-                    "proofread-use/",
+                    "proofread-lookup-group/",
+                    "proofread-lookup-file/",
+                    "proofread-lookup-line/",
                 ]
                 .iter()
                 .any(|start| id.starts_with(start))
@@ -372,7 +373,8 @@ fn chosen_row(window: &Window) -> Option<String> {
         .into_iter()
         .find(|row| {
             let id = row.path().last().map(ToString::to_string);
-            id.is_some_and(|id| id.starts_with("proofread-use/")) && row.selected() == Some(true)
+            id.is_some_and(|id| id.starts_with("proofread-lookup-line/"))
+                && row.selected() == Some(true)
         })
         .and_then(|row| row.label().map(str::to_owned))
 }
@@ -447,15 +449,7 @@ impl Reader {
             let program = ask.programs.get(&Language::Rust);
             program.is_some_and(|program| program.ends_with(name))
         };
-        let field = "proofread-setting/language-server-rust";
-        self.click(cx, field);
-        self.press(cx, "ctrl-a");
-        let path = self.root.path().join(name);
-        cx.update_window(self.handle, |_, window, cx| {
-            window.input(path.to_str().expect("a path in words"), cx);
-        })
-        .expect("type");
-        self.press(cx, "enter");
+        let field = self.type_program(cx, name);
         for _ in 0..200 {
             if has_program(&self.servers.last()) {
                 break;
@@ -470,6 +464,23 @@ impl Reader {
             focused.map(|element| format!("{:?}", element.path()))
         });
         assert!(focused.is_some_and(|path| path.contains(field)));
+        self.close_settings(cx);
+    }
+
+    fn type_program(&self, cx: &mut TestAppContext, name: &str) -> &'static str {
+        let field = "proofread-setting/language-server-rust";
+        self.click(cx, field);
+        self.press(cx, "ctrl-a");
+        let path = self.root.path().join(name);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.input(path.to_str().expect("a path in words"), cx);
+        })
+        .expect("type");
+        self.press(cx, "enter");
+        field
+    }
+
+    fn close_settings(&self, cx: &mut TestAppContext) {
         cx.update_window(self.handle, |_, window, cx| {
             support::close_settings(window, cx);
         })
@@ -523,6 +534,14 @@ impl Reader {
         self.define_sum(cx);
         self.press(cx, "shift-f12");
         self.until(cx, "the uses", |window| !rows(window).is_empty());
+    }
+
+    fn path(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.label(cx, "proofread-source-path")
+    }
+
+    fn until_path(&self, cx: &mut TestAppContext, path: &str) {
+        self.until_label(cx, "proofread-source-path", path);
     }
 
     /// The texts of the diff or the page that are on screen.
@@ -649,46 +668,61 @@ fn the_card_says_how_far_the_servers_are(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_file_the_review_does_not_change_covers_the_diff_until_the_way_back(cx: &mut TestAppContext) {
+fn definitions_and_what_is_asked_in_their_files_have_a_way_back(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
     reader.define_sum(cx);
-    reader.press(cx, "enter");
+    let asked = reader.servers.asks();
+    reader.press(cx, "d");
     reader.until_line(cx, "pub fn sum(a: u32, b: u32) -> u32 {");
+    assert!(!reader.has(cx, CARD), "the overlay takes the card's place");
+    assert_eq!(reader.servers.asks().len(), asked.len(), "it is known");
+    assert_eq!(reader.path(cx).as_deref(), Some("src/sum.rs"));
     assert_eq!(
-        reader.label(cx, "proofread-source-path").as_deref(),
-        Some("src/sum.rs")
+        reader.frame(cx, rows),
+        [
+            "src/sum.rs",
+            "src/sum.rs:1 pub fn sum(a: u32, b: u32) -> u32 {"
+        ]
     );
     assert_eq!(
         reader.label(cx, "proofread-source-standing").as_deref(),
         Some("Not changed in this review")
     );
-    assert!(!reader.has(cx, "proofread-comparison-region"));
+    assert!(!reader.has(cx, TO_DIFF));
 
-    // On the page the same names can be asked about, in the same tree.
-    let before = reader.servers.asks();
+    // Enter goes on to the file, whose names can be asked about in the same tree.
+    reader.press(cx, "enter");
     reader.press(cx, "d");
     reader.press(cx, "enter");
-    reader.until(cx, "the page's card", |window| {
+    reader.until(cx, "the file's card", |window| {
         window.try_find("proofread-code-card-go").is_some()
     });
     let ask = reader.servers.last();
-    assert_eq!(ask.tree, before[0].tree);
+    assert_eq!(ask.tree, asked[0].tree);
     let Question::Definition(place) = ask.question else {
         panic!("{:?}", ask.question);
     };
     assert_eq!((place.path.as_str(), place.line), ("src/sum.rs", 1));
+    let back = "proofread-lookup-back";
+    assert!(!reader.has(cx, back));
+    reader.press(cx, "enter");
+    assert!(reader.has(cx, back));
 
     reader.press(cx, "alt-left");
-    assert!(!reader.has(cx, PAGE));
+    assert!(!reader.has(cx, back));
+    assert!(reader.has(cx, LOOKUP));
+    reader.press(cx, "alt-left");
+    assert!(!reader.has(cx, LOOKUP));
     assert!(reader.shows_line(cx, NEW));
     reader.press(cx, "alt-right");
     reader.until_line(cx, "pub fn sum(a: u32, b: u32) -> u32 {");
     reader.press(cx, "escape");
-    assert!(!reader.has(cx, PAGE), "Escape is the way back too");
+    assert!(!reader.has(cx, LOOKUP));
     reader.press(cx, "alt-left");
     assert_eq!(
         reader.label(cx, NOTE).as_deref(),
-        Some("There is no earlier place to go back to.")
+        Some("There is no earlier place to go back to."),
+        "what was closed is not gone back to"
     );
 }
 
@@ -707,6 +741,7 @@ fn a_dependency_is_read_but_not_asked_about(cx: &mut TestAppContext) {
     reader.define_sum(cx);
     reader.click(cx, "proofread-code-card-go");
     reader.until_line(cx, OUTSIDE.trim_end());
+    reader.press(cx, "enter");
     assert_eq!(
         reader.label(cx, "proofread-source-standing").as_deref(),
         Some("Outside this repository")
@@ -719,19 +754,30 @@ fn a_dependency_is_read_but_not_asked_about(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_line_far_down_a_changed_file_is_gone_to_in_the_diff(cx: &mut TestAppContext) {
+fn a_line_that_is_in_the_diff_is_shown_there_and_the_list_come_back_to(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
-    let far = "fn far() { sum(5, 6); }";
-    reader
-        .servers
-        .reply(move |_| definitions(vec![defined(found("src/main.rs", 70, far, "far"))]));
-    reader.define_sum(cx);
-    assert!(!reader.shows_line(cx, far));
+    reader.servers.reply(|ask| match is_uses(ask) {
+        true => uses(uses_of_sum(), 0),
+        false => about_sum(ask),
+    });
+    reader.list_uses(cx);
+    let far = "src/main.rs:70 fn far() { sum(5, 6); }";
+    reader.press(cx, "down");
+    reader.press(cx, "down");
+    assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(far));
+    reader.until_path(cx, "src/main.rs");
+    assert!(reader.has(cx, TO_DIFF));
     reader.press(cx, "enter");
-    reader.until_line(cx, far);
-    assert!(!reader.has(cx, PAGE), "it is in the diff");
+    assert!(!reader.has(cx, LOOKUP));
+    reader.until_line(cx, "fn far() { sum(5, 6); }");
+
     reader.press(cx, "alt-left");
-    reader.until_line(cx, NEW);
+    assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(far));
+    // The one before it, with the button.
+    reader.press(cx, "up");
+    reader.click(cx, TO_DIFF);
+    assert!(!reader.has(cx, LOOKUP));
+    assert!(reader.shows_line(cx, NEW));
 }
 
 #[gpui_kit::test]
@@ -752,10 +798,12 @@ fn one_of_several_definitions_is_chosen(cx: &mut TestAppContext) {
     reader.press(cx, "enter");
     reader.press(cx, "enter");
     reader.until_line(cx, "fn adds() {");
-    assert_eq!(
-        reader.label(cx, "proofread-source-path").as_deref(),
-        Some("tests/t.rs")
-    );
+    assert_eq!(reader.path(cx).as_deref(), Some("tests/t.rs"));
+    let chosen = "tests/t.rs:2 fn adds() {";
+    assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(chosen));
+    assert_eq!(reader.frame(cx, rows).len(), 4);
+    reader.press(cx, "up");
+    reader.until_path(cx, "src/sum.rs");
 }
 
 #[gpui_kit::test]
@@ -790,22 +838,19 @@ fn a_removed_line_is_looked_up_in_the_code_before(cx: &mut TestAppContext) {
     assert_eq!((place.line, place.column), (4, OLD.find("sum").unwrap()));
 
     // What it leads to is of the code before, too.
-    let revision = format!("at {base_commit}");
     reader.press(cx, "shift-f12");
     reader.until(cx, "the uses", |window| !rows(window).is_empty());
     assert_eq!(reader.servers.asked_uses().tree.id, base);
     assert_eq!(
-        reader.label(cx, "proofread-uses-name"),
-        Some(format!("Uses of sum {revision}, before the change"))
+        reader.label(cx, "proofread-lookup-name"),
+        Some(format!("Uses of sum at {base_commit}, before the change"))
     );
-    reader.click(cx, "proofread-uses-defined");
-    reader.until(cx, "the file", |window| window.try_find(PAGE).is_some());
-    let shown = reader.label(cx, "proofread-source-revision");
-    assert_eq!(shown, Some(revision));
+    reader.press(cx, "end");
+    reader.until_line(cx, "    assert_eq!(sum(1, 1), 2);");
 }
 
 #[gpui_kit::test]
-fn the_uses_are_a_tab_with_those_of_the_review_first(cx: &mut TestAppContext) {
+fn the_uses_are_listed_with_those_of_the_review_first_and_read_beside_it(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
     reader.servers.reply(|ask| {
         if is_uses(ask) {
@@ -815,7 +860,7 @@ fn the_uses_are_a_tab_with_those_of_the_review_first(cx: &mut TestAppContext) {
         }
     });
     reader.list_uses(cx);
-    assert!(!reader.has(cx, CARD), "the list takes the card's place");
+    assert!(!reader.has(cx, CARD), "the overlay takes the card's place");
     assert_eq!(reader.servers.asked_uses().first, ["src/main.rs"]);
     assert_eq!(
         reader.frame(cx, rows),
@@ -833,51 +878,67 @@ fn the_uses_are_a_tab_with_those_of_the_review_first(cx: &mut TestAppContext) {
             "tests/t.rs:3 assert_eq!(sum(1, 1), 2);",
         ]
     );
-    reader.until_label(cx, "proofread-uses-defined", "Defined in src/sum.rs:1");
-    let notes = reader.label(cx, "proofread-uses-notes");
+    let notes = reader.label(cx, "proofread-lookup-notes");
     assert_eq!(notes.as_deref(), Some("and 120 more are not listed"));
 
-    // The keyboard is in the list, on the first use.
+    // The keyboard is in the list, on the first use, and its file is on show.
     let first = "src/main.rs:1 use crate::sum;";
     assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(first));
+    reader.until_path(cx, "src/main.rs");
     reader.press(cx, "end");
     let last = "tests/t.rs:3 assert_eq!(sum(1, 1), 2);";
     assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(last));
-    reader.press(cx, "enter");
     reader.until_line(cx, "    assert_eq!(sum(1, 1), 2);");
-    assert!(reader.has(cx, USES), "the tab stays");
-    assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(last));
-    reader.press(cx, "alt-left");
-    assert!(!reader.has(cx, PAGE));
+    assert_eq!(reader.path(cx).as_deref(), Some("tests/t.rs"));
+    assert!(reader.has(cx, LOOKUP));
 
     // A group is folded from the keyboard, and with a click opened again.
-    support_focus_list(&reader, cx);
     reader.press(cx, "left");
     assert_eq!(reader.frame(cx, rows).len(), 9);
-    reader.click(cx, "proofread-uses-group/tests");
+    assert_eq!(reader.path(cx).as_deref(), Some("tests/t.rs"));
+    reader.click(cx, "proofread-lookup-group/tests");
     assert_eq!(reader.frame(cx, rows).len(), 11);
+    reader.click(cx, "proofread-lookup-line/3");
+    reader.until_path(cx, "src/sum.rs");
     reader.press(cx, "escape");
+    assert!(!reader.has(cx, LOOKUP));
     reader.press(cx, "down");
-    assert_eq!(
-        reader.frame(cx, rows).len(),
-        11,
-        "the keys are the diff's again"
-    );
-
-    reader.click(cx, "proofread-uses-close");
-    assert!(!reader.has(cx, USES));
-    assert!(reader.frame(cx, |window| {
-        let tabs = window.find_all_by_role(Role::Tab).into_iter();
-        tabs.filter_map(|tab| tab.label().map(str::to_owned))
-            .all(|label| !label.starts_with("Uses"))
-    }));
+    assert!(reader.shows_line(cx, NEW), "the keys are the diff's again");
 }
 
-/// The list column has the keyboard, on the row that is chosen in it.
-fn support_focus_list(reader: &Reader, cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn the_overlay_goes_from_one_list_to_the_other(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.list_uses(cx);
+    let asked = reader.servers.asks().len();
+    // The card had the definition.
+    reader.press(cx, "d");
+    assert_eq!(reader.frame(cx, rows).len(), 2);
+    let name = "proofread-lookup-name";
+    assert!(
+        reader
+            .label(cx, name)
+            .unwrap()
+            .starts_with("Definitions of sum")
+    );
+    reader.until_path(cx, "src/sum.rs");
+    reader.press(cx, "shift-d");
+    assert!(reader.label(cx, name).unwrap().starts_with("Uses of sum"));
+    assert!(reader.frame(cx, rows).len() > 2);
+    assert_eq!(reader.servers.asks().len(), asked, "both are known");
+
+    // Asked for straight from the diff, the other is not known yet.
     reader.press(cx, "escape");
-    let has_tab = reader.has(cx, USES);
-    assert!(has_tab, "Escape goes from the diff to the list");
+    reader.press(cx, "shift-d");
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    let before = reader.servers.asks().len();
+    cx.update_window(reader.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("proofread-lookup-tabs").click(0_usize, cx);
+    })
+    .expect("choose the tab");
+    reader.until(cx, "the definition", |window| rows(window).len() == 2);
+    assert!(reader.servers.asks().len() > before);
 }
 
 #[gpui_kit::test]
@@ -941,11 +1002,19 @@ fn a_program_that_is_chosen_is_asked_at_once(cx: &mut TestAppContext) {
 
     reader.servers.reply(|_| no_server());
     reader.press(cx, "shift-f12");
-    reader.until_label(cx, "proofread-uses-problem", "rust-analyzer was not found");
-    reader.click(cx, "proofread-uses-settings");
+    reader.until_label(
+        cx,
+        "proofread-lookup-problem",
+        "rust-analyzer was not found",
+    );
+    reader.click(cx, "proofread-lookup-settings");
+    assert!(!reader.has(cx, LOOKUP), "the settings take its place");
     reader.servers.reply(about_sum);
-    reader.choose_program(cx, "two");
+    reader.type_program(cx, "two");
+    reader.close_settings(cx);
     reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    let program = &reader.servers.last().programs[&Language::Rust];
+    assert!(program.ends_with("two"));
 }
 
 #[gpui_kit::test]
@@ -959,30 +1028,32 @@ fn what_an_answer_may_miss_is_said_beside_it(cx: &mut TestAppContext) {
     });
     assert_eq!(note.as_deref(), Some(MISSING));
 
-    let notes = "proofread-uses-notes";
+    let notes = "proofread-lookup-notes";
     reader.press(cx, "shift-f12");
     reader.until(cx, "the uses", |window| !rows(window).is_empty());
     assert_eq!(reader.label(cx, notes).as_deref(), Some(MISSING));
-    reader.run(cx, "Close uses");
+    reader.press(cx, "f12");
+    assert_eq!(reader.label(cx, notes).as_deref(), Some(MISSING));
+    reader.press(cx, "escape");
 
     reader.servers.reply(|ask| match is_uses(ask) {
         true => with_note(uses(Vec::new(), 0)),
         false => about_sum(ask),
     });
     reader.press(cx, "shift-f12");
-    reader.until_label(cx, "proofread-uses-none", "No uses of sum found.");
+    reader.until_label(cx, "proofread-lookup-none", "No uses of sum found.");
     assert_eq!(reader.label(cx, notes).as_deref(), Some(MISSING));
 }
 
 #[gpui_kit::test]
-fn uses_that_fail_or_are_none_are_said_in_the_tab(cx: &mut TestAppContext) {
+fn uses_that_fail_or_are_none_are_said_in_the_list(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
     reader.define_sum(cx);
     reader
         .servers
         .reply(|_| Progress::Failed(Failure::Other("It stopped.".to_owned())));
     reader.press(cx, "shift-f12");
-    reader.until_label(cx, "proofread-uses-problem", "It stopped.");
+    reader.until_label(cx, "proofread-lookup-problem", "It stopped.");
     reader.servers.reply(|ask| {
         if is_uses(ask) {
             uses(Vec::new(), 0)
@@ -990,8 +1061,8 @@ fn uses_that_fail_or_are_none_are_said_in_the_tab(cx: &mut TestAppContext) {
             about_sum(ask)
         }
     });
-    reader.click(cx, "proofread-uses-retry");
-    reader.until_label(cx, "proofread-uses-none", "No uses of sum found.");
+    reader.click(cx, "proofread-lookup-retry");
+    reader.until_label(cx, "proofread-lookup-none", "No uses of sum found.");
 }
 
 #[gpui_kit::test]
@@ -1093,163 +1164,45 @@ fn compare(reader: &Reader, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn in_a_narrow_window_the_uses_open_over_the_diff(cx: &mut TestAppContext) {
+fn in_the_smallest_window_the_list_and_the_file_both_have_room(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
     compare(&reader, cx);
     reader.resize(cx, 728.);
     reader.define_sum(cx);
     reader.press(cx, "shift-d");
-    reader.until(cx, "the uses", |window| {
-        window.try_find("proofread-narrow-list").is_some() && !rows(window).is_empty()
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    reader.until_path(cx, "src/main.rs");
+    let (list, page, window) = reader.frame(cx, |window| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let width = window.viewport_size().width;
+        (bounds("proofread-lookup-list"), bounds(PAGE), width)
     });
+    assert!(list.size.width > px(200.), "{list:?}");
+    assert!(page.size.width > px(400.), "{page:?}");
+    assert!(list.right() <= page.left() && page.right() <= window);
     reader.press(cx, "down");
     reader.press(cx, "enter");
-    assert!(!reader.has(cx, "proofread-narrow-list"), "it is read now");
+    assert!(!reader.has(cx, LOOKUP));
     assert!(reader.shows_line(cx, NEW));
 }
 
 #[gpui_kit::test]
-fn a_page_closes_when_something_else_is_read(cx: &mut TestAppContext) {
+fn the_keys_of_the_review_do_nothing_under_the_overlay(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
     compare(&reader, cx);
     reader.define_sum(cx);
-    reader.press(cx, "enter");
-    reader.until(cx, "the page", |window| window.try_find(PAGE).is_some());
-    // The review's own keys would act on a diff that cannot be seen.
-    reader.press(cx, "c");
+    reader.press(cx, "d");
+    reader.until(cx, "the overlay", |window| {
+        window.try_find(LOOKUP).is_some()
+    });
+    for key in ["c", "s", "r"] {
+        reader.press(cx, key);
+    }
     assert!(!reader.has(cx, "proofread-composer"));
-    support::show_files(cx, reader.handle);
-    reader.press(cx, "enter");
-    assert!(!reader.has(cx, PAGE));
-    reader.press(cx, "alt-left");
-    reader.until(cx, "the page again", |window| {
-        window.try_find(PAGE).is_some()
-    });
-    reader.run(cx, "Next change");
-    assert!(!reader.has(cx, PAGE));
-}
-
-#[gpui_kit::test]
-fn the_main_area_keeps_the_keyboard_when_another_comparison_takes_a_page_away(
-    cx: &mut TestAppContext,
-) {
-    let reader = Setup::new().open(cx);
-    compare(&reader, cx);
-    reader.define_sum(cx);
-    reader.press(cx, "shift-d");
-    reader.until(cx, "the uses", |window| !rows(window).is_empty());
-    // The page is gone to from the list, so no card is left to hold it.
-    reader.press(cx, "end");
-    reader.press(cx, "enter");
-    reader.until_line(cx, "    assert_eq!(sum(1, 1), 2);");
-    reader.press(cx, "ctrl-shift-t");
-    reader.until(cx, "the other comparison", |window| {
-        window.try_find(PAGE).is_none() && window.try_find("proofread-file-indicator").is_some()
-    });
-    let has_keyboard = |window: &Window| window.find("proofread-main-area").focused();
-    assert_eq!(reader.frame(cx, has_keyboard), Some(true));
-}
-
-#[gpui_kit::test]
-fn following_a_file_or_searching_brings_the_history_before_the_uses(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    reader.list_uses(cx);
-    reader.press(cx, "ctrl-f");
-    assert!(!reader.has(cx, USES));
-    assert!(reader.has(cx, "proofread-history-search"));
-    reader.press(cx, "escape");
-    reader.run(cx, "Show uses");
-    reader.press(cx, "ctrl-shift-f");
-    reader.until(cx, "the file's history", |window| {
-        window.try_find("proofread-follow-band").is_some()
-    });
-    assert!(!reader.has(cx, USES));
-}
-
-#[gpui_kit::test]
-fn the_file_under_a_page_is_not_followed(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    reader.define_sum(cx);
-    reader.press(cx, "enter");
-    reader.until(cx, "the page", |window| window.try_find(PAGE).is_some());
-    reader.press(cx, "ctrl-shift-f");
-    let note = reader.label(cx, NOTE).expect("the reason");
-    assert!(note.contains("Go back to the diff"), "{note}");
-    assert!(!reader.has(cx, "proofread-follow-band"));
-}
-
-#[gpui_kit::test]
-fn uses_take_the_place_of_finish_review_where_both_do_not_fit(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    compare(&reader, cx);
-    reader.define_sum(cx);
-    reader.press(cx, "escape");
-    for width in [1000., 800.] {
-        reader.resize(cx, width);
-        reader.run(cx, "Finish review");
-        assert!(reader.has(cx, "proofread-finish-heading"), "{width}");
-        reader.run(cx, "Show uses");
-        reader.until(cx, "the uses", |window| !rows(window).is_empty());
-        assert!(!reader.has(cx, "proofread-finish-heading"), "{width}");
-        reader.press(cx, "end");
-        let last = "tests/t.rs:3 assert_eq!(sum(1, 1), 2);";
-        assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(last));
-        reader.run(cx, "Close uses");
-    }
-}
-
-#[gpui_kit::test]
-fn a_program_that_is_chosen_leaves_finish_review_open(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    compare(&reader, cx);
-    reader.define_sum(cx);
-    reader.resize(cx, 1000.);
-    reader.servers.reply(|_| no_server());
-    reader.run(cx, "Show uses");
-    reader.until_label(cx, "proofread-uses-problem", "rust-analyzer was not found");
-    reader.run(cx, "Finish review");
-    reader.run(cx, "Settings: Code navigation");
-    reader.servers.reply(about_sum);
-    reader.choose_program(cx, "one");
-    assert!(reader.has(cx, "proofread-finish-heading"));
-}
-
-#[gpui_kit::test]
-fn closing_the_uses_goes_back_to_the_tab_that_was_left_last(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    compare(&reader, cx);
-    reader.list_uses(cx);
-    support::open_list_tab_in(cx, reader.handle, 1);
-    reader.frame(cx, support::assert_findings_tab_is_showing);
-    reader.press(cx, "shift-f12");
-    reader.until(cx, "the uses again", |window| !rows(window).is_empty());
-    reader.run(cx, "Close uses");
-    reader.frame(cx, support::assert_findings_tab_is_showing);
-}
-
-#[gpui_kit::test]
-fn the_tab_of_uses_is_not_what_a_review_is_saved_with(cx: &mut TestAppContext) {
-    let reader = Setup::new().open(cx);
-    compare(&reader, cx);
-    support::open_list_tab_in(cx, reader.handle, 1);
-    reader.define_sum(cx);
-    reader.press(cx, "shift-d");
-    reader.until(cx, "the uses", |window| !rows(window).is_empty());
-    let state = reader.root.path().join("state/workspace.json");
-    let mut saved = String::new();
-    for _ in 0..200 {
-        cx.executor().advance_clock(Duration::from_millis(200));
-        reader.frame(cx, |_| ());
-        saved = std::fs::read_to_string(&state).unwrap_or_default();
-        if saved.contains("findings") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(saved.contains("\"findings\""), "{saved}");
-    assert!(!saved.contains("\"uses\""), "{saved}");
-    reader.run(cx, "Close uses");
-    reader.frame(cx, support::assert_findings_tab_is_showing);
+    assert!(!reader.has(cx, "proofread-finish-heading"));
+    // The palette takes its place, and is not over it.
+    reader.press(cx, "ctrl-k");
+    assert!(!reader.has(cx, LOOKUP));
 }
 
 /// A pull request whose commits are those of this repository.

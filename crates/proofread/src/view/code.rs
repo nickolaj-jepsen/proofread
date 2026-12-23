@@ -1,6 +1,6 @@
 //! Asking about the names in code: who may answer, how far the answer is, and
-//! the card under the name's line. Where the reviewer goes from there is
-//! [`super::code_places`]'s.
+//! the card under the name's line. The lists that its buttons open are
+//! [`super::lookup`]'s.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,9 +17,10 @@ use proofread_ui_reader::code_card::{CardDefinition, CardState, CodeCard};
 use proofread_ui_reader::names::{NameAsk, NamePick};
 
 use super::code_ground::{Ground, Held};
-use super::code_places::{Page, Place, Trail};
+use super::code_places::Trail;
+use super::lookup::{Lookup, Overlay};
+use super::lookup_list::Listing;
 use super::settings_code::CODE_NAVIGATION;
-use super::uses_tab::Uses;
 use super::*;
 use crate::code::{CodeService, Stop, service, started};
 use crate::code_approvals::{CodeApprovals, CodeApprovalsEvent};
@@ -41,9 +42,8 @@ pub(super) struct CodeState {
     approvals: Entity<CodeApprovals>,
     _subscriptions: [Subscription; 2],
     about: Option<About>,
-    card: Option<Card>,
-    pub(super) uses: Option<Uses>,
-    pub(super) page: Page,
+    pub(super) card: Option<Card>,
+    pub(super) overlay: Option<Overlay>,
     pub(super) trail: Trail,
     /// Why nothing came of the last key or command, for the band.
     note: Option<String>,
@@ -52,23 +52,26 @@ pub(super) struct CodeState {
 /// One question about one name.
 #[derive(Clone)]
 pub(super) struct Asked {
+    /// The comparison it was asked in.
+    about: Option<About>,
     pub(super) pick: NamePick,
     /// Not where the name is defined, but where it is used.
     pub(super) uses: bool,
-    /// The name is on the page that covers the diff.
+    /// The name is in the overlay's file, not in the diff.
     on_page: bool,
     pub(super) ground: Ground,
     spot: Spot,
     language: Language,
-    programs: Programs,
+    pub(super) programs: Programs,
     /// The files whose uses are kept when there are more than are listed.
     first: Vec<String>,
 }
 
-struct Card {
+pub(super) struct Card {
     asked: Asked,
     state: CardState,
     found: Vec<Definition>,
+    notes: Vec<String>,
     _work: Option<Work>,
 }
 
@@ -96,7 +99,14 @@ impl Work {
     }
 }
 
-enum Step {
+/// Where an answer is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum To {
+    Card,
+    Lookup,
+}
+
+pub(super) enum Step {
     /// The code may not be read yet.
     NotAllowed,
     Working(String),
@@ -121,6 +131,19 @@ impl Failed {
             settings: false,
         }
     }
+
+    /// Another Proofread can do so while a list is open. Asking about the name
+    /// anew asks for it.
+    pub(super) fn taken_back() -> Self {
+        Self {
+            retry: false,
+            ..Self::of("Servers may no longer read this repository's code.")
+        }
+    }
+
+    pub(super) fn not_an_answer() -> Self {
+        Self::of("The language server answered another question than was asked.")
+    }
 }
 
 impl CodeState {
@@ -136,8 +159,7 @@ impl CodeState {
             _subscriptions: [withdrawn, saved],
             about: None,
             card: None,
-            uses: None,
-            page: Page::default(),
+            overlay: None,
             trail: Trail::default(),
             note: None,
         }
@@ -180,7 +202,7 @@ fn stage_words(stage: Stage, asked: &Asked) -> String {
     }
 }
 
-fn looking_up(asked: &Asked) -> String {
+pub(super) fn looking_up(asked: &Asked) -> String {
     format!("Looking up {}…", asked.pick.name)
 }
 
@@ -232,13 +254,13 @@ fn no_sandbox() -> Failed {
 }
 
 impl Asked {
-    fn question(&self, uses: bool, held: &Held) -> Ask {
+    fn question(&self, held: &Held) -> Ask {
         Ask {
             tree: Tree {
                 repository: self.ground.repository.clone(),
                 id: held.tree.clone(),
             },
-            question: if uses {
+            question: if self.uses {
                 Question::Uses(self.spot.clone())
             } else {
                 Question::Definition(self.spot.clone())
@@ -246,7 +268,11 @@ impl Asked {
             checkout: self.ground.checkout.clone(),
             programs: self.programs.clone(),
             isolation: self.ground.isolation,
-            first: if uses { self.first.clone() } else { Vec::new() },
+            first: if self.uses {
+                self.first.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -280,15 +306,8 @@ impl Proofread {
         self.code.about = about;
         self.code.trail = Trail::default();
         self.code.note = None;
-        let page_has_keyboard =
-            self.code.page.shown().is_some() && self.detail_focus.contains_focused(window, cx);
-        self.code.page.forget();
+        self.close_overlay(window, cx);
         self.close_card(cx);
-        self.close_uses(cx);
-        if page_has_keyboard {
-            // The next comparison can still be on its way, and no diff drawn.
-            self.detail_focus.focus(window, cx);
-        }
         cx.notify();
     }
 
@@ -330,16 +349,6 @@ impl Proofread {
         if let Some(why) = self.code_unavailable(cx) {
             return Some(why);
         }
-        if let Some(place) = self.code.page.place() {
-            return match place {
-                Place::Outside { .. } => Some(
-                    "Names in a file outside the repository can't be looked up. Go back to one \
-                     of the review."
-                        .to_owned(),
-                ),
-                Place::File { path, .. } | Place::Diff { path, .. } => no_language(path),
-            };
-        }
         let detail = self.detail.read(cx);
         if detail.comparison().is_none() {
             return Some("Choose a commit or open a review first.".to_owned());
@@ -359,17 +368,11 @@ impl Proofread {
         if let Some(why) = self.names_unavailable(cx) {
             return self.say_of_code(why, cx);
         }
-        let is_asked = match self.code.page.shown() {
-            Some(page) => page.update(cx, |page, cx| page.ask_of_name(uses, window, cx)),
-            None => self
-                .detail
-                .update(cx, |detail, cx| detail.ask_of_name(uses, window, cx)),
-        };
+        let is_asked = self
+            .detail
+            .update(cx, |detail, cx| detail.ask_of_name(uses, window, cx));
         if !is_asked {
-            self.say_of_code(
-                "There is no name on this line to look up. Click one, or select its line first.",
-                cx,
-            );
+            self.say_of_code(NO_NAME, cx);
         }
     }
 
@@ -414,7 +417,7 @@ impl Proofread {
                     self.draw_card(cx);
                 }
             }
-            NameAsk::GoTo => self.go_to_definition(window, cx),
+            NameAsk::GoTo => self.list_definitions(window, cx),
             NameAsk::CloseCard => self.close_card(cx),
         }
     }
@@ -447,14 +450,16 @@ impl Proofread {
         service: &CodeService,
         cx: &App,
     ) -> Result<Asked, String> {
-        let (side, path) = match self.code.page.place().filter(|_| on_page) {
-            Some(Place::File { side, path, .. }) => (*side, path.clone()),
-            Some(_) => return Err("This file is no longer on screen.".to_owned()),
-            None => (pick.side, self.path_in_tree(&pick.path, pick.side, cx)?),
+        let (side, path) = if on_page {
+            self.file_on_page()
+                .ok_or("This file is no longer on screen.")?
+        } else {
+            (pick.side, self.path_in_tree(&pick.path, pick.side, cx)?)
         };
         let language = Language::of_path(&path)
             .ok_or_else(|| no_language(&path).unwrap_or_else(|| "Unknown file.".to_owned()))?;
         Ok(Asked {
+            about: self.code.about.clone(),
             pick: NamePick {
                 side,
                 ..pick.clone()
@@ -469,11 +474,7 @@ impl Proofread {
             },
             language,
             programs: self.chosen_programs(cx),
-            first: if uses {
-                self.changed_paths(side, cx)
-            } else {
-                Vec::new()
-            },
+            first: self.changed_paths(side, cx),
         })
     }
 
@@ -484,32 +485,40 @@ impl Proofread {
             return self.say_of_code(NO_FOLDER, cx);
         };
         if is_allowed && asked.uses {
-            let defined = self.known_definition(&asked);
-            self.close_card(cx);
-            let work = self.work_on(&asked, service, cx);
-            return self.open_uses(asked, work, defined, window, cx);
+            let definitions = self.definitions_on_card(&asked, cx);
+            return self.look_up(Lookup::of(asked, definitions), window, cx);
         }
         let (state, work) = if !is_allowed && asked.ground.is_held() {
             (asking_to_allow(&asked), None)
         } else {
-            let work = self.work_on(&asked, service, cx);
+            let work = self.work_on(&asked, To::Card, service, cx);
             (CardState::Working(looking_up(&asked)), Some(work))
         };
         self.code.card = Some(Card {
             asked,
             state,
             found: Vec::new(),
+            notes: Vec::new(),
             _work: work,
         });
         self.draw_card(cx);
     }
 
-    fn work_on(&self, asked: &Asked, service: CodeService, cx: &mut Context<Self>) -> Work {
-        let (asked, uses) = (asked.clone(), asked.uses);
+    pub(super) fn work_on(
+        &self,
+        asked: &Asked,
+        to: To,
+        service: CodeService,
+        cx: &mut Context<Self>,
+    ) -> Work {
+        let asked = asked.clone();
         Work::begin(cx, async move |this, cx, stopped| {
             let say = |step: Step, cx: &mut gpui_kit::AsyncApp| {
-                this.update(cx, |this, cx| this.take_step(uses, step, cx))
-                    .ok()
+                this.update(cx, |this, cx| match to {
+                    To::Card => this.take_card_step(step, cx),
+                    To::Lookup => this.take_lookup_step(step, cx),
+                })
+                .ok()
             };
             let failed = |problem: String| Step::Failed(Failed::of(problem));
             if asked.ground.isolation == Isolation::Required {
@@ -557,7 +566,7 @@ impl Proofread {
             };
             let languages = &service.languages;
             let mut shown = None;
-            let step = follow(languages, &held, &asked, uses, cx, |it, cx| {
+            let step = follow(languages, &held, &asked, cx, |it, cx| {
                 let words = stage_words(it, &asked);
                 if shown.as_ref() != Some(&words) {
                     shown = Some(words.clone());
@@ -565,35 +574,11 @@ impl Proofread {
                 }
             })
             .await;
-            let is_answered = matches!(step, Step::Done(..));
             say(step, cx);
-            if uses && is_answered {
-                // The server is there now, so this takes a moment only.
-                if let Step::Done(Answer::Definitions(found), _) =
-                    follow(languages, &held, &asked, false, cx, |_, _| {}).await
-                {
-                    this.update(cx, |this, cx| this.take_defined(&found, cx))
-                        .ok();
-                }
-            }
         })
     }
 
-    fn take_step(&mut self, uses: bool, step: Step, cx: &mut Context<Self>) {
-        if uses && self.code.card.as_ref().is_none_or(|card| !card.asked.uses) {
-            return match step {
-                Step::Working(words) => self.uses_working(words, cx),
-                Step::Failed(failed) => self.uses_failed(failed, cx),
-                Step::Done(Answer::Uses { uses, left_out }, notes) => {
-                    self.uses_found(uses, left_out, notes, cx);
-                }
-                Step::Done(Answer::Definitions(_), _) => {
-                    self.uses_failed(Failed::of(NOT_AN_ANSWER), cx);
-                }
-                // It was taken back in the meantime.
-                Step::NotAllowed => self.close_uses(cx),
-            };
-        }
+    fn take_card_step(&mut self, step: Step, cx: &mut Context<Self>) {
         let Some(card) = &mut self.code.card else {
             return;
         };
@@ -603,13 +588,13 @@ impl Proofread {
             Step::Failed(failed) => failed_state(failed),
             Step::Done(Answer::Definitions(found), notes) => {
                 let asked = card.asked.clone();
-                let state = self.found_state(&asked, &found, notes, cx);
+                let state = self.found_state(&asked, &found, notes.clone(), cx);
                 if let Some(card) = &mut self.code.card {
-                    card.found = found;
+                    (card.found, card.notes) = (found, notes);
                 }
                 state
             }
-            Step::Done(Answer::Uses { .. }, _) => failed_state(Failed::of(NOT_AN_ANSWER)),
+            Step::Done(Answer::Uses { .. }, _) => failed_state(Failed::not_an_answer()),
         };
         if let Some(card) = &mut self.code.card {
             card.state = state;
@@ -662,27 +647,34 @@ impl Proofread {
         file.is_some_and(|file| self.detail.read(cx).changes_line(&file, side, found.line))
     }
 
-    /// The definition that is known of this name, for the list of its uses.
-    fn known_definition(&self, asked: &Asked) -> Option<Found> {
+    /// What the card has found of this name, as the overlay lists it.
+    fn definitions_on_card(&self, asked: &Asked, cx: &App) -> Option<Listing> {
         let card = self.code.card.as_ref()?;
-        let [only] = card.found.as_slice() else {
+        let CardState::Found { chosen, .. } = &card.state else {
             return None;
         };
-        (card.asked.pick == asked.pick).then(|| only.found.clone())
+        if card.asked.pick != asked.pick {
+            return None;
+        }
+        let found: Vec<Found> = card.found.iter().map(|it| it.found.clone()).collect();
+        let chosen = chosen.and_then(|at| found.get(at)).cloned();
+        let listing = self.list_found(found, asked.side(), 0, card.notes.clone(), cx);
+        Some(match chosen {
+            Some(chosen) => listing.at(&chosen),
+            None => listing,
+        })
     }
 
-    fn go_to_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.code.card.as_ref().and_then(|card| {
-            let CardState::Found { chosen, .. } = &card.state else {
-                return None;
-            };
-            let found = &card.found.get(chosen.unwrap_or(0))?.found;
-            Some((found.clone(), card.asked.side()))
-        });
-        if let Some((found, side)) = target {
-            let place = self.place_of(&found, side, cx);
-            self.go_to(place, window, cx);
-        }
+    fn list_definitions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = &self.code.card else {
+            return;
+        };
+        let asked = Asked {
+            uses: false,
+            ..card.asked.clone()
+        };
+        let definitions = self.definitions_on_card(&asked, cx);
+        self.look_up(Lookup::of(asked, definitions), window, cx);
     }
 
     fn draw_card(&mut self, cx: &mut Context<Self>) {
@@ -699,7 +691,7 @@ impl Proofread {
                 on_diff = Some(CodeCard { pick, state });
             }
         }
-        if let Some(page) = self.code.page.shown() {
+        if let Some(page) = self.page() {
             page.update(cx, |page, cx| page.set_code_card(on_page, cx));
         }
         self.detail
@@ -729,9 +721,15 @@ impl Proofread {
         if self.code.card.as_ref().is_some_and(|it| is_of(&it.asked)) {
             self.close_card(cx);
         }
-        if self.code.uses.as_ref().is_some_and(|it| is_of(it.asked())) {
-            self.close_uses(cx);
-        }
+        self.code
+            .trail
+            .forget_lookups(|lookup| is_of(lookup.asked()));
+    }
+
+    /// Whether what was asked is still about the review on screen, and allowed.
+    pub(super) fn is_still_asked_here(&self, asked: &Asked, cx: &App) -> bool {
+        let approvals = self.code.approvals.read(cx);
+        self.code.about == asked.about && approvals.is_allowed(&asked.ground.repository)
     }
 
     /// Another program was chosen, which may be what was missing.
@@ -741,51 +739,24 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let programs = self.chosen_programs(cx);
-        let is_card = self.code.card.is_some();
-        let failed = match (&self.code.card, &self.code.uses) {
-            (
-                Some(Card {
-                    asked,
-                    state: CardState::Failed { settings: true, .. },
-                    ..
-                }),
-                _,
-            ) => Some(asked),
-            (None, Some(uses)) if uses.lacks_a_server() => Some(uses.asked()),
-            _ => None,
-        };
-        if let Some(asked) = failed
+        if let Some(Card {
+            asked,
+            state: CardState::Failed { settings: true, .. },
+            ..
+        }) = &self.code.card
             && asked.programs != programs
         {
             let asked = Asked {
                 programs,
                 ..asked.clone()
             };
-            if is_card {
-                return self.begin(asked, window, cx);
-            }
-            // Where the list stands, or behind what has taken its place.
-            if let Some(service) = service(cx) {
-                let words = looking_up(&asked);
-                let work = self.work_on(&asked, service, cx);
-                self.uses_begun_again(asked, work, words, cx);
-            }
+            self.begin(asked, window, cx);
         }
-    }
-
-    pub(super) fn ask_for_uses_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(uses) = &self.code.uses else {
-            return;
-        };
-        let asked = Asked {
-            programs: self.chosen_programs(cx),
-            ..uses.asked().clone()
-        };
-        self.begin(asked, window, cx);
     }
 }
 
-const NOT_AN_ANSWER: &str = "The language server answered another question than was asked.";
+pub(super) const NO_NAME: &str =
+    "There is no name on this line to look up. Click one, or select its line first.";
 
 fn failed_state(failed: Failed) -> CardState {
     let Failed {
@@ -810,7 +781,7 @@ fn asking_to_allow(asked: &Asked) -> CardState {
 }
 
 /// Why no name in the file at this path is known, if so.
-fn no_language(path: &str) -> Option<String> {
+pub(super) fn no_language(path: &str) -> Option<String> {
     (!has_language(path)).then(|| {
         "Names are looked up in Rust, TypeScript, JavaScript, Python and Go. This file is in \
          none of them."
@@ -823,7 +794,6 @@ async fn follow(
     languages: &Languages,
     held: &Held,
     asked: &Asked,
-    uses: bool,
     cx: &mut gpui_kit::AsyncApp,
     mut working: impl FnMut(Stage, &mut gpui_kit::AsyncApp),
 ) -> Step {
@@ -832,7 +802,7 @@ async fn follow(
     } else {
         NEXT_LOOK
     };
-    let ask = asked.question(uses, held);
+    let ask = asked.question(held);
     loop {
         let (languages, held, ask) = (languages.clone(), held.clone(), ask.clone());
         let host = held.host.alias().map(|alias| alias.as_str().to_owned());

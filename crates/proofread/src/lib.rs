@@ -12,6 +12,7 @@ mod editor;
 mod filters;
 mod findings;
 mod follow;
+mod found;
 mod groups;
 mod host;
 pub mod identity;
@@ -34,7 +35,6 @@ pub mod state;
 mod tools;
 #[cfg(test)]
 mod ui_sources;
-mod uses;
 mod view;
 mod words;
 
@@ -158,14 +158,13 @@ gpui_kit::actions!(
         CloseFinishReview,
         GoBack,
         GoForward,
-        PreviousUse,
-        NextUse,
-        FirstUse,
-        LastUse,
-        OpenUse,
-        OpenUsesGroup,
-        CloseUsesGroup,
-        LeaveUses,
+        PreviousFound,
+        NextFound,
+        FirstFound,
+        LastFound,
+        OpenFound,
+        OpenFoundGroup,
+        CloseFoundGroup,
     ]
 );
 
@@ -229,11 +228,10 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// `Input` is the text field component's own key context.
 const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 
-const USES_KEY_CONTEXT: &str = "ProofreadUses";
+const FOUND_KEY_CONTEXT: &str = "ProofreadFound";
 
-/// The main area while a file covers the diff, whose keys would act on what
-/// cannot be seen.
-const PAGE_KEY_CONTEXT: &str = "ProofreadPage";
+/// The overlay with what was looked up of a name.
+const LOOKUP_KEY_CONTEXT: &str = "ProofreadLookup";
 
 pub const DIFF_USEFUL_WIDTH: Rems = at_base(450.);
 
@@ -325,11 +323,6 @@ pub fn init(cx: &mut App) {
         // The file filter's own buttons sit in the file list's pane, where Enter
         // moves into the diff; inside them Enter presses the focused button.
         KeyBinding::new("enter", gpui_kit::NoAction, Some(FILE_FILTER_KEY_CONTEXT)),
-        KeyBinding::new(
-            "enter",
-            gpui_kit::NoAction,
-            Some(COLUMN_CONTROLS_KEY_CONTEXT),
-        ),
         KeyBinding::new("r", MarkReviewedAndNext, detail_single_keys),
         KeyBinding::new("u", UnmarkReviewed, detail_single_keys),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
@@ -435,8 +428,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-right", GoForward, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("f12", ShowDefinition, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("shift-f12", ShowUses, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("d", ShowDefinition, Some(SOURCE_KEY_CONTEXT)),
-        KeyBinding::new("shift-d", ShowUses, Some(SOURCE_KEY_CONTEXT)),
+        KeyBinding::new("alt-left", GoBack, Some(LOOKUP_KEY_CONTEXT)),
+        KeyBinding::new("alt-right", GoForward, Some(LOOKUP_KEY_CONTEXT)),
+        KeyBinding::new("f12", ShowDefinition, Some(LOOKUP_KEY_CONTEXT)),
+        KeyBinding::new("shift-f12", ShowUses, Some(LOOKUP_KEY_CONTEXT)),
+        KeyBinding::new("d", ShowDefinition, Some(LOOKUP_KEY_CONTEXT)),
+        KeyBinding::new("shift-d", ShowUses, Some(LOOKUP_KEY_CONTEXT)),
         KeyBinding::new("escape", LeaveSource, Some(SOURCE_KEY_CONTEXT)),
         KeyBinding::new("d", ShowDefinition, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("shift-d", ShowUses, Some(FILES_SINGLE_KEYS)),
@@ -451,19 +448,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", PreviousName, Some(CODE_CARD_KEY_CONTEXT)),
         KeyBinding::new("down", NextName, Some(CODE_CARD_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseCodeCard, Some(CODE_CARD_KEY_CONTEXT)),
-        KeyBinding::new("up", PreviousUse, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("down", NextUse, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("home", FirstUse, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("end", LastUse, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("enter", OpenUse, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new(
-            "enter",
-            gpui_kit::NoAction,
-            Some(COLUMN_CONTROLS_KEY_CONTEXT),
-        ),
-        KeyBinding::new("right", OpenUsesGroup, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("left", CloseUsesGroup, Some(USES_KEY_CONTEXT)),
-        KeyBinding::new("escape", LeaveUses, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("up", PreviousFound, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("down", NextFound, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("home", FirstFound, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("end", LastFound, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("enter", OpenFound, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("right", OpenFoundGroup, Some(FOUND_KEY_CONTEXT)),
+        KeyBinding::new("left", CloseFoundGroup, Some(FOUND_KEY_CONTEXT)),
     ]);
 }
 

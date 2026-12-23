@@ -14,8 +14,6 @@ pub(super) enum ColumnTab {
     Threads,
     Commits,
     PluginRuns,
-    /// Only while the uses of a name are asked for, and never saved.
-    Uses,
 }
 
 impl ColumnTab {
@@ -28,7 +26,6 @@ impl ColumnTab {
             Self::Threads => "Threads",
             Self::Commits => "Commits",
             Self::PluginRuns => "Plugin runs",
-            Self::Uses => "Uses",
         }
     }
 
@@ -39,7 +36,6 @@ impl ColumnTab {
             Self::Threads => "threads",
             Self::Commits => "commits",
             Self::PluginRuns => "plugin-runs",
-            Self::Uses => "uses",
         }
     }
 
@@ -116,7 +112,6 @@ impl Proofread {
             .into_iter()
             .filter(|tab| *tab != ColumnTab::Threads || threads)
             .chain(commits.then_some(ColumnTab::Commits))
-            .chain(self.code.uses.is_some().then_some(ColumnTab::Uses))
             .map(|tab| TabEntry {
                 tab,
                 count: self.tab_count_of(tab, cx),
@@ -147,7 +142,6 @@ impl Proofread {
                 .and_then(|branch| branch.own_comparison())
                 .map(|own| own.commits().len()),
             ColumnTab::PluginRuns => None,
-            ColumnTab::Uses => self.uses_count(),
         }
     }
 
@@ -215,6 +209,7 @@ impl Proofread {
         let open = (narrow.is_none() || self.review.narrow_list).then_some(self.review.column.tab);
         let fills = narrow.is_none();
         let strip = tab_strip(
+            "proofread-list-tabs",
             entries
                 .iter()
                 .map(|entry| (entry.tab.name(), entry.count))
@@ -289,23 +284,12 @@ impl Proofread {
         } else {
             HISTORY_PANE_TITLE
         };
-        let mut tabs = vec![(history, None), (ColumnTab::Files.name(), files)];
-        if self.code.uses.is_some() {
-            tabs.push((ColumnTab::Uses.name(), self.uses_count()));
-        }
-        let open = if self.lists_uses(cx) {
-            2
-        } else {
-            usize::from(self.lists_commit_files(cx))
-        };
         let strip = tab_strip(
-            tabs,
-            Some(open),
+            "proofread-list-tabs",
+            vec![(history, None), (ColumnTab::Files.name(), files)],
+            Some(usize::from(self.lists_commit_files(cx))),
             cx.listener(|this, index: &usize, window, cx| {
-                if *index < 2 {
-                    this.commit_files_open = *index == 1;
-                }
-                this.show_history_uses(*index == 2, cx);
+                this.commit_files_open = *index == 1;
                 this.history_focus.focus(window, cx);
                 cx.notify();
             }),
@@ -314,20 +298,10 @@ impl Proofread {
         tabs_over_the_list(strip, None, true)
     }
 
-    /// Brings the commits to the front of the column that lists them.
-    pub(super) fn show_history(&mut self, cx: &mut Context<Self>) {
-        self.commit_files_open = false;
-        self.show_history_uses(false, cx);
-        cx.notify();
-    }
-
     /// Whether the column lists the files of the commit that is shown, in place
     /// of the commits.
     pub(super) fn lists_commit_files(&self, cx: &App) -> bool {
-        self.commit_files_open
-            && self.active.is_some()
-            && !self.files_navigator(cx)
-            && !self.lists_uses(cx)
+        self.commit_files_open && self.active.is_some() && !self.files_navigator(cx)
     }
 
     pub(super) fn commit_files_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -343,13 +317,14 @@ impl Proofread {
     }
 }
 
-fn tab_strip(
+pub(super) fn tab_strip(
+    id: &'static str,
     tabs: Vec<(&'static str, Option<usize>)>,
     selected: Option<usize>,
     on_click: impl Fn(&usize, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> TabBar {
-    TabBar::new("proofread-list-tabs")
+    TabBar::new(id)
         .underline()
         .small()
         .selected_index(selected.unwrap_or(usize::MAX))
@@ -381,7 +356,11 @@ fn tab_strip(
 
 /// The tabs fill the width of their column, or take only their own in a row
 /// that has no column under it.
-fn tabs_over_the_list(strip: TabBar, more: Option<AnyElement>, fills: bool) -> AnyElement {
+pub(super) fn tabs_over_the_list(
+    strip: TabBar,
+    more: Option<AnyElement>,
+    fills: bool,
+) -> AnyElement {
     div()
         .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
         .flex()
@@ -409,13 +388,19 @@ impl Proofread {
             ColumnTab::Files => self.files_body(window, cx),
             tab => {
                 let view = match tab {
-                    ColumnTab::Uses => self.uses_tab(window, cx),
                     ColumnTab::Findings => self.findings_tab(window, cx),
                     ColumnTab::Threads => self.threads_tab(cx),
                     ColumnTab::PluginRuns => self.plugin_runs_tab(cx),
                     _ => self.commits_tab(window, cx),
                 };
-                Self::with_controls(view)
+                div()
+                    .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(view)
+                    .into_any_element()
             }
         };
         div()
@@ -428,18 +413,6 @@ impl Proofread {
             .min_h_0()
             .child(body)
             .children(self.render_revision_summary(cx))
-            .into_any_element()
-    }
-
-    /// Enter presses the buttons in it, and is not the list's.
-    pub(super) fn with_controls(view: AnyElement) -> AnyElement {
-        div()
-            .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(view)
             .into_any_element()
     }
 
