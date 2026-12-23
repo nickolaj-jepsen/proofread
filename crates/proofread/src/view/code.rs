@@ -229,7 +229,7 @@ impl Proofread {
     }
 
     /// What was asked in another comparison, and shown of it, is gone with it.
-    pub(super) fn follow_code(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let about = self.detail.read(cx).comparison().map(|comparison| {
             (
                 comparison.id().clone(),
@@ -243,9 +243,15 @@ impl Proofread {
         self.code.about = about;
         self.code.trail = Trail::default();
         self.code.note = None;
+        let page_has_keyboard =
+            self.code.page.shown().is_some() && self.detail_focus.contains_focused(window, cx);
         self.code.page.forget();
         self.close_card(cx);
         self.close_uses(cx);
+        if page_has_keyboard {
+            // The next comparison can still be on its way, and no diff drawn.
+            self.detail_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -384,7 +390,7 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.follow_code(cx);
+        self.follow_code(window, cx);
         self.quiet_code_note(cx);
         let asked = service(cx)
             .ok_or_else(|| NO_FOLDER.to_owned())

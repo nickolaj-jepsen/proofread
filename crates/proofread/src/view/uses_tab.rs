@@ -102,10 +102,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let words = format!("Looking up {}…", asked.pick.name);
-        let tab_before = match self.code.uses.take() {
-            Some(before) => before.tab_before,
-            None => self.review.column.tab,
-        };
+        let tab_before = self.lasting_tab();
         self.code.uses = Some(Uses {
             asked,
             _work: work,
@@ -124,6 +121,10 @@ impl Proofread {
 
     pub(super) fn show_uses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_navigator(cx) {
+            // There is no room for the list beside it.
+            if self.finish_is_open(cx) && !self.list_column_fits_with_finish(window) {
+                self.close_submission(window, cx);
+            }
             self.show_list(ColumnTab::Uses, window, cx);
         } else {
             self.show_history_uses(true, cx);

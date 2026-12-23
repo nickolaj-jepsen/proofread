@@ -595,8 +595,8 @@ impl Proofread {
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             this.on_detail_event(event, window, cx);
         });
-        let detail_observer = cx.observe(&detail, |this, _, cx| {
-            this.follow_code(cx);
+        let detail_observer = cx.observe_in(&detail, window, |this, _, window, cx| {
+            this.follow_code(window, cx);
             this.note_review(cx);
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
@@ -757,7 +757,7 @@ impl Proofread {
         let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
             this.follow_declared_plugins(cx);
             this.apply_preferences(window, cx);
-            this.ask_again_with_other_programs(window, cx);
+            this.take_answer(window, cx, Self::ask_again_with_other_programs);
             this.follow_plugin_switches(window, cx);
             this.complete_deferred_close(cx);
         });
@@ -1428,7 +1428,7 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
-        self.commit_files_open = false;
+        self.show_history(cx);
         self.review.leave_source();
         self.inspected_ref = None;
         self.revealed_ref = None;
@@ -1480,7 +1480,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.leave_follow_scope();
         let target = tip.as_ref().map(|tip| tip.name().to_owned());
-        self.commit_files_open = false;
+        self.show_history(cx);
         self.revealed_ref = tip.clone();
         self.inspected_ref = tip;
         match self
@@ -2221,6 +2221,9 @@ impl Proofread {
         {
             return;
         }
+        if self.code.page.shown().is_some() {
+            return self.say_of_code(commands::FOLLOW_FROM_THE_DIFF, cx);
+        }
         let Some(repository) = self
             .local
             .read(cx)
@@ -2261,7 +2264,7 @@ impl Proofread {
             position,
         };
         self.history_notice = None;
-        self.commit_files_open = false;
+        self.show_history(cx);
         self.follow = Some(FollowScope::reading(file.clone(), origin));
         self.follow_scroll = VirtualListScrollHandle::new();
         self.pending_follow = None;
@@ -3001,7 +3004,7 @@ impl Proofread {
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
             // The selection above is an ordinary one and clears the intent, so
             // the requested ref is recorded after it.
-            self.commit_files_open = false;
+            self.show_history(cx);
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
@@ -3047,7 +3050,7 @@ impl Proofread {
             self.pending_ref_tip = None;
             self.history_notice = None;
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
-            self.commit_files_open = false;
+            self.show_history(cx);
             self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);

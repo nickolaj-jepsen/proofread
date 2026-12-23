@@ -245,6 +245,9 @@ fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "The sample review is already open.".to_owned())
 }
 
+pub(super) const FOLLOW_FROM_THE_DIFF: &str =
+    "Go back to the diff to follow its file through history.";
+
 pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     if this.active != Some(ActiveSource::Local) {
         return Some("Choose a commit of an open repository first.".to_owned());
@@ -257,6 +260,9 @@ pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     }
     if this.shown_uncommitted().is_some() {
         return Some("Uncommitted changes have no commit to follow a file from.".to_owned());
+    }
+    if this.code.page.shown().is_some() {
+        return Some(FOLLOW_FROM_THE_DIFF.to_owned());
     }
     this.detail
         .read(cx)

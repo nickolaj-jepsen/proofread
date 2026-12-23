@@ -886,12 +886,8 @@ fn a_key_that_can_do_nothing_says_why(cx: &mut TestAppContext) {
     assert!(reader.servers.asks().is_empty());
 }
 
-#[gpui_kit::test]
-fn uncommitted_changes_are_looked_up_once_they_are_a_review(cx: &mut TestAppContext) {
-    let setup = Setup::new();
-    let changed = NEW.replace("sum(", "sum(1 + ");
-    setup.write("src/main.rs", &main_rs(&changed));
-    let reader = setup.open(cx);
+/// Chooses the uncommitted changes in the history.
+fn show_changes(reader: &Reader, cx: &mut TestAppContext) {
     let changes = |window: &Window| {
         let rows = window.find_all_by_role(Role::ListItem).into_iter();
         rows.filter(|row| {
@@ -912,6 +908,15 @@ fn uncommitted_changes_are_looked_up_once_they_are_a_review(cx: &mut TestAppCont
         window.try_find("proofread-commit-subject").is_none()
             && window.try_find("proofread-file-indicator").is_some()
     });
+}
+
+#[gpui_kit::test]
+fn uncommitted_changes_are_looked_up_once_they_are_a_review(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let changed = NEW.replace("sum(", "sum(1 + ");
+    setup.write("src/main.rs", &main_rs(&changed));
+    let reader = setup.open(cx);
+    show_changes(&reader, cx);
     reader.press(cx, "f12");
     reader.until_label(cx, NOTE, "Start a review of these changes");
 
@@ -921,6 +926,22 @@ fn uncommitted_changes_are_looked_up_once_they_are_a_review(cx: &mut TestAppCont
     });
     reader.define_sum(cx);
     assert_eq!(reader.servers.last().isolation, Isolation::Preferred);
+}
+
+#[gpui_kit::test]
+fn staged_changes_say_at_once_that_they_need_a_review(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let changed = NEW.replace("sum(", "sum(1 + ");
+    setup.write("src/main.rs", &main_rs(&changed));
+    let mut index = setup.repository.index().expect("an index");
+    index.add_path(Path::new("src/main.rs")).expect("stage");
+    index.write().expect("write the index");
+    let reader = setup.open(cx);
+    show_changes(&reader, cx);
+    reader.until_line(cx, &changed);
+    reader.press(cx, "f12");
+    reader.until_label(cx, NOTE, "Start a review of these changes");
+    assert!(!reader.has(cx, "proofread-chosen-name"));
 }
 
 fn compare(reader: &Reader, cx: &mut TestAppContext) {
@@ -978,6 +999,88 @@ fn a_page_closes_when_something_else_is_read(cx: &mut TestAppContext) {
     });
     reader.run(cx, "Next change");
     assert!(!reader.has(cx, PAGE));
+}
+
+#[gpui_kit::test]
+fn the_main_area_keeps_the_keyboard_when_another_comparison_takes_a_page_away(
+    cx: &mut TestAppContext,
+) {
+    let reader = Setup::new().open(cx);
+    compare(&reader, cx);
+    reader.define_sum(cx);
+    reader.press(cx, "shift-d");
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    // The page is gone to from the list, so no card is left to hold it.
+    reader.press(cx, "end");
+    reader.press(cx, "enter");
+    reader.until_line(cx, "    assert_eq!(sum(1, 1), 2);");
+    reader.press(cx, "ctrl-shift-t");
+    reader.until(cx, "the other comparison", |window| {
+        window.try_find(PAGE).is_none() && window.try_find("proofread-file-indicator").is_some()
+    });
+    let has_keyboard = |window: &Window| window.find("proofread-main-area").focused();
+    assert_eq!(reader.frame(cx, has_keyboard), Some(true));
+}
+
+#[gpui_kit::test]
+fn following_a_file_or_searching_brings_the_history_before_the_uses(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.list_uses(cx);
+    reader.press(cx, "ctrl-f");
+    assert!(!reader.has(cx, USES));
+    assert!(reader.has(cx, "proofread-history-search"));
+    reader.press(cx, "escape");
+    reader.run(cx, "Show uses");
+    reader.press(cx, "ctrl-shift-f");
+    reader.until(cx, "the file's history", |window| {
+        window.try_find("proofread-follow-band").is_some()
+    });
+    assert!(!reader.has(cx, USES));
+}
+
+#[gpui_kit::test]
+fn the_file_under_a_page_is_not_followed(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.define_sum(cx);
+    reader.press(cx, "enter");
+    reader.until(cx, "the page", |window| window.try_find(PAGE).is_some());
+    reader.press(cx, "ctrl-shift-f");
+    let note = reader.label(cx, NOTE).expect("the reason");
+    assert!(note.contains("Go back to the diff"), "{note}");
+    assert!(!reader.has(cx, "proofread-follow-band"));
+}
+
+#[gpui_kit::test]
+fn uses_take_the_place_of_finish_review_where_both_do_not_fit(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    compare(&reader, cx);
+    reader.define_sum(cx);
+    reader.press(cx, "escape");
+    for width in [1000., 800.] {
+        reader.resize(cx, width);
+        reader.run(cx, "Finish review");
+        assert!(reader.has(cx, "proofread-finish-heading"), "{width}");
+        reader.run(cx, "Show uses");
+        reader.until(cx, "the uses", |window| !rows(window).is_empty());
+        assert!(!reader.has(cx, "proofread-finish-heading"), "{width}");
+        reader.press(cx, "end");
+        let last = "tests/t.rs:3 assert_eq!(sum(1, 1), 2);";
+        assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(last));
+        reader.run(cx, "Close uses");
+    }
+}
+
+#[gpui_kit::test]
+fn closing_the_uses_goes_back_to_the_tab_that_was_left_last(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    compare(&reader, cx);
+    reader.list_uses(cx);
+    support::open_list_tab_in(cx, reader.handle, 1);
+    reader.frame(cx, support::assert_findings_tab_is_showing);
+    reader.press(cx, "shift-f12");
+    reader.until(cx, "the uses again", |window| !rows(window).is_empty());
+    reader.run(cx, "Close uses");
+    reader.frame(cx, support::assert_findings_tab_is_showing);
 }
 
 #[gpui_kit::test]

@@ -85,6 +85,7 @@ impl Proofread {
         if !self.history_is_searchable(cx) {
             return;
         }
+        self.show_history(cx);
         self.history_search.input.update(cx, |field, cx| {
             field.focus(window, cx);
             field.select_all(window, cx);

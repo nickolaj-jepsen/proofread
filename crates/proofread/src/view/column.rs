@@ -314,6 +314,13 @@ impl Proofread {
         tabs_over_the_list(strip, None, true)
     }
 
+    /// Brings the commits to the front of the column that lists them.
+    pub(super) fn show_history(&mut self, cx: &mut Context<Self>) {
+        self.commit_files_open = false;
+        self.show_history_uses(false, cx);
+        cx.notify();
+    }
+
     /// Whether the column lists the files of the commit that is shown, in place
     /// of the commits.
     pub(super) fn lists_commit_files(&self, cx: &App) -> bool {
