@@ -96,7 +96,7 @@ impl Sandbox {
             .find_map(|bwrap| Self { bwrap }.if_it_works())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn program(&self) -> &Path {
         &self.bwrap
     }
