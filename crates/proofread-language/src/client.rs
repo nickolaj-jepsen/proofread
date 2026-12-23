@@ -26,6 +26,10 @@ const CONTENT_MODIFIED: i64 = -32801;
 const SERVER_CANCELLED: i64 = -32802;
 const METHOD_NOT_FOUND: i64 = -32601;
 
+/// The title under which gopls tells for as long as it lasts that it could not
+/// load some of the code. It is no work that ends.
+const LOAD_FAILURE: &str = "Error loading workspace";
+
 const STEP: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +124,8 @@ struct Heard {
     /// The work that has begun and not ended.
     work: HashSet<String>,
     has_worked: bool,
+    /// With the token it was told under.
+    load_failure: Option<(String, String)>,
     percent: Option<u8>,
     changed: Instant,
 }
@@ -168,6 +174,7 @@ impl Client {
                 status: None,
                 work: HashSet::new(),
                 has_worked: false,
+                load_failure: None,
                 percent: None,
                 changed: Instant::now(),
             }),
@@ -231,6 +238,16 @@ impl Client {
     /// Whether the places it names are counted in bytes, and not in UTF-16.
     pub(crate) fn counts_bytes(&self) -> bool {
         self.counts_bytes
+    }
+
+    /// What it could not load, in a sentence.
+    pub(crate) fn load_failure(&self) -> Option<String> {
+        let heard = self.wire.heard();
+        let (_, why) = heard.load_failure.as_ref()?;
+        Some(format!(
+            "{} could not load all of the code: {why}",
+            self.name
+        ))
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -670,6 +687,24 @@ impl Heard {
             "$/progress" => {
                 let token = params["token"].to_string();
                 let value = &params["value"];
+                if value["title"] == LOAD_FAILURE {
+                    let why = clean(value["message"].as_str().unwrap_or("it did not say why."));
+                    self.load_failure = Some((token, why));
+                    self.has_worked = true;
+                    self.changed = Instant::now();
+                    return;
+                }
+                if let Some((failed, why)) = &mut self.load_failure
+                    && *failed == token
+                {
+                    if value["kind"] == "end" {
+                        self.load_failure = None;
+                        self.changed = Instant::now();
+                    } else if let Some(message) = value["message"].as_str() {
+                        *why = clean(message);
+                    }
+                    return;
+                }
                 match value["kind"].as_str() {
                     Some("begin") => {
                         self.work.insert(token);

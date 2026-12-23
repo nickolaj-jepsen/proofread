@@ -88,9 +88,16 @@ pub(crate) fn answer(
         around,
         files,
     };
+    // It then only says that it knows nothing of the file.
+    let with_reason = |trouble| match (trouble, client.load_failure()) {
+        (Trouble::Refused(_), Some(why)) => Trouble::Refused(why),
+        (trouble, _) => trouble,
+    };
     let answer = match question {
         Question::Definition(_) => {
-            let answer = client.request("textDocument/definition", asked)?;
+            let answer = client
+                .request("textDocument/definition", asked)
+                .map_err(with_reason)?;
             let (definitions, left_out) = reader.definitions(&answer);
             notes.extend(match left_out {
                 0 => None,
@@ -109,7 +116,9 @@ pub(crate) fn answer(
             let shared = &around.shared;
             let definition = asked.clone();
             asked["context"] = json!({ "includeDeclaration": false });
-            let answer = client.request("textDocument/references", asked)?;
+            let answer = client
+                .request("textDocument/references", asked)
+                .map_err(with_reason)?;
             let (uses, left_out) = reader.uses(&answer);
             let files = std::iter::once(&place.path).chain(uses.iter().filter_map(Found::in_tree));
             let mut touched: BTreeSet<String> = files
@@ -126,6 +135,7 @@ pub(crate) fn answer(
             Answer::Uses { uses, left_out }
         }
     };
+    notes.extend(client.load_failure());
     Ok((answer, notes))
 }
 

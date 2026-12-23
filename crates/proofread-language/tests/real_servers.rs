@@ -18,7 +18,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use proofread_language::{
-    Answer, Ask, Definition, Isolation, Languages, Place, Progress, Question, Source, Tree,
+    Answer, Ask, Definition, Failure, Isolation, Languages, Place, Progress, Question, Source, Tree,
 };
 use tempfile::TempDir;
 
@@ -67,6 +67,11 @@ impl Project {
     }
 
     fn ask(&self, question: Question) -> (Answer, Vec<String>) {
+        self.try_to_ask(question)
+            .unwrap_or_else(|failure| panic!("{failure:?}"))
+    }
+
+    fn try_to_ask(&self, question: Question) -> Result<(Answer, Vec<String>), Failure> {
         let ask = Ask {
             tree: Tree {
                 repository: "fixture".to_owned(),
@@ -85,8 +90,8 @@ impl Project {
                 .languages
                 .ask(&ask, move |folder| write(folder, &files))
             {
-                Progress::Done { answer, notes } => return (answer, notes),
-                Progress::Failed(failure) => panic!("{failure:?}"),
+                Progress::Done { answer, notes } => return Ok((answer, notes)),
+                Progress::Failed(failure) => return Err(failure),
                 Progress::Working(stage) => {
                     assert!(Instant::now() < end, "still {stage:?}");
                     sleep(Duration::from_millis(50));
@@ -619,4 +624,17 @@ fn go_is_understood_across_packages() {
     let place = project.place("main.go", "ToUpper", "ToUpper");
     let (definition, _) = project.definition(place);
     assert_eq!(name(&definition.found.source), "std/strings/strings.go");
+}
+
+#[test]
+#[ignore = "needs gopls and go"]
+fn go_that_is_too_old_for_the_code_is_named() {
+    let mut project = Project::new(GO);
+    project.files[0].1 = "module example.com/fixture\n\ngo 1.999\n".to_owned();
+    let place = project.place("main.go", "Area()", "Area");
+    let answered = project.try_to_ask(Question::Definition(place));
+    let Err(Failure::Other(why)) = answered else {
+        panic!("{answered:?}");
+    };
+    assert!(why.contains("requires go >= 1.999"), "{why}");
 }

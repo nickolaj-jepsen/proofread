@@ -34,6 +34,8 @@ pub(super) struct Fake {
     /// By method. `$TREE` in a string is the address of the tree.
     pub(super) answers: BTreeMap<String, Value>,
     pub(super) says: Says,
+    /// It says so for as long as it runs.
+    pub(super) load_failure: Option<String>,
     /// It says that it is ready, and has anything to answer, once there is this
     /// file.
     pub(super) ready_with: Option<String>,
@@ -231,6 +233,13 @@ impl Server {
         };
         for message in &begins {
             self.send(message);
+        }
+        if let Some(why) = &self.told.load_failure {
+            let failed = json!({
+                "kind": "begin", "title": "Error loading workspace", "message": why
+            });
+            self.send(&json!({ "method": "$/progress",
+                "params": { "token": "failure", "value": failed } }));
         }
         let (told, output) = (self.told.clone(), Arc::clone(&self.output));
         std::thread::spawn(move || {

@@ -294,6 +294,32 @@ fn a_server_that_never_says_it_is_ready_is_asked_with_a_word_of_warning() {
 }
 
 #[test]
+fn code_that_could_not_be_loaded_is_told_of_and_not_waited_for() {
+    let failing = |change: fn(&mut Fake)| {
+        Bench::new(|fake| {
+            knows_greet(fake);
+            fake.says = Says::Progress;
+            fake.load_failure = Some("go.mod requires go >= 1.99\n".to_owned());
+            change(fake);
+        })
+    };
+    let why = "sh could not load all of the code: go.mod requires go >= 1.99";
+    let bench = failing(|_| {});
+    for ask in [definition_in("a"), uses_in("a")] {
+        let Progress::Done { notes, .. } = bench.finish(&ask) else {
+            panic!();
+        };
+        assert_eq!(notes, [why]);
+    }
+    // What it says itself of a file it did not load tells nobody anything.
+    let bench = failing(|fake| {
+        let refused = json!({ "error": { "code": 0, "message": "no metadata" } });
+        fake.answers.insert(DEFINITION.to_owned(), refused);
+    });
+    assert_eq!(bench.failure(&definition_in("a")), why);
+}
+
+#[test]
 fn uses_that_have_to_do_with_a_shared_file_say_so() {
     let sharing = |shared: &'static str| {
         Bench::with(quick(), bare(), knows_greet, move |launch| {
