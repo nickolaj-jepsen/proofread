@@ -119,15 +119,17 @@ impl Ground {
                 };
                 let reading = format!(
                     "{server} reads a copy of this code on {place}, in a sandbox where there is \
-                     one, with the project's direnv environment if it has one"
+                     one. If the project has a direnv environment, it is loaded first, outside \
+                     the sandbox"
                 );
                 (reading, covered)
             }
             Files::Pulled { open, .. } => {
                 let covered = match open {
                     Some(_) => {
-                        "all pull requests to this repository, and your own reviews of it, which \
-                         are read without a sandbox where there is none"
+                        "all pull requests to this repository, and your own reviews of it. For \
+                         those the project's direnv environment is loaded outside the sandbox, \
+                         and the code is read without one where there is none"
                     }
                     None => "all pull requests to this repository",
                 };
@@ -407,12 +409,14 @@ mod tests {
             )),
             alias: proofread_remote_client::Alias::new("build-host").expect("a host"),
         };
-        let own = "in a sandbox where there is one, with the project's direnv environment";
-        for (files, said, unsaid) in [
+        let own = "in a sandbox where there is one. If the project has a direnv environment, it \
+                   is loaded first, outside the sandbox.";
+        for (files, said, unsaid, sentences) in [
             (
                 on(RepositoryHost::Local),
                 vec!["on this computer", own, "your own reviews", "pull requests"],
                 "Proofread downloads",
+                4,
             ),
             (
                 on(remote),
@@ -422,6 +426,7 @@ mod tests {
                     "every review of this repository there",
                 ],
                 "this computer",
+                4,
             ),
             (
                 pulled(Some("/srv/one")),
@@ -429,14 +434,17 @@ mod tests {
                     "Proofread downloads this code",
                     "on this computer, in a sandbox.",
                     "all pull requests",
-                    "read without a sandbox where there is none",
+                    "direnv environment is loaded outside the sandbox",
+                    "read without one where there is none",
                 ],
-                "direnv",
+                "if the project has",
+                4,
             ),
             (
                 pulled(None),
                 vec!["on this computer, in a sandbox.", "all pull requests"],
-                "your own reviews",
+                "direnv",
+                3,
             ),
         ] {
             let ground = Ground {
@@ -452,7 +460,7 @@ mod tests {
                 assert!(words.contains(said), "{said:?} in {words}");
             }
             assert!(!words.contains(unsaid), "{unsaid:?} in {words}");
-            assert_eq!(words.matches(". ").count(), 2, "{words}");
+            assert_eq!(words.matches(". ").count(), sentences - 1, "{words}");
         }
     }
 

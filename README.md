@@ -81,7 +81,7 @@ In the cache directory, which is `$XDG_CACHE_HOME/proofread`, else `~/.cache/pro
 | --- | --- |
 | `trees/` | The revisions that language servers read, each a copy of the files Git has for it. Removed when Proofread quits, or after a crash when a name is next looked up |
 | `kept/` | What the servers built from a repository. Removed when it has not been used for 30 days |
-| `pulls/<host>/<owner>/<repository>.git` | The commits of pull requests whose repository is not open here, fetched to look up names in them |
+| `pulls/<host>/<owner>/<repository>.git` | Commits of pull requests that the repository open here does not have, fetched to look up names in them |
 
 Everything in it can be deleted while no Proofread runs.
 
@@ -127,7 +127,7 @@ The other keys:
 | `generated_files` | A list of [patterns](#generated-files) | None |
 | `editor` | `"vscode"`, `"vscodium"`, `"zed"`, `"idea"`, or `"command"` for what `editor_command` says | None. It is not guessed |
 | `editor_command` | See [below](#the-editors-command) | None |
-| `language_server_rust` | The full path of a rust-analyzer | None. It is looked for on your `PATH` and in the project's direnv environment |
+| `language_server_rust` | The full path of a rust-analyzer | None. It is looked for on your `PATH` and, but for a pull request, in the project's direnv environment |
 | `language_server_typescript` | The full path of a tsc 7, tsgo, vtsls or typescript-language-server | None, as above |
 | `language_server_python` | The full path of a ty or zuban | None, as above |
 | `language_server_go` | The full path of a gopls | None, as above |
