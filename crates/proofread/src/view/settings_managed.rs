@@ -4,13 +4,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage};
 use gpui_kit::{Div, SharedString, Stateful};
+use proofread_language::Language;
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, COVERAGE, EDITOR, EDITOR_COMMAND, FINISH_ON,
     HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, NOTIFY_BRANCH,
     NOTIFY_PULL_REQUEST, NOTIFY_REVIEW_REQUESTS, NOTIFY_RUNS, Preferences, Standing, THEME,
-    UNCHANGED_LINES, WRAP_LINES, plugin_on,
+    UNCHANGED_LINES, WRAP_LINES, language_server, plugin_on,
 };
 
+use super::settings_code::{path_words, server_name};
 use super::settings_editor::editor_words;
 use super::settings_pages::{
     FIRST_PAGES, MANAGED_FILE, PREFERENCES_FILE, RowName, SettingsPages, coverage_words,
@@ -114,6 +116,10 @@ impl SettingsPages {
     fn differences(&self, cx: &App) -> Vec<Difference> {
         let formats = self.extensions.read(cx).handoff_formats();
         let format = |id: &Option<String>| format_choice_words(&formats, id.as_deref());
+        let server = |language: Language| {
+            let key = language_server(language.token());
+            self.difference(server_name(language), &key, path_words, cx)
+        };
         let own = [
             self.difference("theme", &THEME, |it| theme_words(*it).to_owned(), cx),
             self.difference("interface-size", &INTERFACE_SIZE, percent, cx),
@@ -141,6 +147,10 @@ impl SettingsPages {
                 cx,
             ),
             self.difference("check-pull-requests", &CHECK_PULL_REQUESTS, on_or_off, cx),
+            server(Language::Rust),
+            server(Language::TypeScript),
+            server(Language::Python),
+            server(Language::Go),
             self.difference(
                 "finish-on",
                 &FINISH_ON,
@@ -377,7 +387,13 @@ fn managed_row(id: &str) -> SharedString {
 }
 
 /// Its title and words are as large as the Kit draws those of a setting.
-fn named_row(row: Stateful<Div>, title: &str, words: &str, button: Button, cx: &App) -> AnyElement {
+pub(super) fn named_row(
+    row: Stateful<Div>,
+    title: &str,
+    words: &str,
+    button: Button,
+    cx: &App,
+) -> AnyElement {
     row.role(Role::Group)
         .test_support()
         .aria_label(format!("{title}. {words}"))

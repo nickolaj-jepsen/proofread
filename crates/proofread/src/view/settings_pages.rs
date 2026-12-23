@@ -12,6 +12,7 @@ use gpui_kit::{Axis, Div, ElementId, Focusable as _, SharedString, Stateful, Sty
 use proofread_coverage::CoverageMode;
 use proofread_extensions::HandoffFormat;
 use proofread_keys::key_text;
+use proofread_language::Language;
 use proofread_preferences::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, FINISH_ON, FinishOn,
     GENERATED_FILES, HANDOFF_FOLDER, HANDOFF_FORMAT, INTERFACE_SIZE, Keeping, Key, Standing, THEME,
@@ -21,6 +22,7 @@ use proofread_theme::{CodeFont, SMALL, at_base};
 use proofread_ui_reader::chosen;
 
 use super::settings_accounts::{ACCOUNTS, Accounts};
+use super::settings_code::{self, CODE_NAVIGATION, Servers};
 use super::settings_declared::{Declared, Field};
 use super::settings_editor::{EDITOR_COMMAND_ROW, EDITOR_ROW, Editors};
 use super::settings_files::{
@@ -33,12 +35,13 @@ use super::settings_plugins::{Plugins, alert};
 use super::settings_secrets::Secrets;
 use super::*;
 use crate::MarkReviewedAndNext;
+use crate::code_approvals::{self, CodeApprovals};
 use crate::notices::Notices;
 use crate::preferences::Zoom;
 
 /// Every setting: its id, the name of its row, and the name it has in the
 /// palette, where no page or group stands above it.
-pub(super) const SETTINGS: [(&str, &str, &str); 23] = [
+pub(super) const SETTINGS: [(&str, &str, &str); 28] = [
     ("theme", "Theme", "theme"),
     ("interface-size", "Interface size", "interface size"),
     ("code-font", "Code font", "code font"),
@@ -58,6 +61,19 @@ pub(super) const SETTINGS: [(&str, &str, &str); 23] = [
         "Check an open pull request for new commits",
         "check an open pull request for new commits",
     ),
+    (CODE_NAVIGATION, "Code navigation", "code navigation"),
+    ("language-server-rust", "Rust", "language server for Rust"),
+    (
+        "language-server-typescript",
+        "TypeScript and JavaScript",
+        "language server for TypeScript and JavaScript",
+    ),
+    (
+        "language-server-python",
+        "Python",
+        "language server for Python",
+    ),
+    ("language-server-go", "Go", "language server for Go"),
     ("finish-on", "Start on", "where Finish review starts"),
     ("handoff-format", "Format", "handoff format"),
     (
@@ -104,9 +120,9 @@ pub(super) const MANAGED_FILE: &str = "managed.json";
 
 pub(super) const PREFERENCES_FILE: &str = "preferences.json";
 
-/// The pages that always stand first: Appearance, Reviewing, Finishing,
-/// Notifications, Accounts, Keyboard, Files on this device.
-pub(super) const FIRST_PAGES: usize = 7;
+/// The pages that always stand first: Appearance, Reviewing, Code navigation,
+/// Finishing, Notifications, Accounts, Keyboard, Files on this device.
+pub(super) const FIRST_PAGES: usize = 8;
 
 const LIST_WIDTH: Rems = at_base(184.);
 
@@ -185,6 +201,8 @@ pub(super) struct SettingsPages {
     pub(super) secrets: Secrets,
     pub(super) shortcuts: Shortcuts,
     pub(super) editors: Editors,
+    pub(super) servers: Servers,
+    pub(super) code_approvals: Entity<CodeApprovals>,
     pub(super) files: DeviceFiles,
     pub(super) patterns: Patterns,
     /// Since the page of the notifications was last opened.
@@ -225,7 +243,10 @@ impl SettingsPages {
             })
             .ok();
         });
+        let code_approvals = code_approvals::of(cx);
+        code_approvals.update(cx, CodeApprovals::reload);
         let subscriptions = vec![
+            cx.observe(&code_approvals, |_, _, cx| cx.notify()),
             cx.observe_in(&preferences, window, |this, _, window, cx| {
                 this.follow_preferences(window, cx);
             }),
@@ -246,6 +267,8 @@ impl SettingsPages {
                 if window.is_window_active() {
                     this.look_for_folders(cx);
                     this.look_for_editors(cx);
+                    this.look_for_servers(cx);
+                    this.code_approvals.update(cx, CodeApprovals::reload);
                     this.look_at_files_again(cx);
                     this.has_looked_for_service = false;
                 }
@@ -266,6 +289,8 @@ impl SettingsPages {
             secrets: Secrets::default(),
             shortcuts: Shortcuts::new(window, cx),
             editors: Editors::default(),
+            servers: Servers::default(),
+            code_approvals,
             files: DeviceFiles::default(),
             patterns: Patterns::new(&patterns, window, cx),
             has_looked_for_service: false,
@@ -281,6 +306,7 @@ impl SettingsPages {
         this.read_plugins(cx);
         this.read_declared(window, cx);
         this.look_for_editors(cx);
+        this.look_for_servers(cx);
         this
     }
 
@@ -302,6 +328,7 @@ impl SettingsPages {
         let page = match at.as_deref() {
             Some(KEYBOARD) => Some(super::settings_keyboard::PAGE),
             Some(FILES) => Some(super::settings_files::PAGE),
+            Some(CODE_NAVIGATION) => Some(settings_code::PAGE),
             _ => None,
         };
         self.state.update(cx, |state, cx| match (page, &at) {
@@ -313,7 +340,12 @@ impl SettingsPages {
             (None, Some(id)) => state.reveal_item(row_id(id), cx),
             (None, None) => {}
         });
-        self.wanted = at;
+        self.wanted = match at {
+            Some(at) if at == CODE_NAVIGATION => {
+                Some(settings_code::language_server_row(Language::Rust))
+            }
+            at => at,
+        };
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -359,6 +391,7 @@ impl SettingsPages {
         }
         self.follow_managed_page(cx);
         self.follow_editor(cx);
+        self.follow_servers(cx);
         self.follow_declared(window, cx);
         self.follow_patterns(window, cx);
         cx.notify();
@@ -984,6 +1017,7 @@ impl Render for SettingsPages {
             .sidebar_size_range(NARROW_LIST_WIDTH.to_pixels(rem)..at_base(260.).to_pixels(rem))
             .page(self.appearance(cx))
             .page(self.reviewing(cx))
+            .page(self.code_page(cx))
             .page(self.finishing(cx))
             .page(self.notifications(cx))
             .page(self.accounts_page(cx))

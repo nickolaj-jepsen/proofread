@@ -11,7 +11,7 @@ use super::settings_plugins::alert;
 use super::*;
 use crate::notices::Asking;
 
-const PAGE: usize = 3;
+const PAGE: usize = 4;
 
 const WHEN: &str = "Sent only while Proofread is open and you are in another window.";
 

@@ -7,13 +7,15 @@ use gpui_kit::SharedString;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::SettingItem;
 use proofread_extensions::PluginEntry;
+use proofread_language::Language;
 use proofread_preferences::{
     EDITOR_COMMAND, HANDOFF_FOLDER, Key, NumberRange, PluginSetting, SettingKind, SettingOption,
-    plugin_number, plugin_switch, plugin_text,
+    language_server, plugin_number, plugin_switch, plugin_text,
 };
 use proofread_theme::{SMALL, at_base};
 
 use super::finish_handoff::existing_folder;
+use super::settings_code::{language_server_row, refusal as program_refusal};
 use super::settings_editor::{EDITOR_COMMAND_ROW, refusal};
 use super::settings_managed::Difference;
 use super::settings_pages::{
@@ -47,6 +49,7 @@ pub(super) fn plugin_and_key(setting: &str) -> Option<(&str, &str)> {
 pub(super) enum Field {
     HandoffFolder,
     EditorCommand,
+    LanguageServer(Language),
     Plugin(Place),
 }
 
@@ -84,6 +87,7 @@ impl SettingsPages {
     pub(super) fn read_declared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut known = BTreeSet::new();
         let mut typed = BTreeSet::from([Field::HandoffFolder, Field::EditorCommand]);
+        typed.extend(Language::ALL.map(Field::LanguageServer));
         for entry in self.extensions.read(cx).entries() {
             for setting in entry.settings().settings() {
                 let place = (entry.id().to_owned(), setting.key().to_owned());
@@ -173,7 +177,7 @@ impl SettingsPages {
     fn kind_at(&self, at: &Field, cx: &App) -> Option<SettingKind> {
         match at {
             Field::HandoffFolder => Some(SettingKind::Folder),
-            Field::EditorCommand => Some(SettingKind::Text),
+            Field::EditorCommand | Field::LanguageServer(_) => Some(SettingKind::Text),
             Field::Plugin(place) => Some(self.setting_at(place, cx)?.kind().clone()),
         }
     }
@@ -183,6 +187,10 @@ impl SettingsPages {
         let (id, key) = match at {
             Field::HandoffFolder => return preferences.get(&HANDOFF_FOLDER),
             Field::EditorCommand => return preferences.get(&EDITOR_COMMAND).unwrap_or_default(),
+            Field::LanguageServer(language) => {
+                let key = language_server(language.token());
+                return preferences.get(&key).unwrap_or_default();
+            }
             Field::Plugin(place) => place,
         };
         match self.kind_at(at, cx) {
@@ -204,6 +212,13 @@ impl SettingsPages {
                     preferences.set(&EDITOR_COMMAND, &Some(text), cx);
                 }
                 (Field::EditorCommand, None) => preferences.reset(&EDITOR_COMMAND, cx),
+                (Field::LanguageServer(language), text) => {
+                    let key = language_server(language.token());
+                    match text {
+                        Some(text) => preferences.set(&key, &Some(text), cx),
+                        None => preferences.reset(&key, cx),
+                    }
+                }
                 (Field::Plugin((id, key)), Some(text)) => {
                     preferences.set(&plugin_text(id, key), &Some(text), cx);
                 }
@@ -233,9 +248,13 @@ impl SettingsPages {
             typed.is_taken = true;
             return self.set_text(at, None, cx);
         }
-        let command = matches!(at, Field::EditorCommand).then(|| refusal(&text));
+        let own = match at {
+            Field::EditorCommand => refusal(&text),
+            Field::LanguageServer(_) => program_refusal(&text),
+            _ => None,
+        };
         let refused = match (&kind, at) {
-            _ if let Some(Some(why)) = command => why,
+            _ if let Some(why) = own => why,
             (SettingKind::Number(range), Field::Plugin((id, key))) => match number_in(&text, range)
             {
                 Ok(number) => {
@@ -265,6 +284,7 @@ impl SettingsPages {
             let row = match at {
                 Field::HandoffFolder => "handoff-folder".into(),
                 Field::EditorCommand => EDITOR_COMMAND_ROW.into(),
+                Field::LanguageServer(language) => language_server_row(*language),
                 Field::Plugin((id, key)) => declared_setting(id, key),
             };
             self.state

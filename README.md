@@ -56,6 +56,7 @@ In the data directory:
 | `accounts/<provider id>.json` | What was last known of that account: its name, whether the token was accepted, and the review or repository it was refused for. Never the token |
 | `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings, or its folder in `managed.json`, before any of it runs |
 | `plugin-approvals.json` | The plugins you approved, each with its folder, its version and what it asked for. Mode `0600` |
+| `code-approvals.json` | The repositories whose code you let language servers read, at most 500, each with its folder or address and its name. Mode `0600` |
 | `plugin-secrets/<plugin id>/<key>` | A key or password you entered for a plugin, at most 64 KB. Mode `0600` in a `0700` directory |
 | `gpui-shell/plugins/<id>/` | What a plugin saved |
 
@@ -79,7 +80,7 @@ Things to know:
 - **An unreadable draft is an empty draft. An unreadable publication file is not an empty history:** it is left untouched, and sending from that review is unavailable until you move or repair it. A full history refuses a new attempt; it never drops an old record.
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
-- **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread.
+- **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
 
 ## Preferences
@@ -111,6 +112,10 @@ The other keys:
 | `generated_files` | A list of [patterns](#generated-files) | None |
 | `editor` | `"vscode"`, `"vscodium"`, `"zed"`, `"idea"`, or `"command"` for what `editor_command` says | None. It is not guessed |
 | `editor_command` | See [below](#the-editors-command) | None |
+| `language_server_rust` | The full path of a rust-analyzer | None. It is looked for on your `PATH` and in the project's direnv environment |
+| `language_server_typescript` | The full path of a tsc 7, tsgo, vtsls or typescript-language-server | None, as above |
+| `language_server_python` | The full path of a ty or zuban | None, as above |
+| `language_server_go` | The full path of a gopls | None, as above |
 | `check_pull_requests` | `true`, `false` | `true` |
 | `finish_on` | `"github"`, `"handoff"` | `"github"` |
 | `handoff_format` | The id of a plugin's format | The first one |

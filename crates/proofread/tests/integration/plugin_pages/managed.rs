@@ -651,6 +651,10 @@ fn every_setting_there_is_can_be_listed(cx: &mut TestAppContext) {
             it.set(&keys::GENERATED_FILES, &vec!["dist/".to_owned()], cx);
             it.set(&keys::EDITOR, &Some(keys::EditorChoice::Zed), cx);
             it.set(&keys::EDITOR_COMMAND, &Some("ed {file}".to_owned()), cx);
+            for language in ["rust", "typescript", "python", "go"] {
+                let server = Some("/opt/server".to_owned());
+                it.set(&keys::language_server(language), &server, cx);
+            }
             it.set(&keys::CHECK_PULL_REQUESTS, &true, cx);
             it.set(&keys::FINISH_ON, &keys::FinishOn::GitHub, cx);
             it.set(&keys::HANDOFF_FORMAT, &Some("another".to_owned()), cx);
