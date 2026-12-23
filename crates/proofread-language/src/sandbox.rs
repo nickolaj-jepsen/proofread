@@ -291,7 +291,21 @@ struct Shown {
 /// What is there beyond the system, a folder before what is in it.
 fn shown(confined: &Confined, home: Option<&Path>) -> Vec<Shown> {
     let mut all: BTreeMap<(usize, PathBuf), Shown> = BTreeMap::new();
+    // What is inside a folder that is written to is there already. It is never
+    // looked up: an earlier program may have put a link in its place that leads
+    // to anything of the user's.
+    let writable = &confined.writable;
+    let inside = |path: &Path, folder: &Path| path != folder && path.starts_with(folder);
+    let roots: Vec<PathBuf> = writable
+        .iter()
+        .filter(|path| !writable.iter().any(|folder| inside(path, folder)))
+        .flat_map(|root| [Some(root.clone()), std::fs::canonicalize(root).ok()])
+        .flatten()
+        .collect();
     let mut show = |path: &Path, is_writable: bool| {
+        if roots.iter().any(|root| inside(path, root)) {
+            return;
+        }
         let Ok(from) = std::fs::canonicalize(path) else {
             return;
         };
@@ -370,9 +384,51 @@ fn is_too_much(path: &Path, home: Option<&Path>) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
+
+    fn confined(writable: &[&Path]) -> Confined {
+        Confined {
+            program: "/bin/sh".into(),
+            arguments: Vec::new(),
+            folder: "/".into(),
+            environment: Environment::new(),
+            readable: Vec::new(),
+            writable: writable.iter().map(|&path| path.to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_link_left_in_a_folder_that_is_written_to_opens_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let (kept, home) = (folder.join("kept"), folder.join("home"));
+        let secret = home.join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::create_dir(&kept).unwrap();
+        let (cache, real) = (kept.join("cache"), kept.join("real"));
+        symlink(&secret, &cache).unwrap();
+        fs::create_dir(&real).unwrap();
+        let only_kept = [Shown {
+            from: kept.clone(),
+            at: kept.clone(),
+            is_writable: true,
+        }];
+
+        let mut asked = confined(&[&cache, &real, &kept]);
+        assert_eq!(shown(&asked, Some(&home)), only_kept);
+        asked.readable = vec![cache.clone()];
+        asked.folder = cache;
+        assert_eq!(shown(&asked, Some(&home)), only_kept);
+
+        // The folder itself may be reached through a link of the user's.
+        let link = folder.join("link");
+        symlink(&kept, &link).unwrap();
+        let shown = shown(&confined(&[&link.join("cache"), &link]), Some(&home));
+        let places: Vec<_> = shown.iter().map(|it| (&it.at, &it.from)).collect();
+        assert_eq!(places, [(&kept, &kept), (&link, &kept)]);
+    }
 
     #[test]
     fn a_sandbox_that_a_checkout_brought_is_not_used() {

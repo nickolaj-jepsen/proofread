@@ -254,6 +254,27 @@ pub(crate) fn own_folder(workshop: &Workshop<'_>) -> PathBuf {
     workshop.scratch.join("own")
 }
 
+/// A folder that stays. A server that the code took over may have left a link in
+/// its place, which is removed and not followed.
+pub(crate) fn kept_folder(workshop: &Workshop<'_>, path: &str) -> Result<PathBuf, String> {
+    let is_folder = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+    let mut folder = workshop.kept.to_owned();
+    for name in path.split('/') {
+        folder.push(name);
+        if is_folder(&folder) {
+            continue;
+        }
+        std::fs::remove_file(&folder).ok();
+        // Another server of the repository may make it at the same time.
+        if let Err(error) = std::fs::create_dir(&folder)
+            && !is_folder(&folder)
+        {
+            return Err(format!("{} could not be made: {error}.", folder.display()));
+        }
+    }
+    Ok(folder)
+}
+
 /// The folders of `guarded` that are written to.
 pub(crate) fn writable(workshop: &Workshop<'_>) -> Vec<PathBuf> {
     let own = own_folder(workshop);

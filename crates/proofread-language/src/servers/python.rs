@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use super::environment::{guarded, own_folder, sections, writable};
+use super::environment::{guarded, kept_folder, sections, writable};
 use super::programs::{existing, needed_by, on_path, stem, version};
 use super::{Launch, Readiness, Workshop};
 use crate::{Failure, Language};
@@ -40,12 +40,11 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     let own = program.parent().map(PathBuf::from).unwrap_or_default();
     environment.insert("PATH".into(), own.into());
 
-    // Ty writes its copy here once it is asked. The folder is made now, because
-    // one that is not there is not taken for one that holds dependencies.
-    let written = own_folder(workshop).join("cache/ty/vendored/typeshed");
-    std::fs::create_dir_all(&written).map_err(|error| {
-        Failure::Other(format!("{} could not be made: {error}.", written.display()))
-    })?;
+    // Ty writes its copy here once it is asked, and a page of it is read again
+    // after the server has ended. The folder is made now, because one that is not
+    // there is not taken for one that holds dependencies.
+    let written = kept_folder(workshop, "cache/ty/vendored/typeshed").map_err(Failure::Other)?;
+    environment.insert("XDG_CACHE_HOME".into(), workshop.kept.join("cache").into());
     let real = program.canonicalize().unwrap_or_else(|_| program.clone());
     let installed = typeshed_near(&real);
     let mut readable = needed_by(&program, workshop.environment);

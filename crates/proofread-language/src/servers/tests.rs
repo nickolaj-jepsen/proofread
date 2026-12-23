@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::environment::Variables;
+use super::environment::{Variables, kept_folder};
 use super::*;
 use crate::sandbox::Sandbox;
 use crate::session::Times;
@@ -201,4 +201,28 @@ fn a_server_that_is_only_in_the_direnv_environment_is_explained() {
                 .to_owned()
         ))
     );
+}
+
+#[test]
+fn a_link_in_place_of_a_folder_that_stays_is_removed_and_not_followed() {
+    let folder = tempfile::tempdir().unwrap();
+    let (kept, home) = (folder.path().join("kept"), folder.path().join("home"));
+    fs::create_dir(&kept).unwrap();
+    fs::create_dir(&home).unwrap();
+    symlink(&home, kept.join("cache")).unwrap();
+    let (environment, halt) = (Variables::new(), Halt::default());
+    let workshop = workshop(&kept, &environment, Isolation::Required, &halt);
+
+    let made = kept_folder(&workshop, "cache/ty").unwrap();
+
+    assert_eq!(made, kept.join("cache/ty"));
+    assert!(
+        made.canonicalize()
+            .unwrap()
+            .starts_with(kept.canonicalize().unwrap())
+    );
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+    fs::write(made.join("file"), "").unwrap();
+    assert_eq!(kept_folder(&workshop, "cache/ty"), Ok(made.clone()));
+    assert!(made.join("file").exists());
 }

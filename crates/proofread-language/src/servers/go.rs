@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::environment::{Variables, guarded, own_folder, sections, writable};
+use super::environment::{Variables, guarded, kept_folder, own_folder, sections, writable};
 use super::programs::{existing, folder, needed_by, on_path, run, variable};
 use super::{Launch, Readiness, Workshop, files, listed};
 use crate::{Failure, Language};
@@ -20,14 +20,11 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     // The compiler's cache holds what a first start spends most of its time and
     // memory on, so it outlives this server.
     let caches = [
-        ("GOCACHE", workshop.kept.join("go-build")),
-        ("GOPLSCACHE", workshop.kept.join("gopls")),
+        ("GOCACHE", kept_folder(workshop, "go-build")),
+        ("GOPLSCACHE", kept_folder(workshop, "gopls")),
     ];
-    for (name, folder) in &caches {
-        fs::create_dir_all(folder).map_err(|error| {
-            Failure::Other(format!("{} could not be made: {error}", folder.display()))
-        })?;
-        environment.insert((*name).into(), folder.into());
+    for (name, folder) in caches {
+        environment.insert(name.into(), folder.map_err(Failure::Other)?.into());
     }
     let modules = modules(workshop);
     if let Some(modules) = &modules {
@@ -88,8 +85,6 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     readable.extend(needed_by(&go, workshop.environment));
     readable.push(root.clone());
     readable.extend(modules.clone());
-    let mut writable = writable(workshop);
-    writable.extend(caches.into_iter().map(|(_, folder)| folder));
     let mut outside = vec![(root.join("src"), "std/".to_owned())];
     // Below it a path begins with `module@version`.
     outside.extend(modules.map(|modules| (modules, String::new())));
@@ -104,7 +99,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         settings: asked,
         readiness: Readiness::Progress,
         readable: existing(readable),
-        writable,
+        writable: writable(workshop),
         outside,
         open: Vec::new(),
         shared: Vec::new(),

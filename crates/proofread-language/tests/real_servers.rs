@@ -553,6 +553,12 @@ fn python_is_understood_across_modules() {
     assert!(source.starts_with("typeshed/"), "{source}");
     assert!(source.ends_with("/stdlib/builtins.pyi"), "{source}");
     assert_eq!(source.split('/').count(), 3, "{source}");
+
+    // The page is read again after the server has ended.
+    project.languages.stop("fixture");
+    sleep(Duration::from_secs(1));
+    let text = project.languages.read_outside(&definition.found.source);
+    assert!(text.unwrap().contains("def len("));
 }
 
 const GO: Files = &[

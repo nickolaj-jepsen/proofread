@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -104,7 +105,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         library_source.as_deref(),
     );
     let file = workshop.scratch.join("rust-project.json");
-    fs::write(&file, project.file.to_string())
+    write_new(&file, &project.file.to_string())
         .map_err(|error| Failure::Other(format!("{} was not written: {error}", file.display())))?;
 
     let settings = settings(&file);
@@ -113,7 +114,6 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     readable.extend(downloads);
     readable.extend(toolchain_folders);
     readable.extend(library_source.clone());
-    readable.push(file);
     let mut outside = project.outside;
     if let Some(source) = library_source {
         // Or it would be `std/std/src/path.rs`.
@@ -136,6 +136,13 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         shared: packages.shared(),
         notes,
     })
+}
+
+/// Cargo and the compiler read the branch and may write to the same folder: a
+/// link that was left at the name is not written through.
+fn write_new(file: &Path, text: &str) -> std::io::Result<()> {
+    fs::remove_file(file).ok();
+    fs::File::create_new(file)?.write_all(text.as_bytes())
 }
 
 /// With build scripts and macros on it would run programs of the branch, and
@@ -334,5 +341,25 @@ fn reason(complaint: &str) -> &'static str {
         LOCKFILE
     } else {
         NOT_DOWNLOADED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_name_of_the_project_file_is_not_written_through() {
+        let folder = tempfile::tempdir().unwrap();
+        let (own, file) = (folder.path().join("own"), folder.path().join("project"));
+        fs::write(&own, "mine").unwrap();
+        std::os::unix::fs::symlink(&own, &file).unwrap();
+
+        write_new(&file, "{}").unwrap();
+        write_new(&file, "{ }").unwrap();
+
+        assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{ }");
     }
 }
