@@ -140,7 +140,7 @@ impl SettingsPages {
             "Allowed repositories",
             self.allowed_repositories(cx),
         ));
-        self.page(TITLE, IconName::Search).group(whole_page(items))
+        self.page(TITLE, IconName::BookOpen).group(whole_page(items))
     }
 
     fn code_top(&self, cx: &App) -> SettingItem {

@@ -1,3 +1,5 @@
+#[path = "settings/code.rs"]
+mod code;
 #[path = "settings/keyboard.rs"]
 mod keyboard;
 
