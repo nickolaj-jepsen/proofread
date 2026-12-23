@@ -263,7 +263,13 @@ mod tests {
 
     #[test]
     fn only_a_full_path_is_taken_for_a_program() {
-        assert_eq!(refusal("/opt/bin/gopls"), None);
+        // A full path as this system writes one.
+        let full = if cfg!(windows) {
+            r"C:\tools\gopls.exe"
+        } else {
+            "/opt/bin/gopls"
+        };
+        assert_eq!(refusal(full), None);
         for path in ["gopls", "./gopls", "~/bin/gopls"] {
             assert!(refusal(path).is_some(), "{path}");
         }
