@@ -227,6 +227,10 @@ impl Sessions {
             .clone()
     }
 
+    pub(crate) fn has_sandbox(&self) -> bool {
+        self.sandbox().is_some()
+    }
+
     pub(crate) fn ask(self: &Arc<Self>, ask: &Ask, write: Write) -> Progress {
         let question = &ask.question;
         let Some(language) = Language::of_path(&question.place().path) else {
@@ -353,6 +357,8 @@ impl Sessions {
                 environment: &self.environment,
                 checkout: own.checkout.as_deref(),
                 program: own.key.program.as_deref(),
+                isolation: own.key.isolation,
+                halt: &own.halt,
                 run: &|tool| shelter.run(tool, self.times.tool, &own.halt),
             },
         );

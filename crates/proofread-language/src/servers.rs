@@ -7,7 +7,8 @@ use std::process::Output;
 
 use serde_json::Value;
 
-use crate::{Failure, Language};
+use crate::process::Halt;
+use crate::{Failure, Isolation, Language};
 
 use self::environment::project_environment;
 
@@ -45,6 +46,9 @@ pub(crate) struct Workshop<'a> {
     pub(crate) checkout: Option<&'a Path>,
     /// What the reviewer chose.
     pub(crate) program: Option<&'a Path>,
+    pub(crate) isolation: Isolation,
+    /// For what is not run by `run`, which looks at it itself.
+    pub(crate) halt: &'a Halt,
     pub(crate) run: &'a dyn Fn(Tool) -> Result<Output, String>,
 }
 
