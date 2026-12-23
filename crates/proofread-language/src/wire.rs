@@ -86,9 +86,12 @@ fn is_line(text: &str) -> bool {
     text.len() <= MAX_LINE && !text.contains('\n')
 }
 
-/// A path that is not text could not be sent.
+/// A path that is not text could not be sent. One of a Unix host is not a full
+/// one to Windows.
 fn is_full(path: &Path) -> bool {
-    path.is_absolute() && path.to_str().is_some_and(|path| path.len() <= MAX_PATH)
+    let is_absolute = |text: &str| text.starts_with('/') || path.is_absolute();
+    path.to_str()
+        .is_some_and(|text| is_absolute(text) && text.len() <= MAX_PATH)
 }
 
 fn is_in_tree(path: &str) -> bool {
@@ -97,7 +100,7 @@ fn is_in_tree(path: &str) -> bool {
         && path.split('/').all(|name| !matches!(name, "" | "." | ".."))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Isolation, Language, Place, Question, Stage, Tree};
