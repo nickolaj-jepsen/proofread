@@ -430,12 +430,6 @@ fn preset_selected_commits(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 commands! {
-    #[cfg(target_os = "macos")]
-    "new-window", "New window", [NewProofreadWindow external], ready,
-        |_, _, cx| crate::open_user_window(None, None, cx);
-    #[cfg(target_os = "macos")]
-    "close-window", "Close window", [CloseWindow], ready,
-        |_, window, cx| close_guard::request_close_of(window.window_handle(), cx);
     "open-repository", "Open repository…", [OpenRepository], ready,
         |this, window, cx| this.browse_for_repository(window, cx);
     "switch-repository", "Switch repository…", [SwitchRepository], ready,
@@ -598,6 +592,12 @@ commands! {
         |this, window, cx| this.open_finish_history(window, cx);
     "handoff", "Agent handoff…", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
+    #[cfg(target_os = "macos")]
+    "new-window", "New window", [NewProofreadWindow external], ready,
+        |_, _, cx| crate::open_user_window(None, None, cx);
+    #[cfg(target_os = "macos")]
+    "close-window", "Close window", [CloseWindow], ready,
+        |_, window, cx| close_guard::request_close_of(window.window_handle(), cx);
     #[cfg(target_os = "macos")]
     "minimize-window", "Minimize window", [MinimizeWindow], ready,
         |_, window, _| window.minimize_window();
