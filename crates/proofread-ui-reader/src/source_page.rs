@@ -50,7 +50,26 @@ pub struct SourceText {
     pub text: Arc<str>,
     /// The one-based line to be at.
     pub line: usize,
-    pub in_repository: bool,
+    pub standing: SourceStanding,
+}
+
+/// What the file is to the review that it is read beside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceStanding {
+    Unchanged,
+    /// The review changes it, but its diff does not show the line.
+    Changed,
+    Outside,
+}
+
+impl SourceStanding {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Unchanged => "Not changed in this review",
+            Self::Changed => "Changed in this review",
+            Self::Outside => "Outside this repository",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +276,11 @@ impl SourcePage {
         };
         self.card = card;
         cx.notify();
+    }
+
+    /// The line the reviewer is at, to come back to.
+    pub fn line_at_hand(&self, window: &Window, cx: &App) -> Option<usize> {
+        self.current_line(window, cx)
     }
 
     /// Asks where a name is defined, or for its uses: the one being chosen, or
@@ -622,12 +646,8 @@ impl SourcePage {
                     }),
             )
             .children(self.source().map(|source| {
-                let words = if source.in_repository {
-                    "Not changed in this review"
-                } else {
-                    "Outside this repository"
-                };
-                quiet("proofread-source-standing", words.to_owned()).flex_shrink_0()
+                let words = source.standing.words().to_owned();
+                quiet("proofread-source-standing", words).flex_shrink_0()
             }))
     }
 
@@ -839,11 +859,16 @@ impl Render for SourcePage {
             .aria_label(name.trim_end().to_owned())
             .key_context(SOURCE_KEY_CONTEXT)
             .track_focus(&self.focus)
+            // Where there is no name to ask about, the owner says why.
             .on_action(cx.listener(|this, _: &ShowDefinition, window, cx| {
-                this.ask_of_name(false, window, cx);
+                if !this.ask_of_name(false, window, cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowUses, window, cx| {
-                this.ask_of_name(true, window, cx);
+                if !this.ask_of_name(true, window, cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|_, _: &CloseCodeCard, _, cx| {
                 cx.emit(SourceEvent::Name(NameAsk::CloseCard));

@@ -34,7 +34,12 @@ pub struct CodeCard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardState {
     /// The reviewer has not let servers read this repository's code yet.
-    AskToAllow { repository: String, server: String },
+    AskToAllow {
+        repository: String,
+        server: String,
+        /// The code is not on this computer: it is fetched first.
+        downloads: bool,
+    },
     /// With what is being done: `Indexing Rust… 40%`.
     Working(String),
     /// With whether asking again may help, and whether the settings may.
@@ -261,11 +266,22 @@ impl Parts<'_> {
     fn fill<E: gpui_kit::ParentElement + FluentBuilder>(&self, frame: E, cx: &mut App) -> E {
         let name = &self.card.pick.name;
         match &self.card.state {
-            CardState::AskToAllow { repository, server } => {
-                let words = format!(
-                    "To answer, {server} reads a copy of this code on this computer, in a \
-                     sandbox where there is one. You can take this back in Settings."
-                );
+            CardState::AskToAllow {
+                repository,
+                server,
+                downloads,
+            } => {
+                let words = if *downloads {
+                    format!(
+                        "To answer, Proofread downloads this code, and {server} reads the copy \
+                         on this computer, in a sandbox. You can take this back in Settings."
+                    )
+                } else {
+                    format!(
+                        "To answer, {server} reads a copy of this code on this computer, in a \
+                         sandbox where there is one. You can take this back in Settings."
+                    )
+                };
                 frame.child(self.heading(self.name(cx), cx)).child(
                     card::part(true, cx)
                         .child(said("proofread-code-card-words", Role::Label, words))
@@ -902,6 +918,7 @@ mod tests {
         let ask = CardState::AskToAllow {
             repository: "proofread".to_owned(),
             server: "rust-analyzer".to_owned(),
+            downloads: false,
         };
         let mut stage = stage(ask, 600., cx);
         let words = stage.label("proofread-code-card-words").unwrap();
@@ -1093,6 +1110,7 @@ mod tests {
         stage.show(CardState::AskToAllow {
             repository: "r".repeat(300),
             server: "s".repeat(300),
+            downloads: true,
         });
         within(&mut stage, "asking");
         stage.show(CardState::Working("w ".repeat(400)));

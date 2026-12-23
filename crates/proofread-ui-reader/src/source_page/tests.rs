@@ -75,7 +75,7 @@ fn source(line: usize) -> SourceText {
         revision: "at a1b2c3d".to_owned(),
         text: text(400),
         line,
-        in_repository: true,
+        standing: SourceStanding::Unchanged,
     }
 }
 
@@ -201,7 +201,7 @@ fn a_file_of_a_dependency_is_said_to_be_outside(cx: &mut TestAppContext) {
     stage.page(|page, cx| {
         page.show(
             SourceText {
-                in_repository: false,
+                standing: SourceStanding::Outside,
                 revision: "of serde 1.0.219".to_owned(),
                 ..source(3)
             },
@@ -403,7 +403,7 @@ fn long_paths_and_lines_do_not_widen_the_page(cx: &mut TestAppContext) {
                     revision: "of a-crate-with-a-long-name 1.0.219".repeat(4),
                     text: long.clone(),
                     line: 2,
-                    in_repository: true,
+                    standing: SourceStanding::Unchanged,
                 },
                 cx,
             );

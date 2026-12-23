@@ -50,6 +50,13 @@ impl ReviewDetail {
         true
     }
 
+    /// Whether the diff has this line of a file as a changed one.
+    pub fn changes_line(&self, path: &str, side: Side, line: usize) -> bool {
+        self.shown_at(path).is_some_and(|file| {
+            { file.lines.iter() }.any(|held| held.is_changed() && held.on(side) == Some(line))
+        })
+    }
+
     fn land_on(&mut self, line: DiffLinePosition, cx: &mut Context<Self>) {
         self.select_line(&line, cx);
         self.go_to_line(line, cx);
