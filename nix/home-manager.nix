@@ -53,6 +53,11 @@ let
     description = "path or package (a path is written without quotes)";
   };
 
+  # A package is none: it is a folder, and the program is a file in it.
+  program = types.strMatching "/.+" // {
+    description = "full path of a program, such as \"\${pkgs.gopls}/bin/gopls\"";
+  };
+
   setting =
     type: description:
     mkOption {
@@ -172,6 +177,10 @@ in
             "command"
           ]) "The editor files are opened in. With command it is what editor_command says.";
           editor_command = setting (types.strMatching ".*[{]file[}].*") "The program and its arguments. {file} and {line} are filled in, and no shell reads it.";
+          language_server_rust = setting program "The path of the program that finds names in Rust code. Without one Proofread looks for rust-analyzer.";
+          language_server_typescript = setting program "The path of the program that finds names in TypeScript and JavaScript code. Without one Proofread looks for tsc 7, tsgo, vtsls or typescript-language-server.";
+          language_server_python = setting program "The path of the program that finds names in Python code. Without one Proofread looks for ty or zuban.";
+          language_server_go = setting program "The path of the program that finds names in Go code. Without one Proofread looks for gopls.";
           check_pull_requests = setting types.bool "Whether an open pull request is checked for new commits.";
           finish_on = setting (types.enum [
             "github"

@@ -66,6 +66,10 @@ let
           ];
           editor = "command";
           editor_command = "foot vim +{line} {file}";
+          language_server_rust = "/nix/store/rust-analyzer/bin/rust-analyzer";
+          language_server_typescript = "/nix/store/typescript/bin/tsc";
+          language_server_python = "/nix/store/ty/bin/ty";
+          language_server_go = "/nix/store/gopls/bin/gopls";
           check_pull_requests = false;
           finish_on = "handoff";
           handoff_format = "markdown";
@@ -162,6 +166,7 @@ let
             [
               { theme = "blue"; }
               { generated_files = "dist/"; }
+              { language_server_go = "gopls"; }
             ];
         "a secret's path is taken as agenix and sops-nix give it" =
           lib.all (path: !isRefused (secretFile path))

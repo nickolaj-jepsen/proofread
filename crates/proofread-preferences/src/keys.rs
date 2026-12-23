@@ -247,6 +247,43 @@ pub static EDITOR_COMMAND: Key<Option<String>> = Key {
     write: |command| command.as_deref().into(),
 };
 
+static LANGUAGE_SERVER_RUST: Key<Option<String>> = server("language_server_rust");
+static LANGUAGE_SERVER_TYPESCRIPT: Key<Option<String>> = server("language_server_typescript");
+static LANGUAGE_SERVER_PYTHON: Key<Option<String>> = server("language_server_python");
+static LANGUAGE_SERVER_GO: Key<Option<String>> = server("language_server_go");
+
+/// A path that is not a full one would be another program for each place that
+/// Proofread is started from, so it is none.
+const fn server(name: &'static str) -> Key<Option<String>> {
+    Key {
+        name: Name::Own(name),
+        default: || None,
+        read: |value| {
+            text(value)
+                .filter(|path| Path::new(path).is_absolute())
+                .map(Some)
+        },
+        write: |path| path.as_deref().into(),
+    }
+}
+
+/// The full path of the program that reads the code of a language, by the name
+/// the language has in settings: `rust`, `typescript`, `python` or `go`.
+/// Without one a program is looked for.
+///
+/// # Panics
+///
+/// For any other name.
+pub fn language_server(token: &str) -> Key<Option<String>> {
+    match token {
+        "rust" => LANGUAGE_SERVER_RUST.clone(),
+        "typescript" => LANGUAGE_SERVER_TYPESCRIPT.clone(),
+        "python" => LANGUAGE_SERVER_PYTHON.clone(),
+        "go" => LANGUAGE_SERVER_GO.clone(),
+        _ => panic!("{token} is no language with a server"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FinishOn {
     #[default]
@@ -447,6 +484,10 @@ pub(crate) static KEYS: &[&dyn Known] = &[
     &GENERATED_FILES,
     &EDITOR,
     &EDITOR_COMMAND,
+    &LANGUAGE_SERVER_RUST,
+    &LANGUAGE_SERVER_TYPESCRIPT,
+    &LANGUAGE_SERVER_PYTHON,
+    &LANGUAGE_SERVER_GO,
     &CHECK_PULL_REQUESTS,
     &FINISH_ON,
     &HANDOFF_FORMAT,

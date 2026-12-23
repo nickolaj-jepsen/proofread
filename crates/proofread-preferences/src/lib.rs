@@ -20,8 +20,8 @@ pub use keys::{
     CHECK_PULL_REQUESTS, CODE_FONT, CODE_SIZE, CODE_SIZES, COVERAGE, EDITOR, EDITOR_COMMAND,
     EditorChoice, FINISH_ON, FinishOn, GENERATED_FILES, HANDOFF_FOLDER, HANDOFF_FORMAT,
     INTERFACE_SIZE, Key, NOTIFY_BRANCH, NOTIFY_PULL_REQUEST, NOTIFY_REVIEW_REQUESTS, NOTIFY_RUNS,
-    THEME, Theme, UNCHANGED_LINES, UnchangedLines, WRAP_LINES, plugin_number, plugin_on,
-    plugin_switch, plugin_text,
+    THEME, Theme, UNCHANGED_LINES, UnchangedLines, WRAP_LINES, language_server, plugin_number,
+    plugin_on, plugin_switch, plugin_text,
 };
 
 /// The layers of every setting, highest first: a change that lasts until

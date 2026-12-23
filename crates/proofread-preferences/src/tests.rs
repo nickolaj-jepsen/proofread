@@ -587,6 +587,20 @@ fn every_setting_reads_what_it_writes_and_refuses_the_rest() {
         &[(json!("~/handoffs"), "~/handoffs".to_owned())],
         &[json!(" ")],
     );
+    for language in ["rust", "typescript", "python", "go"] {
+        let server = "/opt/a server/bin/it";
+        reads(
+            &language_server(language),
+            &[(json!(server), Some(server.to_owned()))],
+            &[
+                json!(""),
+                json!("rust-analyzer"),
+                json!("./server"),
+                json!("~/server"),
+                json!("/a\nb"),
+            ],
+        );
+    }
     for key in [
         &NOTIFY_REVIEW_REQUESTS,
         &NOTIFY_PULL_REQUEST,
