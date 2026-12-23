@@ -323,6 +323,11 @@ pub fn init(cx: &mut App) {
         // The file filter's own buttons sit in the file list's pane, where Enter
         // moves into the diff; inside them Enter presses the focused button.
         KeyBinding::new("enter", gpui_kit::NoAction, Some(FILE_FILTER_KEY_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            gpui_kit::NoAction,
+            Some(COLUMN_CONTROLS_KEY_CONTEXT),
+        ),
         KeyBinding::new("r", MarkReviewedAndNext, detail_single_keys),
         KeyBinding::new("u", UnmarkReviewed, detail_single_keys),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
