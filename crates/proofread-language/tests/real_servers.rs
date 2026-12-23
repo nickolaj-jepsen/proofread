@@ -626,6 +626,147 @@ fn go_is_understood_across_packages() {
     assert_eq!(name(&definition.found.source), "std/strings/strings.go");
 }
 
+/// The uses are the same wherever the name is asked about. The definition, on
+/// line `defined` of the first file, is shown from line `from`.
+fn assert_passed_on(files: Files, defined: usize, from: usize, uses: &[(&str, usize)]) {
+    let project = Project::new(files);
+    let definition = files[0].0;
+    let places: Vec<Place> = uses
+        .iter()
+        .chain([&(definition, defined)])
+        .map(|&(path, line)| {
+            let (_, text) = files.iter().find(|(file, _)| *file == path).unwrap();
+            let text = text.lines().nth(line - 1).unwrap().to_lowercase();
+            Place {
+                path: path.to_owned(),
+                line,
+                column: text.find("total").unwrap(),
+            }
+        })
+        .collect();
+    for place in &places {
+        assert_eq!(project.uses(place.clone()), at(uses), "{place:?}");
+    }
+    for place in [&places[0], &places[uses.len()]] {
+        let (Answer::Definitions(definitions), _) =
+            project.ask(Question::Definition(place.clone()))
+        else {
+            panic!("no definitions");
+        };
+        assert!(
+            definitions
+                .iter()
+                .any(|it| (it.found.line, it.first_line) == (defined, from)),
+            "{definitions:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs rust-analyzer"]
+fn rust_names_are_used_where_they_are_imported_and_passed_on() {
+    assert_passed_on(
+        &[
+            (
+                "src/money.rs",
+                "pub struct Money;\n\n// Adds.\n/// All.\n#[inline]\npub fn total() {}\n",
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod money;\nmod till;\npub use money::total;\n",
+            ),
+            (
+                "src/till.rs",
+                "use crate::total;\n\npub fn count() {\n    total();\n}\n",
+            ),
+        ],
+        6,
+        3,
+        &[("src/lib.rs", 3), ("src/till.rs", 1), ("src/till.rs", 4)],
+    );
+}
+
+#[test]
+#[ignore = "needs TypeScript 7"]
+fn typescript_names_are_used_where_they_are_imported_and_passed_on() {
+    assert_passed_on(
+        &[
+            (
+                "src/money.ts",
+                "export const rate = 1;\n\n/**\n * Adds.\n */\nexport function total(of: number): \
+                 number;\nexport function total(of: string): string;\nexport function total(of: \
+                 any): any {\n  return of;\n}\n",
+            ),
+            ("tsconfig.json", "{}"),
+            ("src/index.ts", "export { total } from \"./money\";\n"),
+            (
+                "src/till.ts",
+                "import { total } from \"./index\";\n\ntotal(1);\nexport const all = { total };\n",
+            ),
+        ],
+        6,
+        3,
+        &[
+            ("src/index.ts", 1),
+            ("src/till.ts", 1),
+            ("src/till.ts", 3),
+            ("src/till.ts", 4),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "needs ty"]
+fn python_names_are_used_where_they_are_imported_and_passed_on() {
+    assert_passed_on(
+        &[
+            (
+                "shop/money.py",
+                "from typing import overload\n\n# Adds.\n@overload\ndef total(of: int) -> int: \
+                 ...\n@overload\ndef total(of: str) -> str: ...\ndef total(of):\n    return of\n",
+            ),
+            (
+                "pyproject.toml",
+                "[project]\nname = \"shop\"\nversion = \"1\"\n",
+            ),
+            ("shop/__init__.py", "from .money import total\n"),
+            ("till.py", "from shop import total\n\nprint(total(1))\n"),
+        ],
+        5,
+        3,
+        &[("shop/__init__.py", 1), ("till.py", 1), ("till.py", 3)],
+    );
+}
+
+#[test]
+#[ignore = "needs gopls and go"]
+fn go_names_are_used_where_they_are_passed_on() {
+    assert_passed_on(
+        &[
+            (
+                "money/money.go",
+                "package money\n\n// Total adds.\n//\n// All of it.\nfunc Total() int { return 1 }\n",
+            ),
+            ("go.mod", "module example.com/shop\n\ngo 1.21\n"),
+            (
+                "shop.go",
+                "package shop\n\nimport \"example.com/shop/money\"\n\nvar Sum = money.Total\n",
+            ),
+        ],
+        6,
+        3,
+        &[("shop.go", 5)],
+    );
+}
+
 #[test]
 #[ignore = "needs gopls and go"]
 fn go_that_is_too_old_for_the_code_is_named() {

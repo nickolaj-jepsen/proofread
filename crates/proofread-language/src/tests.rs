@@ -593,6 +593,119 @@ fn a_file_that_a_link_leads_to_is_named_where_it_is() {
     assert_eq!(uses[0].source, shared);
 }
 
+/// The server names `total` where it is imported only among its declarations.
+fn imports_total(fake: &mut Fake) {
+    let at = |path: &str, line: usize| {
+        json!({
+            "textDocument": { "uri": format!("$TREE/{path}") },
+            "position": { "line": line },
+        })
+    };
+    let definitions = [0, 1].map(|line| location("money.ts", line, 16, 21));
+    let import = location("index.ts", 0, 9, 14);
+    let uses = [location("index.ts", 1, 0, 5), location("index.ts", 2, 2, 7)];
+    let mut all = uses.to_vec();
+    all.push(import.clone());
+    all.extend(definitions.clone());
+    fake.cases = vec![
+        (
+            REFERENCES.to_owned(),
+            json!({ "context": { "includeDeclaration": true } }),
+            json!(all),
+        ),
+        // As in `{ total }`.
+        (DEFINITION.to_owned(), at("index.ts", 2), json!([import])),
+        // Each of two knows of itself alone.
+        (
+            DEFINITION.to_owned(),
+            at("money.ts", 0),
+            json!([definitions[0]]),
+        ),
+        (
+            DEFINITION.to_owned(),
+            at("money.ts", 1),
+            json!([definitions[1]]),
+        ),
+    ];
+    fake.answers
+        .insert(DEFINITION.to_owned(), json!(definitions));
+    fake.answers.insert(REFERENCES.to_owned(), json!(uses));
+}
+
+fn uses_of_total(change: impl FnOnce(&mut Fake), place: Place) -> Vec<(String, usize)> {
+    let mut bench = Bench::new(|fake| {
+        imports_total(fake);
+        change(fake);
+    });
+    let declared = "export function total();\n".repeat(2);
+    let used = "import { total } from \"./money\";\ntotal();\n{ total };\n";
+    bench.files.insert("money.ts".to_owned(), declared);
+    bench.files.insert("index.ts".to_owned(), used.to_owned());
+    let mut ask = uses_in("a");
+    ask.question = Question::Uses(place);
+    let (uses, left_out) = bench.uses(&ask);
+    assert_eq!(left_out, 0);
+    let uses = uses.into_iter().map(|found| match found.source {
+        Source::Tree(path) => (path, found.line),
+        Source::Outside { label, .. } => panic!("{label}"),
+    });
+    uses.collect()
+}
+
+#[test]
+fn an_import_is_a_use_and_a_definition_is_not() {
+    let line = |line| ("index.ts".to_owned(), line);
+    for place in [
+        at("index.ts", 2, 0),
+        at("index.ts", 3, 2),
+        at("money.ts", 1, 16),
+        at("money.ts", 2, 16),
+    ] {
+        let uses = uses_of_total(|_| {}, place.clone());
+        assert_eq!(uses, [line(1), line(2), line(3)], "{place:?}");
+    }
+    // Some servers take it for a use when an import is asked about.
+    let mistaken = |fake: &mut Fake| {
+        let uses = fake.answers.get_mut(REFERENCES).unwrap();
+        let definition = location("money.ts", 0, 16, 21);
+        uses.as_array_mut().unwrap().push(definition);
+    };
+    let uses = uses_of_total(mistaken, at("index.ts", 1, 9));
+    assert_eq!(uses, [line(1), line(2), line(3)]);
+    // Without a definition nothing tells it from an import.
+    for refusal in [
+        json!([]),
+        json!({ "error": { "code": 0, "message": "no" } }),
+    ] {
+        let refused = |fake: &mut Fake| {
+            fake.cases.truncate(1);
+            fake.answers.insert(DEFINITION.to_owned(), refusal);
+        };
+        let uses = uses_of_total(refused, at("index.ts", 2, 0));
+        assert_eq!(uses, [line(2), line(3)]);
+    }
+}
+
+#[test]
+fn a_name_that_is_set_again_is_used_there() {
+    let mut bench = Bench::new(|fake| {
+        let places = [0, 1, 2].map(|line| location("a.py", line, 0, 4));
+        fake.answers
+            .insert(DEFINITION.to_owned(), json!(places[..2]));
+        fake.answers
+            .insert(REFERENCES.to_owned(), json!(places[1..]));
+        let all = json!({ "context": { "includeDeclaration": true } });
+        fake.cases = vec![(REFERENCES.to_owned(), all, json!(places))];
+    });
+    let text = "RATE = 1\nRATE = 2\nRATE\n".to_owned();
+    bench.files.insert("a.py".to_owned(), text);
+    let mut ask = uses_in("a");
+    ask.question = Question::Uses(at("a.py", 3, 0));
+    let (uses, _) = bench.uses(&ask);
+    let lines: Vec<_> = uses.iter().map(|found| found.line).collect();
+    assert_eq!(lines, [2, 3]);
+}
+
 #[test]
 fn a_definition_named_without_its_extent_is_shown_with_it() {
     let symbols = json!([{

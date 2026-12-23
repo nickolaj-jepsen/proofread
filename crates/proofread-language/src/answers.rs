@@ -15,7 +15,7 @@ use crate::client::{Client, Ready, Trouble};
 use crate::folders::plain;
 use crate::rust_tests::test_parts;
 use crate::servers::{note_of_nothing, note_of_shared};
-use crate::{Answer, Ask, Definition, Found, Place, Question, Source, uri};
+use crate::{Answer, Ask, Definition, Found, Language, Place, Question, Source, uri};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_LINE: usize = 400;
@@ -135,7 +135,14 @@ pub(crate) fn answer(
         }
         Question::Uses(_) => {
             let shared = &around.shared;
+            let language = Language::of_path(&place.path);
             let targets = reader.references(&asked, false).map_err(with_reason)?;
+            let targets = match language {
+                Some(Language::TypeScript | Language::Python) => {
+                    reader.with_imports(&asked, targets, language == Some(Language::Python))
+                }
+                _ => targets,
+            };
             let (uses, left_out) = reader.uses(targets, first);
             let files = std::iter::once(&place.path).chain(uses.iter().filter_map(Found::in_tree));
             let mut touched: BTreeSet<String> = files
@@ -338,7 +345,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Target {
     /// What is in the tree before what is not.
     is_outside: bool,
@@ -347,6 +354,14 @@ struct Target {
     /// All of what the name stands for, when the server says.
     whole: Option<Span>,
 }
+
+impl Target {
+    fn spot(&self) -> Spot {
+        (self.path.clone(), self.name)
+    }
+}
+
+type Spot = (PathBuf, Span);
 
 /// What a server refers to, and how many places more that cannot be read.
 struct Targets {
@@ -413,6 +428,61 @@ impl Reader<'_> {
             }
         }
         Ok(targets)
+    }
+
+    /// The uses with the places that import the name, which some servers count
+    /// as declarations: those of them that are in another file than a
+    /// definition. When that cannot be asked, the uses are as they were.
+    ///
+    /// A name that is `set_again` has a definition at each place, and those
+    /// after the first are uses to the server.
+    fn with_imports(&self, asked: &Value, uses: Targets, set_again: bool) -> Targets {
+        let Some(led_to) = self.leads_to(asked).filter(|it| !it.is_empty()) else {
+            return uses;
+        };
+        let Ok(mut with_declarations) = self.references(asked, true) else {
+            return uses;
+        };
+        let mut definitions = BTreeSet::new();
+        for spot in led_to.into_iter().take(MAX_DEFINITIONS) {
+            // `{ name }` leads to the import of the name and no further.
+            let further = self
+                .asked_at(&spot)
+                .and_then(|asked| self.leads_to(&asked))
+                .filter(|further| !further.is_empty() && !further.contains(&spot));
+            match further {
+                Some(further) => definitions.extend(further),
+                None => {
+                    definitions.insert(spot);
+                }
+            }
+        }
+        let files: HashSet<&PathBuf> = definitions.iter().map(|(file, _)| file).collect();
+        with_declarations.all.retain(|it| {
+            if uses.all.contains(it) {
+                set_again || !definitions.contains(&it.spot())
+            } else {
+                !files.contains(&it.path)
+            }
+        });
+        with_declarations
+    }
+
+    /// `None` when it cannot be asked.
+    fn leads_to(&self, asked: &Value) -> Option<BTreeSet<Spot>> {
+        let answer = self.client.request(DEFINITION, asked.clone()).ok()?;
+        let targets = listed(&answer)
+            .iter()
+            .filter_map(|value| self.target(value));
+        Some(targets.map(|target| target.spot()).collect())
+    }
+
+    fn asked_at(&self, (path, name): &Spot) -> Option<Value> {
+        let Point { line, character } = name.start;
+        Some(json!({
+            "textDocument": { "uri": uri::of_path(path)? },
+            "position": { "line": line, "character": character },
+        }))
     }
 
     /// Those in the files of `first` before others, so that they are not the

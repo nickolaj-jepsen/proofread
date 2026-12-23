@@ -33,6 +33,8 @@ pub(super) struct Fake {
     pub(super) folder: PathBuf,
     /// By method. `$TREE` in a string is the address of the tree.
     pub(super) answers: BTreeMap<String, Value>,
+    /// By method and a part of what is asked, before those of the method alone.
+    pub(super) cases: Vec<(String, Value, Value)>,
     pub(super) says: Says,
     /// It says so for as long as it runs.
     pub(super) load_failure: Option<String>,
@@ -321,7 +323,12 @@ impl Server {
     fn give(&self, message: &Value, method: &str) {
         // As the real ones do: nothing, and no word that it is too early.
         let answer = if self.told.is_ready() {
-            self.told.answers.get(method).cloned().unwrap_or_default()
+            let case = self.told.cases.iter().find(|(of, part, _)| {
+                of == method && holds(&message["params"], &placed(part, &self.tree))
+            });
+            let answer = case.map(|(_, _, answer)| answer);
+            let answer = answer.or_else(|| self.told.answers.get(method));
+            answer.cloned().unwrap_or_default()
         } else {
             json!([])
         };
@@ -331,6 +338,13 @@ impl Server {
         }
         let answer = placed(&answer, &self.tree);
         self.reply(message, &answer);
+    }
+}
+
+fn holds(all: &Value, part: &Value) -> bool {
+    match part {
+        Value::Object(part) => part.iter().all(|(name, part)| holds(&all[name], part)),
+        part => all == part,
     }
 }
 
