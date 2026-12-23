@@ -135,7 +135,13 @@ fn a_name_that_is_not_one_plain_name_or_is_the_git_folder_is_skipped() {
         b"\xff\xfe",
         &[b'n'; 256],
     ];
-    for name in hostile {
+    // What Windows takes for a path, a device or another name.
+    let windows: &[&[u8]] = if cfg!(windows) {
+        &[b"..\\out", b"a:b", b"CON", b"..."]
+    } else {
+        &[]
+    };
+    for name in hostile.iter().chain(windows) {
         for (mode, id) in [(FILE, file), (FOLDER, inner), (LINK, file)] {
             let tree = raw_tree(&fixture, &[(mode, name, id), (FILE, b"zz", file)]);
             let (folder, tree) = written(&fixture, tree);
@@ -145,7 +151,7 @@ fn a_name_that_is_not_one_plain_name_or_is_the_git_folder_is_skipped() {
         }
     }
     let plain: &[&[u8]] = &[b".gitignore", b".github", b"git", b"git~2", b"..."];
-    for name in plain {
+    for name in plain.iter().filter(|name| !windows.contains(name)) {
         let (_folder, tree) = written(&fixture, raw_tree(&fixture, &[(FILE, name, file)]));
         assert_eq!(tree.files, 1, "{}", String::from_utf8_lossy(name));
     }
