@@ -986,7 +986,8 @@ fn the_sandbox_that_was_chosen_comes_before_the_one_on_the_path() {
     let program = |environment: &_, chosen: &Path| {
         Sandbox::find(environment, Some(chosen.as_os_str())).map(|it| it.program().to_owned())
     };
-    let installed = found("bwrap");
+    let installed = Sandbox::find(&environment, None);
+    let installed = installed.unwrap().program().to_owned();
     let chosen = home.path().join("another name");
     std::os::unix::fs::symlink(&installed, &chosen).unwrap();
     assert_eq!(program(&environment, &chosen), Some(chosen.clone()));

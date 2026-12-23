@@ -91,7 +91,7 @@ Things to know:
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
-- **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up in a sandbox or not at all.
+- **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up in a sandbox or not at all, and the project's direnv environment is not used for them.
 - At most 500 uses of a name are listed, and a file over 512 KiB that the review does not change is not shown.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
 

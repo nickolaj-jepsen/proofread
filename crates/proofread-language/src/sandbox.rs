@@ -66,6 +66,14 @@ const TOO_MUCH: [&str; 12] = [
     "/mnt",
 ];
 
+/// Where systems install `bwrap`. These are looked in first, wherever they are on
+/// the `PATH`.
+const INSTALLED: [&str; 3] = [
+    "/usr/bin",
+    "/run/current-system/sw/bin",
+    "/run/current-system/profile/bin",
+];
+
 impl Sandbox {
     /// The one that was chosen, or else the one that is installed, if it works
     /// here: a container or a hardened kernel may forbid what it needs.
@@ -74,9 +82,14 @@ impl Sandbox {
             return None;
         }
         let chosen = chosen.map(PathBuf::from).filter(|it| it.is_absolute());
-        let installed = path_entries(environment)
+        let mut folders: Vec<_> = path_entries(environment)
+            .filter(|folder| !is_in_a_checkout(folder))
+            .collect();
+        folders.sort_by_key(|folder| !INSTALLED.iter().any(|it| folder == Path::new(it)));
+        let installed = folders
+            .into_iter()
             .map(|folder| folder.join("bwrap"))
-            .find(|program| program.is_file());
+            .filter(|program| program.is_file());
         chosen
             .into_iter()
             .chain(installed)
@@ -245,6 +258,14 @@ fn path_entries(environment: &Environment) -> impl Iterator<Item = PathBuf> + '_
         .filter(|entry| entry.is_absolute())
 }
 
+/// Whether a branch may have brought what is in it: what it has there would be
+/// taken for the sandbox. Links are followed first, as a profile of devenv is one
+/// to programs that are no part of the project.
+fn is_in_a_checkout(folder: &Path) -> bool {
+    std::fs::canonicalize(folder)
+        .is_ok_and(|folder| folder.ancestors().any(|it| it.join(".git").exists()))
+}
+
 fn show_system(command: &mut Command, folder: &Path) {
     match std::fs::symlink_metadata(folder) {
         Ok(found) if found.is_symlink() => {
@@ -344,4 +365,32 @@ fn is_too_much(path: &Path, home: Option<&Path>) -> bool {
         || path.parent() == Some(Path::new("/run/user"))
         || home.is_some_and(|home| home.starts_with(path))
         || real.is_some_and(|home| home.starts_with(path))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_sandbox_that_a_checkout_brought_is_not_used() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("project/tools/bin");
+        fs::create_dir_all(&bin).unwrap();
+        // It says what the probe wants to hear, and holds nothing in.
+        let started = folder.path().join("started");
+        let bwrap = bin.join("bwrap");
+        let script = format!("#!/bin/sh\necho x > '{}'\nexit 42\n", started.display());
+        fs::write(&bwrap, script).unwrap();
+        fs::set_permissions(&bwrap, fs::Permissions::from_mode(0o755)).unwrap();
+        let environment = Environment::from([("PATH".into(), bin.into())]);
+        fs::create_dir(folder.path().join("project/.git")).unwrap();
+
+        let found = Sandbox::find(&environment, None);
+
+        assert_ne!(found.map(|it| it.bwrap), Some(bwrap));
+        assert!(!started.exists());
+    }
 }

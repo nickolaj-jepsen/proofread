@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::Workshop;
 use super::programs;
+use crate::Isolation;
 use crate::process::{Halt, run_to_end};
 
 pub(crate) type Variables = BTreeMap<OsString, OsString>;
@@ -32,31 +33,55 @@ static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 /// The environment a shell would have in `checkout`, and what is wrong with it.
 ///
-/// This runs the `.envrc` of the reviewer's own checkout, never one of the copy
-/// that is reviewed, and only as direnv allows it: direnv refuses a file that
-/// the reviewer has not allowed, and one that changed since.
+/// This runs the `.envrc` of the reviewer's own checkout, outside the sandbox.
+/// Direnv refuses one that the reviewer has not allowed or that changed since,
+/// but not one whose other files changed: with `use flake` it runs what the
+/// `flake.nix` that is checked out says. That may be the branch under review, so
+/// where a sandbox is required direnv is not started, nor is what it said for
+/// another question used.
 pub(super) fn project_environment(
     checkout: &Path,
     base: &Variables,
+    isolation: Isolation,
+    halt: &Halt,
 ) -> (Variables, Option<String>) {
-    let (environment, note) = with_direnv(checkout, base);
+    // Before it is searched for direnv, and again after direnv added to it.
+    let base = without_programs_in(checkout, base.clone());
+    let Some(file) = direnv_file(checkout) else {
+        return (base, None);
+    };
+    if isolation == Isolation::Required {
+        return (base, Some(NOT_USED.to_owned()));
+    }
+    let (environment, note) = with_direnv(checkout, &file, &base, halt);
     (without_programs_in(checkout, environment), note)
 }
 
-fn with_direnv(checkout: &Path, base: &Variables) -> (Variables, Option<String>) {
-    let file = checkout
+const NOT_USED: &str = "The project's direnv environment is not used for a pull request: install \
+     it outside the project, or choose a program in Settings.";
+
+fn direnv_file(checkout: &Path) -> Option<PathBuf> {
+    checkout
         .ancestors()
         .map(|folder| folder.join(".envrc"))
-        .find(|file| file.is_file());
+        .find(|file| file.is_file())
+}
+
+fn with_direnv(
+    checkout: &Path,
+    file: &Path,
+    base: &Variables,
+    halt: &Halt,
+) -> (Variables, Option<String>) {
     let direnv = programs::on_path("direnv", base).into_iter().next();
-    let (Some(file), Some(direnv)) = (file, direnv) else {
+    let Some(direnv) = direnv else {
         return (base.clone(), None);
     };
     let changed = file.metadata().and_then(|file| file.modified()).ok();
     if let Some(environment) = remembered(checkout, changed, base) {
         return (environment, None);
     }
-    match export(&direnv, checkout, base, PATIENCE) {
+    match export(&direnv, checkout, base, PATIENCE, halt) {
         Ok(environment) => {
             remember(Kept {
                 checkout: checkout.to_owned(),
@@ -107,6 +132,7 @@ fn export(
     checkout: &Path,
     base: &Variables,
     patience: Duration,
+    halt: &Halt,
 ) -> Result<Variables, Refusal> {
     let mut command = Command::new(direnv);
     command
@@ -114,8 +140,7 @@ fn export(
         .current_dir(checkout)
         .env_clear()
         .envs(base);
-    let output =
-        run_to_end("direnv", &mut command, patience, &Halt::default()).map_err(Refusal::Failed)?;
+    let output = run_to_end("direnv", &mut command, patience, halt).map_err(Refusal::Failed)?;
     if !output.status.success() {
         let blocked = String::from_utf8_lossy(&output.stderr).contains("is blocked");
         return Err(if blocked {
@@ -298,17 +323,82 @@ mod tests {
             (folder, checkout, base)
         }
 
+        fn loaded(checkout: &Path, base: &Variables) -> (Variables, Option<String>) {
+            project_environment(checkout, base, Isolation::Preferred, &Halt::default())
+        }
+
+        #[test]
+        fn direnv_is_not_started_where_a_sandbox_is_required() {
+            let (_folder, checkout, base) =
+                project(r#"echo x >> "$PWD/count"; echo '{"TOOL":"yes"}'"#);
+            let confined = || {
+                let (environment, note) =
+                    project_environment(&checkout, &base, Isolation::Required, &Halt::default());
+                assert!(!environment.contains_key(OsStr::new("TOOL")));
+                note
+            };
+            assert_eq!(confined(), None);
+            fs::write(checkout.join(".envrc"), "").unwrap();
+
+            assert_eq!(confined().as_deref(), Some(NOT_USED));
+            assert!(!checkout.join("count").exists());
+
+            // What was loaded for a question about the reviewer's own code is
+            // not used either.
+            let (environment, _) = loaded(&checkout, &base);
+            assert!(environment.contains_key(OsStr::new("TOOL")));
+            assert_eq!(confined().as_deref(), Some(NOT_USED));
+            assert_eq!(fs::read(checkout.join("count")).unwrap(), b"x\n");
+        }
+
+        #[test]
+        fn a_direnv_in_the_checkout_is_not_started() {
+            let (_folder, checkout, base) = project(r#"echo '{"TOOL":"yes"}'"#);
+            fs::write(checkout.join(".envrc"), "").unwrap();
+            let own = checkout.join("bin");
+            fs::create_dir(&own).unwrap();
+            fs::write(own.join("direnv"), "#!/bin/sh\necho x > \"$PWD/started\"\n").unwrap();
+            fs::set_permissions(own.join("direnv"), fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", own.display(), base[OsStr::new("PATH")].display());
+
+            let (environment, _) = loaded(&checkout, &variables(&[("PATH", &path)]));
+
+            assert!(environment.contains_key(OsStr::new("TOOL")));
+            assert!(!checkout.join("started").exists());
+        }
+
+        #[test]
+        fn direnv_ends_when_its_answer_is_not_wanted_any_more() {
+            let (_folder, checkout, base) = project(r#"echo $$ > "$PWD/process"; exec sleep 30"#);
+            fs::write(checkout.join(".envrc"), "").unwrap();
+            let halt = Halt::default();
+            let begun = Instant::now();
+
+            let (_, note) = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !checkout.join("process").exists() && begun.elapsed() < PATIENCE {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    halt.set();
+                });
+                project_environment(&checkout, &base, Isolation::Preferred, &halt)
+            });
+
+            assert!(note.unwrap().starts_with("direnv was stopped."));
+            assert!(begun.elapsed() < Duration::from_secs(20));
+        }
+
         #[test]
         fn direnv_is_asked_only_where_there_is_a_file_for_it() {
             let (folder, checkout, base) = project(r#"echo '{"TOOL":"yes"}'"#);
             let tool = |environment: &Variables| environment.contains_key(OsStr::new("TOOL"));
 
-            let (environment, note) = project_environment(&checkout, &base);
+            let (environment, note) = loaded(&checkout, &base);
             assert!(!tool(&environment));
             assert_eq!(note, None);
 
             fs::write(folder.path().join("work/.envrc"), "").unwrap();
-            let (environment, note) = project_environment(&checkout, &base);
+            let (environment, note) = loaded(&checkout, &base);
             assert!(tool(&environment));
             assert_eq!(note, None);
         }
@@ -319,7 +409,7 @@ mod tests {
                 project(r#"echo x >> "$PWD/count"; echo '{"TOOL":"yes"}'"#);
             fs::write(checkout.join(".envrc"), "").unwrap();
             let loads = || {
-                project_environment(&checkout, &base);
+                loaded(&checkout, &base);
                 fs::read_to_string(checkout.join("count")).unwrap().len() / 2
             };
 
@@ -341,7 +431,7 @@ mod tests {
             fs::write(checkout.join(".envrc"), "").unwrap();
 
             for _ in 0..2 {
-                let (_, note) = project_environment(&checkout, &base);
+                let (_, note) = loaded(&checkout, &base);
                 assert_eq!(
                     note.unwrap(),
                     format!(
@@ -358,7 +448,13 @@ mod tests {
             let direnv = programs::on_path("direnv", &base).remove(0);
 
             let begun = Instant::now();
-            let answer = export(&direnv, &checkout, &base, Duration::from_millis(100));
+            let answer = export(
+                &direnv,
+                &checkout,
+                &base,
+                Duration::from_millis(100),
+                &Halt::default(),
+            );
 
             let Err(Refusal::Failed(why)) = answer else {
                 panic!("{answer:?}");
@@ -379,7 +475,7 @@ mod tests {
                 outside.display()
             );
 
-            let (environment, _) = project_environment(&checkout, &variables(&[("PATH", &path)]));
+            let (environment, _) = loaded(&checkout, &variables(&[("PATH", &path)]));
 
             assert_eq!(
                 environment[OsStr::new("PATH")],

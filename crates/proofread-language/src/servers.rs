@@ -18,6 +18,8 @@ mod go;
 mod programs;
 mod python;
 mod rust;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 mod typescript;
 
 /// A program to run to its end while a server is prepared. It runs isolated as
@@ -94,7 +96,12 @@ pub(crate) struct Launch {
 /// the scratch folder. It may take seconds: it runs programs to their end.
 pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     let (environment, note) = match workshop.checkout {
-        Some(checkout) => project_environment(checkout, workshop.environment),
+        Some(checkout) => project_environment(
+            checkout,
+            workshop.environment,
+            workshop.isolation,
+            workshop.halt,
+        ),
         None => (workshop.environment.clone(), None),
     };
     let workshop = &Workshop {
@@ -108,7 +115,8 @@ pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Lau
         Language::Go => go::prepare(workshop),
     };
     match (launch, note) {
-        (Ok(mut launch), Some(note)) => {
+        // Where direnv is never used, that only matters when something is not there.
+        (Ok(mut launch), Some(note)) if workshop.isolation == Isolation::Preferred => {
             launch.notes.push(note);
             Ok(launch)
         }

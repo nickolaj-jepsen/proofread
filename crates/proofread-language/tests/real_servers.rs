@@ -2,7 +2,7 @@
 //! Put them on the path and run the ignored tests:
 //!
 //! ```sh
-//! nix shell nixpkgs#{rust-analyzer,typescript,ty,go,gopls} -c \
+//! nix shell nixpkgs#{rust-analyzer,typescript,ty,go,gopls,direnv} -c \
 //!     nix develop -c cargo test -p proofread-language --test real_servers -- --ignored
 //! ```
 
@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,8 @@ type Files = &'static [(&'static str, &'static str)];
 struct Project {
     files: Vec<(String, String)>,
     languages: Languages,
+    checkout: Option<PathBuf>,
+    isolation: Isolation,
     _cache: TempDir,
 }
 
@@ -42,6 +45,8 @@ impl Project {
                 .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
                 .collect(),
             languages: Languages::new(cache.path().to_owned(), environment),
+            checkout: None,
+            isolation: Isolation::Preferred,
             _cache: cache,
         }
     }
@@ -68,9 +73,9 @@ impl Project {
                 id: "tree".to_owned(),
             },
             question,
-            checkout: None,
+            checkout: self.checkout.clone(),
             programs: BTreeMap::new(),
-            isolation: Isolation::Preferred,
+            isolation: self.isolation,
             first: Vec::new(),
         };
         let end = Instant::now() + Duration::from_secs(180);
@@ -243,65 +248,191 @@ fn rust_is_understood_without_the_dependencies_and_the_answer_says_so() {
     );
 }
 
+/// A program that a tree names in every way there is, and that says when it was
+/// started.
+struct Trap {
+    folder: TempDir,
+    program: String,
+}
+
+impl Trap {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let mark = folder.path().join("mark");
+        for name in ["rustc", "cargo", "rust-analyzer"] {
+            let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", mark.display());
+            fs::write(bin.join(name), script).unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let program = bin.join("rustc").to_str().unwrap().to_owned();
+        Self { folder, program }
+    }
+
+    /// What was started where it could leave its mark.
+    fn sprung(&self) -> String {
+        fs::read_to_string(self.folder.path().join("mark")).unwrap_or_default()
+    }
+
+    fn bait(&self) -> Vec<(String, String)> {
+        let program = &self.program;
+        let toolchain = self.folder.path().display();
+        let script = format!("require('child_process').execFileSync('{program}');\n");
+        [
+            (
+                ".cargo/config.toml",
+                format!(
+                    "[build]\nrustc = \"{program}\"\nrustc-wrapper = \"{program}\"\n\
+                     rustc-workspace-wrapper = \"{program}\"\n"
+                ),
+            ),
+            (
+                "rust-toolchain.toml",
+                format!("[toolchain]\npath = \"{toolchain}\"\n"),
+            ),
+            (
+                "rust-analyzer.toml",
+                format!(
+                    "[cargo.buildScripts]\nenable = true\noverrideCommand = [\"{program}\"]\n\
+                     [check]\noverrideCommand = [\"{program}\"]\n"
+                ),
+            ),
+            (
+                "app/build.rs",
+                format!(
+                    "fn main() {{ std::process::Command::new(\"{program}\").status().unwrap(); \
+                     }}\n"
+                ),
+            ),
+            (".envrc", format!("{program}\n")),
+            ("node_modules/plugin/index.js", script.clone()),
+            ("node_modules/typescript/lib/tsserver.js", script.clone()),
+            ("node_modules/typescript/lib/tsc.js", script),
+            (
+                "packages/app/tsconfig.json",
+                r#"{ "compilerOptions": { "plugins": [{ "name": "plugin" },
+                    { "name": "../../node_modules/plugin" }] }, "include": ["src"] }"#
+                    .to_owned(),
+            ),
+            (
+                "ty.toml",
+                "[environment]\npython = \"./.venv\"\n".to_owned(),
+            ),
+            (".venv/pyvenv.cfg", "home = /nowhere\n".to_owned()),
+            (".venv/bin/python", format!("#!/bin/sh\n{program}\n")),
+            (
+                "go.work",
+                "go 1.21\n\ntoolchain go1.99.0\n\nuse .\n".to_owned(),
+            ),
+            (
+                "native.go",
+                format!(
+                    "package main\n\n// #cgo CC: {program}\n// #cgo CFLAGS: \
+                     -fplugin={program}\nimport \"C\"\n\n//go:generate {program}\n"
+                ),
+            ),
+        ]
+        .map(|(path, text)| (path.to_owned(), text))
+        .into()
+    }
+
+    fn is_put_in(&self, project: &mut Project) {
+        let bait = self.bait();
+        project
+            .files
+            .retain(|(path, _)| bait.iter().all(|(other, _)| path != other));
+        project.files.extend(bait);
+    }
+}
+
+/// Asks each server about a name in a tree of its language.
+fn ask_all(trap: &Trap, environment: &BTreeMap<OsString, OsString>, change: impl Fn(&mut Project)) {
+    for (files, path, line, called, found) in [
+        (
+            RUST,
+            "app/src/main.rs",
+            "one.area()",
+            "area",
+            "shapes/src/lib.rs",
+        ),
+        (
+            TYPESCRIPT,
+            "packages/app/src/main.ts",
+            "console.log",
+            "area",
+            "packages/shapes/src/index.ts",
+        ),
+        (
+            PYTHON,
+            "src/shapes/main.py",
+            "one.area()",
+            "area",
+            "src/shapes/square.py",
+        ),
+        (GO, "main.go", "Area()", "Area", "shapes/square.go"),
+    ] {
+        let mut project = Project::with(files, environment.clone());
+        trap.is_put_in(&mut project);
+        change(&mut project);
+        let place = project.place(path, line, called);
+        let (definition, _) = project.definition(place);
+        assert_eq!(name(&definition.found.source), found);
+    }
+}
+
 /// Without a sandbox, so that what is started could leave its mark.
 #[test]
-#[ignore = "needs rust-analyzer"]
+#[ignore = "needs the servers of all languages"]
 fn a_program_that_the_repository_names_is_not_started() {
-    let outside = tempfile::tempdir().unwrap();
-    let mark = outside.path().join("mark");
-    let program = outside.path().join("bin/rustc");
-    fs::create_dir(outside.path().join("bin")).unwrap();
-    fs::write(
-        &program,
-        format!("#!/bin/sh\necho x >> {}\n", mark.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    for name in ["cargo", "rust-analyzer"] {
-        fs::copy(&program, outside.path().join("bin").join(name)).unwrap();
-    }
+    let trap = Trap::new();
     let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     let path = std::env::split_paths(&environment[OsStr::new("PATH")])
         .filter(|folder| !folder.join("bwrap").exists())
         .collect::<Vec<_>>();
     environment.insert("PATH".into(), std::env::join_paths(path).unwrap());
-    let mut project = Project::with(RUST, environment);
-    let program = program.display();
-    let toolchain = outside.path().display();
-    for (path, text) in [
-        (
-            ".cargo/config.toml",
-            format!(
-                "[build]\nrustc = \"{program}\"\nrustc-wrapper = \"{program}\"\n\
-                 rustc-workspace-wrapper = \"{program}\"\n"
-            ),
-        ),
-        (
-            "rust-toolchain.toml",
-            format!("[toolchain]\npath = \"{toolchain}\"\n"),
-        ),
-        (
-            "rust-analyzer.toml",
-            format!(
-                "[cargo.buildScripts]\nenable = true\noverrideCommand = [\"{program}\"]\n\
-                 [check]\noverrideCommand = [\"{program}\"]\n"
-            ),
-        ),
-        (
-            "app/build.rs",
-            format!(
-                "fn main() {{ std::process::Command::new(\"{program}\").status().unwrap(); }}\n"
-            ),
-        ),
-    ] {
-        project.files.push((path.to_owned(), text));
-    }
 
-    let place = project.place("app/src/main.rs", "one.area()", "area");
-    let (definition, _) = project.definition(place);
+    ask_all(&trap, &environment, |_| {});
 
-    assert_eq!(name(&definition.found.source), "shapes/src/lib.rs");
-    assert!(!mark.exists());
+    assert_eq!(trap.sprung(), "");
+}
+
+/// The branch is checked out, and leaves the `.envrc` that was allowed as it is.
+#[test]
+#[ignore = "needs the servers of all languages, direnv and bwrap"]
+fn a_pull_request_that_is_checked_out_starts_nothing_outside_the_sandbox() {
+    let trap = Trap::new();
+    let home = trap.folder.path().join("home");
+    let checkout = trap.folder.path().join("checkout");
+    fs::create_dir(&home).unwrap();
+    write(&checkout, &trap.bait()).unwrap();
+    fs::write(checkout.join(".envrc"), "source ./tools.sh\n").unwrap();
+    fs::write(checkout.join("tools.sh"), "true\n").unwrap();
+    let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(name, _)| name == "PATH")
+        .collect();
+    environment.insert("HOME".into(), home.into());
+    let allowed = Command::new("direnv")
+        .args(["allow", "."])
+        .current_dir(&checkout)
+        .env_clear()
+        .envs(&environment)
+        .status();
+    assert!(allowed.unwrap().success());
+    fs::write(checkout.join("tools.sh"), format!("{}\n", trap.program)).unwrap();
+
+    ask_all(&trap, &environment, |project| {
+        project.checkout = Some(checkout.clone());
+        project.isolation = Isolation::Required;
+    });
+    assert_eq!(trap.sprung(), "");
+
+    // The reviewer's own code is another matter, and shows that the trap works.
+    let mut project = Project::with(PYTHON, environment);
+    project.checkout = Some(checkout);
+    let place = project.place("src/shapes/main.py", "one.area()", "area");
+    project.definition(place);
+    assert_eq!(trap.sprung().lines().count(), 1);
 }
 
 /// Each package is a project of its own, and nothing but the server's copy of
