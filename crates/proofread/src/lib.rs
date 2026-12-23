@@ -4,6 +4,7 @@ mod arrivals;
 mod assets;
 mod branch;
 mod close_guard;
+mod code_approvals;
 mod coverage;
 mod device_files;
 mod editor;

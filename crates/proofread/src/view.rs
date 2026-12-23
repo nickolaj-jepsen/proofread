@@ -112,6 +112,7 @@ mod revisions;
 mod runs;
 mod settings;
 mod settings_accounts;
+mod settings_code;
 mod settings_declared;
 mod settings_editor;
 mod settings_files;
