@@ -19,4 +19,4 @@ mod uri;
 pub use question::{
     Answer, Definition, Failure, Found, Language, Place, Progress, Question, Source, Stage,
 };
-pub use service::{Ask, Isolation, Languages, Tree};
+pub use service::{Ask, Isolation, Languages, MAX_SOURCE_BYTES, Tree};

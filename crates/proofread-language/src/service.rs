@@ -9,6 +9,9 @@ use crate::servers::prepare;
 use crate::session::{Prepare, Sessions, Times};
 use crate::{Language, Progress, Question, Source};
 
+/// The largest file whose text is shown whole.
+pub const MAX_SOURCE_BYTES: usize = 512 * 1024;
+
 /// One revision of one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tree {

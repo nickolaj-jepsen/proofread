@@ -15,13 +15,13 @@ use crate::folders::{Folder, Slot, create_private, plain, short_name};
 use crate::process::{Halt, run_to_end};
 use crate::sandbox::{Confined, Environment, Sandbox, command, environment_for};
 use crate::servers::{Launch, Tool, Workshop};
+use crate::service::MAX_SOURCE_BYTES;
 use crate::{Answer, Ask, Failure, Isolation, Language, Progress, Question, Source, Stage, Tree};
 
 const MOST_SERVERS: usize = 2;
 const MOST_AT_ONCE: usize = 4;
 const MOST_ANSWERS: usize = 200;
 const MOST_OPEN: usize = 5000;
-const MAX_SHOWN: u64 = 512 * 1024;
 
 pub(crate) type Write = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
 pub(crate) type Prepare =
@@ -621,10 +621,10 @@ impl Sessions {
         if !is_known {
             return Err(refused());
         }
-        let bytes = read_bytes(&file, MAX_SHOWN).ok_or_else(|| {
+        let bytes = read_bytes(&file, MAX_SOURCE_BYTES as u64).ok_or_else(|| {
             format!(
                 "{label} can't be shown: it is not a file, or is larger than {} KB.",
-                MAX_SHOWN / 1024
+                MAX_SOURCE_BYTES / 1024
             )
         })?;
         String::from_utf8(bytes)
