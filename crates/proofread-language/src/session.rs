@@ -437,12 +437,8 @@ impl Sessions {
             tree: tree.to_owned(),
             outside,
             home: home.and_then(|home| real(Path::new(home))),
-            readable: launch
-                .readable
-                .iter()
-                .chain(&launch.writable)
-                .filter_map(|folder| real(folder))
-                .collect(),
+            // Not those that are written to: a program may have put a link there.
+            readable: launch.readable.iter().filter_map(|it| real(it)).collect(),
             shared: launch.shared.iter().cloned().collect(),
             notes: launch.notes.clone(),
         }

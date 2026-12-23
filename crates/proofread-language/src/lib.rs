@@ -20,4 +20,5 @@ mod wire;
 pub use question::{
     Answer, Definition, Failure, Found, Language, Place, Progress, Question, Source, Stage,
 };
+pub use servers::is_server;
 pub use service::{Ask, Isolation, Languages, MAX_SOURCE_BYTES, Tree};

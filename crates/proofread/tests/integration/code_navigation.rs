@@ -440,6 +440,42 @@ impl Reader {
         self.frame(cx, |_| ());
     }
 
+    /// In the settings, which stay open, and typing goes on in them. Then they
+    /// are closed.
+    fn choose_program(&self, cx: &mut TestAppContext, name: &str) {
+        let has_program = |ask: &Ask| {
+            let program = ask.programs.get(&Language::Rust);
+            program.is_some_and(|program| program.ends_with(name))
+        };
+        let field = "proofread-setting/language-server-rust";
+        self.click(cx, field);
+        self.press(cx, "ctrl-a");
+        let path = self.root.path().join(name);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.input(path.to_str().expect("a path in words"), cx);
+        })
+        .expect("type");
+        self.press(cx, "enter");
+        for _ in 0..200 {
+            if has_program(&self.servers.last()) {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(200));
+            self.frame(cx, |_| ());
+        }
+        assert!(has_program(&self.servers.last()));
+        let focused = self.frame(cx, |window| {
+            let mut elements = window.elements().into_iter();
+            let focused = elements.rfind(|element| element.focused() == Some(true));
+            focused.map(|element| format!("{:?}", element.path()))
+        });
+        assert!(focused.is_some_and(|path| path.contains(field)));
+        cx.update_window(self.handle, |_, window, cx| {
+            support::close_settings(window, cx);
+        })
+        .expect("close the settings");
+    }
+
     fn resize(&self, cx: &mut TestAppContext, width: f32) {
         let window = VisualTestContext::from_window(self.handle, cx);
         window.simulate_resize(size(px(width), px(760.)));
@@ -894,48 +930,13 @@ fn a_failure_says_why_and_what_to_do(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_program_that_is_chosen_is_asked_at_once(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
-    let has_program = |ask: &Ask, name: &str| {
-        let program = ask.programs.get(&Language::Rust);
-        program.is_some_and(|program| program.ends_with(name))
-    };
-    // The settings stay open, and typing goes on in them.
-    let choose = |cx: &mut TestAppContext, name: &str| {
-        let field = "proofread-setting/language-server-rust";
-        reader.click(cx, field);
-        reader.press(cx, "ctrl-a");
-        let path = reader.root.path().join(name);
-        cx.update_window(reader.handle, |_, window, cx| {
-            window.input(path.to_str().expect("a path in words"), cx);
-        })
-        .expect("type");
-        reader.press(cx, "enter");
-        for _ in 0..200 {
-            if has_program(&reader.servers.last(), name) {
-                break;
-            }
-            cx.executor().advance_clock(Duration::from_millis(200));
-            reader.frame(cx, |_| ());
-        }
-        assert!(has_program(&reader.servers.last(), name));
-        let focused = reader.frame(cx, |window| {
-            let mut elements = window.elements().into_iter();
-            let focused = elements.rfind(|element| element.focused() == Some(true));
-            focused.map(|element| format!("{:?}", element.path()))
-        });
-        assert!(focused.is_some_and(|path| path.contains(field)));
-        cx.update_window(reader.handle, |_, window, cx| {
-            support::close_settings(window, cx);
-        })
-        .expect("close the settings");
-    };
-
     reader.servers.reply(|_| no_server());
     reader.choose_sum(cx, "f12");
     reader.allow(cx);
     reader.until_label(cx, PROBLEM, "rust-analyzer was not found");
     reader.click(cx, "proofread-code-card-settings");
     reader.servers.reply(about_sum);
-    choose(cx, "one");
+    reader.choose_program(cx, "one");
     reader.until_label(cx, "proofread-code-card-path", "src/sum.rs");
 
     reader.servers.reply(|_| no_server());
@@ -943,7 +944,7 @@ fn a_program_that_is_chosen_is_asked_at_once(cx: &mut TestAppContext) {
     reader.until_label(cx, "proofread-uses-problem", "rust-analyzer was not found");
     reader.click(cx, "proofread-uses-settings");
     reader.servers.reply(about_sum);
-    choose(cx, "two");
+    reader.choose_program(cx, "two");
     reader.until(cx, "the uses", |window| !rows(window).is_empty());
 }
 
@@ -1195,6 +1196,22 @@ fn uses_take_the_place_of_finish_review_where_both_do_not_fit(cx: &mut TestAppCo
         assert_eq!(reader.frame(cx, chosen_row).as_deref(), Some(last));
         reader.run(cx, "Close uses");
     }
+}
+
+#[gpui_kit::test]
+fn a_program_that_is_chosen_leaves_finish_review_open(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    compare(&reader, cx);
+    reader.define_sum(cx);
+    reader.resize(cx, 1000.);
+    reader.servers.reply(|_| no_server());
+    reader.run(cx, "Show uses");
+    reader.until_label(cx, "proofread-uses-problem", "rust-analyzer was not found");
+    reader.run(cx, "Finish review");
+    reader.run(cx, "Settings: Code navigation");
+    reader.servers.reply(about_sum);
+    reader.choose_program(cx, "one");
+    assert!(reader.has(cx, "proofread-finish-heading"));
 }
 
 #[gpui_kit::test]

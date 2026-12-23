@@ -116,6 +116,21 @@ impl Proofread {
         self.show_uses(window, cx);
     }
 
+    /// Asks the same with something else set, and moves nothing on screen.
+    pub(super) fn uses_begun_again(
+        &mut self,
+        asked: Asked,
+        work: Work,
+        words: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(uses) = &mut self.code.uses {
+            uses.asked = asked;
+            uses._work = work;
+        }
+        self.uses_working(words, cx);
+    }
+
     pub(super) fn show_uses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_navigator(cx) {
             // There is no room for the list beside it.

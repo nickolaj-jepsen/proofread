@@ -57,8 +57,7 @@ pub(super) fn project_environment(
     (without_programs_in(checkout, environment), note)
 }
 
-const NOT_USED: &str = "The project's direnv environment is not used for a pull request: install \
-     it outside the project, or choose a program in Settings.";
+const NOT_USED: &str = "The project's direnv environment is not used for a pull request.";
 
 fn direnv_file(checkout: &Path) -> Option<PathBuf> {
     checkout

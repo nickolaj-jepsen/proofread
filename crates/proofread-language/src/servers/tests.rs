@@ -197,10 +197,30 @@ fn a_server_that_is_only_in_the_direnv_environment_is_explained() {
         failure(),
         Some(Failure::Other(
             "ty or zuban was not found. The project's direnv environment is not used for a pull \
-             request: install it outside the project, or choose a program in Settings."
+             request. Install it outside the project, or choose a program in Settings."
                 .to_owned()
         ))
     );
+    // A tool that the server needs is not one of those that can be chosen.
+    let server = folder.path().join("gopls");
+    fs::write(&server, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let workshop = Workshop {
+        program: Some(&server),
+        run: &|_| {
+            Ok(Output {
+                status: std::process::ExitStatus::default(),
+                stdout: b"v0.24.0".to_vec(),
+                stderr: Vec::new(),
+            })
+        },
+        ..workshop
+    };
+    let Some(Failure::Other(problem)) = prepare(Language::Go, &workshop).err() else {
+        panic!("go is not on the PATH");
+    };
+    assert!(problem.starts_with("go was not found. "), "{problem}");
+    assert!(!problem.contains("Settings"), "{problem}");
 }
 
 #[test]

@@ -92,6 +92,12 @@ pub(crate) struct Launch {
     pub(crate) notes: Vec<String>,
 }
 
+/// Whether what a [`Failure::NoServer`] looked for is the server itself, which
+/// can be chosen, and not a tool of the language that it needs.
+pub fn is_server(sought: &str) -> bool {
+    !matches!(sought, "rustc" | "cargo" | "go")
+}
+
 /// Says what to start for a language, once what it needs has been written to
 /// the scratch folder. It may take seconds: it runs programs to their end.
 pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Launch, Failure> {
@@ -122,7 +128,17 @@ pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Lau
         }
         // Then it is why nothing was found.
         (Err(Failure::NoServer { sought, .. }), Some(note)) => {
-            Err(Failure::Other(format!("{sought} was not found. {note}")))
+            let remedy = match (workshop.isolation, is_server(&sought)) {
+                (Isolation::Preferred, _) => "",
+                (Isolation::Required, true) => {
+                    " Install it outside the project, or choose a program in Settings."
+                }
+                (Isolation::Required, false) => {
+                    " Install it outside the project, or start Proofread from the project's shell."
+                }
+            };
+            let problem = format!("{sought} was not found. {note}{remedy}");
+            Err(Failure::Other(problem))
         }
         (launch, _) => launch,
     }

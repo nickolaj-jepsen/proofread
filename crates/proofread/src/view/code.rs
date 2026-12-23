@@ -10,7 +10,7 @@ use std::time::Duration;
 use proofread_comparison::{Side, SnapshotId};
 use proofread_language::{
     Answer, Ask, Definition, Failure, Found, Isolation, Language, Languages, Place as Spot,
-    Progress, Question, Source, Stage, Tree,
+    Progress, Question, Source, Stage, Tree, is_server,
 };
 use proofread_preferences::language_server;
 use proofread_ui_reader::code_card::{CardDefinition, CardState, CodeCard};
@@ -188,11 +188,17 @@ fn failed_with(failure: Failure, asked: &Asked, host: Option<&str>) -> Failed {
     match failure {
         Failure::NoServer { language, sought } => {
             let place = host.map_or_else(String::new, |host| format!(" on {host}"));
+            let settings = is_server(&sought);
+            let remedy = if settings {
+                "Install it, or choose a program in Settings."
+            } else {
+                "Install it."
+            };
             Failed {
-                settings: true,
+                settings,
                 ..Failed::of(format!(
                     "{sought} was not found{place}, and names in {} are looked up with it. \
-                     Install it, or choose a program in Settings.",
+                     {remedy}",
                     language.title()
                 ))
             }
@@ -200,8 +206,10 @@ fn failed_with(failure: Failure, asked: &Asked, host: Option<&str>) -> Failed {
         Failure::NoSandbox => no_sandbox(),
         Failure::Other(problem) => Failed {
             // With why the project's own was not used.
-            settings: problem.contains(" was not found. ")
-                || asked.programs.contains_key(&asked.language),
+            settings: match problem.split_once(" was not found. ") {
+                Some((sought, _)) => is_server(sought),
+                None => asked.programs.contains_key(&asked.language),
+            },
             ..Failed::of(problem)
         },
     }
@@ -733,6 +741,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let programs = self.chosen_programs(cx);
+        let is_card = self.code.card.is_some();
         let failed = match (&self.code.card, &self.code.uses) {
             (
                 Some(Card {
@@ -752,7 +761,15 @@ impl Proofread {
                 programs,
                 ..asked.clone()
             };
-            self.begin(asked, window, cx);
+            if is_card {
+                return self.begin(asked, window, cx);
+            }
+            // Where the list stands, or behind what has taken its place.
+            if let Some(service) = service(cx) {
+                let words = looking_up(&asked);
+                let work = self.work_on(&asked, service, cx);
+                self.uses_begun_again(asked, work, words, cx);
+            }
         }
     }
 
