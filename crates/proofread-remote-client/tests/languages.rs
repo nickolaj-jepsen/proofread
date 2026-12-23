@@ -152,6 +152,8 @@ fn an_answer_that_could_not_be_shown_is_a_problem() {
     assert!(text.is_err());
 }
 
+// A path that is not UTF-8, which Windows cannot name.
+#[cfg(unix)]
 #[test]
 fn what_cannot_be_asked_of_a_host_leaves_the_connection_as_it_is() {
     use std::os::unix::ffi::OsStringExt as _;

@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use serde_json::{Value, json};
 
 use super::*;
@@ -60,12 +58,17 @@ fn a_program_is_typed_in_full_and_one_that_cannot_be_run_is_said(cx: &mut TestAp
 
     std::fs::write(&program, "#!/bin/sh\n").expect("the program");
     support::refocus(cx, reviewer.handle);
-    reviewer.frame(cx, |window| {
-        assert!(shows(window, PROBLEM), "not to be run")
-    });
-    let executable = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(&program, executable).expect("executable");
-    support::refocus(cx, reviewer.handle);
+    // Whether a file can be run is its mode, which Windows does not have.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        reviewer.frame(cx, |window| {
+            assert!(shows(window, PROBLEM), "not to be run")
+        });
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&program, executable).expect("executable");
+        support::refocus(cx, reviewer.handle);
+    }
     reviewer.until(cx, "that it is there", |window| !shows(window, PROBLEM));
 
     reviewer.click(cx, "proofread-setting-reset/language-server-go");
