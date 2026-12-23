@@ -95,7 +95,8 @@ pub struct SourcePage {
     stage: Stage,
     has_language: Option<fn(&str) -> bool>,
     /// What goes to the line in the diff, when that has it.
-    to_diff: Option<&'static dyn Action>,
+    has_diff_line: bool,
+    to_diff_key: Option<&'static dyn Action>,
     names: NameChoice,
     card: Option<CodeCard>,
     card_focus: FocusHandle,
@@ -159,7 +160,8 @@ impl SourcePage {
             diff,
             stage: Stage::Empty,
             has_language: None,
-            to_diff: None,
+            has_diff_line: false,
+            to_diff_key: None,
             names: NameChoice::default(),
             card: None,
             card_focus: cx.focus_handle().tab_stop(true),
@@ -246,12 +248,19 @@ impl SourcePage {
         cx.notify();
     }
 
-    /// Offers to go to the line in the diff, with the key of this action.
-    pub fn set_to_diff(&mut self, action: Option<&'static dyn Action>, cx: &mut Context<Self>) {
-        if self.to_diff.is_some() != action.is_some() {
+    /// Offers to go to the line in the diff, with the key of the action that
+    /// would do so from where the keyboard is.
+    pub fn set_to_diff(
+        &mut self,
+        has_line: bool,
+        key: Option<&'static dyn Action>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_diff_line != has_line || self.to_diff_key.is_some() != key.is_some() {
             cx.notify();
         }
-        self.to_diff = action;
+        self.has_diff_line = has_line;
+        self.to_diff_key = key;
     }
 
     /// Whether a long line takes several rows instead of scrolling sideways.
@@ -623,15 +632,15 @@ impl SourcePage {
                 let words = source.standing.words().to_owned();
                 quiet("proofread-source-standing", words).flex_shrink_0()
             }))
-            .children(self.to_diff.filter(|_| !path.is_empty()).map(|action| {
+            .children((self.has_diff_line && !path.is_empty()).then(|| {
+                let key = self.to_diff_key;
+                let key = key.and_then(|action| proofread_keys::key_cap(action, cx));
                 Button::new("proofread-source-to-diff")
                     .small()
                     .outline()
                     .flex_shrink_0()
                     .label("Show in diff")
-                    .when_some(proofread_keys::key_cap(action, cx), |button, key| {
-                        button.child(div().ml_1().child(key))
-                    })
+                    .when_some(key, |button, key| button.child(div().ml_1().child(key)))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceEvent::ShowInDiff)))
             }))
     }

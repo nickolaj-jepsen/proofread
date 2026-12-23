@@ -238,7 +238,7 @@ fn a_line_that_is_in_the_diff_is_offered_to_be_shown_there(cx: &mut TestAppConte
     let button = "proofread-source-to-diff";
     stage.page(|page, cx| page.show(source(3), cx));
     assert_eq!(stage.label(button), None);
-    stage.page(|page, cx| page.set_to_diff(Some(&LeaveSource), cx));
+    stage.page(|page, cx| page.set_to_diff(true, Some(&LeaveSource), cx));
     stage.click(button);
     assert_eq!(stage.heard(), [SourceEvent::ShowInDiff]);
     stage.page(SourcePage::clear);
@@ -402,7 +402,7 @@ fn long_paths_and_lines_do_not_widen_the_page(cx: &mut TestAppContext) {
     for wrap in [true, false] {
         stage.page(|page, cx| {
             page.set_wrap(wrap, cx);
-            page.set_to_diff(Some(&LeaveSource), cx);
+            page.set_to_diff(true, Some(&LeaveSource), cx);
             page.show(
                 SourceText {
                     path: format!("{}sums.rs", "folder/".repeat(60)),

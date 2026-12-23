@@ -92,7 +92,7 @@ impl Proofread {
                 .update(cx, |pages, cx| pages.show(at, window, cx));
             return;
         }
-        let aside = self.put_lookup_aside(window, cx);
+        self.put_lookup_aside(window, cx);
         if self.picker.take().is_some() {
             window.close_dialog(cx);
         }
@@ -136,11 +136,6 @@ impl Proofread {
             pages: pages.clone(),
         });
         pages.update(cx, |pages, cx| pages.show(at, window, cx));
-        if let Some(aside) = aside {
-            self.after_settings(window, cx, |this, window, cx| {
-                this.take_lookup_back(aside, window, cx);
-            });
-        }
         cx.notify();
     }
 
@@ -194,6 +189,10 @@ impl Proofread {
             cx.defer_in(window, move |this, window, cx| {
                 held(this, window, cx);
                 cx.notify();
+            });
+        } else if let Some(aside) = self.code.aside.take() {
+            cx.defer_in(window, move |this, window, cx| {
+                this.take_lookup_back(aside, window, cx);
             });
         }
     }

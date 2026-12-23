@@ -13,7 +13,7 @@ use proofread_preferences::WRAP_LINES;
 use proofread_theme::at_base;
 use proofread_ui_reader::source_page::{SourceEvent, SourcePage, SourceStanding, SourceText};
 
-use super::code::{Asked, Failed, Step, To, Work, has_language, looking_up, no_language};
+use super::code::{Asked, Failed, Programs, Step, To, Work, has_language, looking_up, no_language};
 use super::lookup_list::Listing;
 use super::settings::framed;
 use super::*;
@@ -72,6 +72,20 @@ impl Lookup {
         }
     }
 
+    /// A list that was missing for want of a program is asked for again when
+    /// others are chosen.
+    fn use_programs(&mut self, programs: Programs) {
+        if self.asked.programs == programs {
+            return;
+        }
+        self.asked.programs = programs;
+        for listing in [&mut self.definitions, &mut self.uses] {
+            if listing.as_ref().is_some_and(Listing::lacks_a_server) {
+                *listing = None;
+            }
+        }
+    }
+
     /// Without what was still being asked: that is asked again.
     pub(super) fn at_rest(&self) -> Self {
         let done = |listing: &Option<Listing>| listing.clone().filter(|it| !it.is_working());
@@ -98,6 +112,21 @@ impl At {
     }
 }
 
+/// The way back from the overlay, and what closing it forgets.
+#[derive(Clone, Copy)]
+struct Origin {
+    /// How many places could be gone back to when it opened.
+    depth: usize,
+    /// The last of those is the line it is over.
+    is_over_last: bool,
+}
+
+/// What the settings took the place of.
+pub(super) struct Aside {
+    lookup: Lookup,
+    origin: Origin,
+}
+
 pub(super) struct Overlay {
     dialog: DialogId,
     lookup: Lookup,
@@ -108,10 +137,7 @@ pub(super) struct Overlay {
     wanted: Option<At>,
     shown: Option<At>,
     read: Option<Work>,
-    /// How many places could be gone back to when it opened.
-    depth: usize,
-    /// The last of those is the line it is over.
-    is_over_last: bool,
+    origin: Origin,
     pub(super) list_focus: FocusHandle,
 }
 
@@ -149,12 +175,21 @@ impl Proofread {
         match &mut self.code.overlay {
             Some(open) => {
                 open.lookup = lookup;
-                if depth < open.depth {
-                    open.depth = depth;
-                    open.is_over_last = false;
+                if depth < open.origin.depth {
+                    open.origin = Origin {
+                        depth,
+                        is_over_last: false,
+                    };
                 }
             }
-            None => self.open_overlay(lookup, depth, window, cx),
+            None => {
+                let here = self.place_now(cx);
+                let origin = Origin {
+                    depth,
+                    is_over_last: self.code.trail.ends_at(here.as_ref()),
+                };
+                self.open_overlay(lookup, origin, window, cx);
+            }
         }
         if let Some(open) = &self.code.overlay {
             open.list_focus.focus(window, cx);
@@ -165,11 +200,10 @@ impl Proofread {
     fn open_overlay(
         &mut self,
         lookup: Lookup,
-        depth: usize,
+        origin: Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_over_last = self.code.trail.ends_at(self.place_now(cx).as_ref());
         let page = cx.new(|cx| SourcePage::new(window, cx));
         let wrap = self.preferences.read(cx).get(&WRAP_LINES);
         page.update(cx, |page, cx| page.set_wrap(wrap, cx));
@@ -188,6 +222,8 @@ impl Proofread {
         let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let closed = this.clone();
             this.update(cx, |this, cx| this.render_lookup(dialog, window, cx))
+                // An Enter that nothing in it takes is not a wish to close it.
+                .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {
                     closed.update(cx, |this, cx| this.lookup_closed(id, cx));
                 })
@@ -201,8 +237,7 @@ impl Proofread {
             wanted: None,
             shown: None,
             read: None,
-            depth,
-            is_over_last,
+            origin,
             list_focus: cx.focus_handle().tab_stop(true),
         });
         cx.notify();
@@ -224,6 +259,14 @@ impl Proofread {
             window.close_dialog_by_id(dialog, cx);
             self.lookup_closed(page, cx);
         }
+        if let Some(aside) = self.code.aside.take() {
+            self.forget_since(aside.origin);
+        }
+    }
+
+    fn forget_since(&mut self, origin: Origin) {
+        let depth = origin.depth - usize::from(origin.is_over_last);
+        self.code.trail.cut(depth);
     }
 
     fn lookup_closed(&mut self, page: gpui_kit::EntityId, cx: &mut Context<Self>) {
@@ -232,43 +275,37 @@ impl Proofread {
             .overlay
             .take_if(|open| open.page.entity_id() == page);
         if let Some(open) = closed {
-            let depth = open.depth - usize::from(open.is_over_last);
-            self.code.trail.cut(depth);
+            self.forget_since(open.origin);
             self.close_card(cx);
             self.quiet_code_note(cx);
             cx.notify();
         }
     }
 
-    /// The settings open in its place.
-    pub(super) fn put_lookup_aside(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Lookup> {
-        let lookup = self.lookup()?.at_rest();
-        self.close_overlay(window, cx);
-        Some(lookup)
+    /// The settings open in its place, and it comes back once they are closed.
+    pub(super) fn put_lookup_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.code.overlay {
+            self.code.aside = Some(Aside {
+                lookup: open.lookup.at_rest(),
+                origin: open.origin,
+            });
+            self.close_overlay(window, cx);
+        }
     }
 
     pub(super) fn take_lookup_back(
         &mut self,
-        mut lookup: Lookup,
+        aside: Aside,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_still_asked_here(&lookup.asked, cx) {
+        if !self.is_still_asked_here(&aside.lookup.asked, cx) {
             return;
         }
-        let programs = self.chosen_programs(cx);
-        if lookup.asked.programs != programs {
-            lookup.asked.programs = programs;
-            let listing = lookup.listing_mut();
-            if listing.as_ref().is_some_and(Listing::lacks_a_server) {
-                *listing = None;
-            }
+        self.show_lookup(aside.lookup, window, cx);
+        if let Some(open) = &mut self.code.overlay {
+            open.origin = aside.origin;
         }
-        self.show_lookup(lookup, window, cx);
     }
 
     pub(super) fn show_kind(&mut self, uses: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,9 +322,7 @@ impl Proofread {
     }
 
     pub(super) fn look_up_again(&mut self, cx: &mut Context<Self>) {
-        let programs = self.chosen_programs(cx);
         if let Some(lookup) = self.lookup_mut() {
-            lookup.asked.programs = programs;
             *lookup.listing_mut() = None;
             self.fill_lookup(cx);
         }
@@ -295,9 +330,11 @@ impl Proofread {
 
     /// Asks for the list in front unless it is there.
     fn fill_lookup(&mut self, cx: &mut Context<Self>) {
+        let programs = self.chosen_programs(cx);
         let Some(open) = &mut self.code.overlay else {
             return;
         };
+        open.lookup.use_programs(programs);
         open.work = None;
         if open.lookup.listing().is_none()
             && let Some(service) = service(cx)
@@ -379,7 +416,7 @@ impl Proofread {
         }
     }
 
-    /// Brings the page to what is chosen in the list.
+    /// Brings the page to the line that was chosen last in the list.
     pub(super) fn show_chosen(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.code.overlay else {
             return;
@@ -387,7 +424,7 @@ impl Proofread {
         let Some(listing) = open.lookup.listing() else {
             return;
         };
-        let Some(Found { source, line, .. }) = listing.chosen_found().cloned() else {
+        let Some(Found { source, line, .. }) = listing.found_to_read().cloned() else {
             if listing.has_nothing() {
                 (open.wanted, open.shown, open.read) = (None, None, None);
                 open.page.update(cx, SourcePage::clear);
@@ -565,9 +602,12 @@ impl Proofread {
             .wanted
             .as_ref()
             .is_some_and(|at| self.in_diff(at, cx).is_some());
-        let to_diff: Option<&'static dyn gpui_kit::Action> = has_line.then_some(&OpenFound);
+        let listing = open.lookup.listing();
+        let has_key =
+            listing.is_some_and(Listing::has_line_chosen) && open.list_focus.is_focused(window);
+        let key: Option<&'static dyn gpui_kit::Action> = has_key.then_some(&OpenFound);
         open.page
-            .update(cx, |page, cx| page.set_to_diff(to_diff, cx));
+            .update(cx, |page, cx| page.set_to_diff(has_line, key, cx));
         let page = open.page.clone();
         let title = self.lookup_title(open, cx);
         let (dialog, body, width) = framed(dialog, size(WIDTH, HEIGHT), window, cx);
@@ -643,7 +683,7 @@ impl Proofread {
             .min_w_0()
             // The close button is over the end of it.
             .pr_8()
-            .when(self.code.trail.depth() > open.depth, |title| {
+            .when(self.code.trail.depth() > open.origin.depth, |title| {
                 title.child(
                     Button::new("proofread-lookup-back")
                         .xsmall()

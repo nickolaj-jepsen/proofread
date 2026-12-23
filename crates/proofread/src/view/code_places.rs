@@ -41,6 +41,8 @@ impl Place {
 #[derive(Default)]
 pub(super) struct Trail {
     behind: Vec<Place>,
+    /// How many of those before are no longer kept.
+    dropped: usize,
     ahead: Vec<Place>,
 }
 
@@ -48,7 +50,11 @@ impl Trail {
     /// From here to somewhere new.
     pub(super) fn leave(&mut self, here: Option<Place>) {
         self.ahead.clear();
-        Self::keep(&mut self.behind, here);
+        self.keep_behind(here);
+    }
+
+    fn keep_behind(&mut self, here: Option<Place>) {
+        self.dropped += usize::from(Self::keep(&mut self.behind, here));
     }
 
     fn back(&mut self, here: Option<Place>) -> Option<Place> {
@@ -59,24 +65,27 @@ impl Trail {
 
     fn forward(&mut self, here: Option<Place>) -> Option<Place> {
         let to = self.ahead.pop()?;
-        Self::keep(&mut self.behind, here);
+        self.keep_behind(here);
         Some(to)
     }
 
-    fn keep(places: &mut Vec<Place>, here: Option<Place>) {
+    /// Whether the oldest had to go for it.
+    fn keep(places: &mut Vec<Place>, here: Option<Place>) -> bool {
         let is_last = |here: &Place| places.last().is_some_and(|last| last.is_same_line(here));
         let Some(here) = here.filter(|here| !is_last(here)) else {
-            return;
+            return false;
         };
-        if places.len() == MOST_PLACES {
+        let is_full = places.len() == MOST_PLACES;
+        if is_full {
             places.remove(0);
         }
         places.push(here);
+        is_full
     }
 
-    /// How many places can be gone back to.
+    /// How many places were left on the way here, with those no longer kept.
     pub(super) fn depth(&self) -> usize {
-        self.behind.len()
+        self.dropped + self.behind.len()
     }
 
     pub(super) fn ends_at(&self, place: Option<&Place>) -> bool {
@@ -84,9 +93,11 @@ impl Trail {
         ends.is_some_and(|(last, place)| last.is_same_line(place))
     }
 
-    /// Forgets the places that were left after there were this many.
+    /// Forgets the places that were left after there were this many, and those
+    /// that were gone back from.
     pub(super) fn cut(&mut self, depth: usize) {
-        self.behind.truncate(depth);
+        self.behind.truncate(depth.saturating_sub(self.dropped));
+        self.ahead.clear();
     }
 
     pub(super) fn forget_lookups(&mut self, is_gone: impl Fn(&Lookup) -> bool) {
@@ -213,9 +224,12 @@ mod tests {
             trail.leave(Some(at(line)));
             trail.leave(Some(at(line)));
         }
-        assert_eq!(trail.depth(), MOST_PLACES);
+        assert_eq!(trail.behind.len(), MOST_PLACES);
         assert!(trail.behind[0].is_same_line(&at(10)));
-        trail.cut(3);
+        assert_eq!(trail.depth(), MOST_PLACES + 10, "each still counts");
+        trail.cut(13);
         assert_eq!(line(trail.back(None)), Some(12));
+        trail.cut(3);
+        assert!(!trail.has_behind(), "those are no longer kept");
     }
 }

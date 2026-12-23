@@ -23,6 +23,9 @@ pub(super) struct Listing {
     state: State,
     closed: BTreeSet<Group>,
     chosen: Option<Chosen>,
+    /// The line that was chosen last: its file stays beside the list while a
+    /// group is chosen.
+    line: Option<usize>,
     /// A row to scroll to when the list is drawn next.
     reveal: Cell<bool>,
     scroll: VirtualListScrollHandle,
@@ -51,6 +54,7 @@ impl Listing {
             state,
             closed: BTreeSet::new(),
             chosen: None,
+            line: None,
             reveal: Cell::new(false),
             scroll: VirtualListScrollHandle::new(),
         }
@@ -89,11 +93,13 @@ impl Listing {
         !self.is_working() && self.listed().is_empty()
     }
 
-    pub(super) fn chosen_found(&self) -> Option<&Found> {
-        match self.chosen? {
-            Chosen::Line(at) => self.listed().get(at).map(|listed| &listed.found),
-            Chosen::Group(_) => None,
-        }
+    /// What is to be read beside the list.
+    pub(super) fn found_to_read(&self) -> Option<&Found> {
+        self.listed().get(self.line?).map(|listed| &listed.found)
+    }
+
+    pub(super) fn has_line_chosen(&self) -> bool {
+        matches!(self.chosen, Some(Chosen::Line(_)))
     }
 
     fn count(&self) -> Option<usize> {
@@ -122,6 +128,9 @@ impl Listing {
 
     fn choose(&mut self, chosen: Option<Chosen>) {
         self.chosen = chosen;
+        if let Some(Chosen::Line(at)) = chosen {
+            self.line = Some(at);
+        }
         self.reveal.set(true);
     }
 
@@ -519,6 +528,7 @@ fn found_row(
                 format!("{}, {count}", group.name()),
             )
             .aria_expanded(*is_open)
+            .aria_selected(is_chosen)
             .gap_1p5()
             .pl(proofread_theme::INSET_WITHIN)
             .when(!is_chosen, |row| row.hover(|style| style.bg(hover)))

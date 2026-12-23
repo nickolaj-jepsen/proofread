@@ -94,7 +94,7 @@ Things to know:
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
 - **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up on this computer, in a sandbox or not at all, and the project's direnv environment is not used for them.
 - A revision over 512 MB, or with more than 200,000 files and folders, is not copied, so no name in it is looked up. Files over 8 MB are left out of the copy.
-- At most 500 uses of a name are listed, and a file over 512 KiB that the review does not change is not shown.
+- At most 500 uses of a name are listed, and a file over 512 KiB is not shown beside the list.
 - Rust code for another platform, or for a Cargo feature that is off by default, is not read: a list of uses leaves out those in it.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
 

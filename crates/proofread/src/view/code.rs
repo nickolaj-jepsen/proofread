@@ -18,7 +18,7 @@ use proofread_ui_reader::names::{NameAsk, NamePick};
 
 use super::code_ground::{Ground, Held};
 use super::code_places::Trail;
-use super::lookup::{Lookup, Overlay};
+use super::lookup::{Aside, Lookup, Overlay};
 use super::lookup_list::Listing;
 use super::settings_code::CODE_NAVIGATION;
 use super::*;
@@ -44,6 +44,7 @@ pub(super) struct CodeState {
     about: Option<About>,
     pub(super) card: Option<Card>,
     pub(super) overlay: Option<Overlay>,
+    pub(super) aside: Option<Aside>,
     pub(super) trail: Trail,
     /// Why nothing came of the last key or command, for the band.
     note: Option<String>,
@@ -160,6 +161,7 @@ impl CodeState {
             about: None,
             card: None,
             overlay: None,
+            aside: None,
             trail: Trail::default(),
             note: None,
         }
@@ -306,6 +308,7 @@ impl Proofread {
         self.code.about = about;
         self.code.trail = Trail::default();
         self.code.note = None;
+        self.code.aside = None;
         self.close_overlay(window, cx);
         self.close_card(cx);
         cx.notify();

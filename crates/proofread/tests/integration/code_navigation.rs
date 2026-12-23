@@ -373,8 +373,7 @@ fn chosen_row(window: &Window) -> Option<String> {
         .into_iter()
         .find(|row| {
             let id = row.path().last().map(ToString::to_string);
-            id.is_some_and(|id| id.starts_with("proofread-lookup-line/"))
-                && row.selected() == Some(true)
+            id.is_some_and(|id| id.starts_with("proofread-lookup-")) && row.selected() == Some(true)
         })
         .and_then(|row| row.label().map(str::to_owned))
 }
@@ -707,6 +706,11 @@ fn definitions_and_what_is_asked_in_their_files_have_a_way_back(cx: &mut TestApp
     assert!(!reader.has(cx, back));
     reader.press(cx, "enter");
     assert!(reader.has(cx, back));
+    // The settings take its place for a while.
+    reader.press(cx, "ctrl-,");
+    assert!(!reader.has(cx, LOOKUP));
+    reader.close_settings(cx);
+    reader.until(cx, "the way back", |window| window.try_find(back).is_some());
 
     reader.press(cx, "alt-left");
     assert!(!reader.has(cx, back));
@@ -724,6 +728,90 @@ fn definitions_and_what_is_asked_in_their_files_have_a_way_back(cx: &mut TestApp
         Some("There is no earlier place to go back to."),
         "what was closed is not gone back to"
     );
+}
+
+#[gpui_kit::test]
+fn closing_the_overlay_forgets_what_was_looked_up_in_it(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    let back = "proofread-lookup-back";
+    let nest = |cx: &mut TestAppContext| {
+        reader.press(cx, "d");
+        reader.until_path(cx, "src/sum.rs");
+        reader.press(cx, "enter");
+        reader.press(cx, "d");
+        reader.press(cx, "enter");
+        reader.until(cx, "the file's card", |window| {
+            window.try_find("proofread-code-card-go").is_some()
+        });
+        reader.press(cx, "enter");
+        assert!(reader.has(cx, back));
+    };
+    let has_no_places = |cx: &mut TestAppContext| {
+        assert!(!reader.has(cx, LOOKUP));
+        for (key, words) in [("alt-left", "no earlier"), ("alt-right", "no later")] {
+            reader.press(cx, key);
+            assert!(!reader.has(cx, LOOKUP), "{key}");
+            reader.until_label(cx, NOTE, words);
+        }
+    };
+    reader.define_sum(cx);
+    nest(cx);
+    reader.press(cx, "alt-left");
+    reader.press(cx, "escape");
+    has_no_places(cx);
+
+    // After the settings, too.
+    reader.choose_sum(cx, "f12");
+    reader.until(cx, "the card", |window| {
+        window.try_find("proofread-code-card-go").is_some()
+    });
+    nest(cx);
+    reader.press(cx, "ctrl-,");
+    reader.close_settings(cx);
+    reader.until(cx, "the way back", |window| window.try_find(back).is_some());
+    reader.press(cx, "escape");
+    has_no_places(cx);
+}
+
+#[gpui_kit::test]
+fn an_enter_that_nothing_takes_leaves_the_overlay_open(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.define_sum(cx);
+    reader.press(cx, "d");
+    reader.until_path(cx, "src/sum.rs");
+    for _ in 0..3 {
+        reader.press(cx, "enter");
+        assert!(reader.has(cx, LOOKUP));
+    }
+    reader.servers.reply(|ask| match is_uses(ask) {
+        true => Progress::Working(Stage::Indexing(None)),
+        false => about_sum(ask),
+    });
+    reader.press(cx, "escape");
+    reader.press(cx, "shift-f12");
+    reader.until_label(cx, "proofread-lookup-working", "Indexing Rust");
+    reader.press(cx, "enter");
+    assert!(reader.has(cx, LOOKUP));
+}
+
+#[gpui_kit::test]
+fn the_file_stays_with_its_list_while_a_group_is_chosen(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.list_uses(cx);
+    reader.press(cx, "end");
+    reader.until_path(cx, "tests/t.rs");
+    reader.press(cx, "left");
+    let group = reader.frame(cx, chosen_row);
+    assert_eq!(group.as_deref(), Some("Tests, 1"));
+    reader.press(cx, "d");
+    reader.until_path(cx, "src/sum.rs");
+    reader.press(cx, "shift-d");
+    assert_eq!(reader.frame(cx, chosen_row), group);
+    reader.until_path(cx, "tests/t.rs");
+    reader.press(cx, "ctrl-,");
+    reader.close_settings(cx);
+    reader.until_path(cx, "tests/t.rs");
+    assert_eq!(reader.frame(cx, chosen_row), group);
 }
 
 #[gpui_kit::test]
@@ -1000,19 +1088,22 @@ fn a_program_that_is_chosen_is_asked_at_once(cx: &mut TestAppContext) {
     reader.choose_program(cx, "one");
     reader.until_label(cx, "proofread-code-card-path", "src/sum.rs");
 
+    // Asked for straight from the diff, neither list is known.
     reader.servers.reply(|_| no_server());
+    let problem = "proofread-lookup-problem";
+    reader.press(cx, "escape");
     reader.press(cx, "shift-f12");
-    reader.until_label(
-        cx,
-        "proofread-lookup-problem",
-        "rust-analyzer was not found",
-    );
+    reader.until_label(cx, problem, "rust-analyzer was not found");
+    reader.press(cx, "d");
+    reader.until_label(cx, problem, "rust-analyzer was not found");
     reader.click(cx, "proofread-lookup-settings");
     assert!(!reader.has(cx, LOOKUP), "the settings take its place");
     reader.servers.reply(about_sum);
     reader.type_program(cx, "two");
     reader.close_settings(cx);
-    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    reader.until(cx, "the definition", |window| rows(window).len() == 2);
+    reader.press(cx, "shift-d");
+    reader.until(cx, "the uses", |window| rows(window).len() > 2);
     let program = &reader.servers.last().programs[&Language::Rust];
     assert!(program.ends_with("two"));
 }
@@ -1202,6 +1293,17 @@ fn the_keys_of_the_review_do_nothing_under_the_overlay(cx: &mut TestAppContext) 
     assert!(!reader.has(cx, "proofread-finish-heading"));
     // The palette takes its place, and is not over it.
     reader.press(cx, "ctrl-k");
+    assert!(!reader.has(cx, LOOKUP));
+
+    // So it does through the settings, and then it does not come back.
+    reader.press(cx, "escape");
+    reader.press(cx, "shift-f12");
+    reader.until(cx, "the overlay", |window| {
+        window.try_find(LOOKUP).is_some()
+    });
+    reader.press(cx, "ctrl-,");
+    reader.press(cx, "ctrl-k");
+    reader.press(cx, "escape");
     assert!(!reader.has(cx, LOOKUP));
 }
 
