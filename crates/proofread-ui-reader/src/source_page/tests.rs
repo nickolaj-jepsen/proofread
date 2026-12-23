@@ -153,8 +153,7 @@ impl Stage<'_> {
         });
         let mut pointer = point(row.left(), row.center().y);
         while pointer.x < row.right() {
-            self.cx
-                .simulate_mouse_move(pointer, None, Modifiers::control());
+            self.cx.simulate_mouse_move(pointer, None, link_key());
             let is_on = self.page.read_with(self.cx, |page, _| {
                 page.names
                     .hovered()
@@ -250,7 +249,7 @@ fn a_name_is_asked_about_with_a_click_and_a_plain_click_selects_the_line(cx: &mu
     let mut stage = stage(cx);
     stage.page(|page, cx| page.show(source(1), cx));
     let at = stage.find(3, "sum");
-    stage.cx.simulate_click(at, Modifiers::control());
+    stage.cx.simulate_click(at, link_key());
     stage.draw();
     let sum = card(3, CardState::Nothing).pick;
     assert_eq!(
@@ -427,5 +426,14 @@ fn long_paths_and_lines_do_not_widen_the_page(cx: &mut TestAppContext) {
             assert!(part.right() <= page.right(), "{id}: {part:?}");
             assert!(part.size.width > at(20.), "{id}: {part:?}");
         }
+    }
+}
+
+/// The key held to make a name a link: Cmd on macOS, Ctrl elsewhere.
+fn link_key() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::command()
+    } else {
+        Modifiers::control()
     }
 }
