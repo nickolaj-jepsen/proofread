@@ -74,6 +74,16 @@ In the `proofread` folder of each repository's Git directory:
 | `snapshots/` | The copies that reviews of uncommitted changes are read from |
 | `in-use/<copy>`, `lock` | Empty. A running Proofread locks them so that no other deletes a copy it uses |
 
+In the cache directory, which is `$XDG_CACHE_HOME/proofread`, else `~/.cache/proofread`; `~/Library/Caches/proofread` on macOS and `%LOCALAPPDATA%\proofread\cache` on Windows:
+
+| Folder | Holds |
+| --- | --- |
+| `trees/` | The revisions that language servers read, each a copy of the files Git has for it. Removed when Proofread quits, or at the next start |
+| `kept/` | What the servers built from a repository. Removed when it has not been used for 30 days |
+| `pulls/<host>/<owner>/<repository>.git` | The commits of pull requests whose repository is not open here, fetched to look up names in them |
+
+Everything in it can be deleted while no Proofread runs.
+
 Things to know:
 
 - **Back up `workspace.json` before running an older build.** A build that does not recognize a saved field starts with an empty workspace and can overwrite it. Findings and marks are in other files and survive.
@@ -81,6 +91,8 @@ Things to know:
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
+- **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up in a sandbox or not at all.
+- At most 500 uses of a name are listed, and a file over 512 KiB that the review does not change is not shown.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
 
 ## Preferences
@@ -178,7 +190,7 @@ A remote repository is read over ssh and has no checkout or uncommitted changes.
 
 - The host is the name you give `ssh`, so `~/.ssh/config` decides the address, user and keys. Two names for one machine are two repositories.
 - Proofread runs `ssh -o BatchMode=yes` and never asks for a password, passphrase or host key. When ssh needs one, connect once with `ssh <host>` in a terminal, then retry.
-- The host must be Linux x86_64. The helper is installed on the first connect, and again after an update, into `~/.cache/proofread/remote/` (or `$XDG_CACHE_HOME/proofread/remote/`), and older copies there are removed. Nothing else on the host changes.
+- The host must be Linux x86_64. The helper is installed on the first connect, and again after an update, into `~/.cache/proofread/remote/` (or `$XDG_CACHE_HOME/proofread/remote/`), and older copies there are removed. Looking up names there also fills `trees/` and `kept/` in `~/.cache/proofread/`. Nothing else on the host changes.
 - Findings and marks stay on this device, so a review opens even when the host cannot be reached.
 
 ## GitHub
@@ -258,6 +270,11 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | Ctrl-B / Ctrl-I / Ctrl-E | In a text field: bold, italic or code on the selection or the word at the cursor |
 | Ctrl-V | In a text field over selected words: a pasted web address makes them a link |
 | Enter, Shift-Enter / Tab, Shift-Tab | In a text field on a list item: continue the list / a plain line; indent / outdent the item |
+| `d` or F12 / Shift-`D` or Shift-F12 | On a line of code: look up where a name is defined / used. With the mouse: Ctrl-click the name |
+| Left, Right, Enter, Esc | While a name on the line is being chosen: the one before or after it, look it up, stop |
+| `d` or F12 / Shift-`D` / Esc | In the definition under a line: go to it / show its uses / close it |
+| Up, Down, Home, End / Left, Right / Enter | In the uses of a name: move / fold and unfold a group / go to the use |
+| Alt-Left / Alt-Right | Back to where you were reading / forward again |
 | `f` / `t` | Next finding / next thread that is not resolved |
 | Ctrl-Shift-H | Show or hide the commits of the review |
 | Up / Down, Shift-Up / Shift-Down, Esc | In the commits of the review: show one commit, extend it to a run of them, show all changes again |
