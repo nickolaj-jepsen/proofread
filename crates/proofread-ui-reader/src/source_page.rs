@@ -119,6 +119,9 @@ pub struct SourcePage {
     size: Option<Size<Pixels>>,
     /// A line to be brought where it is read well, once there is a size.
     landing: Option<usize>,
+    /// The text has not been laid out yet. The Kit learns its width while it
+    /// is drawn, and its call for another frame is lost there.
+    is_new: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -176,6 +179,7 @@ impl SourcePage {
             wrap: true,
             size: None,
             landing: None,
+            is_new: false,
             _subscriptions: [recolour, follow, keep],
         }
     }
@@ -187,6 +191,7 @@ impl SourcePage {
             if held.path == source.path && held.text == source.text);
         self.forget();
         self.landing = Some(source.line.max(1));
+        self.is_new = true;
         let file = (!is_shown).then(|| {
             let file = DiffFile::unchanged(source.path.clone(), &source.text);
             if source.text.len() > COLOURED_MAX_BYTES {
@@ -843,8 +848,9 @@ impl Render for SourcePage {
             .min_h_0()
             .on_prepaint(move |bounds, window, cx| {
                 let waits = page.update(cx, |page, _| {
-                    page.size = Some(bounds.size);
-                    page.landing.is_some()
+                    let is_resized = page.size.replace(bounds.size) != Some(bounds.size);
+                    let is_new = std::mem::take(&mut page.is_new);
+                    is_resized || is_new || page.landing.is_some()
                 });
                 if waits {
                     window.on_next_frame(move |_, cx| page.update(cx, |_, cx| cx.notify()));
