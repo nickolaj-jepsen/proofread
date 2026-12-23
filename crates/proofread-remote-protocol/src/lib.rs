@@ -7,16 +7,17 @@ use proofread_git::{
     FetchOutcome, FileHistoryPage, FileHistoryPath, HistoryPage, HistorySearch, HistorySearchPage,
     NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress, RepositoryOpen,
 };
+use proofread_language::{Ask, Progress, Source};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. A change to a message's shape raises it.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// The build of a helper that is not run from a file of its own, such as
 /// `proofread_remote::serve` on a thread in this process: the package version
 /// and the protocol.
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p6");
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p7");
 
 /// The hash names a build; it is not a check against tampering: whoever can
 /// write the host's cache folder already runs as its user.
@@ -227,6 +228,28 @@ pub enum Request {
         #[serde(default)]
         blob: Option<SideBlob>,
     },
+    /// Answered at once with how far it has come, so it is sent again until it
+    /// is done.
+    AskLanguage {
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        ask: Ask,
+    },
+    /// The text of one file of a tree object.
+    ReadTreeFile {
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        tree: String,
+        file: String,
+    },
+    /// The text of a file that an answer to [`Request::AskLanguage`] named
+    /// outside the tree.
+    ReadOutside {
+        source: Source,
+    },
+    StopLanguages {
+        repository: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +292,10 @@ pub enum Answer {
     Remotes(Vec<RemoteAddress>),
     Fetch(FetchOutcome),
     Side(Result<Content, Problem>),
+    Language(Result<Progress, Problem>),
+    /// To [`Request::ReadTreeFile`] and [`Request::ReadOutside`].
+    SourceText(Result<String, Problem>),
+    LanguagesStopped,
     Refused(#[serde(deserialize_with = "truncated_reason")] String),
 }
 

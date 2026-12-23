@@ -1,11 +1,12 @@
 use std::io::{self, BufReader, Read, Write};
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use proofread_comparison::{
     ChangedFile, Comparison, Content, FileId, FileSide, ReadLater, UnloadedContent,
 };
 use proofread_git::{HiddenRefs, HistoryScope, Problem};
+use proofread_language::{Ask, Languages, MAX_SOURCE_BYTES, Progress};
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, Hello, MAX_FRAME_BYTES, MAX_HIDDEN_REFS,
     MAX_HOLDING_BRANCHES, MAX_REF_NAME_BYTES, Request, RequestFrame, RequestId, ReviewSide,
@@ -25,15 +26,81 @@ pub fn serve_with_budget(
     output: impl Write + Send,
     budget: usize,
 ) -> io::Result<()> {
-    serve_with(&Hello::current(), input, output, &move |request| {
-        answer(request, budget)
-    })
+    Helper::new(budget).serve(&Hello::current(), input, output)
+}
+
+/// With these in place of the ones it would make.
+pub fn serve_with_languages(
+    input: impl Read,
+    output: impl Write + Send,
+    languages: Languages,
+) -> io::Result<()> {
+    let helper = Helper {
+        languages: OnceLock::from(Some(languages)),
+        ..Helper::new(CONTENT_BUDGET)
+    };
+    helper.serve(&Hello::current(), input, output)
 }
 
 pub fn serve_as(hello: &Hello, input: impl Read, output: impl Write + Send) -> io::Result<()> {
-    serve_with(hello, input, output, &|request| {
-        answer(request, CONTENT_BUDGET)
-    })
+    Helper::new(CONTENT_BUDGET).serve(hello, input, output)
+}
+
+/// What lasts as long as one connection, the language servers included.
+struct Helper {
+    budget: usize,
+    /// Made when something is asked of them, and `None` without a cache folder.
+    languages: OnceLock<Option<Languages>>,
+}
+
+impl Helper {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            languages: OnceLock::new(),
+        }
+    }
+
+    /// Ends the language servers with the connection.
+    fn serve(self, hello: &Hello, input: impl Read, output: impl Write + Send) -> io::Result<()> {
+        serve_with(hello, input, output, &|request| answer(request, &self))
+    }
+
+    fn languages(&self) -> Result<&Languages, Problem> {
+        self.languages
+            .get_or_init(|| {
+                let cache = cache_folder(|name| std::env::var_os(name).map(PathBuf::from))?;
+                Some(Languages::new(cache, std::env::vars_os().collect()))
+            })
+            .as_ref()
+            .ok_or_else(|| {
+                Problem::new("There is no home folder on this host to copy the code to.")
+            })
+    }
+
+    fn ask_language(&self, path: PathBuf, mut ask: Ask) -> Result<Progress, Problem> {
+        ask.check().map_err(Problem::new)?;
+        // They were chosen on another computer, and may be only there.
+        ask.programs.retain(|_, program| program.is_file());
+        let tree = ask.tree.id.clone();
+        Ok(self.languages()?.ask(&ask, move |folder| {
+            proofread_git::write_tree(&path, &tree, folder)
+                .map(drop)
+                .map_err(|problem| problem.message().to_owned())
+        }))
+    }
+}
+
+fn cache_folder(variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let absolute = |name| variable(name).filter(|path| path.is_absolute());
+    let caches = absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?;
+    Some(caches.join("proofread"))
+}
+
+fn read_tree_file(path: &Path, tree: &str, file: &str) -> Result<String, Problem> {
+    let bytes = proofread_git::read_tree_file(path, tree, file, MAX_SOURCE_BYTES)?;
+    String::from_utf8(bytes)
+        .map_err(|_| Problem::new(format!("{file} can't be shown: it is not text in UTF-8.")))
 }
 
 fn serve_with(
@@ -84,7 +151,8 @@ fn serve_with(
     })
 }
 
-fn answer(request: Request, budget: usize) -> Answer {
+fn answer(request: Request, helper: &Helper) -> Answer {
+    let budget = helper.budget;
     match request {
         Request::Open { path } => Answer::Open(proofread_git::open(&path)),
         Request::ReadHistoryAt {
@@ -184,6 +252,21 @@ fn answer(request: Request, budget: usize) -> Answer {
             Some(blob) => proofread_git::read_side_content(&path, &blob.id, blob.mode.as_deref()),
             None => read_side(&path, &review, &file, side),
         }),
+        Request::AskLanguage { path, ask } => Answer::Language(helper.ask_language(path, ask)),
+        Request::ReadTreeFile { path, tree, file } => {
+            Answer::SourceText(read_tree_file(&path, &tree, &file))
+        }
+        Request::ReadOutside { source } => Answer::SourceText(
+            helper
+                .languages()
+                .and_then(|languages| languages.read_outside(&source).map_err(Problem::new)),
+        ),
+        Request::StopLanguages { repository } => {
+            if let Some(Some(languages)) = helper.languages.get() {
+                languages.stop(&repository);
+            }
+            Answer::LanguagesStopped
+        }
         _ => Answer::Refused("The helper on this host cannot answer this request.".to_owned()),
     }
 }

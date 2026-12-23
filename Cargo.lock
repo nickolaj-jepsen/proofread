@@ -7013,6 +7013,7 @@ dependencies = [
  "git2",
  "proofread-comparison",
  "proofread-git",
+ "proofread-language",
  "proofread-remote-protocol",
  "serde",
  "serde_json",
@@ -7026,6 +7027,7 @@ dependencies = [
  "git2",
  "proofread-comparison",
  "proofread-git",
+ "proofread-language",
  "proofread-remote",
  "proofread-remote-protocol",
  "serde_json",
@@ -7038,6 +7040,7 @@ version = "0.1.0"
 dependencies = [
  "proofread-comparison",
  "proofread-git",
+ "proofread-language",
  "serde",
  "serde_json",
 ]

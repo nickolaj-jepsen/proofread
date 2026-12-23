@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use proofread_comparison::{BranchComparison, Content, FileId, PinnedRevision};
 use proofread_git::{
@@ -11,6 +11,7 @@ use proofread_git::{
     HistorySearch, HistorySearchPage, NavigationCatalog, NewSince, Problem, RefTip, RemoteAddress,
     RepositoryOpen,
 };
+use proofread_language::{Ask, MAX_SOURCE_BYTES, Progress, Source};
 use proofread_remote_protocol::{
     Answer, MAX_HOLDING_BRANCHES, MAX_REFUSAL_BYTES, Request, ReviewSide, SideBlob, SideReview,
 };
@@ -26,7 +27,21 @@ pub struct RemoteHosts {
     connector: Arc<dyn Connector>,
     deadlines: Deadlines,
     connections: Mutex<HashMap<Alias, Arc<Slot>>>,
+    asking: Mutex<Vec<Asking>>,
 }
+
+/// A question about a name that a helper is working on.
+struct Asking {
+    alias: Alias,
+    ask: Ask,
+    /// When the connection was opened, which tells one from the next.
+    connection: Instant,
+    asked: Instant,
+}
+
+/// How long somebody may take to come back for an answer and still be told that
+/// the host lost the question meanwhile.
+const STILL_ASKING: Duration = Duration::from_secs(30);
 
 type Slot = Mutex<Option<Arc<Connection>>>;
 
@@ -36,6 +51,7 @@ impl RemoteHosts {
             connector,
             deadlines: Deadlines::default(),
             connections: Mutex::new(HashMap::new()),
+            asking: Mutex::default(),
         }
     }
 
@@ -434,6 +450,100 @@ impl RemoteHosts {
         }
     }
 
+    /// How far a question has come. A question that a host had begun with and
+    /// lost with the connection is a problem, once: begun again without a word,
+    /// it would never end where it is what breaks the connection.
+    pub fn ask_language(&self, alias: &Alias, path: &Path, ask: &Ask) -> Result<Progress, Problem> {
+        ask.check().map_err(Problem::new)?;
+        let request = Request::AskLanguage {
+            path: path.to_path_buf(),
+            ask: ask.clone(),
+        };
+        let begun_on = self.take_asking(alias, ask);
+        let lost = || {
+            Problem::new(format!(
+                "Lost the connection to {alias} before there was an answer."
+            ))
+        };
+        let began = Instant::now();
+        let mut connection = self.connection(alias)?;
+        if begun_on.is_some_and(|begun_on| begun_on != connection.opened()) {
+            return Err(lost());
+        }
+        let mut answered = connection.exchange_quickly(request.clone());
+        if matches!(answered, Err(CallFailure::Lost(_))) {
+            if begun_on.is_some() {
+                return Err(lost());
+            }
+            if connection.opened() < began {
+                connection = self.connection(alias)?;
+                answered = connection.exchange_quickly(request);
+            }
+        }
+        let progress = match answered.map_err(CallFailure::into_problem)? {
+            Answer::Language(progress) => bounded(progress)?,
+            other => return Err(unexpected(alias, other)),
+        };
+        if !progress.is_sound() {
+            return Err(Problem::new(format!(
+                "The answer from {alias} could not be read."
+            )));
+        }
+        if matches!(progress, Progress::Working(_)) {
+            lock(&self.asking).push(Asking {
+                alias: alias.clone(),
+                ask: ask.clone(),
+                connection: connection.opened(),
+                asked: Instant::now(),
+            });
+        }
+        Ok(progress)
+    }
+
+    /// The connection on which this was asked before, if it was just now.
+    fn take_asking(&self, alias: &Alias, ask: &Ask) -> Option<Instant> {
+        let mut asking = lock(&self.asking);
+        asking.retain(|it| it.asked.elapsed() < STILL_ASKING);
+        let at = asking
+            .iter()
+            .position(|it| it.alias == *alias && it.ask == *ask)?;
+        Some(asking.swap_remove(at).connection)
+    }
+
+    pub fn read_tree_file(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        tree: &str,
+        file: &str,
+    ) -> Result<String, Problem> {
+        let request = Request::ReadTreeFile {
+            path: path.to_path_buf(),
+            tree: tree.to_owned(),
+            file: file.to_owned(),
+        };
+        source_text(alias, self.call(alias, request)?)
+    }
+
+    pub fn read_outside(&self, alias: &Alias, source: &Source) -> Result<String, Problem> {
+        let request = Request::ReadOutside {
+            source: source.clone(),
+        };
+        source_text(alias, self.call(alias, request)?)
+    }
+
+    /// Asks nothing of a host that is not connected: its servers are gone.
+    pub fn stop_languages(&self, alias: &Alias, repository: &str) {
+        let slot = lock(&self.connections).get(alias).cloned();
+        let connection = slot.and_then(|slot| lock(&slot).clone());
+        if let Some(connection) = connection.filter(|it| !it.is_closed()) {
+            let repository = repository.to_owned();
+            connection
+                .exchange_quickly(Request::StopLanguages { repository })
+                .ok();
+        }
+    }
+
     fn call(&self, alias: &Alias, request: Request) -> Result<Answer, Problem> {
         self.call_reporting(alias, request, &Setup::quiet())
     }
@@ -481,6 +591,31 @@ impl RemoteHosts {
             }
             answered => answered,
         }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn bounded<T>(answer: Result<T, Problem>) -> Result<T, Problem> {
+    answer.map_err(|problem| Problem::new(bounded_problem(problem.message().to_owned())))
+}
+
+fn source_text(alias: &Alias, answer: Answer) -> Result<String, Problem> {
+    match answer {
+        Answer::SourceText(text) => {
+            let text = bounded(text)?;
+            if text.len() > MAX_SOURCE_BYTES {
+                return Err(Problem::new(format!(
+                    "The file from {alias} is larger than was asked for."
+                )));
+            }
+            Ok(text)
+        }
+        other => Err(unexpected(alias, other)),
     }
 }
 

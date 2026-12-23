@@ -13,6 +13,10 @@ use proofread_git::{
     HistorySearchPage, NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress,
     RepositoryOpen,
 };
+use proofread_language::{
+    Answer as Named, Ask, Definition, Failure, Found, Isolation, Language, MAX_SOURCE_BYTES, Place,
+    Progress, Question, Source, Stage, Tree,
+};
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, ReviewSide,
     SideBlob, SideReview, encode_frame, read_frame, write_frame,
@@ -433,6 +437,111 @@ fn a_side_answer_crosses_unchanged_and_one_over_the_bound_is_refused() {
         frame["answer"]["Side"]["Ok"]["Text"] = json!(over);
     });
     assert!(!error.is_empty(), "a side over the bound is refused");
+}
+
+#[test]
+fn what_is_asked_of_a_name_and_answered_crosses_unchanged() {
+    let place = Place {
+        path: "src/\u{e9} \"b\".rs".to_owned(),
+        line: 3,
+        column: 9,
+    };
+    let path = PathBuf::from(OsString::from_vec(b"/srv/not\xffutf8".to_vec()));
+    for question in [
+        Question::Definition(place.clone()),
+        Question::Uses(place.clone()),
+    ] {
+        request_trips(Request::AskLanguage {
+            path: path.clone(),
+            ask: Ask {
+                tree: Tree {
+                    repository: "ssh://dev/srv/app/.git".to_owned(),
+                    id: OID.to_owned(),
+                },
+                question,
+                checkout: Some("/srv/app".into()),
+                programs: Language::ALL
+                    .map(|language| (language, format!("/opt/{}", language.token()).into()))
+                    .into(),
+                isolation: Isolation::Required,
+            },
+        });
+    }
+    let outside = Source::Outside {
+        label: "std/src/path.rs".to_owned(),
+        path: "/lib/std/src/path.rs".into(),
+    };
+    request_trips(Request::ReadTreeFile {
+        path,
+        tree: OID.to_owned(),
+        file: place.path.clone(),
+    });
+    request_trips(Request::ReadOutside {
+        source: outside.clone(),
+    });
+    request_trips(Request::StopLanguages {
+        repository: "ssh://dev/srv/app/.git".to_owned(),
+    });
+
+    let found = |source: Source| Found {
+        source,
+        line: 3,
+        name: 3..5,
+        text: "fn \u{e9}() {}".to_owned(),
+        is_test: true,
+    };
+    let definition = Definition {
+        found: found(outside),
+        first_line: 2,
+        excerpt: vec!["/// It is.".to_owned(), "fn \u{e9}() {}".to_owned()],
+    };
+    let uses = Named::Uses {
+        uses: vec![found(Source::Tree(place.path))],
+        left_out: 7,
+    };
+    let done = |answer| Progress::Done {
+        answer,
+        notes: vec!["Something may be missing.".to_owned()],
+    };
+    for progress in [
+        Progress::Working(Stage::WritingFiles),
+        Progress::Working(Stage::Indexing(Some(40))),
+        Progress::Failed(Failure::NoSandbox),
+        Progress::Failed(Failure::NoServer {
+            language: Language::Go,
+            sought: "gopls".to_owned(),
+        }),
+        done(Named::Definitions(vec![definition])),
+        done(uses),
+    ] {
+        answer_trips(Answer::Language(Ok(progress)));
+    }
+    answer_trips(Answer::Language(Err(Problem::new("No."))));
+    answer_trips(Answer::LanguagesStopped);
+}
+
+#[test]
+fn the_longest_answers_about_names_fit_one_frame() {
+    // Six bytes each once they are escaped.
+    let text = |bytes| "\u{1}".repeat(bytes);
+    answer_trips(Answer::SourceText(Ok(text(MAX_SOURCE_BYTES))));
+    let found = Found {
+        source: Source::Outside {
+            label: text(200),
+            path: format!("/{}", "x".repeat(4000)).into(),
+        },
+        line: 1_000_000,
+        name: 0..400,
+        text: text(400),
+        is_test: true,
+    };
+    answer_trips(Answer::Language(Ok(Progress::Done {
+        answer: Named::Uses {
+            uses: vec![found; 500],
+            left_out: usize::MAX,
+        },
+        notes: vec![text(1000); 10],
+    })));
 }
 
 fn search_page_json() -> Value {

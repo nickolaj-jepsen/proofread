@@ -167,7 +167,7 @@ REMOTE_RULE = {
     | TOKEN_HOLDER
     | WINDOW_COMPOSITION
     | {"proofread-extensions", "proofread-review"},
-    "required": frozenset({"proofread-git"}),
+    "required": frozenset({"proofread-git", "proofread-language"}),
 }
 
 STANDIN_RULE = {
@@ -938,6 +938,16 @@ def self_test() -> list[str]:
             "proofread-review",
         ):
             forbidden(crate, RULES[crate], name)
+        for missing, kept in (
+            ("proofread-git", "proofread-language"),
+            ("proofread-language", "proofread-git"),
+        ):
+            expect(
+                f"{crate} without {missing}",
+                metadata_for({crate: [(kept, None)], kept: [], missing: []}),
+                f"{crate}: normal dependency on {missing} is missing",
+                {crate: RULES[crate]},
+            )
     forbidden("proofread-workspace-store", RULES["proofread-workspace-store"], "proofread-review")
     forbidden("proofread-review-index", RULES["proofread-review-index"], "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")

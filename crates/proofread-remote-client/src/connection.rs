@@ -17,6 +17,10 @@ use crate::{Alias, Channel, Connector, Setup};
 
 type Reply = mpsc::Sender<Result<Answer, Problem>>;
 
+/// Long enough for a large answer to something else, over the same slow link, to
+/// come first.
+const QUICK: Duration = Duration::from_secs(20);
+
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,10 +232,25 @@ impl Connection {
         self.exchange_cancellable(request, &never)
     }
 
+    /// For what the helper answers at once. A host that hangs is noticed soon.
+    pub(crate) fn exchange_quickly(&self, request: Request) -> Result<Answer, CallFailure> {
+        let never = AtomicBool::new(false);
+        self.exchange_within(request, &never, self.call_deadline.min(QUICK))
+    }
+
     pub(crate) fn exchange_cancellable(
         &self,
         request: Request,
         cancel: &AtomicBool,
+    ) -> Result<Answer, CallFailure> {
+        self.exchange_within(request, cancel, self.call_deadline)
+    }
+
+    fn exchange_within(
+        &self,
+        request: Request,
+        cancel: &AtomicBool,
+        time: Duration,
     ) -> Result<Answer, CallFailure> {
         if cancel.load(Ordering::Relaxed) {
             return Err(CallFailure::Cancelled);
@@ -258,7 +277,7 @@ impl Connection {
             *lock(&self.pending) = Pending::Closed(reason.clone());
             return Err(CallFailure::Lost(Problem::new(reason)));
         }
-        let deadline = Instant::now() + self.call_deadline;
+        let deadline = Instant::now() + time;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 if let Pending::Open(waiting) = &mut *lock(&self.pending) {
@@ -274,7 +293,7 @@ impl Connection {
                 return Err(CallFailure::Failed(Problem::new(format!(
                     "{} did not answer within {} seconds.",
                     self.alias,
-                    self.call_deadline.as_secs_f32().ceil()
+                    time.as_secs_f32().ceil()
                 ))));
             }
             let step = remaining.min(Duration::from_millis(50));

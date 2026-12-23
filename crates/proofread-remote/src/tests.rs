@@ -208,7 +208,7 @@ fn a_history_request_answers_while_a_slow_branch_comparison_is_in_progress() {
                 .ok();
             Answer::Refused("released".to_owned())
         }
-        other => answer(other, CONTENT_BUDGET),
+        other => answer(other, &Helper::new(CONTENT_BUDGET)),
     };
     let (helper_input, mut app_output) = io::pipe().expect("a pipe");
     let (app_input, helper_output) = io::pipe().expect("a pipe");
@@ -872,4 +872,119 @@ fn fetch_updates_remote_tracking_refs_and_refuses_hostile_names() {
         panic!("expected Fetch answer");
     };
     assert!(matches!(refused_len, FetchOutcome::Refused { .. }));
+}
+
+fn asked(path: &std::path::Path, change: impl FnOnce(&mut serde_json::Value)) -> Answer {
+    let mut request = json!({"AskLanguage": {"path": path, "ask": {
+        "tree": {"repository": "r", "id": "0123456789abcdef0123456789abcdef01234567"},
+        "question": {"Uses": {"path": "notes.rs", "line": 1, "column": 0}},
+        "checkout": path,
+        "programs": {"Rust": path.join("notes.txt"), "Go": "/nowhere/gopls"},
+        "isolation": "Required",
+    }}});
+    change(&mut request["AskLanguage"]["ask"]);
+    let mut input = line(&Hello::current());
+    input.extend(line(&json!({"id": 1, "request": request})));
+    let languages = Languages::answered_by(
+        |ask| {
+            let programs: Vec<_> = ask.programs.keys().map(|it| it.token()).collect();
+            Progress::Failed(proofread_language::Failure::Other(programs.join(" ")))
+        },
+        |_| Err("It is outside.".to_owned()),
+    );
+    let mut output = Vec::new();
+    serve_with_languages(input.as_slice(), &mut output, languages).expect("a clean end");
+    let mut output = output.as_slice();
+    let _: Hello = read_frame(&mut output).expect("reads").expect("a hello");
+    let answer: AnswerFrame = read_frame(&mut output).expect("reads").expect("an answer");
+    answer.answer
+}
+
+#[test]
+fn a_program_chosen_elsewhere_is_only_used_where_it_is_too() {
+    let (_dir, path, _) = repository(&[]);
+    std::fs::write(path.join("notes.txt"), "").expect("a file");
+    let Answer::Language(Ok(Progress::Failed(failure))) = asked(&path, |_| {}) else {
+        panic!("a failure");
+    };
+    let only = proofread_language::Failure::Other("rust".to_owned());
+    assert_eq!(failure, only);
+}
+
+#[test]
+fn a_question_that_leads_out_of_the_revision_is_a_problem() {
+    let (_dir, path, _) = repository(&[]);
+    for (field, value) in [
+        ("tree", json!({"repository": "r", "id": "main"})),
+        ("tree", json!({"repository": "r", "id": "--exec=x"})),
+        ("checkout", json!("relative")),
+        ("programs", json!({"Rust": "rust-analyzer"})),
+        (
+            "question",
+            json!({"Uses": {"path": "/etc/a.rs", "line": 1, "column": 0}}),
+        ),
+        (
+            "question",
+            json!({"Definition": {"path": "../a.rs", "line": 1, "column": 0}}),
+        ),
+    ] {
+        let answer = asked(&path, |ask| ask[field] = value.clone());
+        assert!(
+            matches!(answer, Answer::Language(Err(_))),
+            "{value}: {answer:?}"
+        );
+    }
+    let answer = asked(&path, |ask| ask["question"] = json!("Everything"));
+    assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
+}
+
+#[test]
+fn a_file_of_a_tree_is_read_as_text_and_never_from_the_disk() {
+    let long = "x".repeat(MAX_SOURCE_BYTES + 1);
+    let (_dir, path, oid) = repository(&[
+        ("notes.txt".to_owned(), "notes\n".to_owned()),
+        ("long.txt".to_owned(), long),
+    ]);
+    std::fs::write(path.join("secret.txt"), "secret").expect("a file");
+    let tree = proofread_git::tree_of(&path, &oid)
+        .expect("the commit reads")
+        .expect("a tree");
+    let read = |tree: &str, file: &str| {
+        let request = json!({"ReadTreeFile": {"path": path, "tree": tree, "file": file}});
+        match ask(1, request) {
+            Answer::SourceText(text) => text.map_err(|problem| problem.message().to_owned()),
+            other => panic!("a text: {other:?}"),
+        }
+    };
+    assert_eq!(read(&tree, "notes.txt"), Ok("notes\n".to_owned()));
+    for file in ["secret.txt", "/etc/passwd", "../notes.txt", "", "long.txt"] {
+        assert!(read(&tree, file).is_err(), "{file}");
+    }
+    assert!(read("HEAD", "notes.txt").is_err());
+}
+
+#[test]
+fn stopping_what_never_ran_starts_nothing() {
+    let answer = ask(1, json!({"StopLanguages": {"repository": "r"}}));
+    assert_eq!(answer, Answer::LanguagesStopped);
+}
+
+#[test]
+fn the_cache_is_where_the_host_has_its_caches() {
+    let folder = |variables: &[(&str, &str)]| {
+        cache_folder(|name| {
+            let found = variables.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| PathBuf::from(value))
+        })
+    };
+    let home = ("HOME", "/home/ada");
+    let expected = |path: &str| Some(PathBuf::from(path));
+    assert_eq!(folder(&[home]), expected("/home/ada/.cache/proofread"));
+    let caches = |path| [home, ("XDG_CACHE_HOME", path)];
+    assert_eq!(folder(&caches("/caches")), expected("/caches/proofread"));
+    assert_eq!(
+        folder(&caches("caches")),
+        expected("/home/ada/.cache/proofread")
+    );
+    assert_eq!(folder(&[("HOME", "")]), None);
 }

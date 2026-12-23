@@ -385,7 +385,7 @@ impl RepositoryHost {
                         .map_err(|problem| problem.message().to_owned())
                 }))
             }
-            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+            Self::Remote { hosts, alias } => hosts.ask_language(alias, path, ask),
         }
     }
 
@@ -403,7 +403,7 @@ impl RepositoryHost {
                     Problem::new(format!("{file} can't be shown: it is not text in UTF-8."))
                 })
             }
-            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+            Self::Remote { hosts, alias } => hosts.read_tree_file(alias, path, tree, file),
         }
     }
 
@@ -415,20 +415,16 @@ impl RepositoryHost {
     ) -> Result<String, Problem> {
         match self {
             Self::Local => languages.read_outside(source).map_err(Problem::new),
-            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+            Self::Remote { hosts, alias } => hosts.read_outside(alias, source),
         }
     }
 
     pub(crate) fn stop_languages(&self, languages: &Languages, repository: &str) {
         match self {
             Self::Local => languages.stop(repository),
-            Self::Remote { .. } => {}
+            Self::Remote { hosts, alias } => hosts.stop_languages(alias, repository),
         }
     }
-}
-
-fn not_there_yet(alias: &Alias) -> Problem {
-    Problem::new(format!("Names can't be looked up on {alias} yet."))
 }
 
 pub(crate) enum OpenProgress {
