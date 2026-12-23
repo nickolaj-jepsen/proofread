@@ -15,6 +15,7 @@ mod session;
 #[cfg(all(test, unix))]
 mod tests;
 mod uri;
+mod wire;
 
 pub use question::{
     Answer, Definition, Failure, Found, Language, Place, Progress, Question, Source, Stage,

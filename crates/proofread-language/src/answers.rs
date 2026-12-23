@@ -17,12 +17,12 @@ use crate::servers::note_of_shared;
 use crate::{Answer, Definition, Found, Place, Question, Source, uri};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
-const MAX_LINE: usize = 400;
+pub(crate) const MAX_LINE: usize = 400;
 /// What is kept before a name far into a long line.
 const BEFORE_NAME: usize = 120;
-const MAX_EXCERPT: usize = 15;
-const MAX_DEFINITIONS: usize = 50;
-const MAX_USES: usize = 500;
+pub(crate) const MAX_EXCERPT: usize = 15;
+pub(crate) const MAX_DEFINITIONS: usize = 50;
+pub(crate) const MAX_USES: usize = 500;
 
 impl Found {
     fn in_tree(&self) -> Option<&String> {
