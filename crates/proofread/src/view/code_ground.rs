@@ -137,10 +137,10 @@ impl Proofread {
         match self.active {
             Some(ActiveSource::Sample) => Some(SAMPLE.to_owned()),
             Some(ActiveSource::Local) => {
-                let comparison = self.detail.read(cx).comparison()?;
-                let mut sides = [comparison.original(), comparison.modified()].into_iter();
-                let has_none = sides.all(|side| tree_in(side.id()).is_none());
-                has_none.then(|| NO_TREE.to_owned())
+                // The original side of staged changes has one, but the lines
+                // that are read are on the other.
+                let shown = self.detail.read(cx).comparison()?.modified();
+                tree_in(shown.id()).is_none().then(|| NO_TREE.to_owned())
             }
             _ => None,
         }
