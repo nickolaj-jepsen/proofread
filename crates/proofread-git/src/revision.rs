@@ -98,7 +98,8 @@ pub fn read_tree_file(
                 let (size, _) = header(&repository, id, path)?;
                 if size > most {
                     return Err(Problem::new(format!(
-                        "It is {size} bytes; {most} at most are read."
+                        "{path} can't be shown: it is larger than {} KB.",
+                        most / 1024
                     )));
                 }
                 let blob = repository

@@ -281,7 +281,8 @@ fn a_file_that_is_missing_from_the_repository_is_named() {
 fn one_file_is_read_by_its_path_and_through_no_link() {
     let fixture = Fixture::empty();
     let file = blob(&fixture, "text\n");
-    let inner = raw_tree(&fixture, &[(FILE, b"a.txt", file)]);
+    let large = blob(&fixture, &"a".repeat(2049));
+    let inner = raw_tree(&fixture, &[(FILE, b"a.txt", file), (FILE, b"b.txt", large)]);
     let target = blob(&fixture, "folder");
     let tree = raw_tree(
         &fixture,
@@ -289,9 +290,10 @@ fn one_file_is_read_by_its_path_and_through_no_link() {
     );
     let read = |path: &str, most| read_tree_file(fixture.path(), &tree.to_string(), path, most);
     assert_eq!(read("folder/a.txt", 5).expect("a file"), b"text\n");
+    assert!(read("folder/a.txt", 4).is_err());
     assert_eq!(
-        read("folder/a.txt", 4).unwrap_err().message(),
-        "It is 5 bytes; 4 at most are read."
+        read("folder/b.txt", 2048).unwrap_err().message(),
+        "folder/b.txt can't be shown: it is larger than 2 KB."
     );
     for path in [
         "",
