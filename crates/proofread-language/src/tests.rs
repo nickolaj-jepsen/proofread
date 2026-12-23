@@ -713,7 +713,7 @@ fn a_definition_named_without_its_extent_is_shown_with_it() {
         "selectionRange": span(2, 3, 2, 8),
         "children": [],
     }]);
-    for (symbols, first_line, count) in [(symbols, 1, 5), (json!([]), 3, 3)] {
+    for symbols in [symbols, json!([])] {
         let bench = Bench::new(|fake| {
             let answer = json!([location("src/main.rs", 2, 3, 8)]);
             fake.answers.insert(DEFINITION.to_owned(), answer);
@@ -721,8 +721,8 @@ fn a_definition_named_without_its_extent_is_shown_with_it() {
         });
         let definition = bench.definitions(&definition_in("a")).remove(0);
         assert_eq!(definition.found.line, 3);
-        assert_eq!(definition.first_line, first_line);
-        assert_eq!(definition.excerpt.len(), count);
+        assert_eq!(definition.first_line, 1);
+        assert_eq!(definition.excerpt.len(), 5);
     }
 }
 
@@ -767,6 +767,32 @@ fn a_long_definition_is_shown_with_its_name() {
     assert!(text.len() <= 400);
     assert_eq!(definition.excerpt[line - definition.first_line], *text);
     assert!(notes[0].contains("not shown"), "{notes:?}");
+}
+
+#[test]
+fn a_definition_is_shown_with_the_comment_above_it() {
+    let shown = |path: &str, above: &str, line: usize| {
+        let mut bench = Bench::new(|fake| {
+            let answer = location(path, line, 5, 10);
+            fake.answers.insert(DEFINITION.to_owned(), answer);
+        });
+        let text = format!("{above}func greet() {{\n\tsay()\n}}\n");
+        bench.files.insert(path.to_owned(), text);
+        let definition = bench.definitions(&definition_in("a")).remove(0);
+        let at = definition.found.line - definition.first_line;
+        assert_eq!(definition.excerpt[at], definition.found.text);
+        (definition.first_line, definition.excerpt.len())
+    };
+    let above = "// Old.\n\n// Greets\n// all.\n";
+    assert_eq!(shown("a.go", above, 4), (3, 5));
+    let above = "a() /* no */\n/** Greets\n\n all. */\n// ok\n";
+    assert_eq!(shown("a.ts", above, 5), (2, 7));
+    let above = "a() /* no\n so */\n";
+    assert_eq!(shown("a.ts", above, 2), (3, 3));
+    let above = "a = 1 # no\n# Greets.\n@once\n";
+    assert_eq!(shown("a.py", above, 3), (2, 5));
+    // The nearest of a long one.
+    assert_eq!(shown("a.go", &"// More.\n".repeat(30), 30), (19, 15));
 }
 
 #[test]

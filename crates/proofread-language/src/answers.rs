@@ -22,6 +22,8 @@ pub(crate) const MAX_LINE: usize = 400;
 /// What is kept before a name far into a long line.
 const BEFORE_NAME: usize = 120;
 pub(crate) const MAX_EXCERPT: usize = 15;
+/// Of the comment above a definition.
+const MAX_ABOVE: usize = 12;
 pub(crate) const MAX_DEFINITIONS: usize = 50;
 pub(crate) const MAX_USES: usize = 500;
 
@@ -615,6 +617,13 @@ impl Reader<'_> {
         if name - first >= MAX_EXCERPT {
             // More comes before the name than there is room for.
             first = name - 3;
+        } else {
+            let above = first_above(
+                &file,
+                target.path.to_str().and_then(Language::of_path),
+                first,
+            );
+            first = above.max((name + 1).saturating_sub(MAX_EXCERPT));
         }
         let last = (*whole.end()).min(first + MAX_EXCERPT - 1);
         let excerpt = (first..=last)
@@ -695,6 +704,48 @@ fn block_end(file: &Text, first: usize) -> usize {
         }
     }
     last
+}
+
+/// The first line of the comments and attributes that stand directly above a
+/// line, of which servers often say nothing.
+fn first_above(file: &Text, language: Option<Language>, line: usize) -> usize {
+    let mut first = line;
+    while line - first < MAX_ABOVE
+        && let Some(above) = first
+            .checked_sub(1)
+            .and_then(|last| note_that_ends_on(file, language, last))
+    {
+        first = above;
+    }
+    first.max(line.saturating_sub(MAX_ABOVE))
+}
+
+/// The line on which the comment, decorator or attribute begins that ends on
+/// this one.
+fn note_that_ends_on(file: &Text, language: Option<Language>, last: usize) -> Option<usize> {
+    let line = |number| file.line(number).map(str::trim);
+    let is_whole = |line: &str| match language {
+        Some(Language::Python) => line.starts_with(['#', '@']),
+        // The attribute of something on its own line belongs to that.
+        Some(Language::Rust) => {
+            line.starts_with("//") || line.starts_with("#[") && line.ends_with(']')
+        }
+        Some(Language::TypeScript | Language::Go) => line.starts_with("//"),
+        None => false,
+    };
+    let text = line(last)?;
+    if is_whole(text) {
+        return Some(last);
+    }
+    if matches!(language, None | Some(Language::Python)) || !text.ends_with("*/") {
+        return None;
+    }
+    let start = (0..=last)
+        .rev()
+        .find(|number| line(*number).is_some_and(|line| line.contains("/*")))?;
+    let is_one = line(start)?.starts_with("/*")
+        && !(start..last).any(|number| line(number).is_some_and(|line| line.contains("*/")));
+    is_one.then_some(start)
 }
 
 /// At most `MAX_LINE` bytes of a line that have the name in them.
