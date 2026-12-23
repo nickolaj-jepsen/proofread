@@ -8,6 +8,7 @@ pub mod detail;
 pub mod files;
 mod identity;
 pub mod lines;
+mod name_choice;
 pub mod names;
 pub mod pick;
 pub mod picture;

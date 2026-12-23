@@ -31,6 +31,16 @@ pub enum NameAsk {
     CloseCard,
 }
 
+impl NameAsk {
+    pub(crate) fn of(name: NamePick, uses: bool) -> Self {
+        if uses {
+            Self::Uses(name)
+        } else {
+            Self::Definition(name)
+        }
+    }
+}
+
 /// Longer than anyone names a thing: data in a string, or a minified line.
 const LONGEST_NAME: usize = 256;
 

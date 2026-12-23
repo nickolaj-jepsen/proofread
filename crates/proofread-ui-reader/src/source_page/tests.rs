@@ -157,7 +157,9 @@ impl Stage<'_> {
             self.cx
                 .simulate_mouse_move(pointer, None, Modifiers::control());
             let is_on = self.page.read_with(self.cx, |page, _| {
-                page.names.hovered().is_some_and(|held| held.name == name)
+                page.names
+                    .hovered()
+                    .is_some_and(|held| held.words() == name)
             });
             if is_on {
                 return pointer;

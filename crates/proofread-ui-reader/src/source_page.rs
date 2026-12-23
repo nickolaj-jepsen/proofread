@@ -21,18 +21,16 @@ use gpui_kit::{
     Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative,
 };
+use proofread_comparison::Side;
 
 use crate::code_card::{self, CardState, CodeCard, NameHandler};
+use crate::name_choice::{NameChoice, ShownName};
 use crate::names::{NameAsk, NamePick};
 use crate::syntax::{Colours, DiffHighlighter, NO_SYNTAX};
 use crate::{
     ChooseName, CloseCodeCard, LeaveNames, NAMES_KEY_CONTEXT, NextName, PreviousName,
     ShowDefinition, ShowUses,
 };
-
-mod name_choice;
-
-use name_choice::{NameChoice, NamedLine};
 
 pub const SOURCE_KEY_CONTEXT: &str = "ProofreadSource";
 
@@ -153,8 +151,8 @@ impl SourcePage {
         });
         let follow = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
             DiffEvent::SelectionChanged(range) => {
-                this.names
-                    .leave_line_for(range.as_ref().map(DiffLineRange::end));
+                let line = range.as_ref().map(|range| this.position(range.end()));
+                this.names.leave_line_for(line.as_ref());
                 cx.notify();
             }
             DiffEvent::Scrolled if this.names.hover(None) => cx.notify(),
@@ -295,9 +293,12 @@ impl SourcePage {
         if !self.has_names() {
             return false;
         }
-        if let Some(ask) = self.names.ask(uses) {
-            cx.emit(SourceEvent::Name(ask));
-            cx.notify();
+        let known = match self.names.choose() {
+            Some((name, _)) => Some(name),
+            None => self.names.at_hand().cloned(),
+        };
+        if let Some(name) = known {
+            self.ask_about(&name, uses, cx);
             return true;
         }
         let Some(line) = self.current_line(window, cx) else {
@@ -305,14 +306,7 @@ impl SourcePage {
         };
         self.select_line(line, cx);
         let started = match (self.line_text(line, cx), &self.stage) {
-            (Some(text), Stage::Shown(source)) => self.names.start(
-                NamedLine {
-                    path: &source.path,
-                    line,
-                    text: &text,
-                },
-                uses,
-            ),
+            (Some(text), Stage::Shown(_)) => self.names.start(&self.position(line), &text, uses),
             _ => false,
         };
         self.focus_text(window, cx);
@@ -382,7 +376,7 @@ impl SourcePage {
     }
 
     fn select(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
-        self.names.leave_line_for(Some(end));
+        self.names.leave_line_for(Some(&self.position(end)));
         let range = DiffLineRange::new(self.file().0.to_owned(), DiffSide::Modified, start, end);
         self.diff
             .update(cx, |diff, cx| diff.set_selected_lines(Some(range), cx));
@@ -534,13 +528,20 @@ impl SourcePage {
         self.card.as_ref().filter(|card| card.pick.path == *path)
     }
 
-    fn name_under(&self, hit: &DiffTextPosition) -> Option<NamePick> {
-        let line = NamedLine {
-            path: hit.position().path(),
-            line: hit.position().line(),
-            text: hit.text(),
+    fn name_under(&self, hit: &DiffTextPosition) -> Option<ShownName> {
+        self.has_names().then(|| ShownName::under(hit))?
+    }
+
+    fn ask_about(&self, name: &ShownName, uses: bool, cx: &mut Context<Self>) {
+        let pick = NamePick {
+            path: name.at.path().to_string(),
+            side: Side::Modified,
+            line: name.at.line(),
+            name: name.words().to_owned(),
+            bytes: name.bytes.clone(),
         };
-        self.has_names().then(|| line.name_under(hit.offset()))?
+        cx.emit(SourceEvent::Name(NameAsk::of(pick, uses)));
+        cx.notify();
     }
 
     /// Whether the click asked about a name, so that it selects no line.
@@ -556,7 +557,7 @@ impl SourcePage {
             return false;
         };
         if click.click_count() == 1 {
-            cx.emit(SourceEvent::Name(NameAsk::Definition(name)));
+            self.ask_about(&name, false, cx);
         }
         cx.notify();
         true
@@ -778,10 +779,9 @@ impl SourcePage {
 
     /// Around the diff, the keys that choose a name while one is being chosen.
     fn with_name_keys(&self, region: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let Some((name, at, of)) = self.names.chosen() else {
+        let Some(words) = self.names.chosen_words() else {
             return region;
         };
-        let words = format!("{}, name {at} of {of} on the line", name.name);
         region
             .key_context(NAMES_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &PreviousName, _, cx| {
@@ -797,9 +797,8 @@ impl SourcePage {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ChooseName, _, cx| {
-                if let Some(ask) = this.names.choose() {
-                    cx.emit(SourceEvent::Name(ask));
-                    cx.notify();
+                if let Some((name, uses)) = this.names.choose() {
+                    this.ask_about(&name, uses, cx);
                 }
             }))
             .child(

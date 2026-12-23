@@ -1,52 +1,17 @@
-use gpui_kit::component::diff::{DiffSpanHighlight, DiffTextPosition};
+use gpui_kit::component::diff::DiffTextPosition;
 use gpui_kit::{Modifiers, SharedString};
 
 use super::*;
 use crate::NAMES_KEY_CONTEXT;
-use crate::names::{NameAsk, NamePick, name_at, names_in};
+use crate::name_choice::{NameChoice, ShownName};
+use crate::names::{NameAsk, NamePick, names_in};
 use crate::{ChooseName, LeaveNames, NextName, PreviousName};
 
 #[derive(Default)]
 pub(super) struct Names {
     /// Whether names can be asked about in the file at this path.
     has_language: Option<fn(&str) -> bool>,
-    hovered: Option<ShownName>,
-    /// The one that was clicked, until the reviewer is at another line.
-    at_hand: Option<ShownName>,
-    choosing: Option<Choosing>,
-}
-
-/// A name as the diff draws it.
-#[derive(Clone, PartialEq)]
-struct ShownName {
-    at: DiffLinePosition,
-    text: SharedString,
-    bytes: std::ops::Range<usize>,
-}
-
-impl ShownName {
-    fn words(&self) -> &str {
-        &self.text[self.bytes.clone()]
-    }
-}
-
-/// With the keyboard, along one line.
-struct Choosing {
-    at: DiffLinePosition,
-    text: SharedString,
-    names: Vec<std::ops::Range<usize>>,
-    chosen: usize,
-    uses: bool,
-}
-
-impl Choosing {
-    fn name(&self) -> ShownName {
-        ShownName {
-            at: self.at.clone(),
-            text: self.text.clone(),
-            bytes: self.names[self.chosen].clone(),
-        }
-    }
+    choice: NameChoice,
 }
 
 impl ReviewDetail {
@@ -80,8 +45,11 @@ impl ReviewDetail {
         }
         let (hovering, clicking) = (detail.clone(), detail.clone());
         let owner = self.owner.clone();
-        diff.span_highlights(self.name_highlights(window, cx))
-            .when(self.hovered_name(window, cx).is_some(), |diff| {
+        // The diff hears of a key let go only while it has the keyboard, so the
+        // key is asked for again.
+        let is_link = window.modifiers().secondary(cx);
+        diff.span_highlights(self.names.choice.highlights(is_link, cx.theme()))
+            .when(is_link && self.names.choice.hovered().is_some(), |diff| {
                 diff.text_cursor(gpui_kit::CursorStyle::PointingHand)
             })
             .on_text_hover(move |hit, modifiers, window, cx| {
@@ -103,26 +71,23 @@ impl ReviewDetail {
     }
 
     pub(super) fn forget_names(&mut self) {
-        self.names.hovered = None;
-        self.names.at_hand = None;
-        self.names.choosing = None;
+        self.names.choice = NameChoice::default();
     }
 
     pub(super) fn forget_hovered_name(&mut self, cx: &mut Context<Self>) {
-        if self.names.hovered.take().is_some() {
+        if self.names.choice.hover(None) {
             cx.notify();
         }
     }
 
     /// The reviewer is at this line now, or at none.
     pub(super) fn leave_line_for(&mut self, line: Option<&DiffLinePosition>) {
-        self.names.choosing = None;
-        self.names.at_hand.take_if(|name| line != Some(&name.at));
+        self.names.choice.leave_line_for(line);
         self.going_to = None;
     }
 
     pub(super) fn leave_names(&mut self, cx: &mut Context<Self>) {
-        if self.names.choosing.take().is_some() {
+        if self.names.choice.leave() {
             cx.notify();
         }
     }
@@ -132,16 +97,8 @@ impl ReviewDetail {
     }
 
     fn name_under(&self, hit: &DiffTextPosition) -> Option<ShownName> {
-        if !self.has_language(hit.position().path()) {
-            return None;
-        }
-        // The pointer is on the character itself, not after it.
-        let bytes = name_at(hit.text(), hit.offset()).filter(|it| it.contains(&hit.offset()))?;
-        Some(ShownName {
-            at: hit.position().clone(),
-            text: hit.text().clone(),
-            bytes,
-        })
+        let has_language = self.has_language(hit.position().path());
+        has_language.then(|| ShownName::under(hit))?
     }
 
     fn hover_text(
@@ -153,8 +110,7 @@ impl ReviewDetail {
         let hovered = hit
             .filter(|_| modifiers.secondary(cx))
             .and_then(|hit| self.name_under(hit));
-        if self.names.hovered != hovered {
-            self.names.hovered = hovered;
+        if self.names.choice.hover(hovered) {
             cx.notify();
         }
     }
@@ -169,7 +125,7 @@ impl ReviewDetail {
     ) -> bool {
         self.leave_names(cx);
         let name = self.name_under(hit);
-        self.names.at_hand.clone_from(&name);
+        self.names.choice.click(name.clone());
         let Some(name) = name.filter(|_| click.modifiers().secondary(cx)) else {
             return false;
         };
@@ -180,24 +136,18 @@ impl ReviewDetail {
     }
 
     fn ask_about(
-        &mut self,
+        &self,
         name: &ShownName,
         uses: bool,
         owner: Option<ReviewKey>,
         cx: &mut Context<Self>,
     ) {
-        self.leave_names(cx);
-        self.names.at_hand = Some(name.clone());
-        let pick = self.pick_of(name);
-        let ask = if uses {
-            NameAsk::Uses(pick)
-        } else {
-            NameAsk::Definition(pick)
-        };
+        let ask = NameAsk::of(self.pick_of(name), uses);
         cx.emit(DetailAsk {
             review: owner,
             event: DetailEvent::Name(ask),
         });
+        cx.notify();
     }
 
     fn pick_of(&self, name: &ShownName) -> NamePick {
@@ -269,7 +219,7 @@ impl ReviewDetail {
 
     /// The name that was clicked, while it is still where it was.
     fn name_at_hand(&self) -> Option<&ShownName> {
-        self.names.at_hand.as_ref().filter(|name| {
+        self.names.choice.at_hand().filter(|name| {
             self.draws_file_of(&name.at) && self.line_text(&name.at).as_ref() == Some(&name.text)
         })
     }
@@ -281,8 +231,8 @@ impl ReviewDetail {
         if !self.has_names() || self.shown.is_none() {
             return false;
         }
-        let known = match &self.names.choosing {
-            Some(choosing) => Some(choosing.name()),
+        let known = match self.names.choice.choose() {
+            Some((name, _)) => Some(name),
             None => self.name_at_hand().cloned(),
         };
         match known {
@@ -323,22 +273,14 @@ impl ReviewDetail {
         let Some(text) = self.line_text(&line) else {
             return false;
         };
-        let names = names_in(&text);
-        if names.is_empty() {
+        if !self.names.choice.start(&line, &text, uses) {
             return false;
         }
         if self.diff.read(cx).selected_lines().is_none() {
             self.select_line(&line, cx);
         }
         self.focus_diff(window, cx);
-        self.reveal = Some(line.clone());
-        self.names.choosing = Some(Choosing {
-            at: line,
-            text,
-            names,
-            chosen: 0,
-            uses,
-        });
+        self.reveal = Some(line);
         cx.notify();
         true
     }
@@ -368,27 +310,15 @@ impl ReviewDetail {
     }
 
     fn step_name(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(choosing) = &mut self.names.choosing else {
-            return;
-        };
-        let last = choosing.names.len() - 1;
-        let next = if forward {
-            (choosing.chosen + 1).min(last)
-        } else {
-            choosing.chosen.saturating_sub(1)
-        };
-        if next != choosing.chosen {
-            choosing.chosen = next;
-            cx.notify();
-        }
+        self.names.choice.step(forward);
+        cx.notify();
     }
 
     /// The keys that choose a name are the names' own only while the diff has
     /// the keyboard.
     pub(super) fn keep_choosing_while_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.names.choosing.is_some() && !self.diff.read(cx).focus_handle(cx).is_focused(window)
-        {
-            self.names.choosing = None;
+        let has_keyboard = self.diff.read(cx).focus_handle(cx).is_focused(window);
+        if !has_keyboard && self.names.choice.leave() {
             Self::notify_after_the_draw(cx);
         }
     }
@@ -398,23 +328,16 @@ impl ReviewDetail {
         region: gpui_kit::Div,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let Some(choosing) = &self.names.choosing else {
+        let Some(words) = self.names.choice.chosen_words() else {
             return region;
         };
-        let words = format!(
-            "{}, name {} of {} on the line",
-            choosing.name().words(),
-            choosing.chosen + 1,
-            choosing.names.len()
-        );
         region
             .key_context(NAMES_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &PreviousName, _, cx| this.step_name(false, cx)))
             .on_action(cx.listener(|this, _: &NextName, _, cx| this.step_name(true, cx)))
             .on_action(cx.listener(|this, _: &LeaveNames, _, cx| this.leave_names(cx)))
             .on_action(cx.listener(|this, _: &ChooseName, _, cx| {
-                let chosen = this.names.choosing.as_ref();
-                if let Some((name, uses)) = chosen.map(|held| (held.name(), held.uses)) {
+                if let Some((name, uses)) = this.names.choice.choose() {
                     this.ask_about(&name, uses, this.owner.clone(), cx);
                 }
             }))
@@ -430,30 +353,6 @@ impl ReviewDetail {
                     .w_0p5()
                     .h_0p5(),
             )
-    }
-
-    fn name_highlights(&self, window: &Window, cx: &App) -> Vec<DiffSpanHighlight> {
-        let theme = cx.theme();
-        let chosen = self.names.choosing.as_ref().map(|choosing| {
-            let name = choosing.name();
-            DiffSpanHighlight::new(name.at, name.bytes)
-                .with_background(theme.ring.opacity(0.4))
-                .with_underline()
-        });
-        let hovered = self.hovered_name(window, cx).map(|name| {
-            DiffSpanHighlight::new(name.at.clone(), name.bytes.clone())
-                .with_background(gpui_kit::transparent_black())
-                .with_foreground(theme.link)
-                .with_underline()
-        });
-        chosen.into_iter().chain(hovered).collect()
-    }
-
-    /// The diff hears of a key let go only while it has the keyboard, so the
-    /// key is asked for again.
-    fn hovered_name(&self, window: &Window, cx: &App) -> Option<&ShownName> {
-        let is_held = window.modifiers().secondary(cx);
-        self.names.hovered.as_ref().filter(|_| is_held)
     }
 
     /// Where the reviewer is, to come back to: the name or the line at hand, or
