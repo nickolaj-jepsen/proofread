@@ -57,6 +57,7 @@ In the data directory:
 | `plugins/<name>/` | Plugins you installed. Each needs approval under Plugins in the settings, or its folder in `managed.json`, before any of it runs |
 | `plugin-approvals.json` | The plugins you approved, each with its folder, its version and what it asked for. Mode `0600` |
 | `code-approvals.json` | The repositories whose code you let language servers read, at most 500, each with its folder or address and its name. Mode `0600` |
+| `code-approvals.lock` | Empty. Locked while that file is saved |
 | `plugin-secrets/<plugin id>/<key>` | A key or password you entered for a plugin, at most 64 KB. Mode `0600` in a `0700` directory |
 | `gpui-shell/plugins/<id>/` | What a plugin saved |
 
@@ -78,7 +79,7 @@ In the cache directory, which is `$XDG_CACHE_HOME/proofread`, else `~/.cache/pro
 
 | Folder | Holds |
 | --- | --- |
-| `trees/` | The revisions that language servers read, each a copy of the files Git has for it. Removed when Proofread quits, or at the next start |
+| `trees/` | The revisions that language servers read, each a copy of the files Git has for it. Removed when Proofread quits, or after a crash when a name is next looked up |
 | `kept/` | What the servers built from a repository. Removed when it has not been used for 30 days |
 | `pulls/<host>/<owner>/<repository>.git` | The commits of pull requests whose repository is not open here, fetched to look up names in them |
 
@@ -91,7 +92,8 @@ Things to know:
 - **Snapshots include untracked files**, such as a forgotten `.env`. Ignore what should not be copied. They stay until you clear old ones under **Files on this device** in the settings. Deleting the folder while no Proofread runs is safe too, but earlier reviews of uncommitted changes can then no longer be opened.
 - **The token goes only to the origin it was connected for**, over `https` or to this computer's loopback host. A token file with no origin line is never sent: connect the account again.
 - **An unreadable `plugin-approvals.json` approves nothing** and is never overwritten. Correct or delete it to approve plugins for longer than until you close Proofread. The same holds for `code-approvals.json` and the repositories in it.
-- **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up in a sandbox or not at all, and the project's direnv environment is not used for them.
+- **Looking up names needs a language server on the machine that has the repository**, one per language: [Preferences](#preferences) lists which. It reads a copy of the revision, never your checkout, in a sandbox where [bubblewrap](https://github.com/containers/bubblewrap) works. Names in a pull request are looked up on this computer, in a sandbox or not at all, and the project's direnv environment is not used for them.
+- A revision over 512 MB, or with more than 200,000 files and folders, is not copied, so no name in it is looked up. Files over 8 MB are left out of the copy.
 - At most 500 uses of a name are listed, and a file over 512 KiB that the review does not change is not shown.
 - Rust code for another platform, or for a Cargo feature that is off by default, is not read: a list of uses leaves out those in it.
 - A changed file over 32 MB, or a repository with no commit, cannot be reviewed as uncommitted changes.
@@ -191,7 +193,7 @@ A remote repository is read over ssh and has no checkout or uncommitted changes.
 
 - The host is the name you give `ssh`, so `~/.ssh/config` decides the address, user and keys. Two names for one machine are two repositories.
 - Proofread runs `ssh -o BatchMode=yes` and never asks for a password, passphrase or host key. When ssh needs one, connect once with `ssh <host>` in a terminal, then retry.
-- The host must be Linux x86_64. The helper is installed on the first connect, and again after an update, into `~/.cache/proofread/remote/` (or `$XDG_CACHE_HOME/proofread/remote/`), and older copies there are removed. Looking up names there also fills `trees/` and `kept/` in `~/.cache/proofread/`. Nothing else on the host changes.
+- The host must be Linux x86_64. The helper is installed on the first connect, and again after an update, into `~/.cache/proofread/remote/` (or `$XDG_CACHE_HOME/proofread/remote/`), and older copies there are removed. Looking up names there also fills `trees/` and `kept/` in `~/.cache/proofread/` (or `$XDG_CACHE_HOME/proofread/`). Nothing else on the host changes.
 - Findings and marks stay on this device, so a review opens even when the host cannot be reached.
 
 ## GitHub
@@ -274,7 +276,9 @@ Ctrl-K opens the command palette, which lists every command with its key. A comm
 | `d` or F12 / Shift-`D` or Shift-F12 | On a line of code: look up where a name is defined / used. With the mouse: Ctrl-click the name |
 | Left, Right, Enter, Esc | While a name on the line is being chosen: the one before or after it, look it up, stop |
 | `d` or F12 / Shift-`D` / Esc | In the definition under a line: go to it / show its uses / close it |
-| Up, Down, Home, End / Left, Right / Enter | In the uses of a name: move / fold and unfold a group / go to the use |
+| Up, Down / Enter | In a list of several definitions: move / show the one it is on |
+| Up, Down, Home, End / Left, Right / Enter / Esc | In the uses of a name: move / fold and unfold a group / go to the use / back to the code |
+| Esc | In a file opened over the diff: back to where you were reading |
 | Alt-Left / Alt-Right | Back to where you were reading / forward again |
 | `f` / `t` | Next finding / next thread that is not resolved |
 | Ctrl-Shift-H | Show or hide the commits of the review |
