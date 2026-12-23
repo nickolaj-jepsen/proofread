@@ -391,8 +391,6 @@ fn is_allowed(address: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::Arc;
 
     fn remote() -> (tempfile::TempDir, git2::Repository) {
         let folder = tempfile::tempdir().unwrap();
@@ -451,7 +449,10 @@ mod tests {
         repository.find_commit(Oid::from_str(id).unwrap()).is_ok()
     }
 
+    /// A stand-in for Git, which Windows cannot run.
+    #[cfg(unix)]
     fn script(folder: &Path, text: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
         let path = folder.join("git.sh");
         fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -473,10 +474,14 @@ mod tests {
         assert_eq!(held(&store).len(), 2);
         let there: Vec<bool> = all.iter().map(|id| has(&store, id)).collect();
         assert_eq!(there, [false, true, true, false]);
-        assert_eq!(
-            fs::metadata(&store).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
         assert!(!store.join("FETCH_HEAD").exists());
         let hooks: Vec<_> = fs::read_dir(store.join("hooks"))
             .into_iter()
@@ -579,6 +584,7 @@ mod tests {
         assert_eq!(held(store.path()).len(), 5, "all that is asked for at once");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_clean_up_that_was_stopped_is_done_the_next_time() {
         let (from, remote) = remote();
@@ -615,6 +621,7 @@ mod tests {
         assert_eq!(packs(&store), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_clean_up_that_is_stopped_ends_with_all_it_started() {
         let place = tempfile::tempdir().unwrap();
@@ -689,6 +696,7 @@ mod tests {
         assert!(problem.message().contains("not allowed"), "{problem}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_password_in_the_address_is_not_repeated() {
         let place = tempfile::tempdir().unwrap();
@@ -708,6 +716,7 @@ mod tests {
         assert!(!problem.message().contains("secret"), "{problem}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_slow_fetch_is_cancelled_and_ends_by_itself() {
         let place = tempfile::tempdir().unwrap();
@@ -726,8 +735,8 @@ mod tests {
             .unwrap_err()
         };
         let started = Instant::now();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
         let stopper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             flag.store(true, Ordering::Relaxed);
