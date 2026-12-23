@@ -1002,7 +1002,7 @@ fn the_tab_of_uses_is_not_what_a_review_is_saved_with(cx: &mut TestAppContext) {
     assert!(saved.contains("\"findings\""), "{saved}");
     assert!(!saved.contains("\"uses\""), "{saved}");
     reader.run(cx, "Close uses");
-    reader.frame(cx, |window| support::assert_findings_tab_is_showing(window));
+    reader.frame(cx, support::assert_findings_tab_is_showing);
 }
 
 /// A pull request whose commits are those of this repository.

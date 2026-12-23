@@ -544,7 +544,6 @@ fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> im
                         .text_ellipsis_middle()
                         .text_color(theme.muted_foreground)
                         .hover(|style| style.text_color(theme.foreground))
-                        .cursor_pointer()
                         .tooltip({
                             let words = words.clone();
                             move |window, cx| Tooltip::new(words.clone()).build(window, cx)
