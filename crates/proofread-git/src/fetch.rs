@@ -510,7 +510,6 @@ fn truncate_with_ellipsis(text: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn signature(seconds: i64) -> git2::Signature<'static> {
         git2::Signature::new(
@@ -834,7 +833,7 @@ mod tests {
 
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
-        let path: PathBuf = dir.path().to_path_buf();
+        let path: std::path::PathBuf = dir.path().to_path_buf();
         let started = Instant::now();
         let handle = std::thread::spawn(move || {
             fetch_with_program(
