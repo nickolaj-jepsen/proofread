@@ -264,7 +264,7 @@ impl Packages {
         }
     }
 
-    /// The files of the tree that several crates of a package share.
+    /// The files of the tree that are part of several crates of a package.
     pub(super) fn shared(&self) -> Vec<String> {
         let mut shared: Vec<String> = self
             .by_manifest
@@ -272,7 +272,7 @@ impl Packages {
             .filter(|package| package.is_local)
             .flat_map(|package| {
                 let roots = package.targets.iter().map(|it| it.src_path.as_path());
-                shared::modules(roots)
+                shared::files_of_several(&self.tree, roots)
             })
             .filter_map(|path| {
                 let path = path.strip_prefix(&self.tree).ok()?.to_str()?;

@@ -164,7 +164,7 @@ const RUST: Files = &[
         "app/src/main.rs",
         "use forms::Square;\n\nfn main() {\n    let all = vec![Square(1), Square(2)];\n    let \
          sum: u32 = all.iter().map(|one| one.area()).sum();\n    println!(\"{sum} {}\", \
-         all.is_empty());\n}\n",
+         all.is_empty());\n    std::path::Path::new(\"a\");\n}\n",
     ),
 ];
 
@@ -194,6 +194,10 @@ fn rust_is_understood_across_the_crates_of_a_workspace() {
         .read_outside(&definition.found.source)
         .unwrap();
     assert!(text.contains("pub const fn is_empty"));
+
+    let place = project.place("app/src/main.rs", "std::path::Path", "Path");
+    let (definition, _) = project.definition(place);
+    assert_eq!(name(&definition.found.source), "std/src/path.rs");
 }
 
 const RUST_WITHOUT_ITS_DEPENDENCIES: Files = &[
@@ -416,6 +420,7 @@ fn python_is_understood_across_modules() {
     let source = name(&definition.found.source);
     assert!(source.starts_with("typeshed/"), "{source}");
     assert!(source.ends_with("/stdlib/builtins.pyi"), "{source}");
+    assert_eq!(source.split('/').count(), 3, "{source}");
 }
 
 const GO: Files = &[

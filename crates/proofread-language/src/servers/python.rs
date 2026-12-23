@@ -65,6 +65,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         writable: writable(workshop),
         outside,
         open: Vec::new(),
+        shared: Vec::new(),
         notes: vec!["Names from installed packages are missing.".to_owned()],
     })
 }

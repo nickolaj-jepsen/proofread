@@ -82,6 +82,7 @@ impl Fake {
             writable: vec![self.folder.clone()],
             outside: Vec::new(),
             open: Vec::new(),
+            shared: Vec::new(),
             notes: Vec::new(),
         }
     }

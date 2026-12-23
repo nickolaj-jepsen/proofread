@@ -107,6 +107,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         writable,
         outside,
         open: Vec::new(),
+        shared: Vec::new(),
         notes,
     })
 }

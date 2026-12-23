@@ -67,16 +67,28 @@ const TOO_MUCH: [&str; 12] = [
 ];
 
 impl Sandbox {
-    /// The one that is installed, if it works here: a container or a hardened
-    /// kernel may forbid what it needs.
-    pub(crate) fn find(environment: &Environment) -> Option<Self> {
+    /// The one that was chosen, or else the one that is installed, if it works
+    /// here: a container or a hardened kernel may forbid what it needs.
+    pub(crate) fn find(environment: &Environment, chosen: Option<&OsStr>) -> Option<Self> {
         if !cfg!(target_os = "linux") {
             return None;
         }
-        let bwrap = path_entries(environment)
+        let chosen = chosen.map(PathBuf::from).filter(|it| it.is_absolute());
+        let installed = path_entries(environment)
             .map(|folder| folder.join("bwrap"))
-            .find(|program| program.is_file())?;
-        let sandbox = Self { bwrap };
+            .find(|program| program.is_file());
+        chosen
+            .into_iter()
+            .chain(installed)
+            .find_map(|bwrap| Self { bwrap }.if_it_works())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn program(&self) -> &Path {
+        &self.bwrap
+    }
+
+    fn if_it_works(self) -> Option<Self> {
         let probe = Confined {
             program: "/bin/sh".into(),
             arguments: vec!["-c".into(), "exit 42".into()],
@@ -85,7 +97,7 @@ impl Sandbox {
             readable: Vec::new(),
             writable: Vec::new(),
         };
-        let mut command = sandbox.command(&probe);
+        let mut command = self.command(&probe);
         let ended = run_to_end(
             "bwrap",
             &mut command,
@@ -94,7 +106,7 @@ impl Sandbox {
         );
         ended
             .is_ok_and(|output| output.status.code() == Some(42))
-            .then_some(sandbox)
+            .then_some(self)
     }
 
     fn command(&self, confined: &Confined) -> Command {

@@ -98,13 +98,6 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
             "Names from the standard library are missing: its source is not installed.".to_owned(),
         );
     }
-    let shared = packages.shared();
-    if !shared.is_empty() {
-        notes.push(format!(
-            "Uses of what several programs share are only found in one of them: {}.",
-            listed(&shared)
-        ));
-    }
     let project = packages.project(
         &toolchain.cfg,
         Some(&toolchain.sysroot),
@@ -122,7 +115,11 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     readable.extend(library_source.clone());
     readable.push(file);
     let mut outside = project.outside;
-    outside.extend(library_source.map(|source| (source, "std/".to_owned())));
+    if let Some(source) = library_source {
+        // Or it would be `std/std/src/path.rs`.
+        outside.push((source.join("std"), "std/".to_owned()));
+        outside.push((source, "std/".to_owned()));
+    }
     let mut answers = sections(&json!({ "rust-analyzer": settings.clone() }));
     answers.insert(String::new(), settings.clone());
     Ok(Launch {
@@ -136,6 +133,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
         writable: writable(workshop),
         outside,
         open: Vec::new(),
+        shared: packages.shared(),
         notes,
     })
 }

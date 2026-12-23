@@ -2,6 +2,7 @@
 //! that starts it, waits for questions and ends it.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::answers::{Surroundings, answer, open, read_bytes};
 use crate::client::{Client, Patience, Start, Trouble};
-use crate::folders::{Folder, Slot, create_private, plain, short_name};
+use crate::folders::{Folder, Kept, Slot, clear_kept, create_private, plain, short_name};
 use crate::process::{Halt, run_to_end};
 use crate::sandbox::{Confined, Environment, Sandbox, command, environment_for};
 use crate::servers::{Launch, Tool, Workshop};
@@ -61,6 +62,7 @@ struct Key {
 pub(crate) struct Sessions {
     cache: PathBuf,
     environment: Environment,
+    chosen_sandbox: Option<OsString>,
     prepare: Prepare,
     times: Times,
     state: Mutex<State>,
@@ -136,6 +138,7 @@ struct Own {
 /// Dropped once the server is gone, the inner folder first.
 #[derive(Default)]
 struct Held {
+    kept: Option<Kept>,
     scratch: Option<Folder>,
     copy: Option<Arc<Copy>>,
 }
@@ -153,12 +156,14 @@ impl Sessions {
     pub(crate) fn new(
         cache: PathBuf,
         environment: Environment,
+        chosen_sandbox: Option<OsString>,
         prepare: Prepare,
         times: Times,
     ) -> Arc<Self> {
         let sessions = Arc::new(Self {
             cache,
             environment,
+            chosen_sandbox,
             prepare,
             times,
             state: Mutex::default(),
@@ -168,13 +173,19 @@ impl Sessions {
             sandbox: Mutex::default(),
         });
         // Nothing is made before it is needed, but what others left is removed.
-        if sessions.cache.join("trees").exists() {
+        if ["trees", "kept"]
+            .iter()
+            .any(|folder| sessions.cache.join(folder).exists())
+        {
             sessions.state().threads += 1;
             let clearing = Arc::clone(&sessions);
             let started = std::thread::Builder::new()
                 .name("language-leftovers".to_owned())
                 .spawn(move || {
-                    clearing.slot().ok();
+                    if clearing.cache.join("trees").exists() {
+                        clearing.slot().ok();
+                    }
+                    clear_kept(&clearing.cache);
                     clearing.leave_thread();
                 });
             if started.is_err() {
@@ -212,7 +223,7 @@ impl Sessions {
         self.sandbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| Sandbox::find(&self.environment))
+            .get_or_insert_with(|| Sandbox::find(&self.environment, self.chosen_sandbox.as_deref()))
             .clone()
     }
 
@@ -324,20 +335,21 @@ impl Sessions {
         let scratch = Folder::claim(&slot, copy.folder.path(), token).map_err(Failure::Other)?;
         let scratch_path = scratch.path().to_owned();
         held.scratch = Some(scratch);
-        let kept = self.kept(&own.key).map_err(Failure::Other)?;
+        let kept = Kept::claim(&self.cache, &own.key.tree.repository, token);
+        let kept = held.kept.insert(kept.map_err(Failure::Other)?).path();
         let shelter = Shelter {
             sandbox: sandbox.as_ref(),
             environment: &self.environment,
             tree: &copy.tree,
             scratch: &scratch_path,
-            kept: &kept,
+            kept,
         };
         let launch = (self.prepare)(
             own.key.language,
             &Workshop {
                 tree: &copy.tree,
                 scratch: &scratch_path,
-                kept: &kept,
+                kept,
                 environment: &self.environment,
                 checkout: own.checkout.as_deref(),
                 program: own.key.program.as_deref(),
@@ -388,18 +400,6 @@ impl Sessions {
         Ok(copy)
     }
 
-    fn kept(&self, key: &Key) -> Result<PathBuf, String> {
-        let kept = self
-            .cache
-            .join("kept")
-            .join(short_name(&key.tree.repository))
-            .join(key.language.token());
-        create_private(&kept)
-            .and_then(|()| std::fs::canonicalize(&kept))
-            .map(plain)
-            .map_err(|error| format!("{} could not be made: {error}.", kept.display()))
-    }
-
     fn surroundings(&self, tree: &Path, launch: &Launch) -> Surroundings {
         let real = |folder: &Path| std::fs::canonicalize(folder).ok().map(plain);
         let home = ["HOME", "USERPROFILE"]
@@ -427,6 +427,7 @@ impl Sessions {
                 .chain(&launch.writable)
                 .filter_map(|folder| real(folder))
                 .collect(),
+            shared: launch.shared.iter().cloned().collect(),
             notes: launch.notes.clone(),
         }
     }

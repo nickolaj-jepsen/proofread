@@ -79,6 +79,9 @@ pub(crate) struct Launch {
     /// that open files belong to, and leaves the uses in others out without
     /// saying so.
     pub(crate) open: Vec<String>,
+    /// Files of the tree that are part of several programs, of which the server
+    /// follows each in one only.
+    pub(crate) shared: Vec<String>,
     /// What its answers may miss, a sentence each.
     pub(crate) notes: Vec<String>,
 }
@@ -111,6 +114,14 @@ pub(crate) fn prepare(language: Language, workshop: &Workshop<'_>) -> Result<Lau
         }
         (launch, _) => launch,
     }
+}
+
+/// What to say of uses that have to do with these of the [`Launch::shared`].
+pub(crate) fn note_of_shared(files: &[String]) -> String {
+    format!(
+        "Uses of what several programs share are only found in one of them: {}.",
+        listed(files)
+    )
 }
 
 /// The first few, where the empty name is the root, and how many more there are.

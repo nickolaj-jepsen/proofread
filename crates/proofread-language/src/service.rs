@@ -54,8 +54,10 @@ enum Served {
 
 struct StandIn {
     answer: Box<dyn Fn(&Ask) -> Progress + Send + Sync>,
-    outside: Box<dyn Fn(&Source) -> Result<String, String> + Send + Sync>,
+    outside: Box<ReadOutside>,
 }
+
+type ReadOutside = dyn Fn(&Source) -> Result<String, String> + Send + Sync;
 
 /// The threads of the servers hold the sessions too, but not this.
 struct Owner(Arc<Sessions>);
@@ -68,18 +70,29 @@ impl Drop for Owner {
 
 impl Languages {
     /// Keeps the copies of revisions under `cache`, and starts programs in this
-    /// environment.
+    /// environment. The sandbox is the program that `PROOFREAD_BWRAP` names, or
+    /// else `bwrap` on the `PATH` of the environment.
     pub fn new(cache: PathBuf, environment: BTreeMap<OsString, OsString>) -> Self {
-        Self::with(cache, environment, Box::new(prepare), Times::default())
+        // Read here: it is Proofread's own, and may have been taken out of what
+        // other programs are given.
+        let sandbox = std::env::var_os("PROOFREAD_BWRAP");
+        Self::with(
+            cache,
+            environment,
+            sandbox,
+            Box::new(prepare),
+            Times::default(),
+        )
     }
 
     pub(crate) fn with(
         cache: PathBuf,
         environment: BTreeMap<OsString, OsString>,
+        sandbox: Option<OsString>,
         prepare: Prepare,
         times: Times,
     ) -> Self {
-        let sessions = Sessions::new(cache, environment, prepare, times);
+        let sessions = Sessions::new(cache, environment, sandbox, prepare, times);
         Self(Served::Servers(Arc::new(Owner(sessions))))
     }
 

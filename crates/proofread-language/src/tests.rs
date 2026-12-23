@@ -165,6 +165,7 @@ fn languages(
     Languages::with(
         folder.join("cache"),
         environment,
+        None,
         Box::new(move |_, _| {
             let mut launch = fake.launch();
             change.lock().unwrap()(&mut launch);
@@ -289,6 +290,49 @@ fn a_server_that_never_says_it_is_ready_is_asked_with_a_word_of_warning() {
     };
     assert_eq!(notes.len(), 2);
     assert!(notes[1].contains("may be missing"), "{}", notes[1]);
+}
+
+#[test]
+fn uses_that_have_to_do_with_a_shared_file_say_so() {
+    let sharing = |shared: &'static str| {
+        Bench::with(quick(), bare(), knows_greet, move |launch| {
+            launch.shared = vec![shared.to_owned()];
+        })
+    };
+    let notes = |bench: &Bench, ask: &Ask| match bench.finish(ask) {
+        Progress::Done { notes, .. } => notes,
+        other => panic!("{other:?}"),
+    };
+    let bench = sharing("src/common.rs");
+    assert_eq!(notes(&bench, &uses_in("a")), Vec::<String>::new());
+    let bench = sharing("src/main.rs");
+    assert_eq!(notes(&bench, &definition_in("a")), Vec::<String>::new());
+    let shared = notes(&bench, &uses_in("a"));
+    assert!(
+        matches!(&shared[..], [note] if note.contains(": src/main.rs.")),
+        "{shared:?}"
+    );
+
+    // Neither where it is asked nor where it is used, but where it is defined.
+    let mut bench = sharing("src/main.rs");
+    let other = "fn t() { greet() }\n".to_owned();
+    bench.files.insert("src/other.rs".to_owned(), other);
+    let mut ask = uses_in("a");
+    ask.question = Question::Uses(at("src/other.rs", 1, 9));
+    bench.fake.answers.insert(REFERENCES.to_owned(), json!([]));
+    let bench = Bench {
+        languages: Some(languages(
+            bench.folder.path(),
+            &bench.fake,
+            quick(),
+            bare(),
+            Arc::new(Mutex::new(Box::new(|launch: &mut Launch| {
+                launch.shared = vec!["src/main.rs".to_owned()];
+            }))),
+        )),
+        ..bench
+    };
+    assert_eq!(notes(&bench, &ask), shared);
 }
 
 #[test]
@@ -922,12 +966,36 @@ fn sheltered(home: &Path) -> Option<BTreeMap<OsString, OsString>> {
         ("SSH_AUTH_SOCK".into(), "/run/agent".into()),
     ]
     .into();
-    if crate::sandbox::Sandbox::find(&environment).is_some() {
+    if crate::sandbox::Sandbox::find(&environment, None).is_some() {
         return Some(environment);
     }
     eprintln!("SKIPPED: bwrap is not installed, or does not work here");
     environment.clear();
     None
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_that_was_chosen_comes_before_the_one_on_the_path() {
+    use crate::sandbox::Sandbox;
+    let home = tempfile::tempdir().unwrap();
+    let Some(environment) = sheltered(home.path()) else {
+        return;
+    };
+    let program = |environment: &_, chosen: &Path| {
+        Sandbox::find(environment, Some(chosen.as_os_str())).map(|it| it.program().to_owned())
+    };
+    let installed = found("bwrap");
+    let chosen = home.path().join("another name");
+    std::os::unix::fs::symlink(&installed, &chosen).unwrap();
+    assert_eq!(program(&environment, &chosen), Some(chosen.clone()));
+    assert_eq!(program(&BTreeMap::new(), &chosen), Some(chosen));
+    // Neither is a full path to a program that does it.
+    for useless in ["bwrap", "/bin/sh", "/nowhere/bwrap"] {
+        let found = program(&environment, Path::new(useless));
+        assert_eq!(found.as_ref(), Some(&installed), "{useless}");
+        assert_eq!(program(&BTreeMap::new(), Path::new(useless)), None);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -973,6 +1041,7 @@ fn a_sandbox_hides_the_home_and_the_network() {
     let languages = Languages::with(
         folder.join("cache"),
         environment,
+        None,
         Box::new(move |_, workshop| {
             let connect = format!("echo > /dev/tcp/127.0.0.1/{port}");
             let output = (workshop.run)(Tool {

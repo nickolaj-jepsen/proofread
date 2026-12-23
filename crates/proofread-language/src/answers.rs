@@ -1,7 +1,7 @@
 //! What a server answers, made into what is shown. The server is led by the code
 //! it reads, so its answers are taken as no more than places to look at.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, Ready, Trouble};
 use crate::folders::plain;
 use crate::rust_tests::test_parts;
+use crate::servers::note_of_shared;
 use crate::{Answer, Definition, Found, Place, Question, Source, uri};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -22,6 +23,15 @@ const BEFORE_NAME: usize = 120;
 const MAX_EXCERPT: usize = 15;
 const MAX_DEFINITIONS: usize = 50;
 const MAX_USES: usize = 500;
+
+impl Found {
+    fn in_tree(&self) -> Option<&String> {
+        match &self.source {
+            Source::Tree(path) => Some(path),
+            Source::Outside { .. } => None,
+        }
+    }
+}
 
 /// What an answer is put together from besides the server.
 pub(crate) struct Surroundings {
@@ -33,6 +43,8 @@ pub(crate) struct Surroundings {
     /// the code has taken over could name any file there.
     pub(crate) home: Option<PathBuf>,
     pub(crate) readable: Vec<PathBuf>,
+    /// Files of the tree that the server follows in one program of several.
+    pub(crate) shared: BTreeSet<String>,
     pub(crate) notes: Vec<String>,
 }
 
@@ -88,9 +100,23 @@ pub(crate) fn answer(
             Answer::Definitions(definitions)
         }
         Question::Uses(_) => {
+            let shared = &around.shared;
+            let definition = asked.clone();
             asked["context"] = json!({ "includeDeclaration": false });
             let answer = client.request("textDocument/references", asked)?;
             let (uses, left_out) = reader.uses(&answer);
+            let files = std::iter::once(&place.path).chain(uses.iter().filter_map(Found::in_tree));
+            let mut touched: BTreeSet<String> = files
+                .filter(|file| shared.contains(*file))
+                .cloned()
+                .collect();
+            if touched.is_empty() && !shared.is_empty() {
+                let defined = reader.defined_in(definition);
+                touched.extend(defined.into_iter().filter(|file| shared.contains(file)));
+            }
+            if !touched.is_empty() {
+                notes.push(note_of_shared(&Vec::from_iter(touched)));
+            }
             Answer::Uses { uses, left_out }
         }
     };
@@ -317,6 +343,20 @@ impl Reader<'_> {
         (definitions, left_out)
     }
 
+    /// The files of the tree that define a name. None without an answer: it is
+    /// not what was asked for.
+    fn defined_in(&self, asked: Value) -> Vec<String> {
+        let answer = self.client.request("textDocument/definition", asked);
+        listed(&answer.unwrap_or_default())
+            .iter()
+            .take(MAX_DEFINITIONS)
+            .filter_map(|value| match self.source(&self.target(value)?.path)?.0 {
+                Source::Tree(path) => Some(path),
+                Source::Outside { .. } => None,
+            })
+            .collect()
+    }
+
     fn uses(&mut self, answer: &Value) -> (Vec<Found>, usize) {
         let mut targets = Vec::new();
         let mut left_out = 0;
@@ -539,7 +579,14 @@ fn label(outside: &[(PathBuf, String)], path: &Path) -> Option<String> {
         .max_by_key(|(folder, _)| folder.components().count());
     let label = match known {
         Some((folder, name)) => {
-            let rest = path.strip_prefix(folder).ok()?.to_str()?;
+            let rest = path.strip_prefix(folder).ok()?;
+            // Ty keeps typeshed under the commit it is from.
+            let mut parts = rest.components();
+            let is_commit = parts
+                .next()
+                .and_then(|part| part.as_os_str().to_str())
+                .is_some_and(is_full_commit);
+            let rest = if is_commit { parts.as_path() } else { rest }.to_str()?;
             let between = if name.is_empty() || name.ends_with('/') {
                 ""
             } else {
@@ -562,6 +609,10 @@ fn label(outside: &[(PathBuf, String)], path: &Path) -> Option<String> {
     } else {
         label
     })
+}
+
+fn is_full_commit(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn is_test_path(path: &str) -> bool {
@@ -642,6 +693,7 @@ mod tests {
             ("/c/registry", "registry"),
             ("/c/registry/serde-1.0.219", "serde 1.0.219"),
             ("/go", ""),
+            ("/ty/typeshed", "typeshed/"),
         ]
         .map(|(folder, name)| (PathBuf::from(folder), name.to_owned()));
         let label = |path: &str| label(&outside, Path::new(path)).unwrap();
@@ -650,6 +702,11 @@ mod tests {
             "serde 1.0.219/src/lib.rs"
         );
         assert_eq!(label("/c/registry/x/lib.rs"), "registry/x/lib.rs");
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            label(&format!("/ty/typeshed/{commit}/stdlib/builtins.pyi")),
+            "typeshed/stdlib/builtins.pyi"
+        );
         assert_eq!(label("/go/src/fmt/print.go"), "src/fmt/print.go");
         assert_eq!(label("/usr/lib/python3/json/a.py"), "lib/python3/json/a.py");
         assert_eq!(label("/a.py"), "a.py");

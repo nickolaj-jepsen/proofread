@@ -12,6 +12,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 const MOST_PROCESSES: usize = 256;
 
@@ -112,18 +113,98 @@ impl Drop for Folder {
     }
 }
 
+/// A folder that stays from one start to the next.
+pub(crate) struct Kept {
+    path: PathBuf,
+    /// With others that use one, so that none is removed meanwhile.
+    _lock: Option<File>,
+}
+
+const KEPT_FOR: Duration = Duration::from_hours(30 * 24);
+
+impl Kept {
+    /// `<cache>/kept/<repository>/<name>`. It waits for one that is removing
+    /// others.
+    pub(crate) fn claim(cache: &Path, repository: &str, name: &str) -> Result<Self, String> {
+        let all = cache.join("kept");
+        let folder = all.join(short_name(repository)).join(name);
+        let failed = |error| format!("{} could not be made: {error}.", folder.display());
+        create_private(&all).map_err(failed)?;
+        // Where there are no locks nothing is removed either.
+        let lock = open_lock(&all.join(KEPT_LOCK)).map_err(failed)?;
+        let lock = lock.lock_shared().is_ok().then_some(lock);
+        create_private(&folder).map_err(failed)?;
+        open_lock(&last_used(&folder))
+            .and_then(|stamp| stamp.set_modified(SystemTime::now()))
+            .map_err(failed)?;
+        Ok(Self {
+            path: plain(fs::canonicalize(&folder).map_err(failed)?),
+            _lock: lock,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+const KEPT_LOCK: &str = "in-use.lock";
+
+/// A file whose time says when a folder was last claimed. Not in the folder,
+/// where a server may write.
+fn last_used(folder: &Path) -> PathBuf {
+    folder.with_extension("used")
+}
+
+/// Removes what was kept and not used for a month, unless something kept is used
+/// now: then another start will.
+pub(crate) fn clear_kept(cache: &Path) {
+    let all = cache.join("kept");
+    if !all.exists() {
+        return;
+    }
+    let Ok(Some(_lock)) = try_lock(&all.join(KEPT_LOCK)) else {
+        return;
+    };
+    for repository in folders_in(&all) {
+        for folder in folders_in(&repository) {
+            let stamp = last_used(&folder);
+            let used = fs::metadata(&stamp).or_else(|_| fs::metadata(&folder));
+            let is_old = used
+                .and_then(|used| used.modified())
+                .is_ok_and(|used| used.elapsed().is_ok_and(|age| age > KEPT_FOR));
+            if is_old && remove(&folder).is_ok() {
+                fs::remove_file(&stamp).ok();
+            }
+        }
+        // Only when it is empty.
+        fs::remove_dir(&repository).ok();
+    }
+}
+
+fn folders_in(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|it| it.is_dir()))
+        .map(|entry| entry.path())
+}
+
 /// `None` while another process, or another part of this one, has it.
 fn try_lock(path: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let file = open_lock(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }
+}
+
+fn open_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 pub(crate) fn create_private(folder: &Path) -> io::Result<()> {
@@ -237,6 +318,44 @@ mod tests {
         let again = Folder::claim(&slot, slot.folder(), "a").unwrap();
         assert_eq!(again.path(), one);
         assert_eq!(fs::read_dir(&one).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn what_was_not_used_for_a_month_goes_unless_something_is_used() {
+        let cache = tempfile::tempdir().unwrap();
+        let claim = |repository: &str| Kept::claim(cache.path(), repository, "go").unwrap();
+        let path = |repository: &str| claim(repository).path().to_owned();
+        let age = |repository: &str, days: u64| {
+            let stamp = open_lock(&last_used(&path(repository))).unwrap();
+            let time = SystemTime::now() - Duration::from_hours(days * 24);
+            stamp.set_modified(time).unwrap();
+        };
+        let (old, recent) = (path("old"), path("recent"));
+        fs::create_dir(old.join("module")).unwrap();
+        fs::write(old.join("module/file"), "").unwrap();
+        age("old", 31);
+        age("recent", 29);
+
+        let used = claim("used");
+        clear_kept(cache.path());
+        assert!(old.exists(), "a server may be using any of them");
+
+        drop(used);
+        clear_kept(cache.path());
+        assert!(!old.parent().unwrap().exists());
+        assert!(recent.exists() && path("used").exists());
+
+        age("recent", 31);
+        assert_eq!(path("recent"), recent);
+        clear_kept(cache.path());
+        assert!(recent.exists(), "it was used just now");
+    }
+
+    #[test]
+    fn nothing_is_made_by_looking_for_what_to_remove() {
+        let cache = tempfile::tempdir().unwrap();
+        clear_kept(cache.path());
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

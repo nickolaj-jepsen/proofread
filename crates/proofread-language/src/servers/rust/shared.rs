@@ -2,35 +2,71 @@
 //! often are. Rust-analyzer takes such a file to be of one of them, and finds
 //! no uses in the others.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::servers::files;
 
 const FILE_LIMIT: u64 = 1 << 20;
+/// Files looked at for all the crates of a package together.
+const MOST_STEPS: usize = 100_000;
 
-/// The modules that more than one of these crate roots names.
-pub(super) fn modules<'a>(roots: impl Iterator<Item = &'a Path>) -> Vec<PathBuf> {
-    let mut named: BTreeMap<PathBuf, usize> = BTreeMap::new();
+/// A file, and the folder of the modules that it names.
+type Module = (PathBuf, PathBuf);
+
+/// The files of the tree that are part of more than one of the crates with these
+/// roots.
+pub(super) fn files_of_several<'a>(
+    tree: &Path,
+    roots: impl ExactSizeIterator<Item = &'a Path>,
+) -> Vec<PathBuf> {
+    if roots.len() < 2 {
+        return Vec::new();
+    }
+    let mut crates: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut declared_by: HashMap<Module, Vec<Module>> = HashMap::new();
+    let mut steps = 0;
     for root in roots {
-        let Some(folder) = root.parent() else {
-            continue;
-        };
-        let Some(text) = files::text(root, FILE_LIMIT) else {
-            continue;
-        };
-        let mut modules = declared(&text, folder);
-        modules.sort();
-        modules.dedup();
-        for module in modules {
-            *named.entry(module).or_default() += 1;
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut open = vec![beside(root.to_owned())];
+        while let Some(module) = open.pop() {
+            steps += 1;
+            if steps > MOST_STEPS {
+                break;
+            }
+            if !seen.insert(module.0.clone()) {
+                continue;
+            }
+            let declared = declared_by
+                .entry(module)
+                .or_insert_with_key(|(file, folder)| {
+                    files::text(file, FILE_LIMIT)
+                        .map(|text| declared(&text, file, folder))
+                        .unwrap_or_default()
+                });
+            open.extend(
+                // The branch may name any file of the computer.
+                declared
+                    .iter()
+                    .filter(|(file, _)| file.starts_with(tree))
+                    .cloned(),
+            );
+        }
+        for file in seen {
+            *crates.entry(file).or_default() += 1;
         }
     }
-    named.retain(|_, crates| *crates > 1);
-    named.into_keys().collect()
+    crates.retain(|_, crates| *crates > 1);
+    crates.into_keys().collect()
 }
 
-fn declared(text: &str, folder: &Path) -> Vec<PathBuf> {
+/// A file whose modules are next to it.
+fn beside(file: PathBuf) -> Module {
+    let folder = file.parent().map(Path::to_owned).unwrap_or_default();
+    (file, folder)
+}
+
+fn declared(text: &str, file: &Path, folder: &Path) -> Vec<Module> {
     let mut declared = Vec::new();
     let mut path = None;
     for line in text.lines().map(str::trim) {
@@ -38,18 +74,14 @@ fn declared(text: &str, folder: &Path) -> Vec<PathBuf> {
             path = rest.split('"').nth(1);
         } else if let Some(name) = module(line) {
             let candidates = match path.take() {
-                Some(path) => vec![folder.join(path)],
+                // From the file, wherever its modules are.
+                Some(path) => vec![beside(files::plain(&file.with_file_name(path)))],
                 None => vec![
-                    folder.join(format!("{name}.rs")),
-                    folder.join(name).join("mod.rs"),
+                    (folder.join(format!("{name}.rs")), folder.join(name)),
+                    beside(folder.join(name).join("mod.rs")),
                 ],
             };
-            declared.extend(
-                candidates
-                    .iter()
-                    .map(|path| files::plain(path))
-                    .find(|path| path.is_file()),
-            );
+            declared.extend(candidates.into_iter().find(|(file, _)| file.is_file()));
         } else if !line.is_empty() && !line.starts_with('#') {
             path = None;
         }
@@ -74,7 +106,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_module_that_two_crates_name_is_shared() {
+    fn what_two_crates_name_is_shared_with_all_it_names() {
         let folder = tempfile::tempdir().unwrap();
         let at = |path: &str| folder.path().join(path);
         for (path, text) in [
@@ -87,8 +119,16 @@ mod tests {
                 "more/three.rs",
                 "#[path = \"../own.rs\"]\n#[allow(unused)]\nmod named;\nmod common {}\n",
             ),
-            ("own.rs", ""),
-            ("common/mod.rs", ""),
+            ("own.rs", "#[path = \"/etc/passwd\"]\nmod passwd;\n"),
+            ("common/mod.rs", "mod deep;\n"),
+            ("common/deep.rs", "mod deeper;\nmod lost;\n"),
+            (
+                "common/deep/deeper.rs",
+                "#[path = \"../side.rs\"]\nmod side;\n",
+            ),
+            ("common/side.rs", "mod beside;\n"),
+            ("common/beside.rs", "#[path = \"mod.rs\"]\nmod around;\n"),
+            ("other.rs", ""),
         ] {
             fs::create_dir_all(at(path).parent().unwrap()).unwrap();
             fs::write(at(path), text).unwrap();
@@ -96,8 +136,19 @@ mod tests {
         let roots = [at("one.rs"), at("two.rs"), at("more/three.rs")];
 
         assert_eq!(
-            modules(roots.iter().map(PathBuf::as_path)),
-            [at("common/mod.rs"), at("own.rs")]
+            files_of_several(folder.path(), roots.iter().map(PathBuf::as_path)),
+            [
+                "common/beside.rs",
+                "common/deep/deeper.rs",
+                "common/deep.rs",
+                "common/mod.rs",
+                "common/side.rs",
+                "own.rs"
+            ]
+            .map(at)
+        );
+        assert!(
+            files_of_several(folder.path(), [at("one.rs")].iter().map(PathBuf::as_path)).is_empty()
         );
     }
 }

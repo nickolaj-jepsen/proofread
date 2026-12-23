@@ -99,6 +99,7 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
             .into_iter()
             .collect(),
         open: projects.open,
+        shared: Vec::new(),
         notes,
     })
 }
