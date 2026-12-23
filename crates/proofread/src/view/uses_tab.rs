@@ -11,7 +11,7 @@ use proofread_language::Found;
 use proofread_ui_reader::files::row_height;
 use proofread_ui_repositories::history::marked;
 
-use super::code::{Asked, Work};
+use super::code::{Asked, Failed, Work};
 use super::code_places::Place;
 use super::column::ColumnTab;
 use super::settings_code::CODE_NAVIGATION;
@@ -45,10 +45,7 @@ enum Chosen {
 
 enum State {
     Working(String),
-    Failed {
-        problem: String,
-        settings: bool,
-    },
+    Failed(Failed),
     Found {
         uses: Rc<Vec<Use>>,
         left_out: usize,
@@ -62,7 +59,7 @@ impl Uses {
     }
 
     pub(super) fn lacks_a_server(&self) -> bool {
-        matches!(self.state, State::Failed { settings: true, .. })
+        matches!(self.state, State::Failed(Failed { settings: true, .. }))
     }
 
     fn found(&self) -> Option<&Rc<Vec<Use>>> {
@@ -181,8 +178,8 @@ impl Proofread {
         self.set_uses_state(State::Working(words), cx);
     }
 
-    pub(super) fn uses_failed(&mut self, problem: String, settings: bool, cx: &mut Context<Self>) {
-        self.set_uses_state(State::Failed { problem, settings }, cx);
+    pub(super) fn uses_failed(&mut self, failed: Failed, cx: &mut Context<Self>) {
+        self.set_uses_state(State::Failed(failed), cx);
     }
 
     pub(super) fn uses_found(
@@ -347,7 +344,7 @@ impl Proofread {
                     .py_2()
                     .into_any_element()
             }
-            State::Failed { problem, settings } => uses_failure(problem, *settings, cx),
+            State::Failed(failed) => uses_failure(failed, cx),
             State::Found { uses: found, .. } if found.is_empty() => Self::column_note(
                 "proofread-uses-none",
                 format!("No uses of {} found.", uses.asked.pick.name),
@@ -477,6 +474,10 @@ impl Proofread {
 
 fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> impl IntoElement {
     let name = uses.asked.pick.name.clone();
+    let mut revision = uses.asked.ground.at_words();
+    if uses.asked.side() == Side::Original {
+        revision.push_str(", before the change");
+    }
     let defined = uses.defined.as_ref().map(|defined| {
         let path = match &defined.source {
             proofread_language::Source::Tree(path) => this.shown_path(path),
@@ -510,7 +511,7 @@ fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> im
                         .id("proofread-uses-name")
                         .role(Role::Heading)
                         .test_support()
-                        .aria_label(format!("Uses of {name}"))
+                        .aria_label(format!("Uses of {name} {revision}"))
                         .flex()
                         .items_center()
                         .gap_1()
@@ -526,6 +527,15 @@ fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> im
                                 .font_semibold()
                                 .child(name),
                         ),
+                )
+                .child(
+                    div()
+                        .id("proofread-uses-revision")
+                        .test_support()
+                        .w_full()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(revision),
                 )
                 .children(defined.map(|place| {
                     let words = format!("Defined in {place}");
@@ -568,7 +578,12 @@ fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> im
         )
 }
 
-fn uses_failure(problem: &str, settings: bool, cx: &mut Context<Proofread>) -> AnyElement {
+fn uses_failure(failed: &Failed, cx: &mut Context<Proofread>) -> AnyElement {
+    let Failed {
+        problem,
+        retry,
+        settings,
+    } = failed;
     div()
         .flex()
         .flex_col()
@@ -581,30 +596,30 @@ fn uses_failure(problem: &str, settings: bool, cx: &mut Context<Proofread>) -> A
                 .id("proofread-uses-problem")
                 .role(Role::Alert)
                 .test_support()
-                .aria_label(problem.to_owned())
+                .aria_label(problem.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .child(problem.to_owned()),
+                .child(problem.clone()),
         )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .child(
+                .children(retry.then(|| {
                     Button::new("proofread-uses-retry")
                         .small()
                         .outline()
                         .label("Try again")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.ask_for_uses_again(window, cx);
-                        })),
-                )
+                        }))
+                }))
                 .children(settings.then(|| {
                     Button::new("proofread-uses-settings")
                         .small()
                         .outline()
-                        .label("Settings")
+                        .label("Settings\u{2026}")
                         .accessibility_label("Settings of code navigation")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_settings(Some(CODE_NAVIGATION.into()), window, cx);

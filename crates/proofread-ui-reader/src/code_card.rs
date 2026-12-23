@@ -37,8 +37,8 @@ pub enum CardState {
     AskToAllow {
         repository: String,
         server: String,
-        /// The code is not on this computer: it is fetched first.
-        downloads: bool,
+        /// What is done with the code, where, and what else is allowed with it.
+        words: String,
     },
     /// With what is being done: `Indexing Rust… 40%`.
     Working(String),
@@ -267,43 +267,32 @@ impl Parts<'_> {
         let name = &self.card.pick.name;
         match &self.card.state {
             CardState::AskToAllow {
-                repository,
-                server,
-                downloads,
-            } => {
-                let words = if *downloads {
-                    format!(
-                        "To answer, Proofread downloads this code, and {server} reads the copy \
-                         on this computer, in a sandbox. You can take this back in Settings."
-                    )
-                } else {
-                    format!(
-                        "To answer, {server} reads a copy of this code on this computer, in a \
-                         sandbox where there is one. You can take this back in Settings."
-                    )
-                };
-                frame.child(self.heading(self.name(cx), cx)).child(
-                    card::part(true, cx)
-                        .child(said("proofread-code-card-words", Role::Label, words))
-                        .child(
-                            actions()
-                                .child(
-                                    Button::new("proofread-code-card-allow")
-                                        .small()
-                                        .primary()
-                                        .label(format!("Allow for {}", shortened(repository)))
-                                        .accessibility_label(format!("Allow for {repository}"))
-                                        .on_click(self.on(NameAsk::Allow)),
-                                )
-                                .child(
-                                    self.close_button()
-                                        .outline()
-                                        .label("Not now")
-                                        .accessibility_label("Not now"),
-                                ),
-                        ),
-                )
-            }
+                repository, words, ..
+            } => frame.child(self.heading(self.name(cx), cx)).child(
+                card::part(true, cx)
+                    .child(said(
+                        "proofread-code-card-words",
+                        Role::Label,
+                        words.clone(),
+                    ))
+                    .child(
+                        actions()
+                            .child(
+                                Button::new("proofread-code-card-allow")
+                                    .small()
+                                    .primary()
+                                    .label(format!("Allow for {}", shortened(repository)))
+                                    .accessibility_label(format!("Allow for {repository}"))
+                                    .on_click(self.on(NameAsk::Allow)),
+                            )
+                            .child(
+                                self.close_button()
+                                    .outline()
+                                    .label("Not now")
+                                    .accessibility_label("Not now"),
+                            ),
+                    ),
+            ),
             CardState::Working(words) => frame.child(self.line(
                 Some(Spinner::new().xsmall().into_any_element()),
                 words.clone(),
@@ -918,13 +907,13 @@ mod tests {
         let ask = CardState::AskToAllow {
             repository: "proofread".to_owned(),
             server: "rust-analyzer".to_owned(),
-            downloads: false,
+            words: "It reads a copy.".to_owned(),
         };
         let mut stage = stage(ask, 600., cx);
-        let words = stage.label("proofread-code-card-words").unwrap();
-        for said in ["rust-analyzer", "on this computer", "sandbox", "Settings"] {
-            assert!(words.contains(said), "{words}");
-        }
+        assert_eq!(
+            stage.label("proofread-code-card-words").as_deref(),
+            Some("It reads a copy.")
+        );
         assert_eq!(
             stage.label("proofread-code-card-allow").as_deref(),
             Some("Allow for proofread")
@@ -1110,7 +1099,7 @@ mod tests {
         stage.show(CardState::AskToAllow {
             repository: "r".repeat(300),
             server: "s".repeat(300),
-            downloads: true,
+            words: "w ".repeat(300),
         });
         within(&mut stage, "asking");
         stage.show(CardState::Working("w ".repeat(400)));

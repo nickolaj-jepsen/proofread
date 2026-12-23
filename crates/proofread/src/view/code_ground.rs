@@ -15,6 +15,9 @@ use crate::host::RepositoryHost;
 
 const NO_TREE: &str = "Start a review of these changes to look up names in them.";
 
+/// As many as a question may name.
+const MOST_FIRST: usize = 5000;
+
 const SAMPLE: &str = "The sample review has no code to look names up in.";
 
 /// One side of the review, as a revision of a repository.
@@ -97,6 +100,48 @@ impl Ground {
                     .ok_or_else(|| format!("{commit} is not there after it was fetched."))
             }
         }
+    }
+
+    /// What a reviewer is asked to allow. An answer holds for the
+    /// [`Self::repository`], whatever is asked about in it later.
+    pub(super) fn asking_words(&self, server: &str) -> String {
+        let (reading, covered) = match &self.files {
+            Files::Held(held) => {
+                let host = held.host.alias().map(|alias| alias.as_str());
+                let place = host.unwrap_or("this computer");
+                let covered = match host {
+                    // A pull request is read on this computer, and asked about.
+                    Some(_) => "every review of this repository there",
+                    None => {
+                        "your own reviews of this repository, and pull requests, which are \
+                         downloaded when needed and only read in a sandbox"
+                    }
+                };
+                let reading = format!(
+                    "{server} reads a copy of this code on {place}, in a sandbox where there is \
+                     one, with the project's direnv environment if it has one"
+                );
+                (reading, covered)
+            }
+            Files::Pulled { open, .. } => {
+                let covered = match open {
+                    Some(_) => {
+                        "all pull requests to this repository, and your own reviews of it, which \
+                         are read without a sandbox where there is none"
+                    }
+                    None => "all pull requests to this repository",
+                };
+                let reading = format!(
+                    "Proofread downloads this code if it is not here yet, and {server} reads a \
+                     copy of it on this computer, in a sandbox"
+                );
+                (reading, covered)
+            }
+        };
+        format!(
+            "To answer, {reading}. Allowing it covers {covered}. You can take this back in \
+             Settings."
+        )
     }
 
     /// As in "the files of".
@@ -237,6 +282,29 @@ impl Proofread {
         .cloned()
     }
 
+    /// The files of the tree on this side that the review changes.
+    pub(super) fn changed_paths(&self, side: Side, cx: &App) -> Vec<String> {
+        let detail = self.detail.read(cx);
+        let files = detail.comparison().map(Comparison::files);
+        let versions = files.into_iter().flatten().filter_map(|file| {
+            let version = side_of(file, side).version()?;
+            self.raw_path(version.path())
+        });
+        // A forge can name what no tree holds, and then nothing is answered.
+        let is_in_tree =
+            |path: &String| path.split('/').all(|name| !matches!(name, "" | "." | ".."));
+        versions.filter(is_in_tree).take(MOST_FIRST).collect()
+    }
+
+    /// The path in the tree of what the review shows as this.
+    fn raw_path(&self, shown: &str) -> Option<String> {
+        if self.active != Some(ActiveSource::Local) {
+            return Some(shown.to_owned());
+        }
+        let path = FileHistoryPath::from_display(shown)?;
+        String::from_utf8(path.raw().to_vec()).ok()
+    }
+
     /// The path in the tree of a file of the review, which a local review shows
     /// with what cannot be read in it escaped.
     pub(super) fn path_in_tree(&self, path: &str, side: Side, cx: &App) -> Result<String, String> {
@@ -246,14 +314,9 @@ impl Proofread {
             side_of(file, side).version()
         });
         let shown = version.map_or(path, |version| version.path());
-        if self.active != Some(ActiveSource::Local) {
-            return Ok(shown.to_owned());
-        }
-        FileHistoryPath::from_display(shown)
-            .and_then(|path| String::from_utf8(path.raw().to_vec()).ok())
-            .ok_or_else(|| {
-                format!("Names in {shown} can't be looked up: its path is not text in UTF-8.")
-            })
+        self.raw_path(shown).ok_or_else(|| {
+            format!("Names in {shown} can't be looked up: its path is not text in UTF-8.")
+        })
     }
 
     /// As the review would show it.
@@ -299,8 +362,15 @@ fn repository_of(page: &str) -> Option<String> {
     });
     let owner = names.next().filter(is_plain)?;
     let name = names.next().filter(is_plain)?;
+    // In a nested group the first two names are not the repository.
+    let rest: Vec<&str> = names.collect();
+    let number = match rest[..] {
+        ["pull" | "pulls", number, ..] | ["-", "merge_requests", number, ..] => number,
+        _ => return None,
+    };
+    let is_number = number.starts_with(|first: char| first.is_ascii_digit());
     let is_host = !host.is_empty() && !host.contains(['@', '?', '#']);
-    is_host.then(|| format!("https://{host}/{owner}/{name}"))
+    (is_host && is_number).then(|| format!("https://{host}/{owner}/{name}"))
 }
 
 fn place_in(address: &str) -> &str {
@@ -311,6 +381,80 @@ fn place_in(address: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn on(host: RepositoryHost) -> Files {
+        Files::Held(Held {
+            host,
+            path: "/srv/one".into(),
+            tree: "a1".repeat(20),
+        })
+    }
+
+    fn pulled(open: Option<&str>) -> Files {
+        Files::Pulled {
+            commit: "a1".repeat(20),
+            open: open.map(PathBuf::from),
+            store: "/cache/one.git".into(),
+            address: "https://github.com/octo/one.git".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_reviewer_is_told_where_code_is_read_and_all_that_is_allowed() {
+        let remote = RepositoryHost::Remote {
+            hosts: Arc::new(proofread_remote_client::RemoteHosts::new(
+                crate::ssh_connector(),
+            )),
+            alias: proofread_remote_client::Alias::new("build-host").expect("a host"),
+        };
+        let own = "in a sandbox where there is one, with the project's direnv environment";
+        for (files, said, unsaid) in [
+            (
+                on(RepositoryHost::Local),
+                vec!["on this computer", own, "your own reviews", "pull requests"],
+                "Proofread downloads",
+            ),
+            (
+                on(remote),
+                vec![
+                    "on build-host",
+                    own,
+                    "every review of this repository there",
+                ],
+                "this computer",
+            ),
+            (
+                pulled(Some("/srv/one")),
+                vec![
+                    "Proofread downloads this code",
+                    "on this computer, in a sandbox.",
+                    "all pull requests",
+                    "read without a sandbox where there is none",
+                ],
+                "direnv",
+            ),
+            (
+                pulled(None),
+                vec!["on this computer, in a sandbox.", "all pull requests"],
+                "your own reviews",
+            ),
+        ] {
+            let ground = Ground {
+                repository: "/srv/one".to_owned(),
+                name: "one".to_owned(),
+                revision: None,
+                checkout: None,
+                isolation: Isolation::Preferred,
+                files,
+            };
+            let words = ground.asking_words("gopls");
+            for said in said.into_iter().chain(["gopls reads", "Settings."]) {
+                assert!(words.contains(said), "{said:?} in {words}");
+            }
+            assert!(!words.contains(unsaid), "{unsaid:?} in {words}");
+            assert_eq!(words.matches(". ").count(), 2, "{words}");
+        }
+    }
 
     #[test]
     fn a_label_gives_the_short_id_in_it() {
@@ -335,6 +479,15 @@ mod tests {
                 "https://github.com/octo/proofread/pull/12",
                 Some("https://github.com/octo/proofread"),
             ),
+            (
+                "https://gitlab.example/team/app/-/merge_requests/1",
+                Some("https://gitlab.example/team/app"),
+            ),
+            (
+                "https://gitlab.example/team/apps/one/-/merge_requests/1",
+                None,
+            ),
+            ("https://github.com/octo/proofread/issues/12", None),
             ("https://github.com/octo", None),
             ("https://github.com/octo/../x/pull/1", None),
             ("https://me@github.com/octo/x/pull/1", None),

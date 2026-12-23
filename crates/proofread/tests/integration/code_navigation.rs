@@ -2,7 +2,7 @@
 //! The repositories, the trees and the fetched commits are real.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
@@ -25,6 +25,9 @@ const HEADING: &str = "proofread-code-card-heading";
 const NOTE: &str = "proofread-code-note";
 const PAGE: &str = "proofread-source";
 const USES: &str = "proofread-uses-tab";
+const PROBLEM: &str = "proofread-code-card-problem";
+
+const MISSING: &str = "Names from installed packages are missing.";
 
 const SUM: &str = "pub fn sum(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
 const TEST: &str = "#[test]\nfn adds() {\n    assert_eq!(sum(1, 1), 2);\n}\n";
@@ -67,6 +70,24 @@ fn sum_defined() -> Definition {
         excerpt: SUM.lines().map(str::to_owned).collect(),
         ..defined(found("src/sum.rs", 1, line, "sum"))
     }
+}
+
+/// The same answer, of which something may be missing.
+fn with_note(progress: Progress) -> Progress {
+    match progress {
+        Progress::Done { answer, .. } => Progress::Done {
+            answer,
+            notes: vec![MISSING.to_owned()],
+        },
+        progress => progress,
+    }
+}
+
+fn no_server() -> Progress {
+    Progress::Failed(Failure::NoServer {
+        language: Language::Rust,
+        sought: "rust-analyzer".to_owned(),
+    })
 }
 
 fn definitions(found: Vec<Definition>) -> Progress {
@@ -122,6 +143,7 @@ struct Servers {
     fetched: Fetched,
     /// What a fetch fails with.
     refused: Arc<Mutex<Option<String>>>,
+    languages: Arc<OnceLock<Languages>>,
 }
 
 impl Servers {
@@ -131,6 +153,7 @@ impl Servers {
             reply: Arc::new(Mutex::new(Box::new(about_sum))),
             fetched: Arc::default(),
             refused: Arc::default(),
+            languages: Arc::default(),
         }
     }
 
@@ -142,8 +165,17 @@ impl Servers {
         self.asks.lock().expect("the asks").clone()
     }
 
+    fn asked_uses(&self) -> Ask {
+        let mut asks = self.asks().into_iter();
+        asks.rfind(is_uses).expect("uses were asked for")
+    }
+
     fn last(&self) -> Ask {
         self.asks().last().cloned().expect("something was asked")
+    }
+
+    fn languages(&self) -> Languages {
+        self.languages.get().cloned().expect("the servers")
     }
 
     /// `upstream` is the repository that an address leads to.
@@ -159,6 +191,7 @@ impl Servers {
                 Source::Tree(path) => Err(format!("{path} is in the tree.")),
             },
         );
+        self.languages.set(languages.clone()).ok();
         let (fetched, refused) = (self.fetched.clone(), self.refused.clone());
         let fetch = move |store: &Path, address: &str, commits: &[&str], _: &_| {
             fetched.lock().expect("the fetches").push((
@@ -693,6 +726,8 @@ fn one_of_several_definitions_is_chosen(cx: &mut TestAppContext) {
 fn a_removed_line_is_looked_up_in_the_code_before(cx: &mut TestAppContext) {
     let setup = Setup::new();
     let base = setup.tree_of("main");
+    let commit = setup.repository.revparse_single("main").unwrap().id();
+    let base_commit = commit.to_string()[..7].to_owned();
     let reader = setup.open(cx);
     reader.run(cx, "Select the next line");
     // The removed line 4 is drawn above the new one.
@@ -717,6 +752,20 @@ fn a_removed_line_is_looked_up_in_the_code_before(cx: &mut TestAppContext) {
         panic!("{:?}", ask.question);
     };
     assert_eq!((place.line, place.column), (4, OLD.find("sum").unwrap()));
+
+    // What it leads to is of the code before, too.
+    let revision = format!("at {base_commit}");
+    reader.press(cx, "shift-f12");
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    assert_eq!(reader.servers.asked_uses().tree.id, base);
+    assert_eq!(
+        reader.label(cx, "proofread-uses-name"),
+        Some(format!("Uses of sum {revision}, before the change"))
+    );
+    reader.click(cx, "proofread-uses-defined");
+    reader.until(cx, "the file", |window| window.try_find(PAGE).is_some());
+    let shown = reader.label(cx, "proofread-source-revision");
+    assert_eq!(shown, Some(revision));
 }
 
 #[gpui_kit::test]
@@ -731,6 +780,7 @@ fn the_uses_are_a_tab_with_those_of_the_review_first(cx: &mut TestAppContext) {
     });
     reader.list_uses(cx);
     assert!(!reader.has(cx, CARD), "the list takes the card's place");
+    assert_eq!(reader.servers.asked_uses().first, ["src/main.rs"]);
     assert_eq!(
         reader.frame(cx, rows),
         [
@@ -820,30 +870,107 @@ fn a_late_answer_is_not_shown_in_another_commit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_failure_says_why_and_what_to_do(cx: &mut TestAppContext) {
     let reader = Setup::new().open(cx);
-    reader.servers.reply(|_| {
-        Progress::Failed(Failure::NoServer {
-            language: Language::Rust,
-            sought: "rust-analyzer".to_owned(),
-        })
-    });
+    let settings = "proofread-code-card-settings";
+    let fails = |why: &'static str| move |_: &Ask| Progress::Failed(Failure::Other(why.to_owned()));
+    reader.servers.reply(|_| no_server());
     reader.choose_sum(cx, "f12");
     reader.allow(cx);
-    let problem = "proofread-code-card-problem";
-    reader.until_label(cx, problem, "rust-analyzer was not found");
+    reader.until_label(cx, PROBLEM, "rust-analyzer was not found");
+    assert!(reader.has(cx, settings));
 
-    reader
-        .servers
-        .reply(|_| Progress::Failed(Failure::Other("It stopped.".to_owned())));
+    let why = "This revision has no Cargo.toml.";
+    reader.servers.reply(fails(why));
     reader.click(cx, "proofread-code-card-retry");
-    reader.until_label(cx, problem, "It stopped.");
+    reader.until_label(cx, PROBLEM, why);
+    assert!(!reader.has(cx, settings), "no program helps with that");
 
+    let why = "rust-analyzer was not found. Direnv has not been allowed.";
+    reader.servers.reply(fails(why));
+    reader.click(cx, "proofread-code-card-retry");
+    reader.until_label(cx, PROBLEM, why);
+    assert!(reader.has(cx, settings));
+}
+
+#[gpui_kit::test]
+fn a_program_that_is_chosen_is_asked_at_once(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    let has_program = |ask: &Ask, name: &str| {
+        let program = ask.programs.get(&Language::Rust);
+        program.is_some_and(|program| program.ends_with(name))
+    };
+    // The settings stay open, and typing goes on in them.
+    let choose = |cx: &mut TestAppContext, name: &str| {
+        let field = "proofread-setting/language-server-rust";
+        reader.click(cx, field);
+        reader.press(cx, "ctrl-a");
+        let path = reader.root.path().join(name);
+        cx.update_window(reader.handle, |_, window, cx| {
+            window.input(path.to_str().expect("a path in words"), cx);
+        })
+        .expect("type");
+        reader.press(cx, "enter");
+        for _ in 0..200 {
+            if has_program(&reader.servers.last(), name) {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(200));
+            reader.frame(cx, |_| ());
+        }
+        assert!(has_program(&reader.servers.last(), name));
+        let focused = reader.frame(cx, |window| {
+            let mut elements = window.elements().into_iter();
+            let focused = elements.rfind(|element| element.focused() == Some(true));
+            focused.map(|element| format!("{:?}", element.path()))
+        });
+        assert!(focused.is_some_and(|path| path.contains(field)));
+        cx.update_window(reader.handle, |_, window, cx| {
+            support::close_settings(window, cx);
+        })
+        .expect("close the settings");
+    };
+
+    reader.servers.reply(|_| no_server());
+    reader.choose_sum(cx, "f12");
+    reader.allow(cx);
+    reader.until_label(cx, PROBLEM, "rust-analyzer was not found");
     reader.click(cx, "proofread-code-card-settings");
-    reader.until(cx, "the settings", |window| {
-        window
-            .elements()
-            .into_iter()
-            .any(|element| element.visible() && element.label() == Some("Code navigation"))
+    reader.servers.reply(about_sum);
+    choose(cx, "one");
+    reader.until_label(cx, "proofread-code-card-path", "src/sum.rs");
+
+    reader.servers.reply(|_| no_server());
+    reader.press(cx, "shift-f12");
+    reader.until_label(cx, "proofread-uses-problem", "rust-analyzer was not found");
+    reader.click(cx, "proofread-uses-settings");
+    reader.servers.reply(about_sum);
+    choose(cx, "two");
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+}
+
+#[gpui_kit::test]
+fn what_an_answer_may_miss_is_said_beside_it(cx: &mut TestAppContext) {
+    let reader = Setup::new().open(cx);
+    reader.servers.reply(|ask| with_note(about_sum(ask)));
+    reader.define_sum(cx);
+    let note = reader.frame(cx, |window| {
+        let note = window.try_find(("proofread-code-card-note", 0_usize))?;
+        note.label().map(str::to_owned)
     });
+    assert_eq!(note.as_deref(), Some(MISSING));
+
+    let notes = "proofread-uses-notes";
+    reader.press(cx, "shift-f12");
+    reader.until(cx, "the uses", |window| !rows(window).is_empty());
+    assert_eq!(reader.label(cx, notes).as_deref(), Some(MISSING));
+    reader.run(cx, "Close uses");
+
+    reader.servers.reply(|ask| match is_uses(ask) {
+        true => with_note(uses(Vec::new(), 0)),
+        false => about_sum(ask),
+    });
+    reader.press(cx, "shift-f12");
+    reader.until_label(cx, "proofread-uses-none", "No uses of sum found.");
+    assert_eq!(reader.label(cx, notes).as_deref(), Some(MISSING));
 }
 
 #[gpui_kit::test]
@@ -1182,8 +1309,7 @@ fn a_pull_request_of_another_repository_is_fetched_when_allowed(cx: &mut TestApp
     reader.until_label(cx, "proofread-code-card-words", "downloads this code");
     assert!(reader.servers.fetched.lock().unwrap().is_empty());
     reader.click(cx, "proofread-code-card-allow");
-    let problem = "proofread-code-card-problem";
-    reader.until_label(cx, problem, "The network is away.");
+    reader.until_label(cx, PROBLEM, "The network is away.");
     assert!(reader.servers.asks().is_empty());
 
     *reader.servers.refused.lock().unwrap() = None;
@@ -1201,6 +1327,27 @@ fn a_pull_request_of_another_repository_is_fetched_when_allowed(cx: &mut TestApp
     // A file of it is read from what was fetched.
     reader.press(cx, "enter");
     reader.until_line(cx, "pub fn sum(a: u32, b: u32) -> u32 {");
+}
+
+#[gpui_kit::test]
+fn without_a_sandbox_nothing_of_a_pull_request_is_asked_for_or_fetched(cx: &mut TestAppContext) {
+    let upstream = Setup::new();
+    let open = Setup::empty();
+    open.write("other.rs", "fn other() {}\n");
+    open.commit("Another project");
+    let (reader, _github) = read_pull(cx, open, pull_of(&upstream), Some(upstream.work()));
+    let _ = reader.servers.languages().without_sandbox();
+    reader.choose_sum(cx, "f12");
+    reader.until_label(cx, PROBLEM, "only looked up in a sandbox");
+    for id in [
+        "proofread-code-card-allow",
+        "proofread-code-card-retry",
+        "proofread-code-card-settings",
+    ] {
+        assert!(!reader.has(cx, id), "{id} is of no use");
+    }
+    assert!(reader.servers.fetched.lock().unwrap().is_empty());
+    assert!(reader.servers.asks().is_empty());
 }
 
 #[gpui_kit::test]
@@ -1230,6 +1377,10 @@ fn what_is_taken_back_is_asked_for_again(cx: &mut TestAppContext) {
     })
     .expect("close the settings");
     assert!(!reader.has(cx, CARD), "its answer is gone with it");
+    let repository = reader.servers.last().tree.repository;
+    let stopped = reader.servers.languages().stopped();
+    assert!(!stopped.is_empty(), "its servers are stopped");
+    assert!(stopped.iter().all(|it| *it == repository), "{stopped:?}");
     let asked = reader.servers.asks().len();
     reader.choose_sum(cx, "f12");
     reader.until(cx, "the question", |window| {

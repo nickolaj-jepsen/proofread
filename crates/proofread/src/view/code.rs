@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use proofread_comparison::{Side, SnapshotId};
 use proofread_language::{
-    Answer, Ask, Definition, Failure, Found, Language, Languages, Place as Spot, Progress,
-    Question, Source, Stage, Tree,
+    Answer, Ask, Definition, Failure, Found, Isolation, Language, Languages, Place as Spot,
+    Progress, Question, Source, Stage, Tree,
 };
 use proofread_preferences::language_server;
 use proofread_ui_reader::code_card::{CardDefinition, CardState, CodeCard};
@@ -61,6 +61,8 @@ pub(super) struct Asked {
     spot: Spot,
     language: Language,
     programs: Programs,
+    /// The files whose uses are kept when there are more than are listed.
+    first: Vec<String>,
 }
 
 struct Card {
@@ -95,14 +97,30 @@ impl Work {
 }
 
 enum Step {
-    /// The code may not be read yet. With whether it is fetched first.
-    NotAllowed(bool),
+    /// The code may not be read yet.
+    NotAllowed,
     Working(String),
-    Failed {
-        problem: String,
-        settings: bool,
-    },
+    Failed(Failed),
     Done(Answer, Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub(super) problem: String,
+    /// Asking again may help.
+    pub(super) retry: bool,
+    /// Another program may help.
+    pub(super) settings: bool,
+}
+
+impl Failed {
+    fn of(problem: impl Into<String>) -> Self {
+        Self {
+            problem: problem.into(),
+            retry: true,
+            settings: false,
+        }
+    }
 }
 
 impl CodeState {
@@ -166,31 +184,42 @@ fn looking_up(asked: &Asked) -> String {
     format!("Looking up {}…", asked.pick.name)
 }
 
-fn failure_words(failure: Failure, host: Option<&str>) -> (String, bool) {
+fn failed_with(failure: Failure, asked: &Asked, host: Option<&str>) -> Failed {
     match failure {
         Failure::NoServer { language, sought } => {
             let place = host.map_or_else(String::new, |host| format!(" on {host}"));
-            (
-                format!(
+            Failed {
+                settings: true,
+                ..Failed::of(format!(
                     "{sought} was not found{place}, and names in {} are looked up with it. \
                      Install it, or choose a program in Settings.",
                     language.title()
-                ),
-                true,
-            )
+                ))
+            }
         }
-        Failure::NoSandbox if cfg!(target_os = "macos") => (
-            "Names in a pull request are only looked up in a sandbox, and there is none here."
-                .to_owned(),
-            false,
-        ),
-        Failure::NoSandbox => (
-            "Names in a pull request are only looked up in a sandbox, and bubblewrap was not \
-             found. Install it and start Proofread again."
-                .to_owned(),
-            false,
-        ),
-        Failure::Other(problem) => (problem, true),
+        Failure::NoSandbox => no_sandbox(),
+        Failure::Other(problem) => Failed {
+            // With why the project's own was not used.
+            settings: problem.contains(" was not found. ")
+                || asked.programs.contains_key(&asked.language),
+            ..Failed::of(problem)
+        },
+    }
+}
+
+/// What was found of it holds until Proofread closes.
+fn no_sandbox() -> Failed {
+    let why = if cfg!(target_os = "linux") {
+        "bubblewrap was not found or is not allowed to run here. Start Proofread again once it \
+         works."
+    } else {
+        "there is none here."
+    };
+    Failed {
+        retry: false,
+        ..Failed::of(format!(
+            "Names in a pull request are only looked up in a sandbox, and {why}"
+        ))
     }
 }
 
@@ -209,7 +238,7 @@ impl Asked {
             checkout: self.ground.checkout.clone(),
             programs: self.programs.clone(),
             isolation: self.ground.isolation,
-            first: Vec::new(),
+            first: if uses { self.first.clone() } else { Vec::new() },
         }
     }
 
@@ -432,6 +461,11 @@ impl Proofread {
             },
             language,
             programs: self.chosen_programs(cx),
+            first: if uses {
+                self.changed_paths(side, cx)
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -448,7 +482,7 @@ impl Proofread {
             return self.open_uses(asked, work, defined, window, cx);
         }
         let (state, work) = if !is_allowed && asked.ground.is_held() {
-            (asking_to_allow(&asked, false), None)
+            (asking_to_allow(&asked), None)
         } else {
             let work = self.work_on(&asked, service, cx);
             (CardState::Working(looking_up(&asked)), Some(work))
@@ -469,10 +503,15 @@ impl Proofread {
                 this.update(cx, |this, cx| this.take_step(uses, step, cx))
                     .ok()
             };
-            let failed = |problem: String| Step::Failed {
-                problem,
-                settings: false,
-            };
+            let failed = |problem: String| Step::Failed(Failed::of(problem));
+            if asked.ground.isolation == Isolation::Required {
+                let languages = service.languages.clone();
+                let look = cx.background_spawn(async move { languages.has_sandbox() });
+                if !look.await {
+                    say(Step::Failed(no_sandbox()), cx);
+                    return;
+                }
+            }
             let ground = asked.ground.clone();
             let looked = cx.background_spawn(async move { ground.look() }).await;
             let held: Option<Held> = match looked {
@@ -487,7 +526,7 @@ impl Proofread {
                 approvals.is_allowed(&asked.ground.repository)
             });
             if !allowed.unwrap_or(false) {
-                say(Step::NotAllowed(held.is_none()), cx);
+                say(Step::NotAllowed, cx);
                 return;
             }
             let held = match held {
@@ -510,27 +549,20 @@ impl Proofread {
             };
             let languages = &service.languages;
             let mut shown = None;
-            let first = follow(
-                languages,
-                &held,
-                &asked.question(uses, &held),
-                cx,
-                |it, cx| {
-                    let words = stage_words(it, &asked);
-                    if shown.as_ref() != Some(&words) {
-                        shown = Some(words.clone());
-                        say(Step::Working(words), cx);
-                    }
-                },
-            )
+            let step = follow(languages, &held, &asked, uses, cx, |it, cx| {
+                let words = stage_words(it, &asked);
+                if shown.as_ref() != Some(&words) {
+                    shown = Some(words.clone());
+                    say(Step::Working(words), cx);
+                }
+            })
             .await;
-            let is_answered = matches!(first, Step::Done(..));
-            say(first, cx);
+            let is_answered = matches!(step, Step::Done(..));
+            say(step, cx);
             if uses && is_answered {
                 // The server is there now, so this takes a moment only.
-                let ask = asked.question(false, &held);
                 if let Step::Done(Answer::Definitions(found), _) =
-                    follow(languages, &held, &ask, cx, |_, _| {}).await
+                    follow(languages, &held, &asked, false, cx, |_, _| {}).await
                 {
                     this.update(cx, |this, cx| this.take_defined(&found, cx))
                         .ok();
@@ -543,28 +575,24 @@ impl Proofread {
         if uses && self.code.card.as_ref().is_none_or(|card| !card.asked.uses) {
             return match step {
                 Step::Working(words) => self.uses_working(words, cx),
-                Step::Failed { problem, settings } => self.uses_failed(problem, settings, cx),
+                Step::Failed(failed) => self.uses_failed(failed, cx),
                 Step::Done(Answer::Uses { uses, left_out }, notes) => {
                     self.uses_found(uses, left_out, notes, cx);
                 }
                 Step::Done(Answer::Definitions(_), _) => {
-                    self.uses_failed(NOT_AN_ANSWER.to_owned(), false, cx);
+                    self.uses_failed(Failed::of(NOT_AN_ANSWER), cx);
                 }
                 // It was taken back in the meantime.
-                Step::NotAllowed(_) => self.close_uses(cx),
+                Step::NotAllowed => self.close_uses(cx),
             };
         }
         let Some(card) = &mut self.code.card else {
             return;
         };
         let state = match step {
-            Step::NotAllowed(downloads) => asking_to_allow(&card.asked, downloads),
+            Step::NotAllowed => asking_to_allow(&card.asked),
             Step::Working(words) => CardState::Working(words),
-            Step::Failed { problem, settings } => CardState::Failed {
-                problem,
-                retry: true,
-                settings,
-            },
+            Step::Failed(failed) => failed_state(failed),
             Step::Done(Answer::Definitions(found), notes) => {
                 let asked = card.asked.clone();
                 let state = self.found_state(&asked, &found, notes, cx);
@@ -573,11 +601,7 @@ impl Proofread {
                 }
                 state
             }
-            Step::Done(Answer::Uses { .. }, _) => CardState::Failed {
-                problem: NOT_AN_ANSWER.to_owned(),
-                retry: true,
-                settings: false,
-            },
+            Step::Done(Answer::Uses { .. }, _) => failed_state(Failed::of(NOT_AN_ANSWER)),
         };
         if let Some(card) = &mut self.code.card {
             card.state = state;
@@ -746,11 +770,25 @@ impl Proofread {
 
 const NOT_AN_ANSWER: &str = "The language server answered another question than was asked.";
 
-fn asking_to_allow(asked: &Asked, downloads: bool) -> CardState {
+fn failed_state(failed: Failed) -> CardState {
+    let Failed {
+        problem,
+        retry,
+        settings,
+    } = failed;
+    CardState::Failed {
+        problem,
+        retry,
+        settings,
+    }
+}
+
+fn asking_to_allow(asked: &Asked) -> CardState {
+    let server = server_words(asked.language, &asked.programs);
     CardState::AskToAllow {
         repository: asked.ground.name.clone(),
-        server: server_words(asked.language, &asked.programs),
-        downloads,
+        words: asked.ground.asking_words(&server),
+        server,
     }
 }
 
@@ -767,7 +805,8 @@ fn no_language(path: &str) -> Option<String> {
 async fn follow(
     languages: &Languages,
     held: &Held,
-    ask: &Ask,
+    asked: &Asked,
+    uses: bool,
     cx: &mut gpui_kit::AsyncApp,
     mut working: impl FnMut(Stage, &mut gpui_kit::AsyncApp),
 ) -> Step {
@@ -776,6 +815,7 @@ async fn follow(
     } else {
         NEXT_LOOK
     };
+    let ask = asked.question(uses, held);
     loop {
         let (languages, held, ask) = (languages.clone(), held.clone(), ask.clone());
         let host = held.host.alias().map(|alias| alias.as_str().to_owned());
@@ -786,15 +826,9 @@ async fn follow(
             Ok(Progress::Working(stage)) => working(stage, cx),
             Ok(Progress::Done { answer, notes }) => return Step::Done(answer, notes),
             Ok(Progress::Failed(failure)) => {
-                let (problem, settings) = failure_words(failure, host.as_deref());
-                return Step::Failed { problem, settings };
+                return Step::Failed(failed_with(failure, asked, host.as_deref()));
             }
-            Err(problem) => {
-                return Step::Failed {
-                    problem: problem.message().to_owned(),
-                    settings: false,
-                };
-            }
+            Err(problem) => return Step::Failed(Failed::of(problem.message())),
         }
         cx.background_executor().timer(wait).await;
     }
