@@ -529,7 +529,7 @@ mod review {
             .filter(|word| word.len() == 40 && *word != head.to_string())
             .collect();
         assert!(ids.is_empty(), "{ids:?} in {text}");
-        support::run_command_via(&mut again, handle, "Close");
+        click(&mut again, handle, "proofread-finish-close");
 
         fixture.stage("new.txt");
         fixture.commit("Keep all of it");
