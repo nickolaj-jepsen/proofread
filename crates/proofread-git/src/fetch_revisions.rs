@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::DirBuilderExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -171,7 +171,9 @@ impl Fetch<'_> {
                 old.delete().ok();
             }
         }
-        if !gone.is_empty() {
+        // Every fetch adds a pack, so there are many when an earlier clean-up was
+        // stopped, and what it was for has no reference left to tell of it.
+        if !gone.is_empty() || packs(store) > self.most_held {
             let mut command = self.git(store);
             command.args(["gc", "--quiet", "--prune=now"]);
             run_git(&mut command, cancel, CLEAN_TIMEOUT);
@@ -296,7 +298,26 @@ fn make_and_lock(store: &Path, cancel: &AtomicBool, until: Instant) -> Result<Fi
     for left in ["shallow.lock", "packed-refs.lock"] {
         fs::remove_file(store.join(left)).ok();
     }
+    for (file, name) in in_packs(store) {
+        if name.starts_with("tmp_") {
+            fs::remove_file(file).ok();
+        }
+    }
     Ok(lock)
+}
+
+fn packs(store: &Path) -> usize {
+    let is_pack = |name: &str| name.starts_with("pack-") && name.ends_with(".pack");
+    in_packs(store).filter(|(_, name)| is_pack(name)).count()
+}
+
+fn in_packs(store: &Path) -> impl Iterator<Item = (PathBuf, String)> {
+    let entries = fs::read_dir(store.join("objects/pack"));
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), entry.file_name().into_string().ok()?)))
 }
 
 /// For who holds the lock.
@@ -546,6 +567,53 @@ mod tests {
         git.run(store.path(), &address(&from), &every, &cancel)
             .unwrap();
         assert_eq!(held(store.path()).len(), 5, "all that is asked for at once");
+    }
+
+    #[test]
+    fn a_clean_up_that_was_stopped_is_done_the_next_time() {
+        let (from, remote) = remote();
+        let all = commits(&remote, 4);
+        let place = tempfile::tempdir().unwrap();
+        let store = place.path().join("store");
+        let cancel = AtomicBool::new(false);
+        let git = script(
+            place.path(),
+            r#"case " $* " in *" gc "*) exit 1;; esac; exec git "$@""#,
+        );
+        let few = |program| Fetch {
+            kept: 2,
+            most_held: 3,
+            ..from_files(program)
+        };
+        for id in &all {
+            few(git.as_os_str())
+                .run(&store, &address(&from), &[id], &cancel)
+                .unwrap();
+        }
+        assert_eq!(held(&store).len(), 2);
+        assert!(has(&store, &all[0]));
+
+        few(OsStr::new("git"))
+            .run(&store, &address(&from), &[&all[3]], &cancel)
+            .unwrap();
+        assert!(!has(&store, &all[0]));
+        assert_eq!(packs(&store), 1);
+    }
+
+    #[test]
+    fn what_a_fetch_that_was_stopped_had_received_is_removed() {
+        let (from, remote) = remote();
+        let all = commits(&remote, 1);
+        let store = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let git = from_files(OsStr::new("git"));
+        let run = || git.run(store.path(), &address(&from), &[&all[0]], &cancel);
+        run().unwrap();
+        let part = store.path().join("objects/pack/tmp_pack_a1b2c3");
+        fs::write(&part, "PACK").unwrap();
+        run().unwrap();
+        assert!(!part.exists());
+        assert!(has(store.path(), &all[0]) && packs(store.path()) == 1);
     }
 
     #[test]
