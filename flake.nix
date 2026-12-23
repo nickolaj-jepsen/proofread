@@ -231,6 +231,7 @@
                   --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
                   --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
                   --set-default PROOFREAD_GIT "${pkgs.git}/bin/git" \
+                  --set-default PROOFREAD_BWRAP "${pkgs.bubblewrap}/bin/bwrap" \
                   --set-default PROOFREAD_BUNDLED_PLUGINS "$out/share/proofread/plugins" \
                   --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf" \
                   ${remoteHelper}
