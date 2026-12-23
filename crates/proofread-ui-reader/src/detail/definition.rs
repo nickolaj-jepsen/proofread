@@ -168,7 +168,14 @@ impl ReviewDetail {
             return;
         }
         if !is_drawn {
-            self.definition.drawn.drawn = false;
+            // A new card still waits for its first frame. One that scrolled
+            // away does not take the keyboard when it is scrolled back to.
+            if before.drawn {
+                self.definition.drawn = Drawn::default();
+                if has_keyboard(window, cx) || (before.held && window.focused(cx).is_none()) {
+                    self.focus_diff(window, cx);
+                }
+            }
             return;
         }
         if !before.drawn && before.held {

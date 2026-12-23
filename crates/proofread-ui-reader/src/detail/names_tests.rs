@@ -70,16 +70,26 @@ fn is_code(path: &str) -> bool {
 
 struct Stage<'a> {
     detail: Entity<ReviewDetail>,
+    /// Something else in the window that can have the keyboard.
+    beside: gpui_kit::FocusHandle,
     asks: Rc<RefCell<Vec<DetailAsk>>>,
     _subscription: Subscription,
     cx: &'a mut VisualTestContext,
 }
 
-struct Pane(Entity<ReviewDetail>);
+struct Pane {
+    detail: Entity<ReviewDetail>,
+    beside: gpui_kit::FocusHandle,
+}
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().child(self.0.clone())
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().track_focus(&self.beside))
+            .child(self.detail.clone())
     }
 }
 
@@ -119,13 +129,19 @@ fn stage(cx: &mut TestAppContext) -> Stage<'_> {
         });
     });
     let shown = detail.clone();
+    let beside = cx.update(|cx| cx.focus_handle());
+    let held = beside.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
-        let pane = cx.new(|_| Pane(shown));
+        let pane = cx.new(|_| Pane {
+            detail: shown,
+            beside: held,
+        });
         Root::new(pane, window, cx)
     });
     cx.simulate_resize(size(length(900.), length(500.)));
     let mut stage = Stage {
         detail,
+        beside,
         asks,
         _subscription: subscription,
         cx,
@@ -210,6 +226,14 @@ impl Stage<'_> {
 
     fn press(&mut self, key: &str) {
         self.cx.simulate_keystrokes(key);
+        self.draw();
+    }
+
+    fn wheel(&mut self, down: f32) {
+        self.cx.update(|window, cx| {
+            let by = ScrollDelta::Pixels(point(length(0.), length(down)));
+            window.scroll("diff-body", by, cx);
+        });
         self.draw();
     }
 
@@ -415,14 +439,7 @@ fn a_name_on_a_wrapped_row_is_the_one_under_the_pointer(cx: &mut TestAppContext)
 fn a_name_beneath_the_pinned_header_is_not_pointed_at(cx: &mut TestAppContext) {
     let mut stage = stage(cx);
     stage.update(|detail, _, cx| detail.set_context_lines(None, cx));
-    stage.cx.update(|window, cx| {
-        window.scroll(
-            "diff-body",
-            ScrollDelta::Pixels(point(length(0.), length(-905.))),
-            cx,
-        );
-    });
-    stage.draw();
+    stage.wheel(-905.);
     let bottom = stage.detail.read_with(stage.cx, |detail, _| {
         detail.scroll.pinned_to().expect("the header is pinned")
     });
@@ -598,6 +615,23 @@ fn a_card_that_scrolls_away_stays_open_and_leaves_the_keyboard_be(cx: &mut TestA
     stage.update(|detail, _, cx| detail.set_code_card(None, cx));
     assert!(stage.card().is_none());
     assert!(stage.diff_has_keyboard());
+}
+
+#[gpui_kit::test]
+fn a_card_that_is_scrolled_back_to_leaves_the_keyboard_where_it_went(cx: &mut TestAppContext) {
+    let mut stage = stage(cx);
+    stage.update(|detail, _, cx| detail.set_context_lines(None, cx));
+    stage.update(|detail, _, cx| detail.set_code_card(Some(card_about(added("after"))), cx));
+    assert!(stage.card_has_keyboard());
+    stage.wheel(-3000.);
+    assert!(stage.card().is_none(), "its line is not drawn");
+    assert!(stage.diff_has_keyboard());
+
+    let beside = stage.beside.clone();
+    stage.cx.update(|window, cx| beside.focus(window, cx));
+    stage.wheel(3000.);
+    assert!(stage.card().is_some());
+    assert!(stage.cx.update(|window, _| beside.is_focused(window)));
 }
 
 #[gpui_kit::test]
