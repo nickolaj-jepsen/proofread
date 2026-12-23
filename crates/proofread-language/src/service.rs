@@ -41,7 +41,18 @@ pub struct Ask {
 /// while after its last question, and all of them with the last clone, which
 /// waits a moment for them to be gone.
 #[derive(Clone)]
-pub struct Languages(Arc<Owner>);
+pub struct Languages(Served);
+
+#[derive(Clone)]
+enum Served {
+    Servers(Arc<Owner>),
+    StandIn(Arc<StandIn>),
+}
+
+struct StandIn {
+    answer: Box<dyn Fn(&Ask) -> Progress + Send + Sync>,
+    outside: Box<dyn Fn(&Source) -> Result<String, String> + Send + Sync>,
+}
 
 /// The threads of the servers hold the sessions too, but not this.
 struct Owner(Arc<Sessions>);
@@ -65,12 +76,21 @@ impl Languages {
         prepare: Prepare,
         times: Times,
     ) -> Self {
-        Self(Arc::new(Owner(Sessions::new(
-            cache,
-            environment,
-            prepare,
-            times,
-        ))))
+        let sessions = Sessions::new(cache, environment, prepare, times);
+        Self(Served::Servers(Arc::new(Owner(sessions))))
+    }
+
+    /// For tests of what asks: every answer is one of these, and nothing is
+    /// started or written.
+    #[doc(hidden)]
+    pub fn answered_by(
+        answer: impl Fn(&Ask) -> Progress + Send + Sync + 'static,
+        outside: impl Fn(&Source) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Served::StandIn(Arc::new(StandIn {
+            answer: Box::new(answer),
+            outside: Box::new(outside),
+        })))
     }
 
     /// Asks, or says how far an earlier ask for the same has come. It returns
@@ -83,16 +103,63 @@ impl Languages {
         ask: &Ask,
         write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
     ) -> Progress {
-        self.0.0.ask(ask, Box::new(write))
+        match &self.0 {
+            Served::Servers(owner) => owner.0.ask(ask, Box::new(write)),
+            Served::StandIn(it) => (it.answer)(ask),
+        }
     }
 
     /// The text of a file that an answer named outside the tree.
     pub fn read_outside(&self, source: &Source) -> Result<String, String> {
-        self.0.0.read_outside(source)
+        match &self.0 {
+            Served::Servers(owner) => owner.0.read_outside(source),
+            Served::StandIn(it) => (it.outside)(source),
+        }
     }
 
     /// Stops the servers of this repository.
     pub fn stop(&self, repository: &str) {
-        self.0.0.stop(repository);
+        if let Served::Servers(owner) = &self.0 {
+            owner.0.stop(repository);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Place, Question, Stage};
+
+    #[test]
+    fn a_stand_in_answers_without_writing_anything() {
+        let languages = Languages::answered_by(
+            |ask| {
+                Progress::Working(Stage::Indexing(
+                    u8::try_from(ask.question.place().line).ok(),
+                ))
+            },
+            |_| Err("no".to_owned()),
+        );
+        let ask = Ask {
+            tree: Tree {
+                repository: "r".to_owned(),
+                id: "t".to_owned(),
+            },
+            question: Question::Uses(Place {
+                path: "a.rs".to_owned(),
+                line: 7,
+                column: 0,
+            }),
+            checkout: None,
+            programs: BTreeMap::new(),
+            isolation: Isolation::Required,
+        };
+        let progress = languages
+            .clone()
+            .ask(&ask, |_| panic!("nothing is written"));
+        assert_eq!(progress, Progress::Working(Stage::Indexing(Some(7))));
+        let source = Source::Tree("a.rs".to_owned());
+        assert_eq!(languages.read_outside(&source), Err("no".to_owned()));
+        languages.stop("r");
     }
 }
