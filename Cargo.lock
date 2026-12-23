@@ -6959,6 +6959,7 @@ dependencies = [
  "git2",
  "proofread-comparison",
  "proofread-search",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

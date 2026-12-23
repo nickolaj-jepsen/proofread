@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use git2::Oid;
 
 use crate::copies::open_to_lock;
-use crate::fetch::{GitRun, git_program, run_git};
+use crate::fetch::{GitRun, git_program, run_git, run_git_and_its_own};
 use crate::problem::Problem;
 use crate::remotes::without_credentials;
 use crate::revision::full_id;
@@ -107,7 +107,13 @@ impl Fetch<'_> {
                 .reference(&reference(when, id), id, true, "")
                 .map_err(|error| unusable(store, &error))?;
         }
-        self.clean(store, &repository, wanted.len(), cancel);
+        self.clean(
+            store,
+            &repository,
+            wanted.len(),
+            !missing.is_empty(),
+            cancel,
+        );
         Ok(())
     }
 
@@ -152,6 +158,7 @@ impl Fetch<'_> {
         store: &Path,
         repository: &git2::Repository,
         asked: usize,
+        has_fetched: bool,
         cancel: &AtomicBool,
     ) {
         let Ok(held) = Held::read(repository) else {
@@ -172,11 +179,15 @@ impl Fetch<'_> {
             }
         }
         // Every fetch adds a pack, so there are many when an earlier clean-up was
-        // stopped, and what it was for has no reference left to tell of it.
-        if !gone.is_empty() || packs(store) > self.most_held {
+        // stopped, and what it was for has no reference left to tell of it. One
+        // that never comes to an end is waited for now and then, not every time.
+        let packs = packs(store);
+        let every = self.most_held.saturating_sub(self.kept).max(1);
+        let is_behind = has_fetched && packs > self.most_held && packs.is_multiple_of(every);
+        if !gone.is_empty() || is_behind {
             let mut command = self.git(store);
             command.args(["gc", "--quiet", "--prune=now"]);
-            run_git(&mut command, cancel, CLEAN_TIMEOUT);
+            run_git_and_its_own(&mut command, cancel, CLEAN_TIMEOUT);
         }
     }
 
@@ -299,7 +310,8 @@ fn make_and_lock(store: &Path, cancel: &AtomicBool, until: Instant) -> Result<Fi
         fs::remove_file(store.join(left)).ok();
     }
     for (file, name) in in_packs(store) {
-        if name.starts_with("tmp_") {
+        // With a `.keep` a pack is never removed. Git makes one while it fetches.
+        if name.starts_with("tmp_") || name.ends_with(".keep") {
             fs::remove_file(file).ok();
         }
     }
@@ -572,7 +584,7 @@ mod tests {
     #[test]
     fn a_clean_up_that_was_stopped_is_done_the_next_time() {
         let (from, remote) = remote();
-        let all = commits(&remote, 4);
+        let all = commits(&remote, 5);
         let place = tempfile::tempdir().unwrap();
         let store = place.path().join("store");
         let cancel = AtomicBool::new(false);
@@ -585,7 +597,7 @@ mod tests {
             most_held: 3,
             ..from_files(program)
         };
-        for id in &all {
+        for id in &all[..4] {
             few(git.as_os_str())
                 .run(&store, &address(&from), &[id], &cancel)
                 .unwrap();
@@ -593,11 +605,34 @@ mod tests {
         assert_eq!(held(&store).len(), 2);
         assert!(has(&store, &all[0]));
 
+        // What is held already is not made to wait for it.
         few(OsStr::new("git"))
             .run(&store, &address(&from), &[&all[3]], &cancel)
             .unwrap();
+        assert!(has(&store, &all[0]));
+        few(OsStr::new("git"))
+            .run(&store, &address(&from), &[&all[4]], &cancel)
+            .unwrap();
         assert!(!has(&store, &all[0]));
         assert_eq!(packs(&store), 1);
+    }
+
+    #[test]
+    fn a_clean_up_that_is_stopped_ends_with_all_it_started() {
+        let place = tempfile::tempdir().unwrap();
+        let mark = place.path().join("mark");
+        let git = script(
+            place.path(),
+            &format!("(sleep 1; echo late > '{}') & wait", mark.display()),
+        );
+        let run = run_git_and_its_own(
+            &mut Command::new(git),
+            &AtomicBool::new(false),
+            Duration::from_millis(200),
+        );
+        assert!(matches!(run, GitRun::Failed(_)));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!mark.exists());
     }
 
     #[test]
@@ -609,10 +644,13 @@ mod tests {
         let git = from_files(OsStr::new("git"));
         let run = || git.run(store.path(), &address(&from), &[&all[0]], &cancel);
         run().unwrap();
-        let part = store.path().join("objects/pack/tmp_pack_a1b2c3");
-        fs::write(&part, "PACK").unwrap();
+        let parts = ["tmp_pack_a1b2c3", "pack-a1b2c3.keep"]
+            .map(|name| store.path().join("objects/pack").join(name));
+        for part in &parts {
+            fs::write(part, "PACK").unwrap();
+        }
         run().unwrap();
-        assert!(!part.exists());
+        assert!(!parts.iter().any(|part| part.exists()));
         assert!(has(store.path(), &all[0]) && packs(store.path()) == 1);
     }
 

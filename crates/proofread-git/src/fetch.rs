@@ -256,6 +256,30 @@ pub(crate) enum GitRun {
 
 /// Runs a fetch, which asks nothing in a terminal.
 pub(crate) fn run_git(command: &mut Command, cancel: &AtomicBool, timeout: Duration) -> GitRun {
+    run(command, cancel, timeout, |child| {
+        child.kill().ok();
+    })
+}
+
+/// As [`run_git`], but nothing that Git started goes on when it is stopped.
+pub(crate) fn run_git_and_its_own(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> GitRun {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    run(command, cancel, timeout, |child| {
+        kill_process_group(Pid::from_child(child), Signal::KILL).ok();
+    })
+}
+
+fn run(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    stop: fn(&mut Child),
+) -> GitRun {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -287,7 +311,7 @@ pub(crate) fn run_git(command: &mut Command, cancel: &AtomicBool, timeout: Durat
     });
 
     let deadline = Instant::now() + timeout;
-    let wait_result = wait_child(&mut child, cancel, deadline);
+    let wait_result = wait_child(&mut child, cancel, deadline, stop);
     if matches!(wait_result, WaitResult::Exited(_))
         && let Some(handle) = stderr_reader
     {
@@ -319,10 +343,15 @@ enum WaitResult {
     Error(std::io::Error),
 }
 
-fn wait_child(child: &mut Child, cancel: &AtomicBool, deadline: Instant) -> WaitResult {
+fn wait_child(
+    child: &mut Child,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    stop: fn(&mut Child),
+) -> WaitResult {
     loop {
         if cancel.load(Ordering::Relaxed) {
-            child.kill().ok();
+            stop(child);
             child.wait().ok();
             return WaitResult::Cancelled;
         }
@@ -330,13 +359,13 @@ fn wait_child(child: &mut Child, cancel: &AtomicBool, deadline: Instant) -> Wait
             Ok(Some(status)) => return WaitResult::Exited(status),
             Ok(None) => {}
             Err(error) => {
-                child.kill().ok();
+                stop(child);
                 child.wait().ok();
                 return WaitResult::Error(error);
             }
         }
         if Instant::now() >= deadline {
-            child.kill().ok();
+            stop(child);
             child.wait().ok();
             return WaitResult::TimedOut;
         }
