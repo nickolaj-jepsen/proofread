@@ -172,6 +172,7 @@ impl Proofread {
                 file,
                 change,
             } => self.mark_left_file(review, file, change.clone(), cx),
+            DetailEvent::Name(_) => {}
         }
     }
 
