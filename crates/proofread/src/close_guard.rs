@@ -45,6 +45,8 @@ pub(crate) fn request_close_of_every_window(cx: &mut App) {
     }
 }
 
+// The command that closes one window is offered on macOS alone.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn request_close_of(window: AnyWindowHandle, cx: &mut App) {
     let guard = cx
         .default_global::<Guards>()
