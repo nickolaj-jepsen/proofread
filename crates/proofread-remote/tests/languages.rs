@@ -63,6 +63,7 @@ fn a_question_is_worked_on_between_requests_and_leaves_no_copy() {
             checkout: None,
             programs: [(Language::Go, "/nowhere/gopls".into())].into(),
             isolation: Isolation::Preferred,
+            first: Vec::new(),
         },
     };
     let writing = Progress::Working(Stage::WritingFiles);

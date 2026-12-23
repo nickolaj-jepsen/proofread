@@ -10,6 +10,7 @@ const MAX_PATH: usize = 4096;
 /// A sentence, or the last that a server said.
 const MAX_SAID: usize = 64 * 1024;
 const MAX_NOTES: usize = 100;
+const MAX_FIRST: usize = 5000;
 
 impl Ask {
     /// Whether it can be asked of, or by, another computer.
@@ -23,6 +24,9 @@ impl Ask {
         }
         if !is_in_tree(&self.question.place().path) {
             return Err("The file is not in the revision.".to_owned());
+        }
+        if self.first.len() > MAX_FIRST || !self.first.iter().all(|path| is_in_tree(path)) {
+            return Err("The files to look in first are not in the revision.".to_owned());
         }
         let folders = self.checkout.iter().chain(self.programs.values());
         for path in folders {
@@ -119,6 +123,7 @@ mod tests {
             checkout: Some("/srv/app".into()),
             programs: [(Language::Go, "/opt/gopls".into())].into(),
             isolation: Isolation::Required,
+            first: vec!["web/z.ts".to_owned()],
         }
     }
 
@@ -138,6 +143,9 @@ mod tests {
         let hostile = ["", "/etc/passwd", "../a.rs", "a/../../b.rs", "./a", "a//b"];
         for path in hostile.into_iter().chain(["a\0b"]) {
             assert!(in_file(path).check().is_err(), "{path:?}");
+            let mut first = ask();
+            first.first.push(path.to_owned());
+            assert!(first.check().is_err(), "{path:?}");
         }
         for id in ["", "main", "--upload-pack=x", &"g".repeat(40)] {
             let mut ask = ask();
@@ -150,6 +158,9 @@ mod tests {
         let mut relative = ask();
         relative.programs = [(Language::Go, "gopls".into())].into();
         assert!(relative.check().is_err());
+        let mut many = ask();
+        many.first = vec!["a.rs".to_owned(); MAX_FIRST + 1];
+        assert!(many.check().is_err());
         let mut long = ask();
         long.tree.repository = "x".repeat(MAX_PATH + 1);
         assert!(long.check().is_err());

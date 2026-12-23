@@ -218,6 +218,7 @@ fn definition_in(tree: &str) -> Ask {
         checkout: None,
         programs: BTreeMap::new(),
         isolation: Isolation::Preferred,
+        first: Vec::new(),
     }
 }
 

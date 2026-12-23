@@ -50,6 +50,7 @@ fn uses_of(line: usize) -> Ask {
         checkout: Some("/srv/app".into()),
         programs: [].into(),
         isolation: Isolation::Required,
+        first: vec!["src/b.rs".to_owned()],
     }
 }
 

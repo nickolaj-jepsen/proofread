@@ -464,6 +464,7 @@ fn what_is_asked_of_a_name_and_answered_crosses_unchanged() {
                     .map(|language| (language, format!("/opt/{}", language.token()).into()))
                     .into(),
                 isolation: Isolation::Required,
+                first: vec!["src/b.rs".to_owned()],
             },
         });
     }

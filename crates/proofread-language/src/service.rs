@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,10 @@ pub struct Ask {
     /// The programs the reviewer chose in place of those that are found.
     pub programs: BTreeMap<Language, PathBuf>,
     pub isolation: Isolation,
+    /// Paths of the tree whose uses are kept first when there are more than are
+    /// listed. An answer is remembered for these paths alone.
+    #[serde(default)]
+    pub first: Vec<String>,
 }
 
 /// The servers that are running, shared by all its clones. Each is stopped a
@@ -55,6 +60,14 @@ enum Served {
 struct StandIn {
     answer: Box<dyn Fn(&Ask) -> Progress + Send + Sync>,
     outside: Box<ReadOutside>,
+    has_sandbox: AtomicBool,
+    stopped: Mutex<Vec<String>>,
+}
+
+impl StandIn {
+    fn stopped(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 type ReadOutside = dyn Fn(&Source) -> Result<String, String> + Send + Sync;
@@ -106,7 +119,37 @@ impl Languages {
         Self(Served::StandIn(Arc::new(StandIn {
             answer: Box::new(answer),
             outside: Box::new(outside),
+            has_sandbox: AtomicBool::new(true),
+            stopped: Mutex::default(),
         })))
+    }
+
+    /// A stand-in on a computer that has none.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn without_sandbox(self) -> Self {
+        if let Served::StandIn(it) = &self.0 {
+            it.has_sandbox.store(false, Ordering::Relaxed);
+        }
+        self
+    }
+
+    /// The repositories a stand-in was told to stop, in order.
+    #[doc(hidden)]
+    pub fn stopped(&self) -> Vec<String> {
+        match &self.0 {
+            Served::Servers(_) => Vec::new(),
+            Served::StandIn(it) => it.stopped().clone(),
+        }
+    }
+
+    /// Whether [`Isolation::Required`] can be met here. The first time it runs
+    /// a program to find out, so it is not for the thread that draws.
+    pub fn has_sandbox(&self) -> bool {
+        match &self.0 {
+            Served::Servers(owner) => owner.0.has_sandbox(),
+            Served::StandIn(it) => it.has_sandbox.load(Ordering::Relaxed),
+        }
     }
 
     /// Asks, or says how far an earlier ask for the same has come. It returns
@@ -135,8 +178,9 @@ impl Languages {
 
     /// Stops the servers of this repository.
     pub fn stop(&self, repository: &str) {
-        if let Served::Servers(owner) = &self.0 {
-            owner.0.stop(repository);
+        match &self.0 {
+            Served::Servers(owner) => owner.0.stop(repository),
+            Served::StandIn(it) => it.stopped().push(repository.to_owned()),
         }
     }
 }
@@ -169,6 +213,7 @@ mod tests {
             checkout: None,
             programs: BTreeMap::new(),
             isolation: Isolation::Required,
+            first: Vec::new(),
         };
         let progress = languages
             .clone()
@@ -177,5 +222,9 @@ mod tests {
         let source = Source::Tree("a.rs".to_owned());
         assert_eq!(languages.read_outside(&source), Err("no".to_owned()));
         languages.stop("r");
+        languages.clone().stop("s");
+        assert_eq!(languages.stopped(), ["r", "s"]);
+        assert!(languages.has_sandbox());
+        assert!(!languages.without_sandbox().has_sandbox());
     }
 }

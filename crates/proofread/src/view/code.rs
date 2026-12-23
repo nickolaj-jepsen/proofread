@@ -209,6 +209,7 @@ impl Asked {
             checkout: self.ground.checkout.clone(),
             programs: self.programs.clone(),
             isolation: self.ground.isolation,
+            first: Vec::new(),
         }
     }
 

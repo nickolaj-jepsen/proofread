@@ -71,6 +71,7 @@ impl Project {
             checkout: None,
             programs: BTreeMap::new(),
             isolation: Isolation::Preferred,
+            first: Vec::new(),
         };
         let end = Instant::now() + Duration::from_secs(180);
         loop {
