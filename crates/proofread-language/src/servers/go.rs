@@ -88,7 +88,12 @@ pub(super) fn prepare(workshop: &Workshop<'_>) -> Result<Launch, Failure> {
     let mut outside = vec![(root.join("src"), "std/".to_owned())];
     // Below it a path begins with `module@version`.
     outside.extend(modules.map(|modules| (modules, String::new())));
-    let settings = json!({ "vulncheck": "Off" });
+    let settings = json!({
+        "vulncheck": "Off",
+        // It says that code could not be loaded only when it looks for
+        // mistakes, a second later unless it is told to be quick.
+        "diagnosticsDelay": "10ms",
+    });
     let mut asked = sections(&json!({ "gopls": settings.clone() }));
     asked.insert(String::new(), settings.clone());
     Ok(Launch {
