@@ -663,6 +663,13 @@ mod tests {
             })
             .collect();
         let (_folder, written) = write(path.path(), tree(&repository, &entries), &BOUNDS);
-        assert_eq!(written.unwrap().files, 1 + MAX_HOPS);
+        // macOS resolves no longer a chain than 33 links, and the rest are
+        // taken out as leading nowhere.
+        let longest = if cfg!(target_os = "macos") {
+            33
+        } else {
+            MAX_HOPS
+        };
+        assert_eq!(written.unwrap().files, 1 + longest);
     }
 }

@@ -330,7 +330,7 @@ fn the_name_under_the_pointer_is_a_link_while_the_key_is_held(cx: &mut TestAppCo
     stage.hover(at, Modifiers::default());
     assert_eq!(stage.underlines(), []);
 
-    stage.hover(at, Modifiers::control());
+    stage.hover(at, link_key());
     let underlines = stage.underlines();
     let [line] = underlines.as_slice() else {
         panic!("one name is underlined: {underlines:?}");
@@ -346,10 +346,10 @@ fn the_name_under_the_pointer_is_a_link_while_the_key_is_held(cx: &mut TestAppCo
     );
 
     let keyword = stage.word(ADDED, "let");
-    stage.hover(keyword, Modifiers::control());
+    stage.hover(keyword, link_key());
     assert_eq!(stage.underlines(), []);
 
-    stage.hover(at, Modifiers::control());
+    stage.hover(at, link_key());
     stage.hover(at, Modifiers::default());
     assert_eq!(stage.underlines(), []);
 }
@@ -363,7 +363,7 @@ fn a_click_with_the_key_asks_about_the_name_and_selects_no_line(cx: &mut TestApp
         cx.notify();
     });
     let at = stage.word(ADDED, "after");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert_eq!(
         stage.name_asks(),
         [NameAsk::Definition(added("after"))],
@@ -378,12 +378,12 @@ fn a_removed_line_is_asked_about_on_its_own_side_in_both_layouts(cx: &mut TestAp
     let mut stage = stage(cx);
     let removed = NameAsk::Definition(pick(Side::Original, ADDED_AT, REMOVED, "before"));
     let at = stage.word(REMOVED, "before");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     stage.update(|detail, _, cx| detail.choose_diff_layout(true, cx));
     let at = stage.word(REMOVED, "before");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     let at = stage.word(ADDED, "after");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert_eq!(
         stage.name_asks(),
         [
@@ -397,7 +397,7 @@ fn a_removed_line_is_asked_about_on_its_own_side_in_both_layouts(cx: &mut TestAp
     let mut rows = stage.rows(text);
     rows.sort_by(|a, b| a.bounds().left().partial_cmp(&b.bounds().left()).unwrap());
     let at = stage.word_in(rows[0].bounds(), text, "call_3");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert_eq!(
         stage.name_asks().last(),
         Some(&NameAsk::Definition(pick(
@@ -419,12 +419,12 @@ fn a_name_on_a_wrapped_row_is_the_one_under_the_pointer(cx: &mut TestAppContext)
     assert!(row.size.height > one * 1.5, "the line takes several rows");
     stage.hover(
         point(row.left() + length(20.), row.bottom() - one / 2.),
-        Modifiers::control(),
+        link_key(),
     );
     assert_eq!(stage.underlines().len(), 1);
     stage.click(
         point(row.left() + length(20.), row.bottom() - one / 2.),
-        Modifiers::control(),
+        link_key(),
     );
     let asks = stage.name_asks();
     let [NameAsk::Definition(asked)] = asks.as_slice() else {
@@ -446,7 +446,7 @@ fn a_name_beneath_the_pinned_header_is_not_pointed_at(cx: &mut TestAppContext) {
     // Just clear of it they are names.
     let (row, text) = stage.plain_row(|row| row.top() >= bottom);
     let at = stage.word_in(row, &text, "value");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert_eq!(stage.name_asks().len(), 1);
 
     // Its own button does not reach to its lower edge.
@@ -454,12 +454,12 @@ fn a_name_beneath_the_pinned_header_is_not_pointed_at(cx: &mut TestAppContext) {
         let y = bottom - length(up);
         let (row, text) = stage.plain_row(|row| row.top() < y && row.bottom() > y);
         let at = point(stage.word_in(row, &text, "value").x, y);
-        stage.hover(at, Modifiers::control());
+        stage.hover(at, link_key());
         assert_eq!(stage.underlines(), [], "{up} above the edge");
     }
     let (row, text) = stage.plain_row(|row| row.top() < bottom && row.bottom() > bottom);
     let at = stage.word_in(row, &text, "value");
-    stage.click(point(at.x, bottom - length(0.5)), Modifiers::control());
+    stage.click(point(at.x, bottom - length(0.5)), link_key());
     assert_eq!(stage.name_asks().len(), 1);
 }
 
@@ -475,7 +475,7 @@ fn a_name_is_asked_about_beside_the_card_of_a_finding(cx: &mut TestAppContext) {
         detail.set_findings(Some(vec![finding.expect("a finding")]), cx);
     });
     let at = stage.word(ADDED, "after");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert_eq!(stage.name_asks(), [NameAsk::Definition(added("after"))]);
     assert_eq!(stage.selected(), None);
 
@@ -499,16 +499,16 @@ fn files_without_a_language_have_no_names(cx: &mut TestAppContext) {
     let mut stage = stage(cx);
     assert!(stage.reveal("notes.txt", Side::Modified, 1));
     let at = stage.word("new words", "words");
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert!(!stage.ask(false));
     assert_eq!(stage.name_asks(), []);
 
     assert!(stage.reveal(CODE, Side::Modified, ADDED_AT));
     stage.update(|detail, _, cx| detail.set_names(None, cx));
     let at = stage.word(ADDED, "after");
-    stage.hover(at, Modifiers::control());
+    stage.hover(at, link_key());
     assert_eq!(stage.underlines(), []);
-    stage.click(at, Modifiers::control());
+    stage.click(at, link_key());
     assert!(!stage.ask(false));
     assert_eq!(stage.name_asks(), []);
 }
@@ -585,7 +585,7 @@ fn a_card_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
             detail.choose_files_view(single, cx);
         });
         let at = stage.word(ADDED, "after");
-        stage.click(at, Modifiers::control());
+        stage.click(at, link_key());
         stage.update(|detail, _, cx| detail.set_code_card(Some(card_about(added("after"))), cx));
         let card = stage.card().expect("the card is drawn").bounds();
         let line = stage.rows(ADDED)[0].bounds();
@@ -723,7 +723,7 @@ fn a_name_on_a_line_that_was_only_moved_in_is_where_the_file_has_it(cx: &mut Tes
     assert_eq!(rows.len(), 2, "both sides are worded as the new one");
     for row in rows {
         let at = stage.word_in(row.bounds(), shown, "inwards");
-        stage.click(at, Modifiers::control());
+        stage.click(at, link_key());
     }
     assert_eq!(
         stage.name_asks(),
@@ -799,4 +799,13 @@ fn a_card_the_window_takes_away_leaves_its_keyboard_to_the_diff(cx: &mut TestApp
     assert!(stage.card_has_keyboard());
     stage.update(|detail, _, cx| detail.set_code_card(None, cx));
     assert!(stage.diff_has_keyboard());
+}
+
+/// The key held to make a name a link: Cmd on macOS, Ctrl elsewhere.
+fn link_key() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::command()
+    } else {
+        Modifiers::control()
+    }
 }
