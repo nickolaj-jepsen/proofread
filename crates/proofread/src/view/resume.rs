@@ -161,7 +161,7 @@ impl Proofread {
             .map(|review| {
                 review
                     .with_update(self.saved_update())
-                    .with_tab(Some(self.review.column.tab.token()))
+                    .with_tab(Some(self.lasting_tab().token()))
                     .with_since(branch.since().cloned())
                     .with_commits(branch.commits().cloned())
             });
@@ -199,7 +199,7 @@ impl Proofread {
             .map(|review| {
                 review
                     .with_update(self.saved_update())
-                    .with_tab(Some(self.review.column.tab.token()))
+                    .with_tab(Some(self.lasting_tab().token()))
             });
         }
         None

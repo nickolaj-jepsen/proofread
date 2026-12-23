@@ -172,7 +172,9 @@ impl Proofread {
             sizes,
             move |this, range, window, cx| {
                 let on_select: files::SelectHandler =
-                    Rc::new(cx.listener(|this, id: &FileId, _, cx| this.select_file_row(id, cx)));
+                    Rc::new(cx.listener(|this, id: &FileId, window, cx| {
+                        this.select_file_row(id, window, cx);
+                    }));
                 let marker = cx.entity();
                 let on_mark: Option<files::MarkHandler> =
                     this.review.coverage.is_active().then(|| {
@@ -352,7 +354,7 @@ impl Proofread {
     }
 
     pub(super) fn focus_file_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lists_commit_files(cx) {
+        if self.lists_commit_files(cx) || (self.lists_uses(cx) && !self.files_navigator(cx)) {
             self.history_focus.focus(window, cx);
             return;
         }
@@ -407,14 +409,15 @@ impl Proofread {
     }
 
     pub(super) fn choose_file(&mut self, id: &FileId, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_file_row(id, cx);
+        self.select_file_row(id, window, cx);
         self.close_narrow_list(window, cx);
         if !self.files_navigator(cx) || !self.list_column_fits(window) {
             self.detail_focus.focus(window, cx);
         }
     }
 
-    fn select_file_row(&mut self, id: &FileId, cx: &mut Context<Self>) {
+    fn select_file_row(&mut self, id: &FileId, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_page(window, cx);
         self.detail.update(cx, |detail, cx| {
             detail.select_file(id, cx);
         });

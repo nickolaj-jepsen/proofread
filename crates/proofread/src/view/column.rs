@@ -14,6 +14,8 @@ pub(super) enum ColumnTab {
     Threads,
     Commits,
     PluginRuns,
+    /// Only while the uses of a name are asked for, and never saved.
+    Uses,
 }
 
 impl ColumnTab {
@@ -26,6 +28,7 @@ impl ColumnTab {
             Self::Threads => "Threads",
             Self::Commits => "Commits",
             Self::PluginRuns => "Plugin runs",
+            Self::Uses => "Uses",
         }
     }
 
@@ -36,6 +39,7 @@ impl ColumnTab {
             Self::Threads => "threads",
             Self::Commits => "commits",
             Self::PluginRuns => "plugin-runs",
+            Self::Uses => "uses",
         }
     }
 
@@ -112,6 +116,7 @@ impl Proofread {
             .into_iter()
             .filter(|tab| *tab != ColumnTab::Threads || threads)
             .chain(commits.then_some(ColumnTab::Commits))
+            .chain(self.code.uses.is_some().then_some(ColumnTab::Uses))
             .map(|tab| TabEntry {
                 tab,
                 count: self.tab_count_of(tab, cx),
@@ -142,6 +147,7 @@ impl Proofread {
                 .and_then(|branch| branch.own_comparison())
                 .map(|own| own.commits().len()),
             ColumnTab::PluginRuns => None,
+            ColumnTab::Uses => self.uses_count(),
         }
     }
 
@@ -283,11 +289,23 @@ impl Proofread {
         } else {
             HISTORY_PANE_TITLE
         };
+        let mut tabs = vec![(history, None), (ColumnTab::Files.name(), files)];
+        if self.code.uses.is_some() {
+            tabs.push((ColumnTab::Uses.name(), self.uses_count()));
+        }
+        let open = if self.lists_uses(cx) {
+            2
+        } else {
+            usize::from(self.lists_commit_files(cx))
+        };
         let strip = tab_strip(
-            vec![(history, None), (ColumnTab::Files.name(), files)],
-            Some(usize::from(self.lists_commit_files(cx))),
+            tabs,
+            Some(open),
             cx.listener(|this, index: &usize, window, cx| {
-                this.commit_files_open = *index == 1;
+                if *index < 2 {
+                    this.commit_files_open = *index == 1;
+                }
+                this.show_history_uses(*index == 2, cx);
                 this.history_focus.focus(window, cx);
                 cx.notify();
             }),
@@ -299,7 +317,10 @@ impl Proofread {
     /// Whether the column lists the files of the commit that is shown, in place
     /// of the commits.
     pub(super) fn lists_commit_files(&self, cx: &App) -> bool {
-        self.commit_files_open && self.active.is_some() && !self.files_navigator(cx)
+        self.commit_files_open
+            && self.active.is_some()
+            && !self.files_navigator(cx)
+            && !self.lists_uses(cx)
     }
 
     pub(super) fn commit_files_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -381,19 +402,13 @@ impl Proofread {
             ColumnTab::Files => self.files_body(window, cx),
             tab => {
                 let view = match tab {
+                    ColumnTab::Uses => self.uses_tab(window, cx),
                     ColumnTab::Findings => self.findings_tab(window, cx),
                     ColumnTab::Threads => self.threads_tab(cx),
                     ColumnTab::PluginRuns => self.plugin_runs_tab(cx),
                     _ => self.commits_tab(window, cx),
                 };
-                div()
-                    .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(view)
-                    .into_any_element()
+                Self::with_controls(view)
             }
         };
         div()
@@ -406,6 +421,18 @@ impl Proofread {
             .min_h_0()
             .child(body)
             .children(self.render_revision_summary(cx))
+            .into_any_element()
+    }
+
+    /// Enter presses the buttons in it, and is not the list's.
+    pub(super) fn with_controls(view: AnyElement) -> AnyElement {
+        div()
+            .key_context(crate::COLUMN_CONTROLS_KEY_CONTEXT)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(view)
             .into_any_element()
     }
 

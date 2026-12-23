@@ -4,6 +4,7 @@ mod arrivals;
 mod assets;
 mod branch;
 mod close_guard;
+mod code;
 mod code_approvals;
 mod coverage;
 mod device_files;
@@ -33,10 +34,12 @@ pub mod state;
 mod tools;
 #[cfg(test)]
 mod ui_sources;
+mod uses;
 mod view;
 mod words;
 
 pub use arrivals::{ArrivalSender, Arrivals, arrivals, follow_arrivals};
+pub use code::set_code_service;
 pub use editor::set_environment;
 pub use host::RepositoryLocation;
 pub use notices::{NoticeService, probe_notice_service};
@@ -47,6 +50,11 @@ use proofread_extensions::{DirectoryKind, current_app_directory};
 pub use proofread_remote_client::{Connector, RemoteLocation};
 use proofread_ui_discussion::{BackToReply, PostReply};
 use proofread_ui_findings::EditFinding;
+use proofread_ui_reader::source_page::{LeaveSource, SOURCE_KEY_CONTEXT};
+use proofread_ui_reader::{
+    CODE_CARD_KEY_CONTEXT, ChooseName, CloseCodeCard, LeaveNames, NAMES_KEY_CONTEXT, NextName,
+    PreviousName, ShowDefinition, ShowUses,
+};
 use proofread_ui_reader::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
     ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, SwitchWhitespace, WORKSPACE_KEY_CONTEXT,
@@ -148,6 +156,16 @@ gpui_kit::actions!(
         ChooseApproveVerdict,
         ChooseRequestChangesVerdict,
         CloseFinishReview,
+        GoBack,
+        GoForward,
+        PreviousUse,
+        NextUse,
+        FirstUse,
+        LastUse,
+        OpenUse,
+        OpenUsesGroup,
+        CloseUsesGroup,
+        LeaveUses,
     ]
 );
 
@@ -211,6 +229,12 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// `Input` is the text field component's own key context.
 const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 
+const USES_KEY_CONTEXT: &str = "ProofreadUses";
+
+/// The main area while a file covers the diff, whose keys would act on what
+/// cannot be seen.
+const PAGE_KEY_CONTEXT: &str = "ProofreadPage";
+
 pub const DIFF_USEFUL_WIDTH: Rems = at_base(450.);
 
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
@@ -240,6 +264,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ResetZoom, cx| view::zoom_active_window(Zoom::Reset, cx));
     let detail_single_keys = format!("{DETAIL_KEY_CONTEXT} && !Input");
     let detail_single_keys = Some(detail_single_keys.as_str());
+    let choosing_a_name = format!("{NAMES_KEY_CONTEXT} > Diff");
+    let choosing_a_name = Some(choosing_a_name.as_str());
     cx.bind_keys([
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -405,6 +431,39 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-r", ReturnToReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", ReviewWhatsNew, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("alt-left", GoBack, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("alt-right", GoForward, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("f12", ShowDefinition, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("shift-f12", ShowUses, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("d", ShowDefinition, Some(SOURCE_KEY_CONTEXT)),
+        KeyBinding::new("shift-d", ShowUses, Some(SOURCE_KEY_CONTEXT)),
+        KeyBinding::new("escape", LeaveSource, Some(SOURCE_KEY_CONTEXT)),
+        KeyBinding::new("d", ShowDefinition, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("shift-d", ShowUses, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("d", ShowDefinition, detail_single_keys),
+        KeyBinding::new("shift-d", ShowUses, detail_single_keys),
+        // After the Kit's own and the lines' keys, which are of the same
+        // context: the one bound last wins.
+        KeyBinding::new("left", PreviousName, choosing_a_name),
+        KeyBinding::new("right", NextName, choosing_a_name),
+        KeyBinding::new("enter", ChooseName, choosing_a_name),
+        KeyBinding::new("escape", LeaveNames, choosing_a_name),
+        KeyBinding::new("up", PreviousName, Some(CODE_CARD_KEY_CONTEXT)),
+        KeyBinding::new("down", NextName, Some(CODE_CARD_KEY_CONTEXT)),
+        KeyBinding::new("escape", CloseCodeCard, Some(CODE_CARD_KEY_CONTEXT)),
+        KeyBinding::new("up", PreviousUse, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("down", NextUse, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("home", FirstUse, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("end", LastUse, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("enter", OpenUse, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            gpui_kit::NoAction,
+            Some(COLUMN_CONTROLS_KEY_CONTEXT),
+        ),
+        KeyBinding::new("right", OpenUsesGroup, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("left", CloseUsesGroup, Some(USES_KEY_CONTEXT)),
+        KeyBinding::new("escape", LeaveUses, Some(USES_KEY_CONTEXT)),
     ]);
 }
 

@@ -269,6 +269,26 @@ pub(super) fn open_in_editor(this: &Proofread, cx: &App) -> Option<String> {
     needs_files(this, cx).or_else(|| this.editor_unavailable(cx))
 }
 
+fn a_name_to_look_up(this: &Proofread, cx: &App) -> Option<String> {
+    this.names_unavailable(cx)
+}
+
+fn a_place_behind(this: &Proofread, _: &App) -> Option<String> {
+    (!this.code.trail.has_behind() && this.code.page.shown().is_none())
+        .then(|| "There is no earlier place to go back to.".to_owned())
+}
+
+fn a_place_ahead(this: &Proofread, _: &App) -> Option<String> {
+    (!this.code.trail.has_ahead()).then(|| "There is no later place to go forward to.".to_owned())
+}
+
+fn uses_are_shown(this: &Proofread, _: &App) -> Option<String> {
+    this.code
+        .uses
+        .is_none()
+        .then(|| "No uses are listed.".to_owned())
+}
+
 fn history_to_leave(this: &Proofread, _: &App) -> Option<String> {
     this.follow
         .is_none()
@@ -515,13 +535,23 @@ commands! {
     "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_commits_to_list,
         |this, window, cx| this.toggle_review_context(window, cx);
     "select-previous-line", "Select the previous line", [SelectPreviousLine], needs_a_comparison,
-        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, false, window, cx));
+        |this, window, cx| this.move_selected_line(-1, false, window, cx);
     "select-next-line", "Select the next line", [SelectNextLine], needs_a_comparison,
-        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, false, window, cx));
+        |this, window, cx| this.move_selected_line(1, false, window, cx);
     "extend-selection-up", "Extend the selected lines up", [ExtendSelectionUp], needs_a_comparison,
-        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, true, window, cx));
+        |this, window, cx| this.move_selected_line(-1, true, window, cx);
     "extend-selection-down", "Extend the selected lines down", [ExtendSelectionDown], needs_a_comparison,
-        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, true, window, cx));
+        |this, window, cx| this.move_selected_line(1, true, window, cx);
+    "go-to-definition", "Go to definition", [ShowDefinition], a_name_to_look_up,
+        |this, window, cx| this.ask_at_hand(false, window, cx);
+    "show-uses", "Show uses", [ShowUses], a_name_to_look_up,
+        |this, window, cx| this.ask_at_hand(true, window, cx);
+    "go-back", "Go back", [GoBack], a_place_behind,
+        |this, window, cx| this.go_back(window, cx);
+    "go-forward", "Go forward", [GoForward], a_place_ahead,
+        |this, window, cx| this.go_forward(window, cx);
+    "close-uses", "Close uses", [], uses_are_shown,
+        |this, window, cx| this.close_uses_and_read(window, cx);
     "write-line-finding", "Write a finding on the selected line", [WriteLineFinding], needs_a_draft,
         |this, window, cx| this.write_on_line(None, window, cx);
     "write-file-finding", "Write a finding on the file", [WriteFileFinding], needs_a_draft,
@@ -598,6 +628,24 @@ const IN_A_REVIEW: [&str; 8] = [
     "update-review",
 ];
 
+/// They act on the diff, so a page that covers it is closed first.
+const ON_THE_DIFF: [&str; 14] = [
+    "next-file",
+    "previous-file",
+    "next-change",
+    "previous-change",
+    "switch-files-view",
+    "switch-diff-layout",
+    "switch-whitespace",
+    "mark-reviewed",
+    "unreview",
+    "write-line-finding",
+    "write-file-finding",
+    "edit-finding",
+    "next-finding",
+    "next-thread",
+];
+
 #[derive(Default)]
 struct OpenViews(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
 
@@ -658,6 +706,9 @@ impl Proofread {
         let command = COMMANDS.iter().find(|command| command.id == id);
         debug_assert!(command.is_some(), "no command is registered as {id:?}");
         if let Some(command) = command {
+            if ON_THE_DIFF.contains(&id) {
+                self.leave_page(window, cx);
+            }
             (command.run)(self, window, cx);
         }
     }
@@ -897,8 +948,8 @@ mod tests {
     }
 
     #[test]
-    fn what_the_palette_lists_first_in_a_review_is_registered() {
-        for id in IN_A_REVIEW {
+    fn what_the_palette_lists_first_and_what_closes_a_page_is_registered() {
+        for id in IN_A_REVIEW.into_iter().chain(ON_THE_DIFF) {
             assert!(COMMANDS.iter().any(|command| command.id == id), "{id}");
         }
     }
@@ -980,6 +1031,10 @@ mod tests {
             ("next-thread", "T"),
             ("submit-review", "S"),
             ("switch-diff-layout", "V"),
+            ("go-to-definition", "D"),
+            ("show-uses", "Shift+D"),
+            ("go-back", "Alt+Left"),
+            ("go-forward", "Alt+Right"),
             ("switch-files-view", "O"),
             ("verdict-comment", "1"),
             ("verdict-approve", "2"),

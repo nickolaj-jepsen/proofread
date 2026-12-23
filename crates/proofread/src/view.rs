@@ -66,6 +66,9 @@ use proofread_workspace_store::{SavedRepository, SavedWorkspace, SavedWorktree};
 
 mod accounts;
 mod analyzers;
+mod code;
+mod code_ground;
+mod code_places;
 mod column;
 mod commands;
 mod commit_page;
@@ -126,6 +129,7 @@ mod settings_secrets;
 mod sidebar;
 mod switcher;
 mod uncommitted;
+mod uses_tab;
 mod visits;
 mod waiting;
 use crate::{
@@ -510,6 +514,7 @@ pub struct Proofread {
     preferences: Entity<AppPreferences>,
     _preferences_observer: Subscription,
     editor: editor::EditorState,
+    code: code::CodeState,
 }
 
 impl Proofread {
@@ -545,6 +550,7 @@ impl Proofread {
         let detail_focus = cx.focus_handle().tab_stop(true);
         let groups_focus = cx.focus_handle().tab_stop(true);
         history_focus.focus(window, cx);
+        let approvals = crate::code_approvals::open(sources.data_home(), cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
         let source = preferences::setting_source(&preferences);
         let declared = preferences.read(cx).layers().declared_plugins().clone();
@@ -590,6 +596,7 @@ impl Proofread {
             this.on_detail_event(event, window, cx);
         });
         let detail_observer = cx.observe(&detail, |this, _, cx| {
+            this.follow_code(cx);
             this.note_review(cx);
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
@@ -606,6 +613,7 @@ impl Proofread {
         let settings_owner = cx.entity().downgrade();
         let saved_preferences = preferences.downgrade();
         let saved_approvals = extensions.downgrade();
+        let saved_code_approvals = approvals.downgrade();
         let editor_owner = cx.entity().downgrade();
         let close_guard = crate::close_guard::install(
             window,
@@ -636,6 +644,11 @@ impl Proofread {
                     saved_approvals
                         .upgrade()
                         .is_some_and(|host| host.read(cx).is_saving_approvals())
+                }),
+                Box::new(move |cx: &mut App| {
+                    saved_code_approvals
+                        .upgrade()
+                        .is_some_and(|approvals| approvals.read(cx).is_saving())
                 }),
                 // Words still being typed in the composer are written down with
                 // the draft, so a close has nothing to wait for and nothing to
@@ -737,12 +750,14 @@ impl Proofread {
                 this.local
                     .update(cx, |local, cx| local.count_uncommitted(cx));
                 this.preferences.update(cx, AppPreferences::reload);
+                this.code.reload_approvals(cx);
                 this.extensions.update(cx, ExtensionHost::read_secret_files);
             }
         });
         let preferences_observer = cx.observe_in(&preferences, window, |this, _, window, cx| {
             this.follow_declared_plugins(cx);
             this.apply_preferences(window, cx);
+            this.ask_again_with_other_programs(window, cx);
             this.follow_plugin_switches(window, cx);
             this.complete_deferred_close(cx);
         });
@@ -857,6 +872,7 @@ impl Proofread {
             preferences,
             _preferences_observer: preferences_observer,
             editor: editor::EditorState::default(),
+            code: code::CodeState::new(approvals, cx),
         };
         this.follow_window_activation(window.is_window_active(), cx);
         this.apply_preferences(window, cx);
@@ -2683,6 +2699,7 @@ impl Proofread {
             }
         };
         self.review.group_problem = None;
+        self.leave_page(window, cx);
         self.select_comparison(resolved.comparison, cx);
         self.review.selected_group = Some(group.id().clone());
         self.review.group_member = index;
@@ -4163,6 +4180,9 @@ impl Proofread {
         if self.files_navigator(cx) {
             return self.column_body(window, cx);
         }
+        if self.lists_uses(cx) {
+            return Self::with_controls(self.uses_tab(window, cx));
+        }
         if self.lists_commit_files(cx) {
             return self.commit_files_body(window, cx);
         }
@@ -4846,8 +4866,11 @@ impl Proofread {
         let review = self.files_navigator(cx);
         let files = review || self.lists_commit_files(cx);
         let body = self.history_body(window, cx);
+        let uses = self.lists_uses(cx);
         let title = if review {
             "Review"
+        } else if uses {
+            ColumnTab::Uses.name()
         } else if files {
             ColumnTab::Files.name()
         } else if self.follow.is_some() {
@@ -4861,7 +4884,9 @@ impl Proofread {
                 header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
-                key_context: if files && !self.lists_review_commits(cx) {
+                key_context: if uses {
+                    crate::USES_KEY_CONTEXT
+                } else if files && !self.lists_review_commits(cx) {
                     FILES_KEY_CONTEXT
                 } else {
                     HISTORY_KEY_CONTEXT
@@ -4872,16 +4897,20 @@ impl Proofread {
             body,
             cx,
         )
-        .on_action(cx.listener(|this, _: &ShowFirstFile, _, cx| {
+        .map(|pane| Self::bind_uses_keys(pane, cx))
+        .on_action(cx.listener(|this, _: &ShowFirstFile, window, cx| {
+            this.leave_page(window, cx);
             this.detail
                 .update(cx, |detail, cx| detail.show_first_file(cx))
         }))
-        .on_action(cx.listener(|this, _: &ShowLastFile, _, cx| {
+        .on_action(cx.listener(|this, _: &ShowLastFile, window, cx| {
+            this.leave_page(window, cx);
             this.detail
                 .update(cx, |detail, cx| detail.show_last_file(cx))
         }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
             this.close_narrow_list(window, cx);
+            this.leave_page(window, cx);
             // The diff's own body, not the pane around it: the arrow, page and
             // Home/End keys scroll the body only while it holds the focus.
             this.detail
@@ -4913,8 +4942,7 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &ReviewSelection, window, cx| {
             if this.lists_review_commits(cx) {
                 this.close_narrow_list(window, cx);
-                this.detail
-                    .update(cx, |detail, cx| detail.focus_diff(window, cx));
+                this.focus_reading(window, cx);
             } else {
                 this.review_range_or_open_menu(window, cx);
             }
@@ -4999,7 +5027,24 @@ impl Proofread {
             detail.set_follow(follow, cx);
             detail.set_editor(editor, cx);
         });
-        let body = if let Some((choice, item)) = self.range_menu_item(cx) {
+        let page = self.code.page.shown().cloned();
+        let key_context = if page.is_some() {
+            crate::PAGE_KEY_CONTEXT
+        } else {
+            DETAIL_KEY_CONTEXT
+        };
+        let body = if let Some(page) = page {
+            div()
+                .id("proofread-detail-body")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(page)
+                .child(self.plugin_slot.clone())
+                .into_any_element()
+        } else if let Some((choice, item)) = self.range_menu_item(cx) {
             div()
                 .id("proofread-detail-body")
                 .flex()
@@ -5075,7 +5120,7 @@ impl Proofread {
                 header_id: "proofread-main-area-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
-                key_context: DETAIL_KEY_CONTEXT,
+                key_context,
                 heading_band: !self.has_row(),
                 surface: None,
             },
@@ -5574,9 +5619,15 @@ impl Render for Proofread {
             .map(|branch| branch.request().mode());
         let room = self.main_area_fits_split(window, listed, self.finish_is_open(cx));
         let narrow = self.lists_open_over_the_diff(window, cx);
-        let is_covered = self.finish_is_open(cx) && !self.finish_fits(window);
+        let is_covered = (self.finish_is_open(cx) && !self.finish_fits(window))
+            || self.code.page.shown().is_some();
+        let names: Option<fn(&str) -> bool> = match self.code_unavailable() {
+            Some(_) => None,
+            None => Some(code::has_language),
+        };
         let sidebar_shown = self.sidebar_shown();
-        self.detail.update(cx, |detail, _| {
+        self.detail.update(cx, |detail, cx| {
+            detail.set_names(names, cx);
             detail.set_covered(is_covered);
             detail.set_narrow(narrow);
             detail.set_files_listed(listed);
@@ -5620,6 +5671,7 @@ impl Render for Proofread {
             .children(self.render_row(window, cx))
             .children(self.render_fetch_status(cx))
             .children(self.render_editor_note(cx))
+            .children(self.render_code_note(cx))
             .child(self.render_workspace(window, cx))
     }
 }
@@ -5969,11 +6021,11 @@ struct PaneSpec<'a> {
     surface: Option<gpui_kit::Hsla>,
 }
 
-fn render_pane(
+fn render_pane<B: IntoElement>(
     spec: PaneSpec<'_>,
-    body: impl IntoElement,
+    body: B,
     cx: &App,
-) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
+) -> impl gpui_kit::StatefulInteractiveElement + IntoElement + use<B> {
     let theme = cx.theme();
     div()
         .id(spec.pane_id)

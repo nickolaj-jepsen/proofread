@@ -154,7 +154,7 @@ impl Proofread {
     }
 
     /// Its files are only on disk if the repository open here is the same one.
-    fn check_repository_of_pull_request(&self, cx: &App) -> Result<(), String> {
+    pub(super) fn check_repository_of_pull_request(&self, cx: &App) -> Result<(), String> {
         let opened = self.extensions.read(cx).forge_opened_address();
         let (_, address) = opened.ok_or("This review has no files on disk.")?;
         let place = short_place(&address).unwrap_or_else(|| address.clone());
@@ -184,6 +184,9 @@ impl Proofread {
     }
 
     pub(super) fn editor_unavailable(&self, cx: &App) -> Option<String> {
+        if self.code.page.shown().is_some() {
+            return Some("Go back to the diff to open its file in your editor.".to_owned());
+        }
         match self.sought_file(cx) {
             Err(why) => Some(why),
             Ok(sought) => {
@@ -354,7 +357,7 @@ impl Proofread {
 }
 
 /// Whether a page of a forge belongs to the repository at this address.
-fn is_under(page: &str, repository: &str) -> bool {
+pub(super) fn is_under(page: &str, repository: &str) -> bool {
     let plain = |address: &str| {
         let address = address.trim_end_matches('/').to_ascii_lowercase();
         address.replacen("://www.", "://", 1)

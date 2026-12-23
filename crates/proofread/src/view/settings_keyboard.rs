@@ -34,7 +34,7 @@ enum Entry {
 use Entry::{Act, Command};
 
 /// Everything a key does, under where it counts.
-const PLACES: [(&str, &[Entry]); 6] = [
+const PLACES: [(&str, &[Entry]); 7] = [
     (
         "Everywhere",
         &[
@@ -91,6 +91,30 @@ const PLACES: [(&str, &[Entry]); 6] = [
             Command("switch-branch-comparison"),
             Command("update-review"),
             Command("review-whats-new"),
+        ],
+    ),
+    (
+        "Names in code",
+        &[
+            Command("go-to-definition"),
+            Command("show-uses"),
+            Command("go-back"),
+            Command("go-forward"),
+            Act("Next name of the line, or next definition", || {
+                Box::new(crate::NextName)
+            }),
+            Act("Previous name of the line, or previous definition", || {
+                Box::new(crate::PreviousName)
+            }),
+            Act("Look up the chosen name", || Box::new(crate::ChooseName)),
+            Act("Stop choosing a name", || Box::new(crate::LeaveNames)),
+            Act("Close the definition", || Box::new(crate::CloseCodeCard)),
+            Act("Go back from a file that covers the diff", || {
+                Box::new(crate::LeaveSource)
+            }),
+            Act("Go from the uses to the code", || {
+                Box::new(crate::LeaveUses)
+            }),
         ],
     ),
     (
@@ -524,6 +548,13 @@ mod tests {
         "proofread::SelectNextGroup",
         "proofread::SelectFirstGroup",
         "proofread::SelectLastGroup",
+        "proofread::PreviousUse",
+        "proofread::NextUse",
+        "proofread::FirstUse",
+        "proofread::LastUse",
+        "proofread::OpenUse",
+        "proofread::OpenUsesGroup",
+        "proofread::CloseUsesGroup",
     ];
 
     /// Keys of the kit that do something of Proofread's own in a text field.
