@@ -238,9 +238,13 @@ impl Client {
         self.wire.heard().closed.is_some()
     }
 
+    fn process(&self) -> MutexGuard<'_, Running> {
+        self.process.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Something it started may hold its output open after it is gone.
     fn notice_an_end(&self) {
-        let mut process = self.process.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut process = self.process();
         if process.is_over() {
             process.end();
             let deadline = Instant::now() + Duration::from_millis(500);
@@ -292,7 +296,7 @@ impl Client {
     /// without saying so.
     pub(crate) fn wait_until_ready(&self) -> Result<Ready, Trouble> {
         let deadline = Instant::now() + self.patience.indexing;
-        self.wait(deadline, true, |heard| self.readiness_of(heard))?
+        self.wait(deadline, &self.halt, |heard| self.readiness_of(heard))?
             .unwrap_or_else(|| {
                 Err(Trouble::Over(format!(
                     "{} did not finish reading the code within {}.",
@@ -356,7 +360,7 @@ impl Client {
                     spoken(within)
                 ))
             };
-            let refusal = match self.exchange(method, &params, deadline, true)? {
+            let refusal = match self.exchange(method, &params, deadline, &self.halt)? {
                 Some(Ok(answer)) => return Ok(answer),
                 Some(Err(refusal)) => refusal,
                 None => return Err(late()),
@@ -371,7 +375,7 @@ impl Client {
             if until >= deadline {
                 return Err(late());
             }
-            self.wait(until, true, |_| None::<()>)?;
+            self.wait(until, &self.halt, |_| None::<()>)?;
             pause = (pause * 2).min(Duration::from_secs(1));
         }
     }
@@ -382,7 +386,7 @@ impl Client {
         method: &str,
         params: &Value,
         deadline: Instant,
-        heeds_halt: bool,
+        halt: &Halt,
     ) -> Result<Option<Result<Value, Refusal>>, Trouble> {
         let id = {
             let mut heard = self.wire.heard();
@@ -396,7 +400,7 @@ impl Client {
             message["params"] = params.clone();
         }
         self.wire.send(message);
-        let reply = self.wait(deadline, heeds_halt, |heard| {
+        let reply = self.wait(deadline, halt, |heard| {
             heard.replies.get_mut(&id).and_then(Option::take)
         });
         self.wire.heard().replies.remove(&id);
@@ -415,12 +419,12 @@ impl Client {
     fn wait<T>(
         &self,
         deadline: Instant,
-        heeds_halt: bool,
+        halt: &Halt,
         mut check: impl FnMut(&mut Heard) -> Option<T>,
     ) -> Result<Option<T>, Trouble> {
         let mut heard = self.wire.heard();
         loop {
-            if heeds_halt && self.halt.is_set() {
+            if halt.is_set() {
                 return Err(Trouble::Halted);
             }
             if let Some(found) = check(&mut heard) {
@@ -462,21 +466,21 @@ impl Client {
         Trouble::Over(why)
     }
 
-    /// Ends it with all it started, after asking it to when there is time.
-    pub(crate) fn end(&self, is_polite: bool) {
-        if is_polite && !self.is_closed() {
+    /// Ends it with all it started, after asking it to unless there is a hurry.
+    pub(crate) fn end(&self, hurry: &Halt) {
+        if !hurry.is_set() && !self.is_closed() {
             let deadline = Instant::now() + self.patience.goodbye;
-            if let Ok(Some(_)) = self.exchange("shutdown", &Value::Null, deadline, false) {
+            if let Ok(Some(_)) = self.exchange("shutdown", &Value::Null, deadline, hurry) {
                 self.wire.send(json!({ "method": "exit" }));
                 self.wire.hang_up();
-                drop(self.wire.wait_for(deadline, |heard| heard.output_ended));
+                // Not until its output ends: what it started may hold that open.
+                while !hurry.is_set() && Instant::now() < deadline && !self.process().is_over() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
         }
         self.wire.hang_up();
-        self.process
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .end();
+        self.process().end();
         // What it started inside a sandbox ends a moment later, and until then
         // still uses the files.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -486,7 +490,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.end(false);
+        self.end(&Halt::already());
     }
 }
 

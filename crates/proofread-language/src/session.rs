@@ -65,6 +65,8 @@ pub(crate) struct Sessions {
     times: Times,
     state: Mutex<State>,
     changed: Condvar,
+    /// With the last clone gone nothing is given time any more.
+    closing: Halt,
     slot: Mutex<Option<Arc<Slot>>>,
     sandbox: Mutex<Option<Option<Sandbox>>>,
 }
@@ -82,7 +84,6 @@ struct State {
     servers: usize,
     threads: usize,
     next: u64,
-    is_closing: bool,
 }
 
 struct Session {
@@ -162,6 +163,7 @@ impl Sessions {
             times,
             state: Mutex::default(),
             changed: Condvar::new(),
+            closing: Halt::default(),
             slot: Mutex::default(),
             sandbox: Mutex::default(),
         });
@@ -354,9 +356,13 @@ impl Sessions {
         };
         let mut askers = Vec::new();
         let served = self.answer_all(own, &client, &around, &mut askers);
-        // It is only asked to end when somebody else could have the use of it.
-        let is_polite = served.is_ok() && !self.state().is_closing;
-        client.end(is_polite);
+        // One that failed has nothing left to put in order.
+        let hurry = if served.is_ok() {
+            self.closing.clone()
+        } else {
+            Halt::already()
+        };
+        client.end(&hurry);
         for asker in askers {
             asker.join().ok();
         }
@@ -588,7 +594,7 @@ impl Sessions {
     /// Ends all, and waits a moment for them to be gone.
     pub(crate) fn close(&self) {
         let mut state = self.state();
-        state.is_closing = true;
+        self.closing.set();
         state.stop(|_| true);
         self.changed.notify_all();
         let deadline = Instant::now() + Duration::from_secs(3);

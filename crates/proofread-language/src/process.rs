@@ -18,6 +18,12 @@ const MAX_ERRORS: usize = 1024 * 1024;
 pub(crate) struct Halt(Arc<AtomicBool>);
 
 impl Halt {
+    pub(crate) fn already() -> Self {
+        let halt = Self::default();
+        halt.set();
+        halt
+    }
+
     pub(crate) fn set(&self) {
         self.0.store(true, Ordering::Relaxed);
     }

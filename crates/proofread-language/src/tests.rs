@@ -684,8 +684,13 @@ fn a_server_ends_a_while_after_its_last_question() {
     }
     until_so("an end", || all_gone(&bench.fake) && !tree.exists());
     assert_eq!(bench.fake.heard("shutdown").len(), bench.trees().len());
-    bench.definitions(&ask);
-    assert_eq!(bench.trees().last(), Some(&tree));
+    // Its number is free a moment after its files are gone.
+    until_so("a copy at the same place", || {
+        bench.definitions(&ask);
+        let is_there = bench.trees().last() == Some(&tree);
+        bench.languages().stop("/home/me/project");
+        is_there
+    });
 }
 
 #[test]
@@ -767,9 +772,28 @@ fn the_servers_of_one_repository_can_be_stopped() {
     bench.languages().stop("/home/me/project");
     until_so("an end", || !processes[..2].iter().copied().any(is_running));
     until_so("its copy gone", || !bench.trees()[0].exists());
+    assert_eq!(bench.fake.heard("shutdown").len(), 1);
     assert!(processes[2..].iter().copied().all(is_running));
     assert!(bench.trees()[1].exists());
     bench.definitions(&first);
+}
+
+#[test]
+fn a_server_that_is_slow_to_end_is_not_waited_for_at_the_last() {
+    let mut times = quick();
+    times.patience.goodbye = LONG * 2;
+    let silent = |fake: &mut Fake| {
+        knows_greet(fake);
+        fake.is_silent_on = Some("shutdown".to_owned());
+    };
+    let mut bench = Bench::with(times, bare(), silent, |_| {});
+    bench.definitions(&definition_in("a"));
+    bench.languages().stop("/home/me/project");
+    until_so("a goodbye", || !bench.fake.heard("shutdown").is_empty());
+    drop(bench.languages.take());
+    until_so("an end", || {
+        all_gone(&bench.fake) && !bench.trees()[0].exists()
+    });
 }
 
 #[test]
