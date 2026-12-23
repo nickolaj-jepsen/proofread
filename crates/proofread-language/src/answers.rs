@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, Ready, Trouble};
 use crate::folders::plain;
 use crate::rust_tests::test_parts;
-use crate::servers::note_of_shared;
+use crate::servers::{note_of_nothing, note_of_shared};
 use crate::{Answer, Definition, Found, Place, Question, Source, uri};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -97,6 +97,12 @@ pub(crate) fn answer(
                 1 => Some("One definition is not shown: its file can't be read here.".to_owned()),
                 many => Some(format!("{many} more definitions are not shown.")),
             });
+            if definitions.is_empty()
+                && left_out == 0
+                && let Some(file) = reader.files.read(&path)
+            {
+                notes.extend(note_of_nothing(&place.path, &file.text));
+            }
             Answer::Definitions(definitions)
         }
         Question::Uses(_) => {

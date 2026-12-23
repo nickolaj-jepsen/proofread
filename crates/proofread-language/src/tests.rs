@@ -337,6 +337,27 @@ fn uses_that_have_to_do_with_a_shared_file_say_so() {
 }
 
 #[test]
+fn a_name_that_is_not_found_may_be_in_code_that_is_left_out() {
+    let notes = |text: &str| {
+        let mut bench = Bench::new(|fake| {
+            fake.answers.insert(DEFINITION.to_owned(), json!([]));
+        });
+        bench
+            .files
+            .insert("src/main.rs".to_owned(), text.to_owned());
+        match bench.finish(&definition_in("a")) {
+            Progress::Done { notes, .. } => notes,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(notes(MAIN), Vec::<String>::new());
+    assert_eq!(
+        notes(&format!("{MAIN}#[cfg(windows)]\nfn a() {{}}\n")),
+        ["Code for another platform or a feature that is off is not read."]
+    );
+}
+
+#[test]
 fn a_server_that_cannot_read_the_code_is_quoted() {
     let bench = Bench::new(|fake| fake.says = Says::TroubledStatus);
     let why = bench.failure(&definition_in("a"));

@@ -136,6 +136,14 @@ pub(crate) fn note_of_shared(files: &[String]) -> String {
     )
 }
 
+/// What to say when no definition was found of a name in this file.
+pub(crate) fn note_of_nothing(path: &str, text: &str) -> Option<String> {
+    match Language::of_path(path)? {
+        Language::Rust => rust::note_of_nothing(text),
+        Language::TypeScript | Language::Python | Language::Go => None,
+    }
+}
+
 /// The first few, where the empty name is the root, and how many more there are.
 fn listed(names: &[String]) -> String {
     let shown = names.len().min(3);

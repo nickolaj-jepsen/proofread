@@ -157,6 +157,16 @@ fn settings(project: &Path) -> Value {
     })
 }
 
+/// Why there may be no definition of a name in this file. The server passes over
+/// what a `cfg` leaves out on this computer, and does not say so.
+pub(super) fn note_of_nothing(text: &str) -> Option<String> {
+    ["#[cfg(", "#![cfg("]
+        .iter()
+        .flat_map(|start| text.split(start).skip(1))
+        .any(|condition| !condition.starts_with("test)"))
+        .then(|| "Code for another platform or a feature that is off is not read.".to_owned())
+}
+
 struct Toolchain {
     rustc: PathBuf,
     sysroot: PathBuf,
@@ -347,6 +357,22 @@ fn reason(complaint: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_that_may_be_left_out_is_told_from_tests() {
+        for (text, is_said) in [
+            ("fn a() {}", false),
+            ("#[cfg(test)]\nmod tests {}", false),
+            (
+                "#[cfg(test)]\nmod tests {}\n#[cfg(windows)]\nfn a() {}",
+                true,
+            ),
+            ("#![cfg(feature = \"x\")]", true),
+            ("#[cfg(all(test, windows))]", true),
+        ] {
+            assert_eq!(note_of_nothing(text).is_some(), is_said, "{text}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]
