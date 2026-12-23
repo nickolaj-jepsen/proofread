@@ -1,6 +1,5 @@
 mod support;
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use git2::{ObjectType, Oid};
@@ -99,12 +98,17 @@ fn a_tree_is_written_as_it_is_whatever_its_attributes_ask_for() {
     assert_eq!(read("hidden.txt"), "here\n");
     assert_eq!(read("id.txt"), "$Format:%H$\n");
     assert_eq!(read("src/deep/lib.rs"), "fn main() {}\n");
-    let mode = |path: &str| {
-        let found = std::fs::metadata(folder.path().join(path)).expect("a file");
-        found.permissions().mode() & 0o777
-    };
-    assert_eq!(mode("run.sh"), 0o600, "nothing here is to be run");
-    assert_eq!(mode("src"), 0o700);
+    // Windows has no such modes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &str| {
+            let found = std::fs::metadata(folder.path().join(path)).expect("a file");
+            found.permissions().mode() & 0o777
+        };
+        assert_eq!(mode("run.sh"), 0o600, "nothing here is to be run");
+        assert_eq!(mode("src"), 0o700);
+    }
 }
 
 #[test]
@@ -147,6 +151,8 @@ fn a_name_that_is_not_one_plain_name_or_is_the_git_folder_is_skipped() {
     }
 }
 
+// Windows writes no links.
+#[cfg(unix)]
 #[test]
 fn a_link_is_written_only_when_it_ends_in_the_tree() {
     let fixture = Fixture::empty();
@@ -198,6 +204,7 @@ fn a_link_is_written_only_when_it_ends_in_the_tree() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn nothing_is_written_through_a_link_of_the_same_name() {
     let fixture = Fixture::empty();
@@ -254,8 +261,14 @@ fn only_an_empty_folder_and_a_full_tree_id_are_taken() {
         );
     }
     let link = folder.path().join("link");
-    std::os::unix::fs::symlink(TempDir::new().unwrap().keep(), &link).unwrap();
-    assert!(write_tree(fixture.path(), &tree, &link).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(TempDir::new().unwrap().keep(), &link).unwrap();
+        assert!(write_tree(fixture.path(), &tree, &link).is_err());
+    }
+    // What fills the folder, where no link is made.
+    #[cfg(not(unix))]
+    std::fs::write(&link, "").unwrap();
     assert!(write_tree(fixture.path(), &tree, &folder.path().join("missing")).is_err());
     assert!(
         write_tree(fixture.path(), &tree, folder.path()).is_err(),

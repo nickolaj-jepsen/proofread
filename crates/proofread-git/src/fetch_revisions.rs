@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +19,7 @@ use crate::copies::open_to_lock;
 use crate::fetch::{GitRun, git_program, run_git, run_git_and_its_own};
 use crate::problem::Problem;
 use crate::remotes::without_credentials;
-use crate::revision::full_id;
+use crate::revision::{full_id, private_folders};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 const CLEAN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -282,9 +281,8 @@ fn reference(when: u64, id: Oid) -> String {
 /// One process at a time: Git itself gives up when another one fetches.
 fn make_and_lock(store: &Path, cancel: &AtomicBool, until: Instant) -> Result<File, Problem> {
     let failed = |error: &dyn std::fmt::Display| unusable(store, error);
-    fs::DirBuilder::new()
+    private_folders()
         .recursive(true)
-        .mode(0o700)
         .create(store)
         .map_err(|error| failed(&error))?;
     if !fs::symlink_metadata(store).is_ok_and(|found| found.is_dir()) {

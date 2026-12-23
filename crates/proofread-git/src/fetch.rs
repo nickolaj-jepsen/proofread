@@ -267,10 +267,29 @@ pub(crate) fn run_git_and_its_own(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> GitRun {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        run(command, cancel, timeout, |child| {
+            kill_process_group(Pid::from_child(child), Signal::KILL).ok();
+        })
+    }
+    // Windows has no process groups to signal: taskkill ends the tree of
+    // processes that Git started, and Git itself if it is left.
+    #[cfg(windows)]
     run(command, cancel, timeout, |child| {
-        kill_process_group(Pid::from_child(child), Signal::KILL).ok();
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut taskkill = Command::new("taskkill");
+        taskkill
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
+        if !taskkill.status().is_ok_and(|status| status.success()) {
+            child.kill().ok();
+        }
     })
 }
 

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -150,8 +149,7 @@ fn write_within(
     drop(repository);
 
     // The links come last, so that no folder or file is written through one.
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700);
+    let builder = private_folders();
     for name in &plan.folders {
         match builder.create(folder.join(name)) {
             // Two names that differ in case only, where that is no difference.
@@ -320,7 +318,9 @@ fn write_files(
             }
             // Never through a link, nor over anything.
             let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true).mode(0o600);
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             match options.open(folder.join(path)) {
                 Ok(mut file) => {
                     file.write_all(object.data())
@@ -360,9 +360,13 @@ fn write_links(folder: &Path, plan: &Plan) -> Result<usize, Problem> {
             continue;
         }
         let link = folder.join(path);
-        match std::os::unix::fs::symlink(target, &link) {
+        match make_link(target, &link) {
             Ok(()) => written.push(link),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::Unsupported
+                ) => {}
             Err(error) => return Err(unwritten(path, &error)),
         }
     }
@@ -379,6 +383,28 @@ fn write_links(folder: &Path, plan: &Plan) -> Result<usize, Problem> {
         fs::remove_file(link).map_err(|error| unwritten("A link", &error))?;
     }
     Ok(written.len() - outside.len())
+}
+
+/// Folders only their owner may enter. Windows has no such mode: there they
+/// have the access of the folder they are made in.
+pub(crate) fn private_folders() -> fs::DirBuilder {
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+#[cfg(unix)]
+fn make_link(target: &str, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Windows makes a link only for an administrator or in developer mode, and
+/// must be told whether it leads to a file or a folder: it is skipped there.
+#[cfg(not(unix))]
+fn make_link(_: &str, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 enum Kind {
@@ -615,6 +641,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_that_lead_through_each_other_end() {
         let (path, repository) = repository();
