@@ -1,17 +1,23 @@
 //! That the reviewer lets language servers read the code of a repository.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use proofread_atomic_file::{DOCUMENT_MAX_BYTES, read_text, replace_privately};
 use serde_json::{Map, Value, json};
 
 const FILE: &str = "code-approvals.json";
+const LOCK: &str = "code-approvals.lock";
 const VERSION: u64 = 1;
 const REPOSITORIES: &str = "repositories";
 
 const MAX_REPOSITORIES: usize = 500;
+
+/// A save takes a moment, and a window that closes waits for it.
+const LOCK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// In characters.
 const MAX_NAME: usize = 200;
@@ -33,9 +39,29 @@ impl ApprovalsFile {
         Ok(known(&self.document()?))
     }
 
+    /// Keeps other processes from saving what they read before this save. `None`
+    /// where files cannot be locked, or one does not let go.
+    fn lock(&self) -> Option<File> {
+        std::fs::create_dir_all(self.0.parent()?).ok()?;
+        let mut options = File::options();
+        options.write(true).create(true).truncate(false);
+        let lock = options.open(self.0.with_file_name(LOCK)).ok()?;
+        let until = Instant::now() + LOCK_PATIENCE;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Some(lock),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     /// Returns what the file then allows. Read again first: another window or
     /// process may have saved since.
     fn save(&self, changes: &Approvals) -> Result<Approvals, String> {
+        let _lock = self.lock();
         let before = self.document()?;
         let mut after = before.clone();
         after.insert("version".to_owned(), VERSION.into());
@@ -414,6 +440,21 @@ mod tests {
         );
         assert_eq!(now["repositories"]["/bad"], theirs["repositories"]["/bad"]);
         assert_eq!(now["repositories"][TWO]["name"], json!("two"));
+    }
+
+    #[test]
+    fn a_save_waits_for_that_of_another_process() {
+        let place = place();
+        file(&place).save(&change(ONE, Some("one"))).expect("saved");
+        let lock = file(&place).lock().expect("the lock");
+        let ours = file(&place);
+        let saving = std::thread::spawn(move || ours.save(&change(TWO, Some("two"))));
+        std::thread::sleep(Duration::from_millis(100));
+        write(&place, r#"{"version": 1, "repositories": {}}"#);
+        drop(lock);
+        let saved = saving.join().expect("no panic").expect("saved");
+        assert_eq!(saved, change(TWO, Some("two")));
+        assert_eq!(file(&place).read(), Ok(saved));
     }
 
     #[test]
