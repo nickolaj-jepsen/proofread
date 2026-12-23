@@ -536,6 +536,64 @@ fn no_more_than_five_hundred_uses_are_listed() {
 }
 
 #[test]
+fn uses_in_the_files_named_first_are_not_the_ones_left_out() {
+    let mut bench = Bench::new(|fake| {
+        let mut uses: Vec<_> = (0..600).map(|line| location("a.rs", line, 0, 5)).collect();
+        uses.extend((0..20).map(|line| location("web/z.rs", line, 0, 5)));
+        fake.answers.insert(REFERENCES.to_owned(), json!(uses));
+    });
+    for (name, count) in [("a.rs", 600), ("web/z.rs", 20)] {
+        let text = "greet();\n".repeat(count);
+        bench.files.insert(name.to_owned(), text);
+    }
+    let mut ask = uses_in("a");
+    let in_z = |ask: &Ask| {
+        let (uses, left_out) = bench.uses(ask);
+        assert_eq!((uses.len(), left_out), (500, 120));
+        let z = Source::Tree("web/z.rs".to_owned());
+        uses.iter().filter(|found| found.source == z).count()
+    };
+    assert_eq!(in_z(&ask), 0);
+    // Another review of the same revision.
+    ask.first = vec!["gone.rs".to_owned(), "web/z.rs".to_owned()];
+    assert_eq!(in_z(&ask), 20);
+    ask.question = definition_in("a").question;
+    bench.finish(&ask);
+    ask.first = Vec::new();
+    bench.finish(&ask);
+    assert_eq!(bench.fake.heard(DEFINITION).len(), 1);
+}
+
+#[test]
+fn a_file_that_a_link_leads_to_is_named_where_it_is() {
+    let bench = Bench::new(|fake| {
+        let uses = ["src/link.rs", "common/shared.rs", "linked/shared.rs"]
+            .map(|path| location(path, 0, 3, 8));
+        fake.answers.insert(DEFINITION.to_owned(), uses[0].clone());
+        fake.answers.insert(REFERENCES.to_owned(), json!(uses));
+    });
+    let ask = |ask: &Ask| {
+        bench.languages().ask(ask, |tree| {
+            for folder in ["src", "common"] {
+                fs::create_dir(tree.join(folder)).unwrap();
+            }
+            fs::write(tree.join("src/main.rs"), MAIN).unwrap();
+            fs::write(tree.join("common/shared.rs"), "fn greet() {}\n").unwrap();
+            let link = std::os::unix::fs::symlink::<&str, PathBuf>;
+            link("../common/shared.rs", tree.join("src/link.rs")).unwrap();
+            link("common", tree.join("linked")).map_err(|error| error.to_string())
+        })
+    };
+    let shared = Source::Tree("common/shared.rs".to_owned());
+    ask(&definition_in("a"));
+    let definition = bench.definitions(&definition_in("a")).remove(0);
+    assert_eq!(definition.found.source, shared);
+    let (uses, left_out) = bench.uses(&uses_in("a"));
+    assert_eq!((uses.len(), left_out), (1, 0));
+    assert_eq!(uses[0].source, shared);
+}
+
+#[test]
 fn a_definition_named_without_its_extent_is_shown_with_it() {
     let symbols = json!([{
         "range": span(0, 0, 4, 1),

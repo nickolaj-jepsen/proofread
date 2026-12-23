@@ -10,14 +10,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::answers::{Surroundings, answer, open, read_bytes};
+use crate::answers::{Asked, Surroundings, answer, open, read_bytes};
 use crate::client::{Client, Patience, Start, Trouble};
 use crate::folders::{Folder, Kept, Slot, clear_kept, create_private, plain, short_name};
 use crate::process::{Halt, run_to_end};
 use crate::sandbox::{Confined, Environment, Sandbox, command, environment_for};
 use crate::servers::{Launch, Tool, Workshop};
 use crate::service::MAX_SOURCE_BYTES;
-use crate::{Answer, Ask, Failure, Isolation, Language, Progress, Question, Source, Stage, Tree};
+use crate::{Answer, Ask, Failure, Isolation, Language, Progress, Source, Stage, Tree};
 
 const MOST_SERVERS: usize = 2;
 const MOST_AT_ONCE: usize = 4;
@@ -78,7 +78,7 @@ struct State {
     /// A server that is told to end is taken out at once.
     sessions: HashMap<Key, Session>,
     /// Until they are asked for, with when each came.
-    failures: HashMap<(Key, Question), (Instant, Failure)>,
+    failures: HashMap<(Key, Asked), (Instant, Failure)>,
     /// The copies that are used, or being removed.
     copies: HashMap<Tree, std::sync::Weak<Copy>>,
     /// The folders that hold dependencies, of every server there has been.
@@ -95,11 +95,11 @@ struct Session {
     client: Option<Arc<Client>>,
     has_server: bool,
     asked: Instant,
-    waiting: Vec<Question>,
-    asking: HashSet<Question>,
-    answers: HashMap<Question, (Answer, Vec<String>)>,
+    waiting: Vec<Asked>,
+    asking: HashSet<Asked>,
+    answers: HashMap<Asked, (Answer, Vec<String>)>,
     /// Those of the answers that nobody has had yet.
-    uncollected: HashSet<Question>,
+    uncollected: HashSet<Asked>,
     over: Option<String>,
 }
 
@@ -232,8 +232,8 @@ impl Sessions {
     }
 
     pub(crate) fn ask(self: &Arc<Self>, ask: &Ask, write: Write) -> Progress {
-        let question = &ask.question;
-        let Some(language) = Language::of_path(&question.place().path) else {
+        let question = &Asked::of(ask);
+        let Some(language) = Language::of_path(&ask.question.place().path) else {
             return Progress::Failed(Failure::Other(
                 "Names in this kind of file can't be looked up.".to_owned(),
             ));
@@ -573,7 +573,7 @@ impl Sessions {
         number: u64,
         client: &Client,
         around: &Surroundings,
-        question: &Question,
+        question: &Asked,
     ) {
         // Whoever asked would otherwise wait for ever.
         let answered = catch_unwind(AssertUnwindSafe(|| answer(client, around, question)))
@@ -671,7 +671,7 @@ impl State {
         self.failures.retain(|(key, _), _| !which(key));
     }
 
-    fn fail(&mut self, key: &Key, questions: Vec<Question>, failure: &Failure) {
+    fn fail(&mut self, key: &Key, questions: Vec<Asked>, failure: &Failure) {
         // Those nobody came back for.
         if self.failures.len() >= MOST_ANSWERS {
             self.failures.clear();

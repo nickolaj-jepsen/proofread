@@ -1,12 +1,13 @@
 //! What a server answers, made into what is shown. The server is led by the code
 //! it reads, so its answers are taken as no more than places to look at.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use crate::client::{Client, Ready, Trouble};
 use crate::folders::plain;
 use crate::rust_tests::test_parts;
 use crate::servers::{note_of_nothing, note_of_shared};
-use crate::{Answer, Definition, Found, Place, Question, Source, uri};
+use crate::{Answer, Ask, Definition, Found, Place, Question, Source, uri};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_LINE: usize = 400;
@@ -23,6 +24,28 @@ const BEFORE_NAME: usize = 120;
 pub(crate) const MAX_EXCERPT: usize = 15;
 pub(crate) const MAX_DEFINITIONS: usize = 50;
 pub(crate) const MAX_USES: usize = 500;
+
+const DEFINITION: &str = "textDocument/definition";
+
+/// A question with all that its answer depends on besides the tree.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Asked {
+    pub(crate) question: Question,
+    /// Empty for a definition.
+    first: Arc<[String]>,
+}
+
+impl Asked {
+    pub(crate) fn of(ask: &Ask) -> Self {
+        Self {
+            question: ask.question.clone(),
+            first: match ask.question {
+                Question::Definition(_) => Arc::default(),
+                Question::Uses(_) => ask.first.as_slice().into(),
+            },
+        }
+    }
+}
 
 impl Found {
     fn in_tree(&self) -> Option<&String> {
@@ -60,7 +83,7 @@ impl Surroundings {
 pub(crate) fn answer(
     client: &Client,
     around: &Surroundings,
-    question: &Question,
+    Asked { question, first }: &Asked,
 ) -> Result<(Answer, Vec<String>), Trouble> {
     let place = question.place();
     let uri = open(client, around, &place.path)?;
@@ -82,7 +105,7 @@ pub(crate) fn answer(
             client.name()
         ));
     }
-    let mut asked = json!({ "textDocument": { "uri": uri }, "position": position });
+    let asked = json!({ "textDocument": { "uri": uri }, "position": position });
     let mut reader = Reader {
         client,
         around,
@@ -95,9 +118,7 @@ pub(crate) fn answer(
     };
     let answer = match question {
         Question::Definition(_) => {
-            let answer = client
-                .request("textDocument/definition", asked)
-                .map_err(with_reason)?;
+            let answer = client.request(DEFINITION, asked).map_err(with_reason)?;
             let (definitions, left_out) = reader.definitions(&answer);
             notes.extend(match left_out {
                 0 => None,
@@ -114,19 +135,15 @@ pub(crate) fn answer(
         }
         Question::Uses(_) => {
             let shared = &around.shared;
-            let definition = asked.clone();
-            asked["context"] = json!({ "includeDeclaration": false });
-            let answer = client
-                .request("textDocument/references", asked)
-                .map_err(with_reason)?;
-            let (uses, left_out) = reader.uses(&answer);
+            let targets = reader.references(&asked, false).map_err(with_reason)?;
+            let (uses, left_out) = reader.uses(targets, first);
             let files = std::iter::once(&place.path).chain(uses.iter().filter_map(Found::in_tree));
             let mut touched: BTreeSet<String> = files
                 .filter(|file| shared.contains(*file))
                 .cloned()
                 .collect();
             if touched.is_empty() && !shared.is_empty() {
-                let defined = reader.defined_in(definition);
+                let defined = reader.defined_in(asked);
                 touched.extend(defined.into_iter().filter(|file| shared.contains(file)));
             }
             if !touched.is_empty() {
@@ -331,6 +348,12 @@ struct Target {
     whole: Option<Span>,
 }
 
+/// What a server refers to, and how many places more that cannot be read.
+struct Targets {
+    all: BTreeSet<Target>,
+    left_out: usize,
+}
+
 struct Reader<'a> {
     client: &'a Client,
     around: &'a Surroundings,
@@ -362,7 +385,7 @@ impl Reader<'_> {
     /// The files of the tree that define a name. None without an answer: it is
     /// not what was asked for.
     fn defined_in(&self, asked: Value) -> Vec<String> {
-        let answer = self.client.request("textDocument/definition", asked);
+        let answer = self.client.request(DEFINITION, asked);
         listed(&answer.unwrap_or_default())
             .iter()
             .take(MAX_DEFINITIONS)
@@ -373,19 +396,48 @@ impl Reader<'_> {
             .collect()
     }
 
-    fn uses(&mut self, answer: &Value) -> (Vec<Found>, usize) {
-        let mut targets = Vec::new();
-        let mut left_out = 0;
-        for value in listed(answer) {
+    fn references(&self, asked: &Value, with_declarations: bool) -> Result<Targets, Trouble> {
+        let mut asked = asked.clone();
+        asked["context"] = json!({ "includeDeclaration": with_declarations });
+        let answer = self.client.request("textDocument/references", asked)?;
+        let mut targets = Targets {
+            all: BTreeSet::new(),
+            left_out: 0,
+        };
+        for value in listed(&answer) {
             match self.target(value) {
-                Some(target) => targets.push(target),
-                None => left_out += 1,
+                Some(target) => {
+                    targets.all.insert(target);
+                }
+                None => targets.left_out += 1,
             }
         }
-        targets.sort();
-        targets.dedup();
+        Ok(targets)
+    }
+
+    /// Those in the files of `first` before others, so that they are not the
+    /// ones that are left out.
+    fn uses(&mut self, targets: Targets, first: &[String]) -> (Vec<Found>, usize) {
+        let mut left_out = targets.left_out;
+        let first: HashSet<PathBuf> = first.iter().map(|it| self.around.tree.join(it)).collect();
+        let mut files: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut in_order = BTreeSet::new();
+        for mut target in targets.all {
+            // The same file may have been named by several paths.
+            let file = files
+                .entry(target.path)
+                .or_insert_with_key(|path| Some(self.source(path)?.1));
+            let Some(file) = file else {
+                left_out += 1;
+                continue;
+            };
+            target.path = file.clone();
+            target.is_outside = !file.starts_with(&self.around.tree);
+            let is_later = !first.contains(file);
+            in_order.insert((target.is_outside, is_later, target));
+        }
         let mut uses: Vec<Found> = Vec::new();
-        for target in targets {
+        for (_, _, target) in in_order {
             let found = if uses.len() < MAX_USES {
                 self.found(&target)
             } else {
@@ -452,6 +504,9 @@ impl Reader<'_> {
         if let Ok(inside) = path.strip_prefix(&self.around.tree) {
             let inside = inside.to_str()?;
             let file = in_tree(&self.around.tree, inside)?;
+            // Where it is and not the link that leads there: a tree object is
+            // read without following any.
+            let inside = file.strip_prefix(&self.around.tree).ok()?.to_str()?;
             let inside = if cfg!(windows) {
                 inside.replace('\\', "/")
             } else {
