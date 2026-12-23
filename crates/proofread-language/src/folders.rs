@@ -37,22 +37,34 @@ impl Slot {
         create_private(&trees).map_err(failed)?;
         let trees = plain(fs::canonicalize(&trees).map_err(failed)?);
         let mut claimed = None;
+        let mut kept_out = None;
         for number in 0..MOST_PROCESSES {
             let lock = trees.join(format!("{number}.lock"));
             if claimed.is_some() && !lock.exists() {
                 break;
             }
-            let Some(lock) = try_lock(&lock).map_err(failed)? else {
-                continue;
+            let lock = match try_lock(&lock) {
+                Ok(Some(lock)) => lock,
+                Ok(None) => continue,
+                Err(_) if claimed.is_some() => continue,
+                Err(error) => return Err(failed(error)),
             };
             let folder = trees.join(number.to_string());
-            remove(&folder).map_err(failed)?;
+            // Something may still use what is in it. The next number does then.
+            if let Err(error) = remove(&folder) {
+                kept_out = Some(error);
+                continue;
+            }
             if claimed.is_none() {
                 claimed = Some((folder, lock));
             }
         }
-        let (folder, lock) =
-            claimed.ok_or_else(|| "Too many Proofreads are running at once.".to_owned())?;
+        let (folder, lock) = claimed.ok_or_else(|| {
+            kept_out.map_or_else(
+                || "Too many Proofreads are running at once.".to_owned(),
+                failed,
+            )
+        })?;
         create_private(&folder).map_err(failed)?;
         Ok(Arc::new(Self {
             folder,
@@ -302,6 +314,21 @@ mod tests {
         assert!(first.folder().join("live").exists());
         assert!(!left.join("old").exists());
         assert!(!left_later.exists());
+    }
+
+    #[test]
+    fn a_leftover_that_cannot_be_removed_stops_nobody() {
+        // A file is no folder that can be removed.
+        for left in ["0", "1"] {
+            let cache = tempfile::tempdir().unwrap();
+            fs::create_dir(cache.path().join("trees")).unwrap();
+            fs::write(cache.path().join("trees").join(left), "").unwrap();
+            fs::write(cache.path().join("trees/1.lock"), "").unwrap();
+            fs::create_dir(cache.path().join("trees/2.lock")).unwrap();
+            let slot = Slot::claim(cache.path()).unwrap();
+            assert!(!slot.folder().ends_with(left));
+            assert_eq!(fs::read_dir(slot.folder()).unwrap().count(), 0);
+        }
     }
 
     #[test]
