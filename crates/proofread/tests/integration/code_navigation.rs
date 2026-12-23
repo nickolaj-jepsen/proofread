@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Modifiers, Role, TestAppContext, VisualTestContext, Window,
     point, px, size,
@@ -884,6 +884,43 @@ fn a_key_that_can_do_nothing_says_why(cx: &mut TestAppContext) {
         .expect("the command");
     assert!(palette.contains("Rust, TypeScript"), "{palette}");
     assert!(reader.servers.asks().is_empty());
+}
+
+#[gpui_kit::test]
+fn uncommitted_changes_are_looked_up_once_they_are_a_review(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let changed = NEW.replace("sum(", "sum(1 + ");
+    setup.write("src/main.rs", &main_rs(&changed));
+    let reader = setup.open(cx);
+    let changes = |window: &Window| {
+        let rows = window.find_all_by_role(Role::ListItem).into_iter();
+        rows.filter(|row| {
+            row.label()
+                .is_some_and(|label| label.contains("Uncommitted"))
+        })
+        .map(|row| row.bounds().center())
+        .next()
+    };
+    reader.until(cx, "the row of changes", |window| changes(window).is_some());
+    cx.update_window(reader.handle, |_, window, cx| {
+        let row = changes(window).expect("the row");
+        window.pointer_down(row, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(row, gpui_kit::MouseButton::Left, cx);
+    })
+    .expect("choose the changes");
+    reader.until(cx, "the changes", |window| {
+        window.try_find("proofread-commit-subject").is_none()
+            && window.try_find("proofread-file-indicator").is_some()
+    });
+    reader.press(cx, "f12");
+    reader.until_label(cx, NOTE, "Start a review of these changes");
+
+    reader.run(cx, "review uncommitted changes");
+    reader.until(cx, "the review", |window| {
+        window.try_find("proofread-finish-review").is_some()
+    });
+    reader.define_sum(cx);
+    assert_eq!(reader.servers.last().isolation, Isolation::Preferred);
 }
 
 fn compare(reader: &Reader, cx: &mut TestAppContext) {

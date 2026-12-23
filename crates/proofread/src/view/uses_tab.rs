@@ -535,6 +535,7 @@ fn uses_header(uses: &Uses, this: &Proofread, cx: &mut Context<Proofread>) -> im
                         .aria_label(words.clone())
                         .track_focus(&uses.defined_focus)
                         .border_2()
+                        .ml_neg_0p5()
                         .border_color(gpui_kit::transparent_black())
                         .focus_visible(|style| style.border_color(theme.ring))
                         .max_w_full()

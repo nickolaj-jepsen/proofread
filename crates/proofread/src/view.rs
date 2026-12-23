@@ -5621,7 +5621,7 @@ impl Render for Proofread {
         let narrow = self.lists_open_over_the_diff(window, cx);
         let is_covered = (self.finish_is_open(cx) && !self.finish_fits(window))
             || self.code.page.shown().is_some();
-        let names: Option<fn(&str) -> bool> = match self.code_unavailable() {
+        let names: Option<fn(&str) -> bool> = match self.code_unavailable(cx) {
             Some(_) => None,
             None => Some(code::has_language),
         };

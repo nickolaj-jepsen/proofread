@@ -283,7 +283,7 @@ impl Proofread {
 
     /// Why no name can be asked about where the reviewer is.
     pub(super) fn names_unavailable(&self, cx: &App) -> Option<String> {
-        if let Some(why) = self.code_unavailable() {
+        if let Some(why) = self.code_unavailable(cx) {
             return Some(why);
         }
         if let Some(place) = self.code.page.place() {

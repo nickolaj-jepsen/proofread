@@ -133,8 +133,17 @@ pub(super) fn side_of(file: &ChangedFile, side: Side) -> &FileSide {
 
 impl Proofread {
     /// Why no name on screen can be looked up, whatever file it is in.
-    pub(super) fn code_unavailable(&self) -> Option<String> {
-        (self.active == Some(ActiveSource::Sample)).then(|| SAMPLE.to_owned())
+    pub(super) fn code_unavailable(&self, cx: &App) -> Option<String> {
+        match self.active {
+            Some(ActiveSource::Sample) => Some(SAMPLE.to_owned()),
+            Some(ActiveSource::Local) => {
+                let comparison = self.detail.read(cx).comparison()?;
+                let mut sides = [comparison.original(), comparison.modified()].into_iter();
+                let has_none = sides.all(|side| tree_in(side.id()).is_none());
+                has_none.then(|| NO_TREE.to_owned())
+            }
+            _ => None,
+        }
     }
 
     /// The code of this side, or why it cannot be had, in a sentence.
@@ -144,7 +153,7 @@ impl Proofread {
         service: &CodeService,
         cx: &App,
     ) -> Result<Ground, String> {
-        if let Some(why) = self.code_unavailable() {
+        if let Some(why) = self.code_unavailable(cx) {
             return Err(why);
         }
         let comparison = self.detail.read(cx).comparison();
