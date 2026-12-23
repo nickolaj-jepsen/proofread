@@ -3,12 +3,16 @@ use crate::support::plugins::{click, press};
 
 use std::path::Path;
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
+// For the helper, which Windows does not stand in for.
+#[cfg(unix)]
 use proofread::{RemoteLocation, RepositoryLocation};
+#[cfg(unix)]
 use proofread_remote_client::{Alias, Channel, Connector};
 use tempfile::TempDir;
 
@@ -132,6 +136,7 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+#[cfg(unix)]
 fn relayed_helper(
     asked: &str,
     real: &str,
@@ -405,6 +410,8 @@ fn fetching_a_branch_review_surfaces_update_immediately(cx: &mut TestAppContext)
     );
 }
 
+// The helper's stand-in rewrites a host's paths as text, as in remote_repository.
+#[cfg(unix)]
 #[gpui_kit::test]
 fn remote_repository_fetches_through_the_helper(cx: &mut TestAppContext) {
     let origin = TempDir::new().expect("origin");

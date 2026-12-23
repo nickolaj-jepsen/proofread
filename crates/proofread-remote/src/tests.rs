@@ -969,6 +969,8 @@ fn stopping_what_never_ran_starts_nothing() {
     assert_eq!(answer, Answer::LanguagesStopped);
 }
 
+// The helper runs on a Unix host, whose paths Windows does not take for absolute.
+#[cfg(unix)]
 #[test]
 fn the_cache_is_where_the_host_has_its_caches() {
     let folder = |variables: &[(&str, &str)]| {

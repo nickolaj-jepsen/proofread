@@ -590,7 +590,12 @@ fn every_setting_reads_what_it_writes_and_refuses_the_rest() {
         &[json!(" ")],
     );
     for language in ["rust", "typescript", "python", "go"] {
-        let server = "/opt/a server/bin/it";
+        // A full path as this system writes one.
+        let server = if cfg!(windows) {
+            r"C:\a server\bin\it.exe"
+        } else {
+            "/opt/a server/bin/it"
+        };
         reads(
             &language_server(language),
             &[(json!(server), Some(server.to_owned()))],

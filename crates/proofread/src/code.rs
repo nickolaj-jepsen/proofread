@@ -175,6 +175,10 @@ mod tests {
                 Some(r"C:\Users\r\AppData\Local\proofread\cache"),
             ),
         ] {
+            // Windows does not take `/home/r` for an absolute path.
+            if cfg!(windows) && platform != Platform::Windows {
+                continue;
+            }
             assert_eq!(cache(platform, &variables).as_deref(), folder);
         }
     }
