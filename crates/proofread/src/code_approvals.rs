@@ -293,9 +293,10 @@ impl CodeApprovals {
             Err(why) => {
                 self.unkept = std::mem::take(&mut self.saving);
                 self.problem = Some(until_closed(&why));
-                cx.notify();
             }
         }
+        // Also when nothing else is different: a closing window waits for it.
+        cx.notify();
         self.finish_work(cx);
     }
 
@@ -518,6 +519,26 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*heard.borrow(), [ONE]);
         assert!(!CodeApprovals::read(Some(file(&place))).is_allowed(ONE));
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_a_save_that_changed_nothing_is_told_too(cx: &mut TestAppContext) {
+        let place = place();
+        let approvals = cx.update(|cx| open(Some(place.path()), cx));
+        approvals.update(cx, |it, cx| {
+            it.allow(ONE, "one", cx);
+            it.withdraw(ONE, cx);
+        });
+        let last_seen = Rc::new(RefCell::new(None));
+        let seen = last_seen.clone();
+        cx.update(|cx| {
+            cx.observe(&approvals, move |it, cx| {
+                *seen.borrow_mut() = Some(it.read(cx).is_saving());
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(*last_seen.borrow(), Some(false));
     }
 
     #[gpui_kit::test]
