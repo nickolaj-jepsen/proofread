@@ -248,6 +248,25 @@ fn rust_is_understood_without_the_dependencies_and_the_answer_says_so() {
     );
 }
 
+#[test]
+#[ignore = "needs rust-analyzer"]
+fn rust_that_is_left_out_on_this_computer_is_said_to_be() {
+    let mut project = Project::new(RUST);
+    let text = "\n#[cfg(windows)]\nfn side(one: Square) -> u32 {\n    one.area()\n}\n";
+    let mut files = project.files.iter_mut();
+    let library = files.find(|(path, _)| path == "shapes/src/lib.rs");
+    library.unwrap().1.push_str(text);
+
+    let place = project.place("shapes/src/lib.rs", "one.area()", "area");
+    let (answer, notes) = project.ask(Question::Definition(place));
+
+    assert_eq!(answer, Answer::Definitions(Vec::new()));
+    assert_eq!(
+        notes,
+        ["Code for another platform or a feature that is off is not read."]
+    );
+}
+
 /// A program that a tree names in every way there is, and that says when it was
 /// started.
 struct Trap {
