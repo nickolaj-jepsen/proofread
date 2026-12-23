@@ -724,6 +724,33 @@ fn typescript_names_are_used_where_they_are_imported_and_passed_on() {
 }
 
 #[test]
+#[ignore = "needs TypeScript 7"]
+fn typescript_that_implements_a_name_is_not_a_use_of_it() {
+    assert_passed_on(
+        &[
+            (
+                "src/money.ts",
+                "export interface Money {\n  // Adds.\n  total(): number;\n}\n",
+            ),
+            ("tsconfig.json", "{}"),
+            (
+                "src/cash.ts",
+                "import type { Money } from \"./money\";\n\nexport class Cash implements Money {\n  \
+                 total() {\n    return 1;\n  }\n}\n",
+            ),
+            (
+                "src/till.ts",
+                "import type { Money } from \"./money\";\n\nexport const sum = (of: Money) => \
+                 of.total();\n",
+            ),
+        ],
+        3,
+        2,
+        &[("src/till.ts", 3)],
+    );
+}
+
+#[test]
 #[ignore = "needs ty"]
 fn python_names_are_used_where_they_are_imported_and_passed_on() {
     assert_passed_on(

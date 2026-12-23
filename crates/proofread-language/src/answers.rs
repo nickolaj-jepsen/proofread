@@ -434,7 +434,8 @@ impl Reader<'_> {
 
     /// The uses with the places that import the name, which some servers count
     /// as declarations: those of them that are in another file than a
-    /// definition. When that cannot be asked, the uses are as they were.
+    /// definition and lead on. What implements the name leads to itself. When
+    /// that cannot be asked, the uses are as they were.
     ///
     /// A name that is `set_again` has a definition at each place, and those
     /// after the first are uses to the server.
@@ -464,10 +465,17 @@ impl Reader<'_> {
             if uses.all.contains(it) {
                 set_again || !definitions.contains(&it.spot())
             } else {
-                !files.contains(&it.path)
+                !files.contains(&it.path) && !self.is_its_own_definition(it)
             }
         });
         with_declarations
+    }
+
+    fn is_its_own_definition(&self, target: &Target) -> bool {
+        let spot = target.spot();
+        self.asked_at(&spot)
+            .and_then(|asked| self.leads_to(&asked))
+            .is_some_and(|led_to| led_to.contains(&spot))
     }
 
     /// `None` when it cannot be asked.
