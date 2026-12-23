@@ -22,6 +22,17 @@
         "aarch64-linux"
       ];
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # macOS gets a shell to build and test in, but no package: the app is
+      # bundled there by scripts/, not by Nix.
+      eachDevSystem =
+        f:
+        nixpkgs.lib.genAttrs (
+          systems
+          ++ [
+            "aarch64-darwin"
+            "x86_64-darwin"
+          ]
+        ) (system: f nixpkgs.legacyPackages.${system});
 
       rustToolchain =
         pkgs:
@@ -59,6 +70,86 @@
           vulkan-loader
           wayland
         ];
+
+      # What `just` needs on every system.
+      devTools =
+        pkgs: with pkgs; [
+          (rustToolchain pkgs)
+          just
+          cargo-nextest
+          typos
+          cargo-machete
+          python3
+        ];
+
+      # Keep Cargo's registry cache and credentials out of the repository and
+      # out of the user's configuration.
+      devShellHook = ''
+        export CARGO_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/proofread/cargo"
+        echo "Proofread development shell: $(rustc --version), $(cargo --version)"
+      '';
+
+      # GPUI draws with Metal and the system's own frameworks on macOS, which
+      # the stdenv's SDK provides: no Wayland, Vulkan, fontconfig or sway.
+      darwinDevShell =
+        pkgs:
+        pkgs.mkShell {
+          buildInputs = devTools pkgs;
+          # One of the login shells the remote helper's install commands are
+          # tested under.
+          packages = [ pkgs.fish ];
+          # nix develop's TMPDIR is under /tmp, a link to /private/tmp, and the
+          # tests compare the paths Git and the OS give back with the one they
+          # made: give it the one spelling, as CI does with RUNNER_TEMP.
+          shellHook = ''
+            export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
+          ''
+          + devShellHook;
+        };
+
+      linuxDevShell =
+        pkgs:
+        pkgs.mkShell {
+          buildInputs =
+            devTools pkgs
+            ++ (with pkgs; [
+              pkg-config
+              wayland
+              wayland-protocols
+            ])
+            ++ nativeLibraries pkgs;
+
+          # The development session (`just ui-start`): a private headless sway,
+          # and grim for its pictures; and fish, one of the login shells the
+          # remote helper's install commands are tested under. Tools only, so
+          # the build environment and Cargo's fingerprints stay as they are.
+          packages = with pkgs; [
+            fish
+            grim
+            sway
+          ];
+
+          # Mesa's software Vulkan driver, which the session forces: the host's
+          # own may need a newer glibc than the shell's and fail to load, which
+          # leaves a hardware adapter that cannot draw to a headless sway.
+          PROOFREAD_SOFTWARE_VULKAN_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+
+          # GPUI loads Wayland and Vulkan by soname at runtime; a devShell does
+          # not otherwise expose its build inputs to the dynamic loader.
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (nativeLibraries pkgs);
+
+          FONTCONFIG_FILE = pkgs.writeText "proofread-dev-fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+              <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
+              <dir>${proofreadFonts pkgs}/share/fonts</dir>
+            </fontconfig>
+          '';
+
+          shellHook = devShellHook;
+        };
 
       workspaceMeta = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package;
 
@@ -281,59 +372,8 @@
         };
       });
 
-      devShells = eachSystem (pkgs: {
-        default = pkgs.mkShell {
-          buildInputs =
-            with pkgs;
-            [
-              (rustToolchain pkgs)
-              just
-              cargo-nextest
-              typos
-              cargo-machete
-              pkg-config
-              python3
-              wayland
-              wayland-protocols
-            ]
-            ++ nativeLibraries pkgs;
-
-          # The development session (`just ui-start`): a private headless sway,
-          # and grim for its pictures; and fish, one of the login shells the
-          # remote helper's install commands are tested under. Tools only, so
-          # the build environment and Cargo's fingerprints stay as they are.
-          packages = with pkgs; [
-            fish
-            grim
-            sway
-          ];
-
-          # Mesa's software Vulkan driver, which the session forces: the host's
-          # own may need a newer glibc than the shell's and fail to load, which
-          # leaves a hardware adapter that cannot draw to a headless sway.
-          PROOFREAD_SOFTWARE_VULKAN_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
-
-          # GPUI loads Wayland and Vulkan by soname at runtime; a devShell does
-          # not otherwise expose its build inputs to the dynamic loader.
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (nativeLibraries pkgs);
-
-          FONTCONFIG_FILE = pkgs.writeText "proofread-dev-fonts.conf" ''
-            <?xml version="1.0"?>
-            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-            <fontconfig>
-              <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
-              <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
-              <dir>${proofreadFonts pkgs}/share/fonts</dir>
-            </fontconfig>
-          '';
-
-          shellHook = ''
-            # Keep Cargo's registry cache and credentials out of the repository
-            # and out of the user's configuration.
-            export CARGO_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/proofread/cargo"
-            echo "Proofread development shell: $(rustc --version), $(cargo --version)"
-          '';
-        };
+      devShells = eachDevSystem (pkgs: {
+        default = if pkgs.stdenv.hostPlatform.isDarwin then darwinDevShell pkgs else linuxDevShell pkgs;
       });
 
       overlays = {
