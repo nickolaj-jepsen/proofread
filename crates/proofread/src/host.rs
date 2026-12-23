@@ -12,6 +12,7 @@ use proofread_git::{
     HistorySearchPage, NavigationCatalog, Nearby, NewSince, Problem, RefTip, RemoteAddress,
     RepositoryId, RepositoryOpen,
 };
+use proofread_language::{Ask, Languages, MAX_SOURCE_BYTES, Progress, Source};
 use proofread_remote_client::{
     Alias, RemoteHosts, RemoteLocation, ReviewSide, Setup, SideBlob, SideReview,
 };
@@ -366,6 +367,68 @@ impl RepositoryHost {
             Self::Remote { hosts, alias } => hosts.read_side(alias, path, review, file, side, blob),
         }
     }
+
+    /// Asks, or says how far an earlier ask has come: it is called again until
+    /// it is done.
+    pub(crate) fn ask_language(
+        &self,
+        languages: &Languages,
+        path: &Path,
+        ask: &Ask,
+    ) -> Result<Progress, Problem> {
+        match self {
+            Self::Local => {
+                let (path, tree) = (path.to_path_buf(), ask.tree.id.clone());
+                Ok(languages.ask(ask, move |folder| {
+                    proofread_git::write_tree(&path, &tree, folder)
+                        .map(drop)
+                        .map_err(|problem| problem.message().to_owned())
+                }))
+            }
+            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+        }
+    }
+
+    /// The text of one file of a tree object.
+    pub(crate) fn read_tree_file(
+        &self,
+        path: &Path,
+        tree: &str,
+        file: &str,
+    ) -> Result<String, Problem> {
+        match self {
+            Self::Local => {
+                let bytes = proofread_git::read_tree_file(path, tree, file, MAX_SOURCE_BYTES)?;
+                String::from_utf8(bytes).map_err(|_| {
+                    Problem::new(format!("{file} can't be shown: it is not text in UTF-8."))
+                })
+            }
+            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+        }
+    }
+
+    /// The text of a file that an answer named outside the tree.
+    pub(crate) fn read_outside(
+        &self,
+        languages: &Languages,
+        source: &Source,
+    ) -> Result<String, Problem> {
+        match self {
+            Self::Local => languages.read_outside(source).map_err(Problem::new),
+            Self::Remote { alias, .. } => Err(not_there_yet(alias)),
+        }
+    }
+
+    pub(crate) fn stop_languages(&self, languages: &Languages, repository: &str) {
+        match self {
+            Self::Local => languages.stop(repository),
+            Self::Remote { .. } => {}
+        }
+    }
+}
+
+fn not_there_yet(alias: &Alias) -> Problem {
+    Problem::new(format!("Names can't be looked up on {alias} yet."))
 }
 
 pub(crate) enum OpenProgress {

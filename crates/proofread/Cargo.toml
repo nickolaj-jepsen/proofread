@@ -31,6 +31,7 @@ path = "tests/integration_plugins.rs"
 [dependencies]
 futures = "0.3"
 gpui-kit.workspace = true
+proofread-atomic-file = { path = "../proofread-atomic-file" }
 proofread-clock = { path = "../proofread-clock" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
@@ -39,6 +40,7 @@ proofread-extensions = { path = "../proofread-extensions" }
 proofread-generated = { path = "../proofread-generated" }
 proofread-git = { path = "../proofread-git" }
 proofread-keys = { path = "../proofread-keys" }
+proofread-language = { path = "../proofread-language" }
 proofread-preferences = { path = "../proofread-preferences" }
 proofread-remote-client = { path = "../proofread-remote-client" }
 proofread-repository-session = { path = "../proofread-repository-session" }
@@ -59,6 +61,7 @@ proofread-ui-repositories = { path = "../proofread-ui-repositories" }
 proofread-ui-text = { path = "../proofread-ui-text" }
 proofread-viewer = { path = "../proofread-viewer" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
+serde_json = "1"
 
 [dev-dependencies]
 anyhow = "1"
@@ -68,7 +71,6 @@ git2 = { workspace = true }
 proofread-github-standin = { path = "../proofread-github-standin" }
 proofread-remote = { path = "../proofread-remote" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
-serde_json = "1"
 tempfile = "3.27"
 
 [lints]
