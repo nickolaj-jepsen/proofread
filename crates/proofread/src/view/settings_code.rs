@@ -27,7 +27,7 @@ pub(super) const PAGE: usize = 2;
 const TITLE: &str = "Code navigation";
 
 const FOUND: &str = "Where a field is empty, the program is looked for on your PATH and in the \
-     project's direnv environment.";
+     project's direnv environment. A chosen program is also used on an ssh host, if it is there.";
 
 const NONE_ALLOWED: &str = "None. You are asked when you first look up a name in a repository.";
 
