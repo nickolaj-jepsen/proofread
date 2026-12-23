@@ -707,6 +707,31 @@ fn files_that_could_not_be_written_are_written_again() {
 }
 
 #[test]
+fn a_failure_that_nobody_came_for_is_no_answer_later() {
+    let mut times = quick();
+    times.abandoned = Duration::from_millis(300);
+    let bench = Bench::with(times, bare(), knows_greet, |_| {});
+    let ask = definition_in("a");
+    let (tell, told) = std::sync::mpsc::channel::<PathBuf>();
+    let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+    let goes_on = Arc::new(Mutex::new(goes_on));
+    let tree = until("a copy", || {
+        let (tell, goes_on) = (tell.clone(), Arc::clone(&goes_on));
+        bench.languages().ask(&ask, move |tree| {
+            tell.send(tree.to_owned()).unwrap();
+            goes_on.lock().unwrap().recv().unwrap();
+            Err("The disk is full.".to_owned())
+        });
+        told.try_recv().ok()
+    });
+    go_on.send(()).unwrap();
+    until_so("its end", || !tree.exists());
+    std::thread::sleep(times.abandoned);
+    assert_eq!(bench.ask(&ask), Progress::Working(Stage::WritingFiles));
+    assert_eq!(bench.definitions(&ask).len(), 1);
+}
+
+#[test]
 fn a_question_about_no_code_is_refused_at_once() {
     let bench = Bench::new(|_| {});
     let mut ask = definition_in("a");
@@ -794,6 +819,7 @@ fn a_third_waits_for_two_that_are_waited_for() {
     });
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(bench.fake.heard("initialize").len(), 2);
+    assert_eq!(bench.trees().len(), 2, "its files can wait too");
     bench.open_gate("ready");
     for ask in &asks {
         bench.definitions(ask);
@@ -815,15 +841,27 @@ fn one_that_nobody_comes_back_for_makes_room() {
         |_| {},
     );
     let asks = ["a", "b", "c"].map(definition_in);
-    bench.ask(&asks[0]);
-    bench.ask(&asks[1]);
-    until_so("two servers", || bench.fake.heard("initialize").len() == 2);
+    until_so("two servers", || {
+        bench.ask(&asks[0]);
+        bench.ask(&asks[1]);
+        bench.fake.heard("initialize").len() == 2
+    });
     until_so("a third server", || {
         bench.ask(&asks[2]);
         bench.fake.heard("initialize").len() == 3
     });
     bench.open_gate("ready");
     bench.definitions(&asks[2]);
+}
+
+#[test]
+fn nothing_is_written_for_one_that_nobody_waits_for_any_more() {
+    let mut times = quick();
+    times.abandoned = Duration::ZERO;
+    let bench = Bench::with(times, bare(), knows_greet, |_| {});
+    bench.ask(&definition_in("a"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(bench.trees(), Vec::<PathBuf>::new());
 }
 
 #[test]

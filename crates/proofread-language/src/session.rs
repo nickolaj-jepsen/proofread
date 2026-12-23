@@ -77,8 +77,8 @@ pub(crate) struct Sessions {
 struct State {
     /// A server that is told to end is taken out at once.
     sessions: HashMap<Key, Session>,
-    /// Until they are asked for.
-    failures: HashMap<(Key, Question), Failure>,
+    /// Until they are asked for, with when each came.
+    failures: HashMap<(Key, Question), (Instant, Failure)>,
     /// The copies that are used, or being removed.
     copies: HashMap<Tree, std::sync::Weak<Copy>>,
     /// The folders that hold dependencies, of every server there has been.
@@ -245,7 +245,11 @@ impl Sessions {
             program: ask.programs.get(&language).cloned(),
         };
         let mut state = self.state();
-        if let Some(failure) = state.failures.remove(&(key.clone(), question.clone())) {
+        // Whoever waits for one comes for it at once: an older one says nothing of
+        // how things are now.
+        if let Some((when, failure)) = state.failures.remove(&(key.clone(), question.clone()))
+            && when.elapsed() < self.times.abandoned
+        {
             return Progress::Failed(failure);
         }
         if let Some(session) = state.sessions.get_mut(&key) {
@@ -329,12 +333,18 @@ impl Sessions {
             return Err(Failure::NoSandbox);
         }
         let slot = self.slot().map_err(Failure::Other)?;
-        let copy = self.copy(&slot, &own.key.tree).map_err(Failure::Other)?;
-        held.copy = Some(Arc::clone(&copy));
-        copy.write(write).map_err(Failure::Other)?;
+        // Before the files are written, or every revision that was only passed
+        // by would be.
         let Some(_permit) = self.wait_for_room(own) else {
             return Ok(());
         };
+        let copy = self.copy(&slot, &own.key.tree).map_err(Failure::Other)?;
+        held.copy = Some(Arc::clone(&copy));
+        copy.write(write).map_err(Failure::Other)?;
+        match self.state().own(own) {
+            Some(session) => session.stage = Stage::Starting,
+            None => return Ok(()),
+        }
         let token = own.key.language.token();
         let scratch = Folder::claim(&slot, copy.folder.path(), token).map_err(Failure::Other)?;
         let scratch_path = scratch.path().to_owned();
@@ -487,17 +497,17 @@ impl Sessions {
             let is_wanted = |session: &Session| session.asked.elapsed() < self.times.abandoned;
             let running = state.servers;
             let session = state.own(own)?;
-            if running < MOST_SERVERS {
-                session.has_server = true;
-                session.stage = Stage::Starting;
-                state.servers += 1;
-                return Some(Permit(self));
-            }
-            session.stage = Stage::Starting;
             if !is_wanted(session) {
                 state.sessions.remove(&own.key);
                 return None;
             }
+            if running < MOST_SERVERS {
+                session.has_server = true;
+                session.stage = Stage::WritingFiles;
+                state.servers += 1;
+                return Some(Permit(self));
+            }
+            session.stage = Stage::Starting;
             let is_one_ending =
                 state.sessions.values().filter(|it| it.has_server).count() < running;
             let oldest = state
@@ -668,7 +678,7 @@ impl State {
         }
         for question in questions {
             self.failures
-                .insert((key.clone(), question), failure.clone());
+                .insert((key.clone(), question), (Instant::now(), failure.clone()));
         }
     }
 }
