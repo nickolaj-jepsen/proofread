@@ -17,22 +17,15 @@
       ...
     }:
     let
-      systems = [
+      linuxSystems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
+      systems = linuxSystems ++ [
+        "aarch64-darwin"
+        "x86_64-darwin"
+      ];
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      # macOS gets a shell to build and test in, but no package: the app is
-      # bundled there by scripts/, not by Nix.
-      eachDevSystem =
-        f:
-        nixpkgs.lib.genAttrs (
-          systems
-          ++ [
-            "aarch64-darwin"
-            "x86_64-darwin"
-          ]
-        ) (system: f nixpkgs.legacyPackages.${system});
 
       rustToolchain =
         pkgs:
@@ -179,25 +172,38 @@
           # quickjs-jit-sys's build script copies its C sources out of the
           # read-only store, keeping their mode, then patches the copies in
           # place, which fails. Its copy here makes them writable first.
-          pkgs.runCommand "cargo-vendor-config" { } ''
-            mkdir -p $out/crates
-            cp -P ${vendored}/* $out/crates/
-            quickjs=$(basename ${vendored}/quickjs-jit-sys-*)
-            rm $out/crates/$quickjs
-            cp -rL --no-preserve=mode ${vendored}/$quickjs $out/crates/$quickjs
-            substituteInPlace $out/crates/$quickjs/build.rs --replace-fail \
-              '    quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))' \
-              '    for file in source_files.iter().chain(header_files.iter()).chain(integration_files.iter()) {
-                    let copied = out_dir.join(file);
-                    let mut permissions = fs::metadata(&copied).unwrap().permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    permissions.set_readonly(false);
-                    fs::set_permissions(&copied, permissions).unwrap();
-                }
-                quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))'
-            sed "s|^directory = \"cargo-vendor-dir\"$|directory = \"$out/crates\"|" \
-              ${vendored}/.cargo/config.toml > $out/config.toml
-          '';
+          pkgs.runCommand "cargo-vendor-config" { } (
+            ''
+              mkdir -p $out/crates
+              cp -P ${vendored}/* $out/crates/
+              quickjs=$(basename ${vendored}/quickjs-jit-sys-*)
+              rm $out/crates/$quickjs
+              cp -rL --no-preserve=mode ${vendored}/$quickjs $out/crates/$quickjs
+              substituteInPlace $out/crates/$quickjs/build.rs --replace-fail \
+                '    quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))' \
+                '    for file in source_files.iter().chain(header_files.iter()).chain(integration_files.iter()) {
+                      let copied = out_dir.join(file);
+                      let mut permissions = fs::metadata(&copied).unwrap().permissions();
+                      #[allow(clippy::permissions_set_readonly_false)]
+                      permissions.set_readonly(false);
+                      fs::set_permissions(&copied, permissions).unwrap();
+                  }
+                  quickjs_patch::apply_patch_set(out_dir, Path::new("patches"))'
+              sed "s|^directory = \"cargo-vendor-dir\"$|directory = \"$out/crates\"|" \
+                ${vendored}/.cargo/config.toml > $out/config.toml
+            ''
+            # gpui_platform_apple's build script reads gpui's sources from a
+            # sibling folder named gpui, else from where `cargo metadata` puts
+            # it, which fails offline. Its copy here names the vendored one.
+            + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+              apple=$(basename ${vendored}/gpui_platform_apple-*)
+              gpui=$(basename ${vendored}/gpui-0.*)
+              rm $out/crates/$apple
+              cp -rL --no-preserve=mode ${vendored}/$apple $out/crates/$apple
+              substituteInPlace $out/crates/$apple/build.rs --replace-fail \
+                'manifest_dir.join("../gpui")' "manifest_dir.join(\"../$gpui\")"
+            ''
+          );
       };
 
       # The helper the app runs on a remote host over ssh: one static
@@ -245,7 +251,7 @@
           }
         );
 
-      proofread =
+      linuxProofread =
         pkgs:
         let
           craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
@@ -337,6 +343,71 @@
             };
           }
         );
+
+      # Proofread.app, laid out as scripts/package-release.sh lays out the
+      # release's, and bin/proofread, which runs the program in it. Nix's Git
+      # goes in both: an app opened from the Dock or Finder has only the
+      # system's PATH. No remote helper: it is a Linux program, built on Linux.
+      darwinProofread =
+        pkgs:
+        let
+          craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+          common = workspaceSource pkgs // {
+            pname = "proofread";
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.libgit2 ];
+          };
+          git = "${pkgs.git}/bin/git";
+          # macOS takes numbers and dots only: 0.1.0-main.12 is 0.1.0 there.
+          plainVersion = builtins.head (pkgs.lib.splitString "-" workspaceMeta.version);
+          infoPlist = pkgs.writeText "Info.plist" (
+            pkgs.lib.generators.toPlist { escape = true; } {
+              CFBundleName = "Proofread";
+              CFBundleDisplayName = "Proofread";
+              CFBundleIdentifier = "dev.proofread.Proofread";
+              CFBundleExecutable = "proofread";
+              CFBundlePackageType = "APPL";
+              CFBundleInfoDictionaryVersion = "6.0";
+              CFBundleShortVersionString = plainVersion;
+              CFBundleVersion = plainVersion;
+              LSApplicationCategoryType = "public.app-category.developer-tools";
+              NSHighResolutionCapable = true;
+              LSEnvironment.PROOFREAD_GIT = git;
+            }
+          );
+        in
+        craneLib.buildPackage (
+          common
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly common;
+            cargoExtraArgs = "--locked -p proofread-app";
+            nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+
+            # The first-party plugins are found beside the program, in
+            # Contents/Resources: what is installed there is what the release
+            # trusts, as on Linux.
+            postInstall = ''
+              contents=$out/Applications/Proofread.app/Contents
+              mkdir -p $contents/MacOS $contents/Resources
+              mv $out/bin/proofread $contents/MacOS/proofread
+              cp ${infoPlist} $contents/Info.plist
+              cp -r --no-preserve=mode ${./plugins} $contents/Resources/plugins
+              makeWrapper $contents/MacOS/proofread $out/bin/proofread \
+                --set-default PROOFREAD_GIT ${git}
+            '';
+
+            meta = {
+              description = "Native review application for local Git changes";
+              homepage = workspaceMeta.repository;
+              license = pkgs.lib.licenses.asl20;
+              mainProgram = "proofread";
+              platforms = pkgs.lib.platforms.darwin;
+            };
+          }
+        );
+
+      proofread =
+        pkgs: if pkgs.stdenv.hostPlatform.isDarwin then darwinProofread pkgs else linuxProofread pkgs;
     in
     {
       packages = eachSystem (
@@ -372,7 +443,7 @@
         };
       });
 
-      devShells = eachDevSystem (pkgs: {
+      devShells = eachSystem (pkgs: {
         default = if pkgs.stdenv.hostPlatform.isDarwin then darwinDevShell pkgs else linuxDevShell pkgs;
       });
 
@@ -411,6 +482,8 @@
         {
           proofread = self.packages.${pkgs.stdenv.hostPlatform.system}.proofread;
           home-manager-module = pkgs.writeText "proofread-home-manager-module-check" moduleChecks.homeManager;
+        }
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           nixos-module = pkgs.writeText "proofread-nixos-module-check" moduleChecks.nixos;
         }
         // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {

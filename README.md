@@ -4,7 +4,7 @@ Proofread is a native desktop app for reviewing local Git changes and GitHub pul
 
 ## Run it
 
-On x86-64 or AArch64 Linux, with Nix (flakes and `nix-command` enabled), from the checkout:
+On Linux (x86-64 or AArch64) or macOS, with Nix (flakes and `nix-command` enabled), from the checkout:
 
 ```sh
 nix run .#dev                  # the checkout, in the pinned shell, with the plugins under plugins/
@@ -14,7 +14,9 @@ nix run . -- ~/dev/project     # open a repository
 
 Inside `nix develop`, `just dev [repository]` launches the checkout the same way.
 
-The Nix shell and most `just` recipes are for Linux; the UI session recipes also work on macOS. On macOS and Windows, with Rust 1.100 and a C compiler (Xcode's tools, or the Visual Studio build tools), from the checkout:
+On macOS the package holds `Applications/Proofread.app`, and its `bin/proofread` runs the program in that app. It has no remote helper, which is built on Linux: to open repositories on a remote host, set `PROOFREAD_REMOTE_HELPER` to the `proofread-remote` of a Linux build.
+
+Without Nix, on macOS and Windows, with Rust 1.100 and a C compiler (Xcode's tools, or the Visual Studio build tools), from the checkout:
 
 ```sh
 PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
@@ -38,7 +40,7 @@ While Proofread runs, the command opens the repository in its window and ends. `
 | `PROOFREAD_GITHUB_API_URL` | The GitHub API address, for GitHub Enterprise or a local test server |
 | `PROOFREAD_GITHUB_SIGN_IN_URL` | The origin of GitHub's sign-in page, for GitHub Enterprise or a local test server. Without it, setting `PROOFREAD_GITHUB_API_URL` hides "Sign in on GitHub…" |
 | `PROOFREAD_BUNDLED_PLUGINS` | The directory of plugins that load at startup without approval. The package sets it; a bare `cargo run` has none |
-| `PROOFREAD_REMOTE_HELPER` | The `proofread-remote` executable to install on remote hosts. The package sets it on x86_64 |
+| `PROOFREAD_REMOTE_HELPER` | The `proofread-remote` executable to install on remote hosts. The package sets it on x86_64 Linux |
 
 ## Where your files are kept
 
