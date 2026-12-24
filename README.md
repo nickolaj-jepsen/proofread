@@ -168,7 +168,7 @@ Only `managed.json` can say these of a plugin, beside `on` and `settings`:
 | `folder` | The absolute path the plugin was installed from. The plugin with this id counts as approved while its folder, with every link followed, is this one |
 | `secret_files` | `{ "<key>": "<path>" }`, for the secrets it declares. The path is absolute, or starts with `~/`, `${XDG_RUNTIME_DIR}/` or `%r/`, as agenix and sops-nix write it. The file holds at most 64 KB and is not in the Nix store. With a `folder`, only the plugin in it gets them |
 
-With Home Manager, import `homeModules.default` of this flake, and it writes `managed.json` and installs the plugins. Every setting above is an option:
+With Home Manager, import `homeModules.default` of this flake, and it writes `managed.json` and installs the plugins, in the folders above: on macOS under `~/Library/Application Support/proofread`, unless `xdg.enable` sets the XDG variables. Every setting above is an option:
 
 ```nix
 programs.proofread = {

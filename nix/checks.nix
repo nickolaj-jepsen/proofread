@@ -20,17 +20,20 @@ let
           {
             assertions = lib.mkOption { type = lib.types.listOf lib.types.anything; };
             home.packages = lib.mkOption { type = lib.types.listOf lib.types.raw; };
+            home.file = files;
+            xdg.enable = lib.mkEnableOption "the XDG folders";
             xdg.configFile = files;
             xdg.dataFile = files;
           };
       };
 
-      evaluate =
-        settings:
+      evaluateWith =
+        pkgs: module: settings:
         (lib.evalModules {
           modules = [
             self.homeModules.default
             standIns
+            module
             {
               programs.proofread = {
                 enable = true;
@@ -40,6 +43,24 @@ let
           ];
           specialArgs = { inherit pkgs; };
         }).config;
+      # The same checks on every system: the module asks only this of it.
+      onDarwin =
+        isDarwin:
+        pkgs
+        // {
+          stdenv = pkgs.stdenv // {
+            hostPlatform = pkgs.stdenv.hostPlatform // {
+              inherit isDarwin;
+            };
+          };
+        };
+      evaluate = evaluateWith (onDarwin false) { };
+      macPkgs = onDarwin true;
+      onMac = evaluateWith macPkgs { } {
+        settings.wrap_lines = false;
+        plugins.${id}.source = plugin;
+      };
+      onMacWithXdg = evaluateWith macPkgs { xdg.enable = true; } { settings.wrap_lines = false; };
 
       file = config: config.xdg.configFile."proofread/managed.json".text;
       managed = settings: builtins.fromJSON (file (evaluate settings));
@@ -136,6 +157,16 @@ let
           everything.xdg.dataFile == {
             "proofread/plugins/${id}".source = "${plugin}";
           };
+        "on macOS the files are in Application Support, where Proofread looks" =
+          lib.attrNames onMac.home.file == [
+            "Library/Application Support/proofread/config/managed.json"
+            "Library/Application Support/proofread/data/plugins/${id}"
+          ]
+          && onMac.xdg.configFile == { }
+          && onMac.xdg.dataFile == { };
+        "on macOS with the XDG folders set, the files are in them" =
+          lib.attrNames onMacWithXdg.xdg.configFile == [ "proofread/managed.json" ]
+          && onMacWithXdg.home.file == { };
         "nothing set writes nothing" = nothing.xdg.configFile == { } && nothing.xdg.dataFile == { };
         "a plugin with nothing set writes nothing" =
           (evaluate { plugins.${id} = { }; }).xdg.configFile == { };

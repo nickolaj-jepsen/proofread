@@ -99,6 +99,26 @@ let
 
   managed = isSet cfg.settings // notEmpty { plugins = notEmpty plugins; };
 
+  # Proofread reads the XDG folders where Home Manager sets their variables, and
+  # on macOS ~/Library/Application Support otherwise.
+  appleFolders = pkgs.stdenv.hostPlatform.isDarwin && !config.xdg.enable;
+  under = folder: lib.mapAttrs' (name: lib.nameValuePair "${folder}/${name}");
+
+  configFiles = lib.optionalAttrs (managed != { }) {
+    "managed.json".text = builtins.toJSON (
+      managed
+      // {
+        version = 1;
+        managed_by = "Home Manager";
+      }
+    );
+  };
+
+  # Also one that is off, or there would be nothing to turn on.
+  dataFiles = lib.mapAttrs' (
+    id: plugin: lib.nameValuePair "plugins/${id}" { source = plugin.folder; }
+  ) (lib.filterAttrs (_: plugin: plugin ? folder) plugins);
+
   # What the module writes itself, and where each is set instead.
   ownKeys = {
     plugins = "Use programs.proofread.plugins.";
@@ -223,19 +243,11 @@ in
 
     home.packages = [ cfg.package ];
 
-    xdg.configFile."proofread/managed.json" = lib.mkIf (managed != { }) {
-      text = builtins.toJSON (
-        managed
-        // {
-          version = 1;
-          managed_by = "Home Manager";
-        }
-      );
-    };
-
-    # Also one that is off, or there would be nothing to turn on.
-    xdg.dataFile = lib.mapAttrs' (
-      id: plugin: lib.nameValuePair "proofread/plugins/${id}" { source = plugin.folder; }
-    ) (lib.filterAttrs (_: plugin: plugin ? folder) plugins);
+    xdg.configFile = lib.mkIf (!appleFolders) (under "proofread" configFiles);
+    xdg.dataFile = lib.mkIf (!appleFolders) (under "proofread" dataFiles);
+    home.file = lib.mkIf appleFolders (
+      under "Library/Application Support/proofread/config" configFiles
+      // under "Library/Application Support/proofread/data" dataFiles
+    );
   };
 }
